@@ -1154,6 +1154,13 @@ export interface InvokeOptions {
    * that predates it, which a route reads as "started nothing".
    */
   readonly onProcessStarted?: (started: { job: string; runId: string }) => void;
+  /**
+   * D-90, a proposed K-77 amendment (`process.ts` rule 12): this call is a queued `peer-invoke` the
+   * platform delivered, as the peer door read it off the platform's own request. Only on such a call
+   * may the calling app start a process (`ctx.jobs.start`); it means nothing for any other subject.
+   * Never set it from anything a caller sends.
+   */
+  readonly queued?: true;
 }
 
 /** How many of an invocation's own events `onEmitted` names (#1746). `total` is uncapped. */
@@ -2672,6 +2679,8 @@ export interface HostAdmin {
    * declared as another driver (#2286): see `verticalScopeStores`.
    */
   publishVersion(actor: PlatformActorId, input: StoredVersionInput): Promise<void>;
+  /** Bounded owned deployments. Null asks the caller to use the individual reads. */
+  deploymentPage?(actor: PlatformActorId, owner: TenantId, cursor: string, limit: number, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>): Promise<import('./deployment-page.js').DeploymentPage | null>;
   /** Count and newest recorded repository across all pushes, independent of the page. */
   versionSummary(actor: PlatformActorId, verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   /** Ordered by id (ULID = publish order), `asc` unless `page.order` says otherwise. */
@@ -3592,6 +3601,11 @@ export interface HostAdmin {
    * `keepHeld` is a writer that may make a binding and never move one: a row already naming another
    * install is refused (`conflict`), judged in the write's own transaction, so of two such writes at
    * once the later cannot take the row off the earlier.
+   * `people` (K-63) records that the tenant bound this install as the caller's people master (`true`),
+   * or takes that record off (`false`); absent keeps the row's, so a moved binding stays the master's.
+   * `expectHeld` is a writer that only changes a row it read: the caller's live row for the app must
+   * already name `targetScopeId`, or the write is refused (`conflict`), so a row cleared, moved or
+   * invalidated since it was read is never written back.
    */
   setPeerBinding(
     actor: PlatformActorId,
@@ -3600,7 +3614,7 @@ export interface HostAdmin {
     vertical: string,
     targetScopeId: ScopeId | null,
     contracts?: readonly string[],
-    how?: { readonly keepHeld?: boolean },
+    how?: { readonly keepHeld?: boolean; readonly expectHeld?: boolean; readonly people?: boolean },
   ): Promise<{ changed: boolean; previous: ScopeId | null }>;
   /**
    * App contracts step 5: the live contract bindings pointing at `targetScopeId`
@@ -5713,6 +5727,12 @@ export interface HostAdmin {
    * cannot be written.
    */
   recordCopyMark(actor: PlatformActorId, entry: CopyMarkAudit): Promise<void>;
+
+  /** Hosted source read issued to one dashboard principal. Never accept repository credentials here. */
+  recordProjectClone?(actor: PlatformActorId, entry: {
+    tenantId: TenantId; principal: string; slug: string; projectId: string;
+    operationId: string; phase: 'intent' | 'applied';
+  }): Promise<void>;
 
   /**
    * Record one pass of the platform's orphan-attachment sweep over one scope (#2314) on the admin

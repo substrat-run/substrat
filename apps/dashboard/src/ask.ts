@@ -163,6 +163,7 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/add-billing-card': 'adding a card sends a person to a payment page; never an assistant tool',
   'dashboard/manage-billing-card': 'managing a card sends a person to a payment page; never an assistant tool',
   'dashboard/refresh-billing-card': "a team's card on file is only for an owner or admin, not an assistant tool",
+  'dashboard/get-team': "the team's own address, for the CLI; the assistant already serves the team it is asked in",
   'dashboard/get-app-flow': 'flow diagnostics were not an assistant tool before this route moved',
   'dashboard/get-app-field-coverage': 'field coverage was not an assistant tool before this route moved',
   'dashboard/get-app-field-reads': 'field observations were not an assistant tool before this route moved',

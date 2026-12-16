@@ -2708,6 +2708,16 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
         .map((r) => [JSON.parse(String(r['before'])), JSON.parse(String(r['after']))]));
   const HELD = '2026-12-31T00:00:00.000Z';
 
+  it('reads the authoritative tenant row for a login even when the shared copy differs', async () => {
+    const { directory, world: { t } } = await verified(withLinks);
+    await directory.registerIdentityPool(PROVIDER, 'central', null, NOW);
+    await flip(directory, t, 'on');
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift' WHERE tenant_id = ?`, t));
+    const page = await directory.identityTenantPage(PROVIDER, 'sub-a', null, { actor: ulid(), onBehalfOf: null });
+    expect(page.tenants).toEqual([await directory.getTenant(t)]);
+    expect(page.tenants[0]?.name).toBe('B');
+  });
+
   it('a verified tenant’s name, status and serving hold are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
     const { directory, world } = await verified((sql, w) => sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, w.t, w.other));
     const { t, other } = world;

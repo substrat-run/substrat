@@ -83,7 +83,7 @@ catalog:
 
   # The apps' bundler (#2121): every app and demo builds on the same vite and React plugin.
   # `apps/docs` declares vite only for its EPUB figure renderer; vitepress 1.x keeps its own
-  # vite 5 inside, and has no stable release on a newer one.
+  # vite inside, held to the `docs` catalog below by an override.
   vite: ^8.4.0
   '@vitejs/plugin-react': ^6.3.1
   '@cloudflare/workers-types': ^5.20261203.1
@@ -94,7 +94,7 @@ catalog:
   # drifted: 55 members on ^7.0.0, two on ^7.0.2, and `apps/dashboard` still on
   # ^5.6.0 — a whole major behind, so the one app whose type errors nobody would
   # see was the one checked by a different compiler than the gate that reviews
-  # it. `examples/external-vertical`, `spikes/*` and
+  # it. `examples/*`, `spikes/*` and
   # `packages/create-substrat/template` keep literal ranges: they are outside the
   # workspace on purpose, and `catalog:` does not resolve there.
   typescript: ^7.0.0
@@ -128,6 +128,18 @@ catalog:
   # GHSA-cg2g-xh64-v4q7 (>=3.4.4 <=3.4.16, patched in 3.4.17) left the tree.
   dompurify: ^3.4.17
 
+catalogs:
+  # The docs site's vitepress, and nothing else. vitepress 1.x (no stable release on a newer
+  # vite) declares vite ^5.4, and no vite 5 release fixes GHSA-p4f5-76q4-ffq7 (a
+  # network-exposed dev server permits remote code execution; fixed from 6.4.6), so
+  # `overrides:` below forces this version onto vitepress's copy by reference. It is vite 6
+  # and not the apps' 8 above because vitepress 1.x adds its `.lean.js` page chunks by
+  # assigning to the bundle, which vite 8's Rolldown ignores: the site builds, and every
+  # click to another page then fails. Exact, because the override gate judges a package that
+  # resolves to two versions (this and the apps' 8) only at an exact one.
+  docs:
+    vite: 6.4.6
+
 onlyBuiltDependencies:
   - esbuild
   - workerd
@@ -156,6 +168,10 @@ overrides:
   # identity but a patched floor. `monaco-editor` pins its own copy by exact version, and
   # the latest monaco release still pins a vulnerable one, so only an override reaches it.
   dompurify: 'catalog:'
+
+  # vitepress's own vite is forced to the `docs` catalog's version for the same reason as
+  # dompurify: a patched floor. See that catalog above for why it is vite 6 and not the apps' 8.
+  'vitepress>vite': 'catalog:docs'
 
 # On why `strictPeerDependencies` is NOT set here, which is a measured decision
 # rather than an omission.

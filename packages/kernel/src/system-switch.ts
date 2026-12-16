@@ -473,7 +473,15 @@ function applySwitch(
     SYSTEM_SWITCH_OFF_RELATION,
     object,
   )[0] as { revoked_at: string | null } | undefined;
-  if (grants.length === 0 && !marker && !input.tenantHeld) return { held: false, changed: false, permissions: [] };
+  if (grants.length === 0 && !marker && !input.tenantHeld) {
+    // An event-only contract can release data without seating any permission grants.
+    const bound = subject.startsWith(PEER_SUBJECT_PREFIX) && db.all(
+      `SELECT 1 FROM _substrat_tuples
+        WHERE subject = ? AND substr(relation, 1, 6) = 'bound:' AND revoked_at IS NULL LIMIT 1`,
+      subject,
+    ).length > 0;
+    if (!bound) return { held: false, changed: false, permissions: [] };
+  }
 
   const permissionOf = (relation: string): string => relation.slice('granted:'.length);
   if (input.to === 'off') {

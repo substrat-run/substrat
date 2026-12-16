@@ -308,6 +308,9 @@ import {
 import { TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
+import { TenantPlane } from './tenant-plane.js';
+import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
+import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
 import { issuerOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
@@ -343,7 +346,7 @@ import {
 } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
-import { planPeopleBinding } from './people-binding.js';
+import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
@@ -416,6 +419,7 @@ import {
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
+  pushedUseProblems,
   pushedPermissionRegistry,
   delegationsOf,
   deploymentRefFor,
@@ -1203,6 +1207,11 @@ export interface ControlPlaneApiOptions {
    */
   managedTenantList?: 'on';
   /**
+   * K-63: whether `POST /people-bindings/backfill` may write (`PEOPLE_BINDING_BACKFILL=on` on the control
+   * plane). Unset, a dry run still reads and answers what it would record, and a real run answers 501.
+   */
+  peopleBindingBackfill?: 'on';
+  /**
    * D-88 (#3186): whether staff may charge a closed month's overage (`POST /billing/overage/:month`):
    * each card-holding team past its free allowance is charged the amount over, cut to whole cents,
    * through `billingCard`'s connection, once per team-month. Needs `billingCard`. Absent ⇒ the route
@@ -1284,6 +1293,8 @@ export interface ControlPlaneApiOptions {
    * the vertical-management routes and to the verticals their tenant owns.
    */
   authenticateBuilder?: BuilderAuth;
+  /** Private dashboard decision for person installs and updates, using the verified login subject. */
+  appManagement?: { allowed(team: string, subject: string): Promise<boolean> };
   /**
    * Resolves a TENANT-SCOPED SERVICE principal — the dashboard's own credential
    * (tenant-token.ts, #977). Tried FIRST, before staff: a credential that carries its
@@ -1308,6 +1319,11 @@ export interface ControlPlaneApiOptions {
    * re-mints on its next request, so that is the revocation lever, not an outage.
    */
   tenantTokenSecret?: string;
+  /**
+   * #4599: whether a model id is one the platform lists, for an install made from the CLI that sets
+   * a model setting. Absent, such an install is refused rather than delivered unjudged.
+   */
+  selectableModel?: (id: string) => boolean;
   /**
    * #3177: `POST /tenants/:t/scopes/:s/configure` refuses an issuer-only key
    * (`issuer-config.ts`) from a tenant credential minted without `issuerConfig`. Off by
@@ -3520,6 +3536,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           tenantId: builder.tenantId,
           tenantSlug: builder.tenantSlug,
           ...(builder.scope ? { scope: builder.scope } : {}),
+          ...(builder.person ? { person: builder.person } : {}),
         };
       }
     }
@@ -3630,6 +3647,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // (multi-scope self-serve, M1). Tenant-narrowed + parent-authorized in the handler; the
     // allowlist alone is not authz.
     { method: 'POST', re: /\/tenants\/[^/]+\/scopes$/ },
+    // #4599: install an app the builder's own workspace owns, and move an install to its app's prod
+    // version, as the signed-in person — the dashboard's own sequence, made in-process as the tenant.
+    // Person-only (a push token is refused) and tenant-narrowed in the handler.
+    { method: 'POST', re: /\/tenants\/[^/]+\/installs$/ },
+    { method: 'POST', re: /\/tenants\/[^/]+\/installs\/[^/]+\/update$/ },
     // Per-PR preview instances of the builder's OWN (private) vertical (preview-and-snapshots.md
     // §2/§9). Create/list/reap forks bound to an unpromoted PR version — ownership + private-only
     // are re-checked in each handler; the allowlist alone is not authz.
@@ -6396,6 +6418,118 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // No site-count quota is enforced here yet — that is an open product question
   // (multi-scope-manyfold.md, "Quota policy"); when a cap lands it belongs right here, counting
   // `admin.listScopes({ tenantId, vertical })` against the tenant's `sites` entitlement.
+  /**
+   * #4599: the plane as one tenant, for the person signed in to a builder session — what the CLI's
+   * `install` and `update` run through. Each call is a request to this API's own routes with a tenant
+   * credential minted for the person (`mintTenantToken`, the one the dashboard installs with), made
+   * in-process, so every refusal a tenant meets there holds here and every admin row names the person.
+   * A push token is no person, and a scope builder's sign-in reaches no install.
+   */
+  const asPersonIn = async (
+    c: Context<{ Variables: Vars }>,
+    tenantId: TenantId,
+  ): Promise<{ plane: TenantPlane; owner: PrincipalId; verifiedEmail?: string } | Response> => {
+    const p = c.get('principal');
+    if (p.kind !== 'builder' || p.scope) return refuse(c, 'forbidden', 'an install is made from a person\u2019s sign-in to the CLI');
+    if (!p.person) return refuse(c, 'forbidden', 'a push token installs nothing: sign in to the CLI as a person');
+    const denied = () => refuse(c, 'forbidden', 'Installing or updating apps requires app management permission in this workspace.');
+    if (outsideTenant(p, tenantId)) return denied();
+    const unavailable = () => refuse(c, 'unavailable', 'Could not verify app management permission. Please try again.');
+    if (!options.appManagement) return unavailable();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const allowed = await Promise.race([
+        options.appManagement.allowed(tenantId, p.person.id),
+        new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), 5000); }),
+      ]);
+      if (allowed === false) return denied();
+      if (allowed !== true) return unavailable();
+    } catch {
+      return unavailable();
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+    const owner = (await host.admin.resolveIdentity(tenantId, PERSON_IDENTITY_PROVIDER, p.person.id))?.principal;
+    if (!owner) return denied();
+    if (!options.tenantTokenSecret) return refuseStatus(c, 501, 'this control plane mints no tenant credential, so it installs nothing for a person');
+    const credential = await mintTenantToken(options.tenantTokenSecret, { tenantId, principal: owner });
+    let ctx: typeof c.executionCtx | undefined;
+    try {
+      ctx = c.executionCtx;
+    } catch {
+      // Outside a Worker there is none, and nothing to hand on.
+    }
+    const plane = new TenantPlane({
+      // The host is never resolved: the request is handed to this API in-process.
+      baseUrl: 'http://control-plane.internal',
+      credential,
+      tenantId,
+      fetch: async (input, init) => app.fetch(new Request(input, init), c.env, ctx),
+    });
+    return { plane, owner, ...(p.person.verifiedEmail ? { verifiedEmail: p.person.verifiedEmail } : {}) };
+  };
+  /** A person's install or update refused: its own refusal, or the plane's relayed with what it carried. */
+  const personRefusal = (c: Context<{ Variables: Vars }>, e: unknown): Response | null => {
+    if (e instanceof PersonInstallRefused) return refuse(c, e.code, e.message, e.carried);
+    if (!(e instanceof ControlPlaneError)) return null;
+    let carried: Record<string, unknown> = {};
+    try {
+      const body = e.body ? (JSON.parse(e.body) as Record<string, unknown>) : null;
+      // #1756: the listing an export break is refused with, as `substrat promote` and `scope bind` read it.
+      if (body && typeof body === 'object' && body['exportBreaks']) carried = { exportBreaks: body['exportBreaks'] };
+    } catch {
+      // A body that is not JSON carries nothing beyond the message.
+    }
+    return relayRefusal(c, e, carried);
+  };
+
+  app.post('/tenants/:tenantId/installs', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const request = appInstallRequest.safeParse(await c.req.json().catch(() => null));
+    if (!request.success) return refuse(c, 'validation_failed', 'the request names the app to install in `vertical`; name, config, peopleMaster, host and uses are optional');
+    const as = await asPersonIn(c, tenantId);
+    if (as instanceof Response) return as;
+    // #3723: the owner seat is reserved for the address the person's issuer verified, and for no other.
+    if (!as.verifiedEmail) return refuse(c, 'conflict', 'this sign-in carries no address its issuer verified, so the install could not be given an owner: sign in again with a verified address');
+    // D-88: an install starts new usage, so a paused workspace is refused before anything is judged.
+    const paused = await paymentRefusal(c, tenantId);
+    if (paused) return paused;
+    try {
+      const answer = await personInstallFor(
+        {
+          plane: as.plane,
+          versionManifest: (slug, id) => c.var.admin.versionManifest(c.get('actor'), slug, id),
+          tenantSlug: (c.get('principal') as { tenantSlug: string }).tenantSlug,
+          baseDomain: options.platformHostnameDomain,
+          selectableModel: options.selectableModel,
+        },
+        { request: request.data, appScopeId: scopeIdSchema.parse(ulid()), owner: as.owner, ownerEmail: as.verifiedEmail },
+      );
+      return c.json(answer, 201);
+    } catch (e) {
+      const refused = personRefusal(c, e);
+      if (refused) return refused;
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/installs/:scopeId/update', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const appScopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    // An empty body is no option; one that is not JSON is refused, never read as none.
+    const request = appUpdateRequest.safeParse(await readJsonBody(c, z.unknown()));
+    if (!request.success) return refuse(c, 'validation_failed', 'snapshot and acknowledge are optional, acknowledge only as { exportBreak }');
+    const as = await asPersonIn(c, tenantId);
+    if (as instanceof Response) return as;
+    try {
+      return c.json(await personUpdateFor({ plane: as.plane, baseDomain: options.platformHostnameDomain }, { appScopeId, request: request.data }));
+    } catch (e) {
+      const refused = personRefusal(c, e);
+      if (refused) return refused;
+      throw e;
+    }
+  });
+
   app.post('/tenants/:tenantId/scopes', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const input = addSiblingScopeBody.parse(await c.req.json());
@@ -13414,8 +13548,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.get('/verticals', async (c) => {
     const page = pageParams(c);
-    const all = await c.var.admin.listVerticals(c.get('actor'));
     const p = c.get('principal');
+    // One registry read per page, restricted to the authenticated tenant's own deployments.
+    const projects = p.kind === 'tenant' && c.req.query('repositories') === '1' &&
+        c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
+        options.sourceBuilds?.repositories
+      // A repository outage must not hide healthy deployments. Directory errors still propagate.
+      ? await options.sourceBuilds.repositories(p.tenantId).catch(() => undefined)
+      : undefined;
+    const repositories = projects && new Map(projects.map(({ slug, status }) => [slug, status]));
+    // An opt-in projection of the tenant credential's own catalog. Never take the
+    // owner from a query parameter or expand a visible/listed catalog into deployments.
+    if (p.kind === 'tenant' && c.req.query('deployments') === '1' &&
+        c.req.query('ownerTenant') === p.tenantId && c.req.query('visibleTo') === undefined &&
+        c.var.admin.deploymentPage) {
+      const result = await c.var.admin.deploymentPage(p.actor, p.tenantId, page.cursor ?? '', page.limit, repositories);
+      if (result) return c.json({ ...result, deployments: true });
+    }
+    const all = await c.var.admin.listVerticals(c.get('actor'));
     // A builder sees only what it owns; staff see the whole registry. The narrowing
     // runs above the adapter, so the page is sliced here — over the narrowed list.
     //
@@ -13443,7 +13593,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       visibleTo === undefined || p.kind === 'builder'
         ? visible
         : visible.map((v) => (v.entitlements ? { ...v, entitlements: grantableOf(v, slugs) } : v));
-    return c.json(pageSlice(rows, page, (v) => v.slug));
+    const result = pageSlice(rows, page, (v) => v.slug);
+    if (!repositories || p.kind !== 'tenant') return c.json(result);
+    const entries = result.entries.map((row) => row.ownerTenant === p.tenantId && !row.builtForScope
+      ? { ...row, repository: repositories.get(row.slug) ?? { state: 'none' } }
+      : row);
+    return c.json({ ...result, entries });
   });
 
   // -- the service→dimensions resolver (#1231's last item) -----------------------
@@ -13680,6 +13835,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const delegationProblems = pushedDelegationProblems(checked.data.modules, registry.data);
         if (delegationProblems.length > 0) return refuseManifest({ path: ['registry', 'delegations'], message: delegationProblems.join('; ') });
       }
+      const useProblems = pushedUseProblems(checked.data);
+      if (useProblems.length > 0) return refuseManifest({ path: ['registry', 'uses'], message: useProblems.join('; ') });
       // #2430: an owner grant is a person's, so it holds no key the registry reserves.
       const ownerGrants = pushedOwnerGrantProblems(checked.data);
       if (ownerGrants.length > 0) return refuseManifest({ path: ['ownerGrants'], message: ownerGrants.join('; ') });
@@ -15939,6 +16096,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (landingProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.connections: ${landingProblems.join('; ')}`);
     const delegationProblems = pushedDelegationProblems(manifest.modules, manifest.registry);
     if (delegationProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.delegations: ${delegationProblems.join('; ')}`);
+    const useProblems = pushedUseProblems(manifest);
+    if (useProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.uses: ${useProblems.join('; ')}`);
     // #2430: an owner grant is a person's, so it holds no key the registry reserves.
     const ownerGrants = pushedOwnerGrantProblems(manifest);
     if (ownerGrants.length > 0) return refuse(c, 'validation_failed', `manifest ownerGrants: ${ownerGrants.join('; ')}`);
@@ -19684,11 +19843,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    */
   const peopleAtChild = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
     if (!target?.vertical || target.parentScopeId == null) return undefined;
+    const master = await peopleMasterAt(c, scope, target);
+    return master ? `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}` : undefined;
+  };
+
+  /** The people master `scope`'s running version names, when `target` is an install of it (K-63); else undefined. */
+  const peopleMasterAt = async (c: ReqCtx, scope: Scope, target: Scope | null | undefined): Promise<string | undefined> => {
+    if (!target?.vertical) return undefined;
     const [admin, actor] = [c.var.admin, c.get('actor')];
     const { versionId } = await runningVersionOf(admin, actor, scope);
     const master = scope.vertical && versionId ? peopleOfManifestJson(await admin.versionManifest(actor, scope.vertical, versionId))?.master : undefined;
-    if (!master || !samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null)) return undefined;
-    return `people_at_home_scope: ${peopleAtHomeScopeText(master, target.id)}`;
+    return master && samePeerVertical(target.vertical, master, (await admin.getTenant(actor, scope.tenantId))?.slug ?? null) ? master : undefined;
   };
 
   /**
@@ -19706,12 +19871,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     targetScopeId: ScopeId | null,
     /** App contracts step 5b: the contracts a contract binding records; absent keeps the row's own. */
     contracts?: readonly string[],
-    /** The write may make a binding, never move one a write beside this one made. */
-    how?: { readonly keepHeld?: boolean },
+    /**
+     * `keepHeld`: the write may make a binding, never move one a write beside this one made. `people` (K-63):
+     * the write records the target as the scope's people master.
+     */
+    how?: { readonly keepHeld?: boolean; readonly expectHeld?: true; readonly people?: true },
   ) => {
     const actor = c.get('actor');
     const operationId = ulid();
-    const base = { tenantId, scopeId, operationId, vertical, targetScopeId, ...(contracts ? { contracts: [...contracts] } : {}) };
+    const base = {
+      tenantId, scopeId, operationId, vertical, targetScopeId,
+      ...(contracts ? { contracts: [...contracts] } : {}),
+      ...(how?.people ? { people: true as const } : {}),
+    };
     return auditedChange({
       flow: 'peer-binding', operationId,
       run: async () => {
@@ -19813,7 +19985,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // (guard 2: a person confirms a match, an update does not). An app that uses none passes none.
     const contracts = reaches ? await pickedContracts(c, scope, target!) : undefined;
     const rows = await heldBindingsOf(c.var.admin, actor, { tenantId, scopeId });
-    let done = await auditedPeerBinding(c, tenantId, scopeId, name, body.targetScopeId, contracts?.carried);
+    // K-63: a person picking an install of the app this one takes its people from binds its people master.
+    const master = reaches ? await peopleMasterAt(c, scope, target) : undefined;
+    let done = await auditedPeerBinding(c, tenantId, scopeId, name, body.targetScopeId, contracts?.carried, master ? { people: true } : undefined);
     // A use is bound to one install, so the rows of other apps this pick takes a use from are written with
     // it: else the install it left would still admit this one (`usesMovedBy`).
     for (const { row, to, contracts: left } of contracts ? usesMovedBy(rows, { name, app: app!, ...contracts }) : []) {
@@ -19836,7 +20010,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // install calls it as its `people` step; the tenant's alone, as the PUT above. The body may name
   // the master install the tenant chose (`{ targetScopeId }`), for a tenant with several; without
   // one, only a scope with exactly one candidate is written. A write is audited as that PUT is;
-  // every other answer writes nothing, and a binding already held is never replaced.
+  // a held binding can acquire its missing master mark without replacing the tenant's choice.
   const peopleMasterBody = z.object({ targetScopeId: scopeIdSchema.optional() }).strict();
   app.post('/tenants/:tenantId/scopes/:scopeId/people-master', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -19848,12 +20022,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const plan = await planPeopleBinding(c.var.admin, actor, scope, body.targetScopeId);
-    if ('done' in plan) return c.json(plan.done);
+    if ('done' in plan) {
+      if (plan.done.outcome !== 'kept' || plan.unmarked === undefined) return c.json(plan.done);
+      const marked = await auditedPeerBinding(c, tenantId, scopeId, plan.unmarked, plan.done.targetScopeId, undefined,
+        { keepHeld: true, expectHeld: true, people: true });
+      return auditedAnswer(c, marked, 'the people binding', (_result, audit) => c.json({ ...plan.done, ...audit }));
+    }
     // Not 404: a caller reads 404 here as a control plane that predates the route.
     if ('refused' in plan) return refuse(c, 'conflict', plan.refused);
     const { master, app, targetScopeId } = plan.bind;
     const name = await bindingNameOf(c, scope, app, { asked: master });
-    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId);
+    const done = await auditedPeerBinding(c, tenantId, scopeId, name, targetScopeId, undefined, { keepHeld: true, people: true });
     return auditedAnswer(c, done, 'the people binding', (result, audit) =>
       c.json({ ...peopleMasterBinding.parse({ outcome: 'bound', master, targetScopeId, changed: result.changed }), ...audit }));
   });
@@ -20037,6 +20216,76 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
     const answer: ContractBackfillPage = { vertical: body.vertical, dryRun: body.dryRun, nextCursor: page.length < body.limit ? null : page.at(-1)!.id, installs };
+    return c.json(answer);
+  });
+
+  // K-63: the people bindings of installs made before a binding recorded that it is the master's. One page of
+  // one dependent app's active installs per call, resumed with the `nextCursor` it answers; a dry run unless
+  // the body says otherwise, and a real run only where `PEOPLE_BINDING_BACKFILL=on` (`peopleBindingBackfill`).
+  // It decides nothing for a tenant: it records the master on the live row an install already holds, with the
+  // target unchanged, and binds where the tenant runs exactly one live install of the master, the one its
+  // calls reach today (`planPeopleBinding`). Every other install is answered `undecided`, for the tenant to
+  // choose. Each write is audited as the tenant's own are. Staff only, by default-deny: on neither
+  // BUILDER_ROUTES nor TENANT_ROUTES.
+  const peopleBackfillBody = z.object({
+    vertical: verticalSlug,
+    dryRun: z.boolean().default(true),
+    cursor: z.string().min(1).optional(),
+    limit: z.number().int().min(1).max(PEOPLE_BACKFILL_PAGE_MAX).default(PEOPLE_BACKFILL_PAGE_MAX),
+  }).strict();
+  app.post('/people-bindings/backfill', async (c) => {
+    const body = await readJsonBody(c, peopleBackfillBody);
+    if (!body.dryRun && options.peopleBindingBackfill !== 'on') {
+      return refuseStatus(c, 501, 'the people-binding backfill writes only where it is switched on; a dry run reads');
+    }
+    const actor = c.get('actor');
+    const page = await c.var.admin.listScopes(actor, {
+      vertical: body.vertical, status: ['active'], limit: body.limit, ...(body.cursor ? { cursor: body.cursor } : {}),
+    });
+    const failedText = (e: unknown) => (e instanceof ControlPlaneError ? e.message : 'the binding could not be written; see the admin log');
+    const installs: PeopleBackfillEntry[] = [];
+    for (const scope of page) {
+      // A child scope takes its people as its parent does, and a preview or a fork is no install: only an
+      // install holds the binding (the directory refuses any other caller).
+      if (scope.parentScopeId != null || !isPrimaryScope(scope)) continue;
+      const node = { tenantId: scope.tenantId, scopeId: scope.id };
+      const plan = await planPeopleBinding(c.var.admin, actor, scope);
+      if ('refused' in plan) continue; // only a choice is refused, and the backfill makes none
+      if ('done' in plan) {
+        const done = plan.done;
+        if (done.outcome === 'no-version' || done.outcome === 'no-master') continue;
+        if (done.outcome !== 'kept') {
+          installs.push({ ...node, outcome: 'undecided', master: done.master, reason: done.outcome });
+          continue;
+        }
+        if (plan.unmarked === undefined) {
+          installs.push({ ...node, outcome: 'current', master: done.master, targetScopeId: done.targetScopeId });
+          continue;
+        }
+        if (body.dryRun) {
+          installs.push({ ...node, outcome: 'would-mark', master: done.master, targetScopeId: done.targetScopeId });
+          continue;
+        }
+        // The row's own name and target: only the record changes. `expectHeld` refuses, in the write's own unit,
+        // a row moved, cleared or invalidated meanwhile, rather than writing one the tenant took away.
+        const marked = await auditedPeerBinding(c, scope.tenantId, scope.id, plan.unmarked, done.targetScopeId, undefined, { keepHeld: true, expectHeld: true, people: true });
+        installs.push('error' in marked
+          ? { ...node, outcome: 'failed', master: done.master, reason: failedText(marked.error) }
+          : { ...node, outcome: 'marked', master: done.master, targetScopeId: done.targetScopeId });
+        continue;
+      }
+      const { master, app: boundApp, targetScopeId } = plan.bind;
+      if (body.dryRun) {
+        installs.push({ ...node, outcome: 'would-bind', master, targetScopeId });
+        continue;
+      }
+      const name = await bindingNameOf(c, scope, boundApp, { asked: master });
+      const bound = await auditedPeerBinding(c, scope.tenantId, scope.id, name, targetScopeId, undefined, { keepHeld: true, people: true });
+      installs.push('error' in bound
+        ? { ...node, outcome: 'failed', master, reason: failedText(bound.error) }
+        : { ...node, outcome: 'bound', master, targetScopeId });
+    }
+    const answer: PeopleBackfillPage = { vertical: body.vertical, dryRun: body.dryRun, nextCursor: page.length < body.limit ? null : page.at(-1)!.id, installs };
     return c.json(answer);
   });
 

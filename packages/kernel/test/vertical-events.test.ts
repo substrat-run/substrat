@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { moduleManifest, type EventExport, type ImportCursorMove } from '@substrat-run/contracts';
+import { eventExport, moduleManifest, type EventExport, type ImportCursorMove } from '@substrat-run/contracts';
 import {
   CrossVerticalRegistry,
+  bindingReleases,
   createUlid,
+  keysStillNeeded,
+  stampReleased,
   exportReadPlan,
   moveImportCursor,
   ulid,
@@ -40,6 +43,18 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     expect(r.handlersFor('acme/crm', 'crm.a').map((i) => i.moduleId)).toEqual(['@test/a']);
   });
 
+  it('recognizes a possible bare import without treating it as an exact handler', () => {
+    const r = new CrossVerticalRegistry();
+    const m = manifest('@test/a', { emits: [], consumes: [{ from: 'shop', type: 'shop.paid', schemaVersion: 1 }] });
+    r.register(m, { shop: { 'shop.paid': handler } });
+    const row = { type: 'shop.paid' };
+    for (const batch of [{ events: [row], withheld: [] }, { events: [], withheld: [row] }]) {
+      expect(r.wants('acme/shop', batch)).toEqual({ peerHandled: false, useHandled: false, bareImport: true });
+      expect(r.wants('shop', batch)).toEqual({ peerHandled: true, useHandled: false });
+      expect(r.wants('acme/other', batch)).toEqual({ peerHandled: false, useHandled: false });
+    }
+  });
+
   it('refuses a handler for a (source, type) the manifest does not declare', () => {
     const r = new CrossVerticalRegistry();
     expect(() => r.register(importing('@test/a'), { 'acme/crm': { 'crm.a': handler, 'crm.b': handler } })).toThrow(
@@ -63,6 +78,32 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
   it('refuses a declared import with no handler — it would deliver into nothing', () => {
     const r = new CrossVerticalRegistry();
     expect(() => r.register(importing('@test/a'), undefined)).toThrow(/registers no handler for it/);
+  });
+
+  // D-89 (row 14 step 2): a use's handler sits under the contract, and runs for a stamped member only.
+  it('keeps a use with its handler under the contract, refuses one without, and says what a batch reaches', () => {
+    const using = manifest('@test/u', { emits: [], consumes: [], uses: [{ use: '@acme/items@1', event: 'item-added' }] });
+    expect(() => new CrossVerticalRegistry().register(using, undefined)).toThrow(/takes 'item-added' through @acme\/items@1 but registers no handler/);
+    const r = new CrossVerticalRegistry();
+    r.register(using, { '@acme/items@1': { 'item-added': handler } });
+    expect(r.useHandlersFor('@acme/items@1', 'item-added').map((u) => u.moduleId)).toEqual(['@test/u']);
+    expect(r.consumes()).toEqual([]);
+    const event = (offered?: { contract: string; event: string }) => ({ type: 'items.added', ...(offered ? { offered } : {}) });
+    expect(r.wants('acme/items', { events: [event({ contract: '@acme/items@1', event: 'item-added' })], withheld: [] })).toEqual({
+      peerHandled: false,
+      useHandled: true,
+    });
+    expect(r.wants('acme/items', { events: [event(), event({ contract: '@acme/items@2', event: 'item-added' })], withheld: [] })).toEqual({
+      peerHandled: false,
+      useHandled: false,
+    });
+  });
+
+  it.each([
+    ['a contract not in its canonical spelling', [{ use: 'acme/items@1', event: 'item-added' }], /canonical @<owner>\/<name>@<major> spelling/],
+    ['one member taken twice', [{ use: '@acme/items@1', event: 'item-added' }, { use: '@acme/items@1', event: 'item-added' }], /twice — one entry per contract and member/],
+  ])('refuses an `events.uses` with %s', (_name, uses, message) => {
+    expect(() => manifest('@test/u', { emits: [], consumes: [], uses })).toThrow(message);
   });
 
   it('refuses one edge asked for at two versions, and leaves nothing of the refused module', () => {
@@ -234,5 +275,37 @@ describe('moveImportCursor: where "skip to now" lands (#1705 PR 3)', () => {
     // The twin: the previous millisecond's ceiling, which is exactly where 'now' lands.
     expect(moveImportCursor(sql, { move: skip(ulidCeiling(T - 1)), source, replayId: ulid(), now: T, imports }).cursor).toBe(ulidCeiling(T - 1));
     expect(moveImportCursor(sql, { move: skip('now'), source, replayId: ulid(), now: T, imports }).cursor).toBe(ulidCeiling(T - 1));
+  });
+});
+
+describe('release by a binding (D-89, row 14 step 2)', () => {
+  const exportOf = (type: string, readPermission: string): [string, EventExport] => [type, eventExport.parse({ type, schemaVersion: 1, readPermission })];
+  const exports = new Map<string, EventExport>([exportOf('crm.created', 'customer:read'), exportOf('crm.billed', 'invoice:read')]);
+  const offered = [
+    { type: 'crm.created', contract: '@acme/crm.customers@1', event: 'created' },
+    { type: 'crm.gone', contract: '@acme/crm.customers@1', event: 'gone' },
+  ];
+  const offers = new Map([['@acme/crm.customers@1', { events: new Set(['crm.created', 'crm.gone']) }]]);
+
+  it('releases an exported type named as a member of a bound contract, keeps every other key, and stamps what it released', () => {
+    const released = bindingReleases(exports, offers, offered, ['@acme/crm.customers@1']);
+    expect([...released]).toEqual([['crm.created', { contract: '@acme/crm.customers@1', event: 'created' }]]);
+    expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['invoice:read']);
+    expect(stampReleased([{ type: 'crm.created' }, { type: 'crm.billed' }], released)).toEqual([
+      { type: 'crm.created', offered: { contract: '@acme/crm.customers@1', event: 'created' } },
+      { type: 'crm.billed' },
+    ]);
+  });
+
+  it('releases nothing for a contract the consumer is not bound for', () => {
+    const released = bindingReleases(exports, offers, offered, ['@acme/other@1']);
+    expect(released.size).toBe(0);
+    expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['customer:read', 'invoice:read']);
+  });
+
+  it("releases nothing the scope's running offer does not list, though the consumer is bound and the directory names it", () => {
+    const bound = ['@acme/crm.customers@1'];
+    expect(bindingReleases(exports, new Map(), offered, bound).size).toBe(0);
+    expect(bindingReleases(exports, new Map([['@acme/crm.customers@1', { events: new Set(['crm.gone']) }]]), offered, bound).size).toBe(0);
   });
 });

@@ -15,7 +15,7 @@ import {
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
-import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest } from '@substrat-run/contracts';
+import type { AssetRouting, DeclaredBinding, DeclaredMigration, DeployManifest, StoredDeployManifest } from '@substrat-run/contracts';
 import {
   MIGRATIONS_DIGEST_BINDING,
   SCOPE_WORK_KIND_BINDING,
@@ -50,6 +50,18 @@ import {
 // importing it from the transport package.
 export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
 export type { DeclaredBinding, DeployManifest } from '@substrat-run/contracts';
+
+/** D-89: the model is outside the permission digest. Each widening must also reach the checkpoint. */
+export function pushedUseProblems({ model, registry }: Pick<StoredDeployManifest, 'model' | 'registry'>): string[] {
+  const problems: string[] = [];
+  for (const [contract, use] of Object.entries(model?.uses ?? {})) {
+    if (!use.as && !use.personalData) continue;
+    const covered = registry?.uses?.some((row) => row.contract === contract &&
+      (!use.as || row.as === use.as) && (!use.personalData || row.personalData));
+    if (!covered) problems.push(`'${contract}' widens access beyond the registry. Declare it with usesDeclaredBy in the module manifest`);
+  }
+  return problems;
+}
 
 /**
  * One static file on its way to the runtime's asset store (#340). `content` is present on a

@@ -71,7 +71,6 @@ export {
   submitConnectCredentialForm,
   connectCredentialDrainHandler,
   connectCredentialExpiry,
-  CONNECT_CREDENTIAL_OFF,
 } from './connect-credential.js';
 export type { ConnectCredentialAnswer, ConnectCredentialDeps } from './connect-credential.js';
 export type { ConnectRequestAnswer, ConnectRequestClient, ConnectRequestRedeemDeps } from './connect-request.js';
@@ -96,7 +95,6 @@ export type { ConnectLinkMintInput } from './connect-links.js';
 export {
   connectLinkSendHandler,
   connectLinkMail,
-  CONNECT_LINK_SEND_OFF,
   CONNECT_LINK_SEND_RETRY_BASE_MS,
   CONNECT_LINK_SEND_RETRY_MAX_MS,
   MAX_CONNECT_LINK_SEND_ATTEMPTS,
@@ -118,6 +116,7 @@ export type {
   StaffActorResolver,
   BuilderIdentity,
   ScopeBuilderBound,
+  BuilderPerson,
   BuilderAuth,
   TenantServiceIdentity,
   TenantServiceAuth,
