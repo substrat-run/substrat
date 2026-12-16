@@ -297,6 +297,9 @@ export const adminAction = z.enum([
   'uploadOutsideConnectorRelease',
   'approveOutsideConnectorRelease',
   'revokeOutsideConnectorRelease',
+  // #2614 (outside-connectors.md §3, Q2) — a connection chose the release it runs, or moved between
+  // two approved ones. Before names the digest it held, after the one it holds and that one's approval.
+  'selectOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -2906,9 +2909,9 @@ export const WIRE_UP_CALLS = {
   'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
   /**
    * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves, and vertical-host sends the
-   * credential only when its caller passes it. The text cannot show whether one does, so a bundle
-   * naming one of these is counted, which over-counts a rebuilt bundle that leaves the credential out.
+   * own request path is accepted on the caller the dispatch proves. An older vertical-host sends the
+   * credential when its caller passes it, and a current one never does. The text cannot show which a
+   * bundle holds, so one naming any of these is counted, which over-counts a rebuilt bundle.
    * The counters, which see what arrives, are what can tell them apart.
    */
   'synchronous-read': [
