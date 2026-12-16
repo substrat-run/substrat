@@ -17,8 +17,12 @@
  * `admitOutsideConnectorRelease` is the check a selection or an invocation makes before it uses a
  * release, and `callOutsideConnector` is the invocation: one call of the connector worker protocol
  * (contracts' `outsideConnectorCallRequest`) to the release's entry, through a transport its caller
- * supplies. Nothing calls it in a deployment: no connection selects a release (RFC Q2), and where the
- * entry runs (Q1) is the transport's, not this file's.
+ * supplies. Nothing calls it in a deployment: where the entry runs (Q1) is the transport's, not this
+ * file's.
+ *
+ * A connection selects its release by digest and moves between approved ones explicitly
+ * (`selectOutsideConnectorRelease`, RFC §3, Q2). A normal revoke refuses while a connection holds the
+ * digest; an emergency one leaves such a connection refused at every use until it is moved.
  */
 import {
   connectorCallResponse,
@@ -30,6 +34,7 @@ import {
   outsideConnectorCallPath,
   outsideConnectorCallRequest,
   outsideConnectorResultOf,
+  type ConnectionId,
   type ConnectorCallResponse,
   type OutsideConnectorCallRequest,
   type OutsideConnectorRole,
@@ -314,9 +319,14 @@ export async function approveOutsideConnectorRelease(input: {
   return live;
 }
 
+/** The `reason` on a normal revoke refused because a live connection holds the release (RFC §3). */
+export const OUTSIDE_CONNECTOR_SELECTED_REASON = 'outside_connector_release_selected';
+
 /**
- * A person revokes a live approval (RFC §2, §3). No connection can select a release yet, so there
- * are no references to walk; `emergency` is recorded as given. Revoking what is not approved is 409.
+ * A person revokes a live approval (RFC §2, §3). A normal revoke is refused (409,
+ * {@link OUTSIDE_CONNECTOR_SELECTED_REASON}, naming them) while a live connection holds the digest, judged
+ * in the unit that writes the revoke. An emergency one is written whatever holds it, and each such
+ * connection is refused at every use until it is moved. Revoking what is not approved is 409.
  */
 export async function revokeOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -329,9 +339,22 @@ export async function revokeOutsideConnectorRelease(input: {
   const record = audit(input.admin);
   const live = await liveOutsideConnectorApproval(input);
   if (!live) throw new ControlPlaneError(409, `release ${input.digest} of '${input.provider}' has no live approval to revoke`);
-  await record(input.actor, {
+  const entry = {
     action: 'revoke', provider: input.provider, digest: input.digest, approvalId: live.approvalId, reason: input.reason, emergency: input.emergency,
-  });
+  } as const;
+  if (input.emergency) {
+    await record(input.actor, entry);
+    return { approvalId: live.approvalId };
+  }
+  if (!input.admin.revokeOutsideConnectorReleaseUnlessSelected) {
+    throw new ControlPlaneError(501, 'this control plane cannot tell which connections hold a release, so it takes only an emergency revoke');
+  }
+  const holders = await input.admin.revokeOutsideConnectorReleaseUnlessSelected(input.actor, entry);
+  if (holders.length > 0) {
+    throw substratError('conflict', `release ${input.digest} of '${input.provider}' is held by connections ${holders.join(', ')}; move them to another release first, or revoke it as an emergency`, {
+      reason: OUTSIDE_CONNECTOR_SELECTED_REASON,
+    });
+  }
   return { approvalId: live.approvalId };
 }
 
@@ -342,8 +365,8 @@ export async function revokeOutsideConnectorRelease(input: {
  * activation). Refused 403 with {@link OUTSIDE_CONNECTOR_NOT_APPROVED_REASON} when no approval does,
  * or {@link OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON} when a condition is unmet; 409 when the bytes
  * are not the digest's; 503 when the approvals cannot be read. An approval is never edited, so a
- * condition met later is a revoke and a new approval. Only the admission read and
- * {@link callOutsideConnector} call it.
+ * condition met later is a revoke and a new approval. The admission read,
+ * {@link selectOutsideConnectorRelease} and {@link callOutsideConnector} call it.
  */
 export async function admitOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -363,6 +386,92 @@ export async function admitOutsideConnectorRelease(input: {
     });
   }
   return { release, approval };
+}
+
+/** The `reason` on a refused move between releases whose manifests do not line up (RFC §3). */
+export const OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON = 'outside_connector_release_incompatible';
+/** The `reason` on a refused move of a connection that does not hold the release the caller read on it. */
+export const OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON = 'outside_connector_selection_moved';
+
+/**
+ * What a move from one release to another would change under a connection (RFC §3), each in words: the
+ * protocol, a role the target drops, the standing grants, the credential's fields or where each is sent,
+ * and the file-source contract. Any one refuses the move: the connection's grants and stored credential
+ * are the ones its present release was connected with. The hosts a release may call are not compared:
+ * they are the release's own, which a person reviewed when approving it.
+ */
+export function outsideConnectorMoveProblems(from: OutsideConnectorManifest, to: OutsideConnectorManifest): string[] {
+  const set = (list: readonly string[]) => [...list].sort().join(', ');
+  const fields = (m: OutsideConnectorManifest) => m.credentialFields.map((f) => `${f.name} → ${set(f.sentTo)}`).sort().join('; ');
+  const problems: string[] = [];
+  const changed = (what: string, before: string, after: string) => {
+    if (before !== after) problems.push(`${what} (${before || 'none'} → ${after || 'none'})`);
+  };
+  changed('the protocol major', String(from.protocolMajor), String(to.protocolMajor));
+  const dropped = from.roles.filter((r) => !to.roles.includes(r));
+  if (dropped.length > 0) problems.push(`roles it no longer serves (${set(dropped)})`);
+  changed('the standing grants', set(from.grants), set(to.grants));
+  changed('the credential fields', fields(from), fields(to));
+  changed('the file-source contract', String(from.fileSourceContract ?? ''), String(to.fileSourceContract ?? ''));
+  return problems;
+}
+
+/**
+ * Choose the release a connection runs, or move it between two (RFC §3, Q2): always by the caller naming
+ * both the digest it read on the connection (`from`, `null` when it holds none) and the one it wants. In
+ * order, writing nothing unless every step passes:
+ *
+ * 1. the connection is this provider's and not revoked (404), and holds `from` (409,
+ *    {@link OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON}); one already on `to` is answered `moved: false`;
+ * 2. the target is admitted, as any use of it is ({@link admitOutsideConnectorRelease});
+ * 3. its manifest lines up with the one the connection holds ({@link outsideConnectorMoveProblems}, 409,
+ *    {@link OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON}). The release held is read by its bytes and need not be
+ *    approved any more: leaving a revoked one is what a move is for.
+ *
+ * Then a compare-and-set writes the digest and its admin row. A rollback is the same move to an earlier
+ * digest. The approval is read again afterwards: a revoke committed between the admission and the move is
+ * answered 409, and the connection, left on that digest, is refused at every use until it is moved.
+ */
+export async function selectOutsideConnectorRelease(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  connectionId: ConnectionId;
+  from: string | null;
+  to: string;
+}): Promise<{ moved: boolean; approvalId: string }> {
+  const { admin, actor, bytes, provider, from, to } = input;
+  if (!admin.selectOutsideConnectorRelease) throw new ControlPlaneError(501, 'this control plane cannot keep a connection on a chosen release');
+  // Live ones only, as the list answers them.
+  const connection = (await admin.listConnections(actor, { provider })).find((c) => c.id === input.connectionId);
+  if (!connection) throw new ControlPlaneError(404, `no live connection of outside connector '${provider}' has that id`);
+  const movedMeanwhile = () =>
+    substratError('conflict', `connection ${connection.id} does not hold release ${from ?? '(none)'}; read it again before moving it`, {
+      reason: OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
+    });
+  const repeated = connection.releaseDigest === to;
+  if (!repeated && connection.releaseDigest !== from) throw movedMeanwhile();
+  const target = await admitOutsideConnectorRelease({ admin, actor, bytes, provider, digest: to });
+  if (repeated) return { moved: false, approvalId: target.approval.approvalId };
+  if (from !== null) {
+    const held = await readOutsideConnectorRelease({ bytes, provider, digest: from });
+    const problems = outsideConnectorMoveProblems(held.manifest, target.release.manifest);
+    if (problems.length > 0) {
+      throw substratError('conflict', `release ${to} of '${provider}' changes ${problems.join('; ')}; connect the account again instead of moving it`, {
+        reason: OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
+      });
+    }
+  }
+  const { approvalId } = target.approval;
+  if (!(await admin.selectOutsideConnectorRelease(actor, { connectionId: connection.id, from, to, approvalId }))) throw movedMeanwhile();
+  const still = await liveOutsideConnectorApproval({ admin, actor, provider, digest: to });
+  if (!still) {
+    throw substratError('conflict', `release ${to} of '${provider}' was revoked while connection ${connection.id} moved to it; move the connection to another release`, {
+      reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+    });
+  }
+  return { moved: true, approvalId };
 }
 
 /** The `reason` on a refusal of a call for a role the release's manifest does not declare (RFC §1). */
@@ -429,7 +538,8 @@ async function boundedText(response: Response, max: number): Promise<string | nu
  * role's `result` on success. An entry that cannot be reached, or answers anything else, is a 502; a
  * failure it answers (`ok: false`) is returned as it came, for the caller to settle as any connector's.
  *
- * Who may make the call, and for which connection, is the caller's: no connection selects a release yet.
+ * Who may make the call, and for which connection, is the caller's: `digest` is the one that connection
+ * holds (`Connection.releaseDigest`).
  */
 export async function callOutsideConnector(input: {
   admin: HostAdmin;
