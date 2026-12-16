@@ -865,6 +865,8 @@ export {
   HANDOFF_RETRY_MS,
   handoffQueries,
   messagesOf,
+  NEWEST_EVENT_SQL,
+  pastUnowedEvents,
   retryAfter,
   runDeliveryPass,
   senderDeliveryOf,
@@ -912,16 +914,12 @@ export {
   traceIdOf,
 } from './broker-telemetry.js';
 export type { BrokerOutcome, BrokerPoint, BrokerStateReport, BrokerStep, BrokerTelemetrySink } from './broker-telemetry.js';
-// #3471 (A5): the broker in shadow beside the drain, the comparison, and the live switch.
+// #3471 (A5), K-74: the modes a scope hands off under, and the live receiver.
 export {
-  COMPARISON_PER_SCOPE,
-  COMPARISON_SAMPLE,
-  COMPARISON_SCOPES,
-  compareDeliveries,
-  compareKind,
-  comparisonSince,
   DELIVERY_HANDOFF_ENV,
   DELIVERY_MODES,
+  deliveryModeOf,
+  eventsOwed,
   intentStateOf,
   intentStateQuery,
   isDeliveryMode,
@@ -929,29 +927,15 @@ export {
   LIVE_SETTLE_WAITS_MS,
   liveIntentReceiver,
   receiversFor,
-  SHADOW_GRACE_MS,
-  SHADOW_RECEIVER,
-  SHADOW_RETENTION_MS,
-  ShadowRecorder,
-  witnessesOf,
-  witnessQueries,
-} from './broker-shadow.js';
+  ShadowLeftovers,
+} from './broker-modes.js';
 export type {
-  ComparisonFilter,
-  DeliveryComparison,
   DeliveryMode,
-  DeliveryWitness,
   DriveAnswer,
   HandOffOptions,
   IntentState,
-  KindComparison,
-  LatencyStats,
   LiveIntentReceiverDeps,
-  ShadowRecord,
-  ShadowScope,
-  UnreadScope,
-  WitnessReader,
-} from './broker-shadow.js';
+} from './broker-modes.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
   eventLakeStateOf,

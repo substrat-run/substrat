@@ -84,10 +84,9 @@ export class BrokerFacet extends Base {
     const platform = (this as unknown as { facetPlatform(): BrokerPlatformHandle }).facetPlatform();
     const tries: [string, () => Promise<unknown>][] = [
       ['read a scope no handoff came from', () => platform.scopeState(other, 'intentDeliveryState', 'x')],
-      ['witness a scope no handoff came from', () => platform.witness(other, {}, 'z', 1)],
       ['drain for another tenant', () => platform.drain({ tenantId: other, scopeId })],
       ['ship a scope no handoff came from', () => platform.ship({ tenantId, scopeId: other })],
-      ['call a scope method no receiver reads', () => platform.scopeState(scopeId, 'deliveryWitness' as BrokerScopeRead, 'x')],
+      ['call a scope method no receiver reads', () => platform.scopeState(scopeId, 'handoffNow' as BrokerScopeRead, 'x')],
     ];
     const out: { what: string; error: string | null }[] = [];
     for (const [what, run] of tries) {
