@@ -152,7 +152,6 @@ import {
   CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -1979,12 +1978,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PASS_RECORDS?: string;
   /**
-   * Process v1: `on` makes every pushed vertical's scopes check a process's entity on resume and bound
-   * a process that holds nothing by a deadline (`SUBSTRAT_PROCESS_RESUME`, bound at upload). Unset ⇒
-   * processes behave as v0. Takes effect for a script at its next upload or serve.
-   */
-  VERTICAL_PROCESS_RESUME?: string;
-  /**
    * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
    * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
    * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
@@ -2289,8 +2282,6 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
-    // Process v1: off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
