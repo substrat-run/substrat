@@ -37,6 +37,9 @@ afterEach(() => {
   state.answer = () => undefined;
 });
 
+/** D-89: a type taken as a member of a contract the app is bound for. */
+const OFFERED = { type: 'order.placed', contract: '@acme/shop.orders@1', event: 'placed' };
+
 describe('the relay client over the supervisor transport (#3491)', () => {
   it('asks on behalf of the sending scope, and a refusal is retried rather than final', async () => {
     const seen: unknown[] = [];
@@ -44,12 +47,17 @@ describe('the relay client over the supervisor transport (#3491)', () => {
       relay: async () => undefined,
       subscribers: async (sender, query) => {
         seen.push({ sender, query });
-        return { ok: true, subscribers: [{ app: 'billing' }, { app: 'crm', unreadable: true }], types: { billing: ['order.placed', 'order.paid'] } };
+        return {
+          ok: true,
+          subscribers: [{ app: 'billing' }, { app: 'crm', unreadable: true }],
+          types: { billing: ['order.placed', 'order.paid'] },
+          offered: { billing: [OFFERED] },
+        };
       },
     });
     const tenantId = ulid();
     const scopeId = ulid();
-    expect(await router.subscribers({ tenantId, scopeId, type: 'order.placed' })).toEqual([{ app: 'billing', types: ['order.placed', 'order.paid'] }, { app: 'crm' }]);
+    expect(await router.subscribers({ tenantId, scopeId, type: 'order.placed' })).toEqual([{ app: 'billing', types: ['order.placed', 'order.paid'], offered: [OFFERED] }, { app: 'crm' }]);
     expect(seen).toEqual([{ sender: { tenantId, scopeId }, query: { type: 'order.placed' } }]);
     // No scope, nothing for the router to hold the caller to.
     await expect(router.subscribers({ tenantId, type: 'order.placed' })).rejects.toThrow('on behalf of one scope');

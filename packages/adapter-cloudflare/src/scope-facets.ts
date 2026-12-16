@@ -209,8 +209,6 @@ export interface ScopePlatformSwitches {
   readonly cadenceDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
-  /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
-  readonly processResume?: string;
   /** `SUBSTRAT_INTENT_CAPS` (B18). */
   readonly intentCaps?: string;
   /** #4361 row 9: `SUBSTRAT_READ_SIGNALS=on`, signals for reads, whose sockets the supervisor holds. */
@@ -345,7 +343,7 @@ export const SCOPE_RPC_METHODS = [
   'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
   'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
-  'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
+  'applyDeliveryMode', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
   'storeProofRedeemReply', 'storeProofConfirmReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
@@ -368,7 +366,7 @@ export const SCOPE_RPC_METHODS = [
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
   'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
   'jobRunById', 'processRunStatus', 'appProcessRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
-  'jobRunMiss', 'processStepCheck', 'processResumeHere', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',

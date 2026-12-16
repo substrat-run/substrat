@@ -792,6 +792,16 @@ describe('the fleet walk', () => {
     expect(stripped.released).toBeUndefined();
     expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
     expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    // Released while it holds its wire state as a secret: written as plain text, it would replace the
+    // secret, and the read after could never match. Named, nothing written, still held.
+    scripts.set(odd, [...kept.filter((b) => b.name !== 'SUBSTRAT_WIRE_STATE'), { type: 'secret_text', name: 'SUBSTRAT_WIRE_STATE', text: 'hidden' }]);
+    calls.length = 0;
+    const secret = (await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)!;
+    expect(secret).toMatchObject({ action: 'failed', reason: 'secret-held' });
+    expect(secret.released).toBeUndefined();
+    expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
+    expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    expect((await failuresOf(v.slug)).find((f) => f.stage === 'secret-held')?.message).toMatch(/holds SUBSTRAT_WIRE_STATE as a secret binding/);
     // Its positive twin: the write confirmed, released.
     scripts.set(odd, [...kept, scope]);
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)).toMatchObject({
@@ -1004,7 +1014,10 @@ describe('the fleet walk', () => {
     const hold = (await recordsOf(v.slug))[odd]?.record.walkHold;
     expect(hold?.bindings).toHaveLength(64);
     expect(hold?.more).toBe(6);
-    expect((await failuresOf(v.slug)).find((f) => f.message.includes(`'${odd}'`))?.message).toMatch(/and 6 more; held until a person looks/);
+    const message = (await failuresOf(v.slug)).find((f) => f.message.includes(`'${odd}'`))?.message;
+    expect(message).toMatch(/and 6 more; held until a person looks; their types: EXTRA_00 expected plain_text, read none; /);
+    // The types of the first eight, and a count of the rest.
+    expect(message).toMatch(/EXTRA_07 expected plain_text, read none; and 62 more$/);
 
     // A hold write that fails is tried once more, and the failure says it could not be written.
     writeHook = null;

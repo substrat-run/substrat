@@ -141,7 +141,6 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_CADENCE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
-  SUBSTRAT_PROCESS_RESUME?: string;
   SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
   SUBSTRAT_SCOPE_PROMPTS?: ScopePromptEnv['SUBSTRAT_SCOPE_PROMPTS'];
@@ -498,7 +497,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
     // naming none, confirms nothing and keeps the last one, as the scope's last handoff outlives its
     // mode (`handoffEnvironment`).
-    if (answer?.broker === 'shadow' || answer?.broker === 'live') {
+    if (answer?.broker === 'live') {
       this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
     }
     return answer;
@@ -512,7 +511,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     }
     const list = Array.isArray(args) ? args : [];
     // Every tenant and scope the call names is this scope's: the marks it asks for, each message it
-    // hands off, the window start it names, the subject it erases.
+    // hands off, the window start a scope from before K-74 may still name, the subject it erases.
     let tenant: string;
     if (method === 'marks') {
       tenant = this.#pinned('a broker call', list[0], list[1]);
@@ -646,7 +645,6 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
-    ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: scopePromptOf(env) !== null,

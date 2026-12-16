@@ -42,9 +42,8 @@ import { PROCESS_LATE_MS, PROCESS_MODULE_ID, PROCESS_PEER, QUEUED_PROCESS_PEER, 
  * The hold covers the entities its declaration `holds`, admits what the lifecycle admits while it
  * waits, and sees a write that announces nothing.
  *
- * Both fixtures run with process v1's resume switch on (`processResume`, `SUBSTRAT_PROCESS_RESUME=on`):
- * a write the hold admitted fails the process at its next step, and one that holds nothing has a
- * deadline. With it off a process behaves as v0, which is the path every host ran before.
+ * Process v1 holds on every host: a write the hold admitted fails the process at its next step, and
+ * one that holds nothing has a deadline.
  *
  * A scope per test: `runDueJobs` drives a whole scope.
  */

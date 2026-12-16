@@ -100,11 +100,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #3471 (A5): how many messages per scope one comparison read pairs.
   // #3568: a settled email intent's message, cleared when its sender asked.
   'CLEARED_EMAIL_MARKER',
-  'COMPARISON_PER_SCOPE',
   // #3471 (A5): how many differing ids a comparison names.
-  'COMPARISON_SAMPLE',
   // #3471 (A5): how many scopes one comparison read covers.
-  'COMPARISON_SCOPES',
   // #2732: the live-connection key, owner included, as both adapters build it.
   'CONNECTIONS_LIVE_INDEX',
   'CONNECTOR_DISPATCH_REQUESTED_BY',
@@ -292,6 +289,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2321: the migration replay `substrat push` calls through a vertical's own kernel, and its version.
   'MIGRATION_REPLAY_API',
   'MODEL_USAGE_RETENTION_DAYS',
+  'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
   // #2316: the text a connector sweep row carries when a connection has no binding.
@@ -352,8 +350,6 @@ export const INDEX_VALUE_EXPORTS = [
   'PROCESS_NEEDS_ACTION_NOTE',
   'PROCESS_NOT_COMPENSATED_NOTE',
   'PROCESS_NO_STARTER_NOTE',
-  'PROCESS_RESUME_BINDING',
-  'PROCESS_RESUME_ON',
   'PROCESS_STARTER_REFUSED_NOTE',
   'PROCESS_STEP_ABANDONED_NOTE',
   'PROCESS_UNDO_NOT_APPLIED_NOTE',
@@ -433,11 +429,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SETTLE_INTENT_SQL',
   'SETTLE_OUTCOME_SQL',
   // #3471 (A5): how young a message is still in flight for the comparison.
-  'SHADOW_GRACE_MS',
   // #3471 (A5): the recorder's subscription name.
-  'SHADOW_RECEIVER',
   // #3471 (A5): how long a shadow record is kept.
-  'SHADOW_RETENTION_MS',
   'SHAPE_MARKER_INDEX_DDL',
   'SHAPE_MARKER_READS_PER_ROW',
   // #2993 (K-64): the reason on a sibling refused beside a typed app's home scope, which the drain settles at once.
@@ -471,8 +464,8 @@ export const INDEX_VALUE_EXPORTS = [
   'SealedKeyUnavailableError',
   'SearchTermTooShort',
   'SecretBoxUnconfiguredError',
+  'ShadowLeftovers',
   // #3471 (A5): the recorder and its comparison windows; both adapters' brokers.
-  'ShadowRecorder',
   'SortNotDeclared',
   'StateColumnLost',
   'StatementTables',
@@ -710,11 +703,8 @@ export const INDEX_VALUE_EXPORTS = [
   'collectOffers',
   'collectPeers',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
-  'compareDeliveries',
   // #3471 (A5): one kind of the comparison, recorder against drain.
-  'compareKind',
   // #3684: a comparison's commit-time bound, as both sides store commit times.
-  'comparisonSince',
   'condemnLicensedOrphanAttachments',
   'condemnOrphanAttachments',
   // K-68 (directory split), step 3a: the registry confirm, run by the Cloudflare registry object.
@@ -800,6 +790,7 @@ export const INDEX_VALUE_EXPORTS = [
   'deliveryEnvironmentIn',
   // #3639: the same rule over a scope record and its connection reach, for the control plane's wake answer.
   'deliveryEnvironmentOf',
+  'deliveryModeOf',
   'denialListQuery',
   'denialSummaryQuery',
   'denialTotalsQuery',
@@ -875,6 +866,7 @@ export const INDEX_VALUE_EXPORTS = [
   // A6 (#3472): one event's lake stamp, the read both adapters' scopes answer the lake receiver with.
   'eventLakeStateOf',
   'eventLakeStateQuery',
+  'eventsOwed',
   // K-61 phase 3: a member invite's link exchanged by id, for the door admitting a verified address — both adapters run it.
   'exchangeBecomeLinkById',
   'exchangeCapability',
@@ -1183,6 +1175,7 @@ export const INDEX_VALUE_EXPORTS = [
   'parseScopeDelegation',
   'parseValidationRecords',
   'passDoorRequestOf',
+  'pastUnowedEvents',
   'payerOf',
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
@@ -1698,11 +1691,9 @@ export const INDEX_VALUE_EXPORTS = [
   'withheldOpsFailure',
   'withheldStaffFailure',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.
-  'witnessQueries',
   // #2365: a platform review upload witnesses the complete compressed source digest.
   'witnessedStream',
   // #3471 (A5): the drain's witness rows as witnesses.
-  'witnessesOf',
   // RFC wire-signing §7: the capability record's write, which the adapters' recordWireAuth runs.
   'writeDeploymentWireAuth',
   'writeExplicitTupleIn',

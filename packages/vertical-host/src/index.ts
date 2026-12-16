@@ -53,7 +53,6 @@ import {
   type ScopeStub,
   type PersonScopeOptions,
   brokerName,
-  comparisonSince,
   loadedFromScopeNote,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
@@ -253,7 +252,6 @@ import {
   signedRelayProofOf,
   supervisorSignedRelayOn,
   type SignedRelayProof,
-  DELIVERY_COMPARISON_PATH,
   PLATFORM_BROKER_BINDING,
   BROKER_DEAD_LETTERS_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
@@ -2447,44 +2445,6 @@ export function mountPlatformSurface<Env extends object>(
     return c.json({ bytes: await host.databaseSizeLocal(scope) });
   });
 
-  // K-74, A5 (#3471): the shadow comparison for one tenant of this app — what the drain delivered
-  // against what the broker recorded, with latency — read from the broker the upload binds as
-  // `SUBSTRAT_DELIVERY_BROKER`. Ids, types and times only. 404 with no broker bound; 501 when the
-  // broker records nothing (one from before A5). #3639: `environment` names a named environment's
-  // broker; absent, production's. #3684: `scopeId` compares one scope, with no cursor, and `since`
-  // leaves out what was committed before it. A broker from before #3684 ignores both, so an answer
-  // that does not name what it was asked for is refused (501), never passed on as filtered.
-  app.get(DELIVERY_COMPARISON_PATH, async (c) => {
-    const tenant = tenantIdOf.parse(c.req.query('tenantId'));
-    const cursor = c.req.query('cursor') || undefined;
-    const named = c.req.query('environment');
-    const environment = named ? environmentName.parse(named) : undefined;
-    const scopeAsked = c.req.query('scopeId') || undefined;
-    const scope = scopeAsked === undefined ? undefined : scopeIdOf.parse(scopeAsked);
-    const sinceAsked = c.req.query('since') || undefined;
-    const since = sinceAsked === undefined ? undefined : comparisonSince(sinceAsked);
-    if (since === null) return refuseStatus(c, 400, `since must be an ISO 8601 instant with a zone, not '${sinceAsked}'`);
-    if (scope !== undefined && cursor !== undefined) return refuseStatus(c, 400, 'a comparison of one scope takes no cursor');
-    const env = c.env as Record<string, unknown>;
-    const ns = env[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
-    if (!ns || typeof ns.idFromName !== 'function') return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    const app = typeof env.SUBSTRAT_VERTICAL === 'string' ? env.SUBSTRAT_VERTICAL : 'vertical';
-    const broker = ns.get(ns.idFromName(brokerName(tenant, app, environment))) as {
-      deliveryComparison?(o: { cursor?: string; scopeId?: string; since?: string }): Promise<unknown>;
-    };
-    const out = await broker.deliveryComparison?.({
-      ...(cursor ? { cursor } : {}),
-      ...(scope !== undefined ? { scopeId: scope } : {}),
-      ...(since !== undefined ? { since } : {}),
-    });
-    if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
-    const filter = (out as { filter?: { scopeId?: unknown; since?: unknown } }).filter;
-    if ((scope !== undefined && filter?.scopeId !== scope) || (since !== undefined && filter?.since !== since)) {
-      return refuseStatus(c, 501, "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684). Redeploy it");
-    }
-    return c.json(out);
-  });
-
   // #3316: the Durable Object id this deployment derives for one scope, so the platform maps
   // Cloudflare's billed analytics (rows written, duration) to it. An id, nothing of the scope: the
   // derivation wakes no object. Behind the one gate above, as every route here is.
@@ -4194,31 +4154,16 @@ export * from './operations-routes.js';
 export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';
-export { requestConnectUrl, ConnectUrlRequestError } from './connect-url.js';
 // K-58 step 6 (#3374): the platform's page for a consent round the operation asked for by writing.
 export { connectRequestUrl } from '@substrat-run/contracts';
 // #3374 (b), #3476: and the platform's form for a pasted credential, the write-only door.
 export { connectCredentialUrl } from '@substrat-run/contracts';
-export type { ConnectUrlRequest } from './connect-url.js';
 export { mailInAddress, MailInAddressError } from './mail-in.js';
 export type { MailInAddressRequest } from './mail-in.js';
-export { mintConnectLink, listConnectLinks, revokeConnectLink, ConnectLinkRequestError } from './connect-link.js';
-export type {
-  ConnectLinkRelayAccess,
-  ConnectLinkRequest,
-  ConnectLinkListRequest,
-  ConnectLinkRevokeRequest,
-} from './connect-link.js';
-export { upsertConnection, bindConnection, unbindConnection, listBindings, syncConnections, requestCheckout, ConnectionRequestError } from './connections.js';
-export type {
-  ConnectionRelayAccess,
-  UpsertConnectionRequest,
-  BindConnectionRequest,
-  UnbindConnectionRequest,
-  ListBindingsRequest,
-  SyncConnectionsRequest,
-  CheckoutRequest,
-} from './connections.js';
+export { listConnectLinks, ConnectLinkRequestError } from './connect-link.js';
+export type { ConnectLinkListRequest } from './connect-link.js';
+export { listBindings, syncConnections, requestCheckout, ConnectionRequestError } from './connections.js';
+export type { ConnectionReadAccess, ListBindingsRequest, SyncConnectionsRequest, CheckoutRequest } from './connections.js';
 export * from './mcp.js';
 // #3705: the code-mode endpoint's `search` — its limits, its match shape and the index interface.
 export * from './mcp-search.js';
