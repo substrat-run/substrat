@@ -149,7 +149,8 @@ existing verification provider depends on the routing CNAME.
    2.11 and the region's celld CLI environment. Preview with
    `node custom-domains.mjs /etc/region/domains.json`. Use only trusted
    regional HTTP upstreams reachable from this ingress. With several IPv4
-   address/port pairs Caddy preserves Host and uses round robin. Keep
+   address/port pairs Caddy preserves Host, uses round robin, allows up to
+   five seconds for retries and marks failed nodes down for 30 seconds. Keep
    loopback-only listeners local unless private transport already exists.
 2. In the directory containing the authoritative `Caddyfile`, create a **new**
    `regional-apps.caddy` containing only `# Generated regional app sites`
@@ -159,9 +160,10 @@ existing verification provider depends on the routing CNAME.
 3. Run `node custom-domains.mjs /etc/region/domains.json /etc/caddy` with
    the actual Caddyfile directory as the last argument. Schedule one
    non-overlapping run per minute and serialize other Caddy edits with it.
-   The script replaces only its import, validates the whole configuration,
-   reloads on change and restores the file on failure. Alert on failures and
-   check the running configuration after an interrupted reload.
+   The script clears an abandoned candidate and replaces its import only
+   on change. Each run validates and requests a reload without forcing it,
+   so the next run repairs an interrupted reload. On failure it restores
+   any file changed by that run. Alert on failures.
 4. Allow ACME validation on the ingress and persist Caddy's certificate
    storage. Each exact site selects Let's Encrypt for issuance and renewal.
    Removal from either input withdraws routing and certificate management

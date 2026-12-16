@@ -72,6 +72,7 @@ async function freePort() {
 
 test('Caddy routes one session across three nodes and withdraws only the managed site', async t => {
   const upstreams = [];
+  const servers = [];
   for (const id of [1, 2, 3]) {
     const server = createServer(({ headers, url }, res) => {
       if (url === '/login') res.setHeader('Set-Cookie', 'session=demo; Secure; HttpOnly');
@@ -79,7 +80,8 @@ test('Caddy routes one session across three nodes and withdraws only the managed
       res.end(JSON.stringify({ id, host: headers.host, spoof: headers['x-substrat-scope'] }));
     });
     upstreams.push(loopback + ':' + await listen(server));
-    t.after(() => server.close());
+    servers.push(server);
+    t.after(() => { if (server.listening) server.close(); });
   }
 
   const fragment = render({ ...config, upstreams }, snapshot);
@@ -153,9 +155,24 @@ import regional-apps.caddy
   assert.equal((await request(hostname, '/me')).status, 401);
   assert.equal((await request(hostname, '/internal/configure')).status, 404);
 
+  servers[0].close();
+  await once(servers[0], 'close');
+  const remaining = new Set();
+  for (let i = 0; i < 6; i++) {
+    const response = await request(hostname, '/me', cookie);
+    assert.equal(response.status, 200);
+    remaining.add(JSON.parse(response.body).id);
+  }
+  assert.deepEqual(remaining, new Set([2, 3]));
+
+  writeFileSync(sites + '.next', 'partial');
   assert.throws(() => sync(dir, local + 'broken {', env), /validate/);
   assert.equal(readFileSync(sites, 'utf8'), local);
-  sync(dir, render(config, { ...snapshot, entries: [] }), env);
+  // Simulate interruption after the rename but before Caddy saw the withdrawal.
+  const withdrawn = render(config, { ...snapshot, entries: [] });
+  writeFileSync(sites, withdrawn);
+  assert.equal((await request(hostname, '/me', cookie)).status, 200);
+  sync(dir, withdrawn, env);
   assert.equal((await request('control.region.example.test', '/internal/region-health')).status, 204);
   assert.equal((await request('other.example.test', '/')).body, 'other');
   const current = await (await fetch('http://' + admin + '/config/')).text();

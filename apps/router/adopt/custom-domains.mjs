@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isIPv4 } from 'node:net';
 import { pathToFileURL } from 'node:url';
@@ -51,7 +51,9 @@ export function render({ regionId, protectedZones, upstreams, bindings }, snapsh
 	}
 	respond /internal/* 404
 	reverse_proxy ${upstreams.join(' ')} {
-		lb_policy round_robin
+		lb_policy round_robin${upstreams.length > 1 ? `
+		lb_try_duration 5s
+		fail_duration 30s` : ''}
 		header_up -X-Substrat-*
 		header_up CF-Connecting-IP {remote_host}
 	}
@@ -67,18 +69,21 @@ export function sync(dir, fragment, env = process.env) {
   }
   const previous = readFileSync(file, 'utf8');
   if (!previous.startsWith(marker) || !fragment.startsWith(marker)) throw new Error('Unmanaged import');
-  if (previous === fragment) return;
-
   const candidate = file + '.next';
-  writeFileSync(candidate, fragment, { flag: 'wx', mode: 0o600 });
-  renameSync(candidate, file);
+  // A stopped run may have left either a partial candidate or an installed
+  // file that Caddy never loaded. Only skip the disk write, never the reload.
+  rmSync(candidate, { force: true });
+  function replace(contents) {
+    writeFileSync(candidate, contents, { flag: 'wx', mode: 0o600 });
+    renameSync(candidate, file);
+  }
+  if (previous !== fragment) replace(fragment);
   try {
     for (const command of ['validate', 'reload']) {
       execFileSync('caddy', [command, '--config', 'Caddyfile'], { cwd: dir, env, timeout: 15_000, stdio: 'pipe' });
     }
   } catch (error) {
-    writeFileSync(candidate, previous, { flag: 'wx', mode: 0o600 });
-    renameSync(candidate, file);
+    if (previous !== fragment) replace(previous);
     throw error;
   }
 }
