@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/router",
-  "version": "0.10.2",
+  "version": "0.10.9",
   "private": true,
   "description": "The environment-wide router — hostname to (tenant, scope, surface), then dispatch (K-26)",
   "type": "module",
@@ -20,6 +20,7 @@
   "devDependencies": {
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/vertical-auth": "workspace:^",
     "@substrat-run/vertical-host": "workspace:^",
     "esbuild": "^0.28.2",
     "typescript": "catalog:",

@@ -1,5 +1,151 @@
 # @substrat-run/builder
 
+## 0.19.7
+
+### Patch Changes
+
+- 81ab4c6: Require current app management permission for team Studio access and stop active turns when access is lost.
+- Updated dependencies [e7fa814]
+- Updated dependencies [9162c12]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [c978bdd]
+- Updated dependencies [5b7bbae]
+- Updated dependencies [e36b63b]
+- Updated dependencies [0e9a03c]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/cli@0.96.0
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.44
+  - @substrat-run/model-providers@0.6.48
+  - @substrat-run/builder-generator@0.12.80
+
+## 0.19.6
+
+### Patch Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+- Updated dependencies [2bc6243]
+- Updated dependencies [d3387b4]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/adapter-cloudflare@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/cli@0.95.0
+  - @substrat-run/contracts@0.262.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.43
+  - @substrat-run/model-providers@0.6.47
+  - @substrat-run/builder-generator@0.12.79
+
+## 0.19.5
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/builder-workspace@0.14.42
+  - @substrat-run/cli@0.94.1
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/model-providers@0.6.46
+  - @substrat-run/builder-generator@0.12.78
+
+## 0.19.4
+
+### Patch Changes
+
+- Updated dependencies [652548f]
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/adapter-cloudflare@0.266.0
+  - @substrat-run/cli@0.94.0
+  - @substrat-run/control-plane-api@0.266.0
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.41
+  - @substrat-run/model-providers@0.6.45
+  - @substrat-run/builder-generator@0.12.77
+
+## 0.19.3
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [69b75a8]
+- Updated dependencies [959171b]
+- Updated dependencies [eba64a9]
+- Updated dependencies [b013781]
+- Updated dependencies [fec2fdf]
+- Updated dependencies [d6160e2]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+- Updated dependencies [0c2a41d]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/adapter-cloudflare@0.265.0
+  - @substrat-run/control-plane-api@0.265.0
+  - @substrat-run/contracts@0.259.0
+  - @substrat-run/cli@0.93.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.40
+  - @substrat-run/model-providers@0.6.44
+  - @substrat-run/builder-generator@0.12.76
+
+## 0.19.2
+
+### Patch Changes
+
+- Updated dependencies [06cd0d2]
+- Updated dependencies [23d3fd9]
+- Updated dependencies [7af9a6c]
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [971fe3e]
+- Updated dependencies [1d8617a]
+- Updated dependencies [72e41d4]
+- Updated dependencies [3b24792]
+- Updated dependencies [142f702]
+- Updated dependencies [4f0820d]
+- Updated dependencies [381f576]
+- Updated dependencies [fd6e7a2]
+  - @substrat-run/control-plane-api@0.264.0
+  - @substrat-run/adapter-cloudflare@0.264.0
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/cli@0.92.0
+  - @substrat-run/contracts@0.258.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.39
+  - @substrat-run/model-providers@0.6.43
+  - @substrat-run/builder-generator@0.12.75
+
 ## 0.19.1
 
 ### Patch Changes

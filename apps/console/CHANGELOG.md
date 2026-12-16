@@ -1,5 +1,88 @@
 # @substrat-run/console
 
+## 0.14.187
+
+### Patch Changes
+
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+
+## 0.14.186
+
+### Patch Changes
+
+- e093f4c: Show staff the stored fleet prefix and signing public key before placing an installation.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/contracts@0.262.0
+
+## 0.14.185
+
+### Patch Changes
+
+- fca8335: Allow staff to register regional credentials once in the console and store them encrypted in the control plane.
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/kernel@0.267.0
+
+## 0.14.184
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/control-plane-api@0.266.0
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.14.183
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/control-plane-api@0.265.0
+  - @substrat-run/contracts@0.259.0
+
+## 0.14.182
+
+### Patch Changes
+
+- Updated dependencies [06cd0d2]
+- Updated dependencies [23d3fd9]
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+- Updated dependencies [3b24792]
+- Updated dependencies [381f576]
+- Updated dependencies [fd6e7a2]
+  - @substrat-run/control-plane-api@0.264.0
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
 ## 0.14.181
 
 ### Patch Changes

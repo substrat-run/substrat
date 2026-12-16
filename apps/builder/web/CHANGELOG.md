@@ -1,5 +1,42 @@
 # @substrat-run/builder-web
 
+## 0.6.7
+
+### Patch Changes
+
+- Updated dependencies [477bc89]
+  - @substrat-run/model-view@0.15.0
+
+## 0.6.6
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.7
+
+## 0.6.5
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.6
+
+## 0.6.4
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.5
+
+## 0.6.3
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.4
+
+## 0.6.2
+
+### Patch Changes
+
+- @substrat-run/model-view@0.14.3
+
 ## 0.6.1
 
 ### Patch Changes

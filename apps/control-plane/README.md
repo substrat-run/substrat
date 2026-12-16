@@ -69,22 +69,117 @@ An empty roster means nobody can act — fail-closed is the correct posture, and
 recovery is the grant statement above (which is why the console refuses to revoke
 the final member: recovery must never be the only path).
 
-**The roster also gates account creation.** Better Auth's sign-up endpoint is
-public by default and is mounted on this origin, so before #47 anyone reaching
-the control plane could create an account in the staff store. Sign-up now refuses
-any email that is not on the roster, and refuses revoked entries — so a departed
-operator cannot simply re-register.
+**The control plane holds no credentials.** Staff sign in at the OIDC issuer, and the
+session is a signed cookie (`src/staff-auth.ts`); this worker has no sign-up or password
+endpoint. The issuer proves the email address and the roster decides whether it may act,
+so anyone the issuer admits who is not on the roster gets a 401. A second factor, if one
+is wanted, is the issuer's to ask for. Whether destructive actions need more than one
+person is kernel open question 14.
 
-The order is therefore: grant first, then the operator signs up and sets their own
-password. That keeps one gate instead of two, and avoids minting password hashes
-out of band.
-
-Still **not** addressed: this is email and password with no MFA and no SSO
-(`minPasswordLength: 8`), on a surface that can suspend every tenant. That is
-kernel open question 14 and wants its own decision — §6 says the action list
-should settle it, and the action list is now real.
 The dev-actor stub — which names a subject with cross-tenant reach — is mounted
 only under `dev`/test, never in `wrangler.jsonc` (control-plane.md §6).
+
+## Fleet regions
+
+After approval, apply `migrations/0004_regions.sql` and then
+`migrations/0005_region_credentials.sql` to the environment’s
+`AUTH_DB` through the usual D1 migration process before deploying. In
+**Console → Fleet → Regions**, a rostered staff member can register a region
+with its storage service’s HTTPS origin, bucket and signing region, base
+domain, provider, zone and optional node IDs. Registration is create-only.
+
+The environment owner sets one master key as a control-plane Worker secret
+before registering credentials. Use separate keys in test and production.
+Use the private operator runbook for the binding and setup commands. The
+value is a JSON object with a positive integer `version` and a `key` containing
+32 random bytes encoded as base64url. During rotation, `previous` holds
+the preceding version and key in the same format.
+Enter the deployment-only storage key pair, signing public key, optional
+fleet prefix and shared regional platform secret when registering. Save
+the shared secret securely for router setup. The console cannot read it back.
+
+The control plane encrypts each record with a fresh AES-256-GCM data key,
+then wraps that key with the versioned master key. During rotation the same
+Worker secret temporarily includes the preceding version. Successful reads,
+including scheduled publication, rewrap that version's data keys. Verify all
+records use the new version before retiring the previous key. Missing or
+incorrect keys block encrypted deliveries. Existing registrations without
+an encrypted record continue using their original Worker bindings.
+
+Select an active installation to record placement for its tenant and app.
+The first placement fixes the tenant’s region. Other apps need their own
+explicit placement and default to Cloudflare. Recording placement alone
+does not publish routes, deploy code or move tenant data.
+
+The scheduled pass publishes a separate directory for each region with its
+platform secret configured. It resolves active hostnames for explicitly placed
+apps and excludes previews, forks, jurisdiction-pinned scopes and region-pinned
+hostnames. A separate three-minute cron replaces the snapshot even when the last
+route disappears. The platform sweep continues every 15 minutes.
+If the directory cannot list a tenant's hostnames or catch up on its scope
+changes, the next publication omits that tenant's routes until reads recover.
+If publication stops, the last accepted snapshot expires after 45 minutes.
+The control plane sends an encrypted request to `https://control.<base-domain>`
+without following redirects. See the [router setup](../router/README.md#managed-regional-directory).
+
+### Check regional health
+
+Open **Console → Fleet → Regions** to check each registered router. While the
+view is open, it checks again 30 seconds after each result. The staff endpoint
+`GET /api/regions/:id/health` sends a fresh encrypted challenge to
+`POST https://control.<base-domain>/internal/region-health` with a five-second
+timeout. The reply must match this region and challenge. Neither side stores
+poll history or changes the registration status.
+
+**Ready** means the router answered and its directory is within the routing
+TTL. An empty published directory qualifies. **No directory** or **Directory
+expired** means the router answered but cannot route managed traffic.
+**Secret missing** means the control plane lacks a usable region platform
+secret. **No verified response** covers timeouts, authentication failures and
+older routers without the probe. **Check failed** means the console could
+not obtain a reading from the control plane. This check covers the regional
+control host, without testing individual nodes, apps or storage failover.
+
+### Deploy a signed regional build
+
+Use **Console → Fleet → Regions → Deploy a regional build** for an initialized
+celld 0.6.3 fleet. Select the destination and the [signed JSON build](../router/README.md#build-a-regional-deployment).
+This replaces the entire fleet worker, including every embedded app release.
+The staff route accepts only builds signed for that region. It leaves the
+Cloudflare uploader alone.
+
+For legacy registrations only, the bucket credential remains a JSON Worker secret with
+`endpoint`, `bucket` and `bucketRegion` (exactly as registered), `keyId`,
+`secret` (the S3 access key pair) and `publicKey` (the Ed25519 public JWK's
+base64url `x` value). Use a dedicated path-style S3 bucket with conditional
+writes. Grant only object writes under `deploy/substrat-region/` and to
+`deploy/current.json`, and reads of that pointer and
+`deploy/substrat-region/current.json`. No provider API token, bucket listing
+or access to tenant state is needed.
+
+For an [isolated test fleet on existing nodes](../router/adopt/README.md),
+the credential may also pin a `fleetPrefix` such as `regions/west`. Apply
+the access restrictions above under that prefix. Omit it for a dedicated
+bucket. The console accepts only the bare bucket name in either case.
+
+Provision the region's platform secret separately in the fleet's `routes`
+KV at `platform-secret/<region-id>` before enabling traffic. It must match
+the control plane's regional platform secret. Keep the signing private key
+off the control plane and out of the fleet.
+
+The control plane uploads the versioned module and manifest before advancing
+the named pointer and finally `deploy/current.json`. Success reports the
+published version. Node adoption happens later. Only one deploy can run
+per region. If another is running, wait for it to finish.
+
+After an interruption or version conflict, inspect both
+`deploy/substrat-region/current.json` (named) and `deploy/current.json` (fleet).
+
+- If the named pointer is ahead, retry the original signed file for that pending
+  deployment first. For example, if named is B and fleet is A, finish A → B
+  before building a successor to B.
+- If the pointers agree and the fleet predecessor has changed, rebuild against
+  the current fleet version. Never reuse an app release ID for different code.
 
 ## Inbound mail: switching on Email Routing (#2611)
 

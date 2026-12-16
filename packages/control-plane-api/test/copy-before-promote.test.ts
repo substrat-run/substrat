@@ -245,7 +245,8 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect(await unacknowledged.text()).toContain('acknowledge it explicitly');
     expect(events).toEqual([]);
     // `withoutCopy` is no acknowledgement of the change itself.
-    expect((await w.promote(v2.id, { withoutCopy: true })).status).toBe(409);
+    expect((await w.promote(v2.id, { withoutCopy: true })).status).toBe(412);
+    expect((await w.promote(v2.id, { withoutCopy: true, review: (await w.acked(v2.id)).review })).status).toBe(409);
     // A break of what other apps import is answered by the route, not thrown past it: the same holds.
     const ack = await w.acked(v2.id);
     const gate = vi.spyOn(host.admin, 'promoteVersion').mockRejectedValue(substratError('precondition_failed', 'promotion drops or re-versions 1 exported event type(s)'));

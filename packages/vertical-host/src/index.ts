@@ -152,7 +152,12 @@ import {
   errorCodeOf,
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_HOLD_HEADER,
+  PEER_CALL_QUEUED,
+  PEER_CALL_QUEUED_HEADER,
+  type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
+  PEER_CALL_ONE_OWNER,
+  PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
   type TenantId,
@@ -816,6 +821,13 @@ export interface VerticalScopeHost {
      */
     signedPeer?: SignedRelayProof,
   ): Promise<unknown>;
+  /**
+   * D-90, a proposed K-77 amendment (K-77 step 3): a process run the calling app started here by a
+   * queued call, as that app reads it from the instance that started it, or null for any other run.
+   * What the door answers the platform with, so it can follow the run to its end. OPTIONAL: a host
+   * built before it answers 501, and a host that cannot read the run never let the app start one.
+   */
+  verticalRunStatusLocal?(caller: VerticalCaller, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /**
    * D-90: whether this deployment declares `operation` a query, or undefined for one it does not
    * bind. OPTIONAL: a host built before it cannot say, and its calls are answered as they were.
@@ -1511,6 +1523,20 @@ const verticalInvokeBody = z
   })
   .strict();
 
+/**
+ * `/internal/vertical-run-status` body (D-90, K-77 step 3): the platform following a process the
+ * calling app started by a queued call. STRICT, as the invoke body is: the caller is the platform's
+ * word, and the run answers that app alone (`processRunStatusFor`).
+ */
+const verticalRunStatusBody = z
+  .object({
+    caller: verticalCaller.omit({ asks: true }),
+    tenantId: tenantIdOf,
+    scopeId: scopeIdOf,
+    runId: z.string().min(1).max(64),
+  })
+  .strict();
+
 /** What a synchronous call to an operation that is no query is told (D-90): both remedies, the caller's and this app's. */
 const peerCommandRefused = (operation: string): string =>
   `'${operation}' is not declared a query, and a synchronous call from another app may only read. Nothing ran. ` +
@@ -1766,13 +1792,14 @@ export interface PlatformSurfaceDeps<Env> {
    * the person it names admitted as their own sign-in would be, or found bound here by an app that
    * owns its people (D-96). `workerDoor`'s `platform` supplies it when the worker names `people` or
    * `delegations`. Omit ⇒ every such call is refused (403): this app takes no calls for a person.
-   * The caller is the platform's, never the body's.
+   * The caller is the platform's, never the body's, and so is `facts`.
    */
   delegatedPeer?: (
     env: Env,
     node: { tenantId: TenantId; scopeId: ScopeId },
     caller: VerticalCaller,
     token: string,
+    facts?: DelegatedPeerFacts,
   ) => Promise<DelegatedPeerAnswer>;
 
   /**
@@ -1781,6 +1808,15 @@ export interface PlatformSurfaceDeps<Env> {
    * own domain errors; the platform routes here never need it.
    */
   mapError?: (err: unknown) => { status: number; message: string } | undefined;
+}
+
+/**
+ * What the router says about a call for a person beside it, read off its request (D-96). `oneOwner`:
+ * the registry says one owner holds the calling app and this one (`PEER_CALL_OWNER_HEADER`), so an
+ * app that owns its people may let the call write. Absent from a router from before: the call reads.
+ */
+export interface DelegatedPeerFacts {
+  oneOwner?: true;
 }
 
 /**
@@ -3271,6 +3307,10 @@ export function mountPlatformSurface<Env extends object>(
     // D-90: a synchronous call made as the calling app reads. Judged inside the `try` below, so the
     // refusal is on the call's line under its operation.
     const heldToQueries = onBehalf === undefined && c.req.header(PEER_CALL_HOLD_HEADER) === PEER_CALL_HOLD_QUERY;
+    // D-90, a proposed K-77 amendment: a call the platform delivers from the caller's queue, on which
+    // the calling app may start a process here. Never for a person, and never a person question.
+    const queued = onBehalf === undefined && body.asks === undefined && c.req.header(PEER_CALL_QUEUED_HEADER) === PEER_CALL_QUEUED;
+    const processes: { job: string; runId: string }[] = [];
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
     // above admitted behind the platform secret; the parent is the caller's claim, passed on by
@@ -3286,6 +3326,7 @@ export function mountPlatformSurface<Env extends object>(
       const options: InvokeOptions = {
         ...(body.idempotencyKey !== undefined ? { idempotencyKey: body.idempotencyKey } : {}),
         ...(invocationId !== undefined ? { invocationId } : {}),
+        ...(queued ? { queued: true as const, onProcessStarted: (run: { job: string; runId: string }) => processes.push(run) } : {}),
         onEmitted: (report) => (emitted = report),
         onLogLines: (count) => (logLines = count),
       };
@@ -3295,9 +3336,25 @@ export function mountPlatformSurface<Env extends object>(
       }
       if (onBehalf === undefined) {
         result = await host.verticalInvokeLocal!(caller, body.tenantId, body.scopeId, body.operation, externalInput(body.input), options, signedPeer);
+        // K-77 step 3: the call started a process here, so the answer names the run as the calling
+        // app reads it. A run still going is this app answering accepted; the platform follows it.
+        const run = processes[0];
+        if (processes.some((other) => other.runId !== run?.runId)) {
+          throw substratError('conflict', 'a queued peer call reported more than one process');
+        }
+        if (run !== undefined) {
+          if (!host.verticalRunStatusLocal) {
+            throw substratError('unavailable', 'this deployment started a process it cannot report on — redeploy it');
+          }
+          const runStatus = await host.verticalRunStatusLocal(caller, body.tenantId, body.scopeId, run.runId);
+          if (runStatus === null) throw substratError('unavailable', `the process run ${run.runId} this call started cannot be read`);
+          return externalJson(c, { result: result ?? null, process: runStatus });
+        }
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
-        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token);
+        // D-96: the router's word, on the request it built; only `one` is a fact, anything else none.
+        const oneOwner = c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
+        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, oneOwner ? { oneOwner: true } : {});
         if (!admitted.admitted) {
           // The reason is for the operator, on this line; the caller learns only that it was refused.
           console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...node, caller: body.caller.vertical, reason: admitted.reason }));
@@ -3361,6 +3418,23 @@ export function mountPlatformSurface<Env extends object>(
         });
       }
     }
+  });
+
+  // D-90, K-77 step 3 (a proposed amendment): the platform following a process the calling app
+  // started here by a queued call. The run answers that app alone, from the instance that started
+  // it; to anyone else, and for any other run, it is `null`, so the answer tells a stranger nothing.
+  app.post('/internal/vertical-run-status', async (c) => {
+    const body = verticalRunStatusBody.parse(await c.req.json());
+    const signed = wireVerifiedCallerOf(c.req.raw);
+    const mismatch = signed ? await signedCallerMismatch(signed, body) : null;
+    if (mismatch !== null) {
+      console.warn(JSON.stringify({ host: 'peer-signed-caller-refused', tenantId: body.tenantId, scopeId: body.scopeId, caller: body.caller.vertical, mismatch }));
+      throw substratError('forbidden', SIGNED_CALLER_REFUSED);
+    }
+    const host = deps.hostFor(c.env);
+    if (!host.verticalRunStatusLocal) return refuseStatus(c, 501, 'this deployment cannot report on a process (K-77) — redeploy it');
+    const run = await host.verticalRunStatusLocal(body.caller, body.tenantId, body.scopeId, body.runId);
+    return externalJson(c, { run });
   });
 
   // The peer kill switch's far end (#1706), for a scope served HERE — the mirror of
