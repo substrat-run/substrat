@@ -120,6 +120,17 @@ export const exportReadInput = z.object({
    * `sequence` is sent. Absent: `wants` is all of it.
    */
   due: z.array(eventType).nullable().optional(),
+  /**
+   * D-89 (row 14 step 2): the wanted types the consumer takes as members of a contract, each with
+   * the contract and member the directory read off this app's running offer. A type listed here is
+   * released to a consumer bound to this scope for that contract (a live bound marker) without the
+   * export's `readPermission`, and each event of it carries `offered`. An older producer strips it,
+   * and then asks for the key, as it always did.
+   */
+  offered: z
+    .array(z.object({ type: eventType, contract: z.string().min(1), event: z.string().min(1) }))
+    .refine((rows) => new Set(rows.map((r) => r.type)).size === rows.length, { message: 'a type is offered as one member' })
+    .optional(),
 });
 export type ExportReadInput = z.infer<typeof exportReadInput>;
 

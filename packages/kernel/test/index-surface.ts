@@ -629,7 +629,10 @@ export const INDEX_VALUE_EXPORTS = [
   'bindLinkMintCheck',
   // #2732: a scope binding its own connection, held to the landing pass's reading of a version.
   'binderOf',
+  // D-89 (row 14 step 2): an export read's release by a binding; both adapters.
+  'bindingReleases',
   'blankSqlComments',
+  'boundContractsOfApp',
   'boundEverOf',
   // App contracts step 5: the marker the control plane seats on a target scope when it binds an install there.
   'boundMarker',
@@ -1021,6 +1024,7 @@ export const INDEX_VALUE_EXPORTS = [
   'jobSystemKeysOf',
   'judgeReadAnswers',
   'kernelJobFor',
+  'keysStillNeeded',
   // #2498: a sized stream as the runtime's fetch and R2 take it; the R2 store and the vertical client use it.
   'knownLengthInit',
   'knownLengthStream',
@@ -1574,6 +1578,7 @@ export const INDEX_VALUE_EXPORTS = [
   'splitVersionMigrationsBatch',
   'staleCarryRevertRow',
   'staleCarryReverts',
+  'stampReleased',
   'startAttachmentTextBackfill',
   'startAttachmentTextRecheck',
   'startJobRun',

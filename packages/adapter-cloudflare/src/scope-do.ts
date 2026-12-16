@@ -476,6 +476,10 @@ import {
   actorOf,
   admitImport,
   admitPeer,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
   type ImportHandler,
   applyContractBindings,
   boundOfferedKeys,
@@ -2558,7 +2562,7 @@ function scopeClass(
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
      * (a live `bound:<contract>` marker naming its install) is admitted to its operations.
      */
-    private readonly offerSources: { offers?: readonly OfferSpec[] }[] = [];
+    private readonly offerSources: { moduleId: string; offers: readonly OfferSpec[] }[] = [];
     private offerUnion: OfferDeclarations | undefined;
     private get offers(): OfferDeclarations {
       return (this.offerUnion ??= collectOffers(this.offerSources));
@@ -2895,7 +2899,7 @@ function scopeClass(
       // #2068: refused before anything is recorded, as on the pure host.
       const erasure = moduleErasurePlan(registration);
       if (manifest.peers?.length) this.peerSources.push({ peers: manifest.peers });
-      if (manifest.offers?.length) this.offerSources.push({ offers: manifest.offers });
+      if (manifest.offers?.length) this.offerSources.push({ moduleId: manifest.id, offers: manifest.offers });
       // #827: the FTS indexes `searchables` declares, appended after the module's
       // own migrations so the content table exists when the trigger references it.
       // Same derivation as the pure adapter — both call the kernel, neither owns
@@ -3267,14 +3271,21 @@ function scopeClass(
         more: false,
       };
       if (plan.types.length === 0) return quiet;
-      const missing = held
-          ? (plan.keys as PermissionKey[])
-          : (await this.peerCoverage(tenantId, scopeId, input.consumer, plan.keys as PermissionKey[]))
-              .filter((c) => !c.held)
-              .map((c) => c.permission);
-      if (missing.length > 0) return { ...quiet, paused: { missing } };
+      if (held) return { ...quiet, paused: { missing: plan.keys as PermissionKey[] } };
       const due = exportDue(this.crossVertical.exports(), input);
-      return await this.queue.enqueue(() => {
+      // Decide the binding, switch and key coverage in the same turn that reads the batch.
+      return this.queue.enqueue(async () => {
+        const released = input.offered?.length
+          ? bindingReleases(
+              this.crossVertical.exports(),
+              scopeTypePlan.declared ? collectOffers(this.offerSources.filter((m) => this.runs(m.moduleId))) : this.offers,
+              input.offered,
+              boundContractsOfApp(this.switchSql(), input.consumer),
+            )
+          : new Map<string, { contract: string; event: string }>();
+        const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+        const coverage = await this.checker.covers({ kind: 'vertical', id: input.consumer, scope: scopeId }, keys, { tenantId, scopeId });
+        if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
         const q = exportReadQuery(plan.types, input.after, input.limit);
         const rows = this.sql.exec(q.sql, ...q.params).toArray() as unknown as ExportRow[];
         const batch = planExportBatch({
@@ -3294,7 +3305,7 @@ function scopeClass(
                     | { number: number | null }
                     | undefined,
         });
-        return { ...batch, unexported: plan.unexported, paused: null };
+        return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
       });
     }
 

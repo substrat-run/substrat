@@ -690,6 +690,10 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitImport,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
   type ImportHandler,
   admitPeer,
   applyContractBindings,
@@ -6508,44 +6512,42 @@ export class SqliteScopeHost implements ScopeHost {
       more: false,
     };
     if (plan.types.length === 0) return quiet;
-    const missing = await this.peerMissing(tenantId, scopeId, input.consumer, plan.keys);
-    if (missing.length > 0) return { ...quiet, paused: { missing } };
-    // The committed outbox (#1624): an in-flight operation's event must not reach another
-    // vertical before its transaction decides whether it exists.
-    const db = this.scopeReadDbFor(tenantId, scopeId);
-    const q = exportReadQuery(plan.types, input.after, input.limit);
-    const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
-    const hops = db.prepare(EXPORT_HOPS_SQL);
-    const previous = db.prepare(EXPORT_PREVIOUS_SQL);
-    const due = exportDue(this.crossVertical.exports(), input);
-    const batch = planExportBatch({
-      rows,
-      wanted: plan.wanted,
-      after: input.after,
-      limit: input.limit,
-      hopsBefore: (row) =>
-        row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
-      previousDue:
-        due === null
-          ? null
-          : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    // Keep binding changes and switch moves out of the turn between admission and the batch.
+    return rt.actor.enqueue(async () => {
+      const released = input.offered?.length
+        ? bindingReleases(
+            this.crossVertical.exports(),
+            this.scopeTypePlan.declared ? collectOffers(this.modulesOf(scopeId)) : this.offerDeclarations(),
+            input.offered,
+            boundContractsOfApp(switchSqlOf(rt.db), input.consumer),
+          )
+        : new Map<string, { contract: string; event: string }>();
+      const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+      const subject: CheckSubject = { kind: 'vertical', id: verticalSlugOf.parse(input.consumer), scope: scopeId };
+      const coverage = await this.checker.covers(subject, keys, { tenantId, scopeId });
+      if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
+      // The committed reader can be evicted during an await. Use it only synchronously.
+      const db = this.scopeReadDbFor(tenantId, scopeId);
+      const q = exportReadQuery(plan.types, input.after, input.limit);
+      const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
+      const hops = db.prepare(EXPORT_HOPS_SQL);
+      const previous = db.prepare(EXPORT_PREVIOUS_SQL);
+      const due = exportDue(this.crossVertical.exports(), input);
+      const batch = planExportBatch({
+        rows,
+        wanted: plan.wanted,
+        after: input.after,
+        limit: input.limit,
+        hopsBefore: (row) =>
+          row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
+        previousDue:
+          due === null
+            ? null
+            : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+      });
+      return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
     });
-    return { ...batch, unexported: plan.unexported, paused: null };
-  }
-
-  /**
-   * #1705: the read keys `consumer`'s principal does NOT hold at this scope — #1706's
-   * `peerCovers`, the checker's own `covers`. A peer whose kill switch is off holds nothing,
-   * so it pauses the edge here with no marker read of its own.
-   */
-  private async peerMissing(
-    tenantId: TenantId,
-    scopeId: ScopeId,
-    consumer: string,
-    keys: readonly string[],
-  ): Promise<PermissionKey[]> {
-    const coverage = await this.peerCovers(tenantId, scopeId, consumer, keys as PermissionKey[]);
-    return coverage.filter((c) => !c.held).map((c) => c.permission);
   }
 
   /** #1705: this scope's watermark per producer, oldest source first. */
