@@ -5787,6 +5787,8 @@ async function drainOneScope(
         resolveVerticalForScope,
         // #3530 step 5: a named environment's queued call, through the router, only while switched on.
         ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+        // K-63: a queued call to an unbound people master is refused as the router refuses one.
+        ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
