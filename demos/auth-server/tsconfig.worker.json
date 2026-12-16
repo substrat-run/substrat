@@ -8,6 +8,7 @@
     "types": ["@cloudflare/workers-types"]
   },
   "include": [
+    "region.ts",
     "src/worker.ts",
     "src/routes.ts",
     "src/do-contract.ts",

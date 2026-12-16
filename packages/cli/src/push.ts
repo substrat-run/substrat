@@ -5,9 +5,11 @@ import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, webcrypto } from 'node:crypto';
+import { scanOutboundHosts } from './outbound-scan.js';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
+  bareSlug, declarableEntitlementKey,
   migrationDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
@@ -69,6 +71,8 @@ import {
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   foldDependencies,
+  foldProtocolContracts,
+  PLATFORM_PROTOCOL_CONTRACTS,
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
@@ -526,7 +530,39 @@ export async function importBundledAsData<T>(dir: string, stem: string, contents
   }
 }
 
-export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurface> {
+// A source upload must not execute the project's code. Follow local imports from the
+// permissions entry for literal manifest keys. During --check the loaded registrations
+// decide which keys count, including computed ones, with the entry as a fallback location.
+export function warnEntitlementKeys(dir: string, slug: string, registrations?: PermissionsInput['modules']): void {
+  const { permissions, provisions } = readVerticalMeta(dir);
+  if (!slug || typeof permissions !== 'string') return;
+  const locations = new Map<string, string>();
+  scanOutboundHosts(dir, permissions, (node, file) => {
+    if (node.type !== 'ObjectExpression' || file.startsWith('../')) return;
+    const fields = new Map<string, { type: string; value?: string }>();
+    for (const prop of node.properties as { type: string; key?: { name?: string; value?: string }; value: { type: string } }[]) {
+      if (prop.type === 'ObjectProperty') fields.set(prop.key?.name ?? prop.key?.value ?? '', prop.value);
+    }
+    const key = fields.get('entitlementKey');
+    if (fields.has('id') && (fields.has('permissions') || fields.has('kernelContract')) && key?.type === 'StringLiteral' && key.value) {
+      locations.set(key.value, file);
+    }
+  });
+  // Only the server knows which other app slugs a provisioner's plan SKUs collide with.
+  const others = provisions?.length ? [] : undefined;
+  const keys = registrations?.map(({ manifest }) => manifest.entitlementKey) ?? locations.keys();
+  for (const key of new Set(keys)) {
+    if (key && !declarableEntitlementKey(slug, key, others)) {
+      const expected = bareSlug(slug);
+      const remedy = declarableEntitlementKey(slug, expected)
+        ? `expected '${expected}'`
+        : `'${expected}' is reserved by the platform. Choose an unreserved app slug and matching key`;
+      console.warn(`⚠ ${locations.get(key) ?? permissions}: entitlementKey '${key}' — ${remedy}. An install may refuse every operation gated by '${key}'.`);
+    }
+  }
+}
+
+export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): Promise<DeclaredSurface> {
   const pkgPath = join(dir, 'package.json');
   // Named rather than left as an ENOENT trace: `substrat push --check` (#1205) is run from
   // wherever a CI job happens to stand, and "wrong directory" is the likeliest reason there
@@ -602,6 +638,7 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
         `\`const permissions = definePermissions({ modules, roles, entityGrants })\`.`,
     );
   }
+  if (warnForSlug) warnEntitlementKeys(dir, warnForSlug, mod.permissions.modules);
   let spec: EnvVarSpec[] | undefined;
   if (mod.envSpec !== undefined) {
     if (!Array.isArray(mod.envSpec)) {
@@ -904,7 +941,7 @@ export async function checkPermissionSurface(
   /** The registry the scope stores are judged against; the built-in one when absent (#2813). */
   drivers?: readonly StoreDriverRegistration[],
 ): Promise<PermissionSurface> {
-  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir);
+  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir, vertical);
   // The data-loss replay (#2321) a push makes, so `--check` is still the whole local gate. Its
   // narration goes where the caller's other notes go (stderr under `--json`).
   await checkMigrationDataLoss(replay, { require: dataLoss.require, log: dataLoss.log });
@@ -1447,7 +1484,10 @@ export function assertLayerRules(
   // deploys fine and simply writes nothing the dashboard's logs can attribute, which is a
   // defect to fix and not unsafe code to stop. `substrat-boundary-lint` in CI still fails on it.
   const unlogged = found.filter((v) => v.rule === 'R10');
-  const violations = found.filter((v) => v.rule !== 'R10');
+  // A warning (R14 in an app that declares no client, D-95) is said and never refused.
+  const warned = found.filter((v) => v.rule !== 'R10' && v.warning);
+  const violations = found.filter((v) => v.rule !== 'R10' && !v.warning);
+  if (warned.length > 0) log([`warning: ${warned.length} layer-rule warning(s):`, formatViolations(warned)].join('\n'));
   if (unlogged.length > 0) {
     log(
       [
@@ -1744,6 +1784,7 @@ export function readStoreDriversFile(path: string): StoreDriverRegistration[] {
 }
 
 export interface PushOptions {
+  log?: (line: string) => void;
   dir: string;
   slug: string;
   version: string;
@@ -1767,6 +1808,10 @@ export interface PushOptions {
   entitlements?: readonly unknown[];
   provides?: readonly unknown[];
   requires?: readonly unknown[];
+  /** The platform protocol contracts the app offers and uses (D-89, row 14 step 4), from package.json
+   *  `substrat.offers`/`substrat.uses`: folded into `provides`/`requires` ({@link checkedProtocolContracts}). */
+  offers?: unknown;
+  uses?: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`: the target
    *  verticals this manager provisions tenants of. A request the console reviews — the
    *  tenant-provisioner capability itself stays a staff-flipped registry flag. */
@@ -2166,7 +2211,10 @@ export function checkedPeopleDeclaration(people: unknown, calls: readonly unknow
  * anything is uploaded. With no dependencies declared it returns what the app declared, so an app
  * that writes none pushes what it did. Both push paths run it.
  */
-export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>): {
+export function checkedDependencies(
+  opts: Pick<PushOptions, 'dependencies' | 'calls' | 'people'>,
+  warn: (message: string) => void = console.warn,
+): {
   dependencies: AppDependencies | undefined;
   calls: readonly unknown[] | undefined;
   people: PeopleDeclaration | undefined;
@@ -2179,11 +2227,69 @@ export function checkedDependencies(opts: Pick<PushOptions, 'dependencies' | 'ca
   }
   // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
   const calls = folded.calls as readonly unknown[] | undefined;
-  return {
-    dependencies: folded.dependencies,
-    calls,
-    people: checkedPeopleDeclaration(folded.people, calls),
-  };
+  const people = checkedPeopleDeclaration(folded.people, calls);
+  const old = oldDependencySpellings(opts, calls, people);
+  if (old) warn(old);
+  return { dependencies: folded.dependencies, calls, people };
+}
+
+/**
+ * D-89: the warning a push prints when package.json still writes `substrat.calls` or
+ * `substrat.people`, the declarations the one dependency replaces, or null when it writes neither.
+ * It names the replacement as the app's own `substrat.dependencies`, worked out from what the push
+ * folds, so pasting it changes nothing the platform runs. The old spellings keep working: refusing
+ * them is a later release, announced at least 90 days ahead (D-89).
+ */
+export function oldDependencySpellings(
+  opts: Pick<PushOptions, 'calls' | 'people'>,
+  calls: readonly unknown[] | undefined,
+  people: PeopleDeclaration | undefined,
+): string | null {
+  const old = [opts.calls !== undefined ? 'substrat.calls' : null, opts.people !== undefined ? 'substrat.people' : null].filter(
+    (name): name is string => name !== null,
+  );
+  if (old.length === 0) return null;
+  const entries = (calls ?? []).map((app) =>
+    people && app === people.master
+      ? { app, people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} }
+      : { app },
+  );
+  const spelled = old.map((name) => `\`${name}\``).join(' and ');
+  return (
+    `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
+    `${old.length > 1 ? 'They keep' : 'It keeps'} working; a release announced at least 90 days ahead will refuse ${old.length > 1 ? 'them' : 'it'}.\n` +
+    (entries.length > 0
+      ? `  Write instead: "dependencies": ${JSON.stringify(entries)}, and drop ${spelled}.`
+      : `  Drop ${spelled}: an app that depends on no other app declares no dependencies.`)
+  );
+}
+
+/**
+ * The app's platform protocol contracts (D-89, row 14 step 4), `substrat.offers`/`substrat.uses`,
+ * folded into the capabilities that run today, `provides` and `requires`, by contracts'
+ * `foldProtocolContracts`. Refused before anything is uploaded; a capability still written the old
+ * way is warned about, naming the contract that replaces it. Both push paths run it.
+ */
+export function checkedProtocolContracts(
+  opts: Pick<PushOptions, 'offers' | 'uses' | 'provides' | 'requires'>,
+  warn: (message: string) => void = console.warn,
+): { provides: readonly unknown[] | undefined; requires: readonly unknown[] | undefined } {
+  const folded = foldProtocolContracts(opts);
+  if (folded.problems.length > 0) {
+    throw new Error(`package.json \`substrat.offers\`/\`substrat.uses\` cannot be carried:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
+  const contractOf = (capability: string) =>
+    Object.entries(PLATFORM_PROTOCOL_CONTRACTS).find(([, p]) => p.capability === capability)?.[0] ?? capability;
+  for (const [field, old] of [['offers', 'provides'], ['uses', 'requires']] as const) {
+    const replaceable = folded.replaceable[field];
+    if (replaceable.length === 0) continue;
+    warn(
+      `package.json \`substrat.${old}\` names ${replaceable.map((c) => `'${c}'`).join(', ')}, which a platform contract replaces (D-89). ` +
+        `It keeps working; a release announced at least 90 days ahead will refuse it.\n` +
+        `  Write instead: "${field}": ${JSON.stringify(replaceable.map(contractOf))}, and drop ${replaceable.map((c) => `'${c}'`).join(', ')} from \`substrat.${old}\`.`,
+    );
+  }
+  return { provides: folded.provides as readonly unknown[] | undefined, requires: folded.requires as readonly unknown[] | undefined };
 }
 
 export async function push(opts: PushOptions): Promise<PushedRelease> {
@@ -2198,10 +2304,12 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // K-63 and target §3: the platform builds the release, so the dependencies and the people
   // declaration they fold into are judged here, before upload.
   checkedDependencies(opts);
+  checkedProtocolContracts(opts);
   // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
   // says it uploads the facet with its loader.
   assertNoSupervisedBroker(opts.dir);
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
+  warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
@@ -2384,6 +2492,7 @@ export async function buildRelease(
   }
   const declared = checkedDependencies(opts);
   const declaredPeople = declared.people;
+  const capabilities = checkedProtocolContracts(opts);
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2441,8 +2550,8 @@ export async function buildRelease(
     // installs without a hardcoded catalog entry. Metadata, not code; not in any digest.
     ...(opts.ownerGrants ? { ownerGrants: opts.ownerGrants } : {}),
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
-    ...(opts.provides ? { provides: opts.provides } : {}),
-    ...(opts.requires ? { requires: opts.requires } : {}),
+    ...(capabilities.provides ? { provides: capabilities.provides } : {}),
+    ...(capabilities.requires ? { requires: capabilities.requires } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),
@@ -2614,7 +2723,7 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
  */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
@@ -2623,7 +2732,7 @@ export async function uploadSource(
   const named = whole && held ? nameHeldFiles(whole, held) : undefined;
   if (!named || named.inline === named.before) return sendSource(plane, opts, input);
   const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
-  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  (opts.log ?? console.log)(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
   try {
     return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
   } catch (e) {
@@ -2635,12 +2744,12 @@ export async function uploadSource(
 
 async function sendSource(
   plane: ReturnType<typeof planeFor>,
-  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
-  console.log(`submitting source → ${url}`);
+  (opts.log ?? console.log)(`submitting source → ${url}`);
   // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
   // is written last and the header says so, so the control plane can decide the push by the fields
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
@@ -2672,9 +2781,9 @@ async function sendSource(
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
-      console.log(`build ${buildId} accepted; following it until it is published`);
-      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
-      return followAcceptedBuild(plane, buildId, status);
+      (opts.log ?? console.log)(`build ${buildId} accepted; following it until it is published`);
+      (opts.log ?? console.log)(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status, opts.log);
     }
     return parseJsonBody(body, url);
   }
@@ -2718,12 +2827,12 @@ export function followTarget(ref: string, slug: string): { buildId: string; stat
  * gone, loses nothing the platform keeps.
  */
 export async function followSourceBuild(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; log?: (line: string) => void },
   target: { buildId: string; status: string },
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
-  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
-  return followAcceptedBuild(plane, target.buildId, target.status);
+  (opts.log ?? console.log)(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status, opts.log);
 }
 
 /**
@@ -2747,7 +2856,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string, log: (line: string) => void = console.log): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.
   const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
@@ -2785,13 +2894,14 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
       const { release } = now;
       return { ...release, dataLoss: release.dataLoss ?? UNREPORTED_DATA_LOSS } as PushedRelease;
     }
-    if (now.state === 'publishing' && seen !== 'publishing') console.log(`build ${buildId} built; publishing its release`);
+    if (now.state === 'publishing' && seen !== 'publishing') log(`build ${buildId} built; publishing its release`);
     seen = now.state;
   }
 }
 
 /** Push defaults read from a vertical's package.json, so `substrat push` needs no flags. */
 export interface VerticalMeta {
+  permissions?: string;
   /** Registry slug: an explicit `substrat.slug`, else the package name with scope + a leading `demo-` stripped. */
   slug: string;
   /**
@@ -2820,6 +2930,9 @@ export interface VerticalMeta {
   entitlements: readonly unknown[] | undefined;
   provides: readonly unknown[] | undefined;
   requires: readonly unknown[] | undefined;
+  /** package.json `substrat.offers`/`substrat.uses` (D-89): platform protocol contracts, as written. */
+  offers: unknown;
+  uses: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`. */
   provisions: readonly unknown[] | undefined;
   /** Declared email-sender intent (#303), from package.json `substrat.sendsEmail`. */
@@ -2860,7 +2973,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
+    substrat?: { permissions?: string; slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; offers?: unknown; uses?: unknown; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2873,6 +2986,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   const s = pkg.substrat;
   return {
     slug,
+    ...(s?.permissions ? { permissions: s.permissions } : {}),
     slugExplicit: s?.slug !== undefined,
     name: s?.name ?? title,
     tenant: s?.tenant,
@@ -2882,6 +2996,8 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     entitlements: s?.entitlements,
     provides: s?.provides,
     requires: s?.requires,
+    offers: s?.offers,
+    uses: s?.uses,
     provisions: s?.provisions,
     sendsEmail: s?.sendsEmail,
     lifecycle: s?.lifecycle,

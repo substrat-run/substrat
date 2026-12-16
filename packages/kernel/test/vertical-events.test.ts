@@ -12,6 +12,7 @@ import {
   planExportBatch,
   type ExportRow,
   type ImportHandler,
+  type WithheldHandler,
 } from '../src/index.js';
 import { ulidCeiling } from '../src/ulid.js';
 
@@ -29,6 +30,7 @@ const manifest = (id: string, events: object) =>
     entitlementKey: 'm',
   });
 const handler: ImportHandler = () => undefined;
+const toldWithheld: WithheldHandler = () => undefined;
 
 describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () => {
   const importing = (id: string, v = 1) =>
@@ -48,6 +50,17 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     );
     // …and a declaration under a different source is not the same declaration.
     expect(() => r.register(importing('@test/b'), { 'acme/other': { 'crm.a': handler } })).toThrow(/does not declare/);
+  });
+
+  it('keeps a withheld handler for a source the module imports from, and refuses one for another (#4511)', () => {
+    const r = new CrossVerticalRegistry();
+    r.register(importing('@test/a'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/crm': toldWithheld });
+    r.register(importing('@test/b'), { 'acme/crm': { 'crm.a': handler } });
+    expect(r.withheldFor('acme/crm', 'crm.a')).toEqual([{ moduleId: '@test/a', handler: toldWithheld }, { moduleId: '@test/b' }]);
+    expect(() =>
+      r.register(importing('@test/c'), { 'acme/crm': { 'crm.a': handler } }, { 'acme/other': toldWithheld }),
+    ).toThrow(/withheld handler for 'acme\/other', from which its manifest imports nothing/);
+    expect(r.handlersFor('acme/crm', 'crm.a').map((i) => i.moduleId)).toEqual(['@test/a', '@test/b']);
   });
 
   it('refuses a declared import with no handler — it would deliver into nothing', () => {
@@ -260,9 +273,10 @@ describe('release by a binding (D-89, row 14 step 2)', () => {
     { type: 'crm.created', contract: '@acme/crm.customers@1', event: 'created' },
     { type: 'crm.gone', contract: '@acme/crm.customers@1', event: 'gone' },
   ];
+  const offers = new Map([['@acme/crm.customers@1', { events: new Set(['crm.created', 'crm.gone']) }]]);
 
   it('releases an exported type named as a member of a bound contract, keeps every other key, and stamps what it released', () => {
-    const released = bindingReleases(exports, offered, ['@acme/crm.customers@1']);
+    const released = bindingReleases(exports, offers, offered, ['@acme/crm.customers@1']);
     expect([...released]).toEqual([['crm.created', { contract: '@acme/crm.customers@1', event: 'created' }]]);
     expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['invoice:read']);
     expect(stampReleased([{ type: 'crm.created' }, { type: 'crm.billed' }], released)).toEqual([
@@ -272,8 +286,14 @@ describe('release by a binding (D-89, row 14 step 2)', () => {
   });
 
   it('releases nothing for a contract the consumer is not bound for', () => {
-    const released = bindingReleases(exports, offered, ['@acme/other@1']);
+    const released = bindingReleases(exports, offers, offered, ['@acme/other@1']);
     expect(released.size).toBe(0);
     expect(keysStillNeeded(exports, ['crm.billed', 'crm.created'], released)).toEqual(['customer:read', 'invoice:read']);
+  });
+
+  it("releases nothing the scope's running offer does not list, though the consumer is bound and the directory names it", () => {
+    const bound = ['@acme/crm.customers@1'];
+    expect(bindingReleases(exports, new Map(), offered, bound).size).toBe(0);
+    expect(bindingReleases(exports, new Map([['@acme/crm.customers@1', { events: new Set(['crm.gone']) }]]), offered, bound).size).toBe(0);
   });
 });

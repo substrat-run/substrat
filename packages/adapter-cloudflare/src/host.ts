@@ -1,6 +1,7 @@
 import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
+import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
 import { env as ambientEnv } from 'cloudflare:workers';
 import { isRewindRefusal, REWIND_REFUSED } from './rewind-refusal.js';
 import { isSystemDoorMoved, SYSTEM_DOOR_MOVED, SYSTEM_DOOR_REGATES, type SystemDoorMoved } from './system-door.js';
@@ -54,7 +55,6 @@ import {
   type FindingRuleInput,
   type FindingStatusInput,
   sweepRunEntry,
-  FRESHNESS_HEARTBEAT_MINUTES,
   sweepRunsPayload,
   modelUsageEntry,
   type AttachmentRecord,
@@ -133,6 +133,7 @@ import {
   roleDefinition,
   scope as scopeSchema,
   tenant as tenantSchema,
+  tenantId as tenantIdSchema,
   tenantRole,
   type WrittenAdminAction,
   type ConnectLink,
@@ -408,6 +409,10 @@ import {
   requiredEntitlementFor,
   assertReadsTogether,
   READ_TOGETHER_LIMITS,
+  readTableSchema,
+  type LiveUpgradeRequest,
+  type ReadShape,
+  type ReadTable,
   type ReadTogetherOptions,
   type TogetherAnswer,
   type TogetherRead,
@@ -433,6 +438,7 @@ import {
   // #2993 part 3: the modules (and seats) a scope of each declared type has.
   HOME_SCOPE_TYPE,
   ownerRoleOfScopeType,
+  scopeTypeRoleRefusal,
   scopeTypePlanOf,
   scopeTypePlanOfManifest,
   scopeTypeRuns,
@@ -553,6 +559,8 @@ import {
   assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
+  processStarterSubject,
+  startedUnderOf,
   type ProcessPass,
   type ProcessPassHooks,
   type DeclaredJob,
@@ -798,6 +806,10 @@ import {
   encodeLiveWithin,
   liveRefusalStatus,
   liveWithinOf,
+  READS_EMAIL_HEADER,
+  READS_SOCKET_PATH,
+  READS_TABLE_HEADER,
+  toHeaderText,
 } from './live-reads.js';
 import { tenantStoreDatabaseName, type D1TenantStores } from './d1.js';
 import { blobStoreBucketName, r2TenantBlobStore, workerdSha256, type R2BlobStores } from './r2.js';
@@ -1181,13 +1193,17 @@ export interface ControlPlaneStub {
   /** #1706: "vertical Y in tenant T", by the kernel's one rule — see `HostAdmin.resolveVerticalInstance`. */
   resolveVerticalInstance(tenantId: string, vertical: string): Promise<VerticalResolution>;
   resolvePeerInstance(tenantId: string, callerScopeId: string, vertical: string): Promise<unknown>;
-  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number; contracts?: string | null } | undefined>;
-  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number; contracts?: string | null }[]>;
+  peerBinding(tenantId: string, callerScopeId: string, vertical: string): Promise<{ /** Absent from a directory that predates the one name rule. */ vertical?: string; target_scope_id: string; invalidated: number; contracts?: string | null; people?: number | null } | undefined>;
+  peerBindings(tenantId: string, callerScopeId: string): Promise<{ vertical: string; target_scope_id: string; invalidated: number; contracts?: string | null; people?: number | null }[]>;
   /** App contracts step 5: the live contract bindings pointing at a scope (kernel `contractBindingsToIn`). */
   contractBindingsTo(tenantId: string, targetScopeId: string): Promise<ContractBindingTo[]>;
   contractBindingTargets(): Promise<ContractBindingsOfTarget[]>;
-  /** `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's. */
-  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null, keepHeld?: boolean): Promise<
+  /**
+   * `contracts` (step 5): the column's value as `contractsColumnOf` writes it; null keeps the row's.
+   * `people` (K-63): record the target as the caller's people master (`true`), take it off (`false`),
+   * or keep the row's (absent).
+   */
+  setPeerBinding(tenantId: string, callerScopeId: string, vertical: string, targetScopeId: string | null, contracts?: string | null, keepHeld?: boolean, people?: boolean | null, expectHeld?: boolean): Promise<
     { ok: true; changed: boolean; previous: string | null } |
     { ok: false; code: 'not_found' | 'conflict'; message: string }
   >;
@@ -1290,6 +1306,8 @@ export interface ControlPlaneStub {
   readVersionMigrations(
     id: string,
   ): Promise<{ verticalSlug: string; migrations: DeclaredMigration[] | null } | undefined>;
+  deploymentPage(owner: TenantId, cursor: string, limit: number, actor: string, onBehalfOf: OnBehalfOf | null, repositories?: ReadonlyMap<string, import('@substrat-run/contracts').ProjectRepositoryStatus>): Promise<import('@substrat-run/kernel').DeploymentPage | null>;
+  versionSummary(verticalSlug: string): Promise<{ versionsTotal: number; gitRepo: string | null }>;
   listVersions(verticalSlug: string, page?: ListPage): Promise<VersionListRow[]>;
   /** #2528: judged in the DO's unit, which fills the row's `before` and `after`. */
   admitVersion(id: string, audit: AdminEntry, review?: { digest: string }): Promise<void>;
@@ -1609,6 +1627,10 @@ export interface ControlPlaneStub {
     audit?: AdminEntry,
   ): Promise<boolean>;
   identityTenants(provider: string, externalId: string): Promise<string[]>;
+  identityTenantPage(
+    provider: string, externalId: string, cursor: string | null,
+    access: { actor: string; onBehalfOf: OnBehalfOf | null },
+  ): Promise<{ topology: string | null; tenants: Tenant[]; next: string | null; oversized?: string }>;
   identityMemberships(
     provider: string,
     externalId: string,
@@ -2210,6 +2232,8 @@ interface ScopeStubRpc {
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
   /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
   processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
+  /** The kernel's `process.ts` rule 12: a run another app started by a queued call, as that app reads it, or null. */
+  appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -2244,6 +2268,13 @@ interface ScopeStubRpc {
   freshnessProbe(
     types: string[],
   ): Promise<Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }>>;
+  /** K-69: `freshnessProbe`, unless the scope takes the checks onto its alarm with these windows (hours per type). */
+  freshnessByAlarm(
+    windows: Record<string, number>,
+  ): Promise<
+    | { byAlarm: true }
+    | { probe: Record<string, { observedAt: string | null; stateAt: string | null; stateOutcome: string | null }> }
+  >;
   /** Write one `_substrat_schedule_state` row (#383) — `unit` is either a schedule
    *  operation (`module/verb`: when it ran, how it ended) or a freshness key
    *  (`freshness:<eventType>`: when the verdict was recorded, and what it was).
@@ -4757,11 +4788,30 @@ export class CloudflareScopeHost implements ScopeHost {
    * past its gates (`runDueJobs` asserted the scope live), marked with the pass so its writes may
    * touch the entity the run holds. `as` is an approver's, for the step they approved.
    */
-  private processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): ScopeStub {
+  private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const starter = processStarterSubject(run.started_by);
+    if (as === undefined && starter.kind === 'vertical') {
+      // The kernel's `process.ts` rule 12: a process another app started by a queued call runs
+      // through that app's peer door, gated and pinned as its calls are (#2029), and the ScopeDO
+      // admits the peer (declared, switched on, the operation allowed) on every step's invoke.
+      const door = await this.openDoor('peer', starter.id, scopeId);
+      return this.buildStub(
+        tenantId, scopeId, undefined, undefined, door, undefined, undefined, undefined,
+        { vertical: starter.id, scope: starter.scope }, null, undefined, undefined,
+        { runId: run.id, owner: run.lease_owner, approval },
+      );
+    }
+    // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
+    // through the calling app's peer door as `personDoor` opens it (the name `peers` uses, the rewind
+    // hold, the pin), so the scope re-applies the ceiling and admits the app at every step. An
+    // approver's door is their own.
+    const under = as === undefined ? startedUnderOf(run.started_under) : undefined;
+    const via = under?.via ? peerCallerAt(collectPeers(this.peerSources), under.via) : undefined;
+    const door = via ? await this.openDoor('peer', via.vertical, scopeId) : undefined;
     return this.buildStub(
-      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, undefined, undefined, undefined, undefined, undefined, null,
-      undefined, undefined, { runId: run.id, owner: run.lease_owner, approval },
+      tenantId, scopeId, as ?? (run.started_by as PrincipalId), undefined, door, undefined, undefined, undefined, undefined, null,
+      under && via ? Object.freeze({ ...under, via }) : under, undefined, { runId: run.id, owner: run.lease_owner, approval },
     );
   }
 
@@ -6206,7 +6256,7 @@ export class CloudflareScopeHost implements ScopeHost {
       manifest.schedules,
     );
     // #1705: after the checks above, so a refused module leaves nothing registered here.
-    this.crossVertical.register(manifest, registration.imports);
+    this.crossVertical.register(manifest, registration.imports, registration.withheld);
     this.moduleIds.add(manifest.id);
     if (registration.jobs) this.jobDeclarers.push({ manifest, jobs: registration.jobs });
     this.declaredJobs = jobs;
@@ -8659,7 +8709,17 @@ export class CloudflareScopeHost implements ScopeHost {
    * any registered module's id as the entry ticket. NOT gated on the system
    * grant — see the kernel interface doc.
    */
-  async checkFreshness(moduleId: ModuleId, tenantId: TenantId, scopeId: ScopeId): Promise<FreshnessReport> {
+  async checkFreshness(
+    moduleId: ModuleId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    /**
+     * K-69: a sweeper's pass that leaves the scope's freshness checks to its alarm, where the scope
+     * agrees (`freshnessByAlarm`); then this pass records nothing. Absent, it judges as before: the
+     * scope's own alarm, and an older sweeper, ask that way.
+     */
+    options?: { readonly alarmRunsFreshness?: true },
+  ): Promise<FreshnessReport> {
     const report: FreshnessReport = { checks: [] };
     if (!this.moduleIds.has(moduleId)) return report;
     if (!this.cpLess) {
@@ -8682,21 +8742,22 @@ export class CloudflareScopeHost implements ScopeHost {
       }
     }
     if (windows.size === 0) return report;
-    const probe = await stub.freshnessProbe([...windows.keys()]);
+    // K-69: in the same one round trip, the scope may take the checks onto its alarm, with the
+    // windows this host judges by; then the pass records nothing.
+    let probe: Awaited<ReturnType<ScopeStubRpc['freshnessProbe']>>;
+    if (options?.alarmRunsFreshness) {
+      const taken = await stub.freshnessByAlarm(Object.fromEntries(windows));
+      if ('byAlarm' in taken) return report;
+      probe = taken.probe;
+    } else {
+      probe = await stub.freshnessProbe([...windows.keys()]);
+    }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
     for (const [eventType, withinHours] of windows) {
       const p = probe[eventType] ?? { observedAt: null, stateAt: null, stateOutcome: null };
-      const outcome: FreshnessReport['checks'][number]['outcome'] =
-        p.observedAt === null
-          ? 'skipped' // never observed — the never-run analogue, not a failure
-          : now - Date.parse(p.observedAt) <= withinHours * 3_600_000
-            ? 'ok'
-            : 'failed';
-      const changed = p.stateOutcome !== outcome;
-      const heartbeatDue =
-        p.stateAt === null || now - Date.parse(p.stateAt) > FRESHNESS_HEARTBEAT_MINUTES * 60_000;
-      if (!changed && !heartbeatDue) continue;
+      const outcome = freshnessOutcome(p.observedAt, withinHours, now);
+      if (!freshnessRecordDue(outcome, p.stateOutcome, p.stateAt, now)) continue;
       // #1288: 'freshness', said rather than inferred from the key's prefix.
       await stub.recordScheduleRun(`freshness:${eventType}`, nowIso, outcome, 'freshness');
       report.checks.push({ eventType, outcome, observedAt: p.observedAt, withinHours });
@@ -9030,6 +9091,11 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
         ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
         : {}),
+      // Rule 12 of the kernel's `process.ts`: the app that started a process by a queued call reads
+      // its own run through its peer door, as the instance that started it. Never a person question.
+      ...(verticalCaller !== undefined && verticalCaller.asks === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.appProcessRunStatus(verticalCaller.vertical, verticalCaller.scope, tenantId, scopeId, runId) }
+        : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
             readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
@@ -9066,9 +9132,18 @@ export class CloudflareScopeHost implements ScopeHost {
               return reads.map((r): TogetherAnswer => {
                 const answer = byId.get(r.id);
                 if (!answer) return { id: r.id, error: refused.get(r.operation) };
-                return 'failure' in answer ? { id: r.id, error: fromWireFailure(answer.failure) } : answer;
+                return 'failure' in answer
+                  ? { id: r.id, error: fromWireFailure(answer.failure), ...(answer.token === undefined ? {} : { token: answer.token }) }
+                  : answer;
               });
             },
+          }
+        : {}),
+      // #4361 row 6: a person acting as themselves. Impersonated, delegated and peer stubs poll.
+      ...(principal !== undefined && processPass === undefined && sessionId === undefined && delegation === undefined && door === undefined
+        ? {
+            watchReads: (request: LiveUpgradeRequest, table: ReadTable) =>
+              this.watchReads(request as Request, table, principal, tenantId, scopeId, verifiedEmail),
           }
         : {}),
       invoke: async <O, I>(
@@ -9288,6 +9363,24 @@ export class CloudflareScopeHost implements ScopeHost {
   /** #2055: this host, with every admin row it writes naming `eventId` as its cause. */
   private causedByView(eventId: string): this {
     return attributedView(this, { causedBy: eventId }, this.buildAdmin);
+  }
+
+  /** Ordered tenant rows for a central login, including non-active tenants as in getTenant. */
+  async identityTenantRows(actor: PlatformActorId, provider: string, externalId: string): Promise<Tenant[]> {
+    const tenants: Tenant[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await this.cp.identityTenantPage(provider, externalId, cursor, { actor, onBehalfOf: this.onBehalfOf });
+      if (page.topology === null) throw substratError('not_found', `identity pool '${provider}' is not registered`);
+      if (page.topology !== 'central') throw substratError('forbidden', `identity pool '${provider}' is tenant-bound`);
+      for (const row of page.tenants) tenants.push(tenantSchema.parse(row));
+      if (page.oversized) {
+        const tenant = await this.admin.getTenant(actor, tenantIdSchema.parse(page.oversized));
+        if (tenant) tenants.push(tenant);
+      }
+      cursor = page.next;
+    } while (cursor !== null);
+    return tenants;
   }
 
   private buildAdmin(): HostAdmin {
@@ -10665,8 +10758,8 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
         return rows;
       },
-      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean }) => {
-        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts), how?.keepHeld === true);
+      setPeerBinding: async (_actor: PlatformActorId, tenantId: TenantId, callerScopeId: ScopeId, vertical: string, targetScopeId: ScopeId | null, contracts?: readonly string[], how?: { readonly keepHeld?: boolean; readonly expectHeld?: boolean; readonly people?: boolean }) => {
+        const answer = await this.cp.setPeerBinding(tenantId, callerScopeId, verticalSlug.parse(vertical), targetScopeId, contractsColumnOf(contracts), how?.keepHeld === true, how?.people ?? null, how?.expectHeld === true);
         if (!answer.ok) throw substratError(answer.code, answer.message);
         return { changed: answer.changed, previous: answer.previous as ScopeId | null };
       },
@@ -10887,6 +10980,13 @@ export class CloudflareScopeHost implements ScopeHost {
         const stores = await this.directory('verticalScopeStores', verticalSlug);
         await this.recordAccess(actor, 'verticalScopeStores', {}, { verticalSlug }, stores.length);
         return stores;
+      },
+      deploymentPage: async (actor, owner, cursor, limit, repositories) =>
+        this.cp.deploymentPage(owner, cursor, limit, actor, this.onBehalfOf, repositories),
+      versionSummary: async (actor, verticalSlug) => {
+        const summary = await this.cp.versionSummary(verticalSlug);
+        await this.recordAccess(actor, 'listVersions', {}, { verticalSlug }, 1);
+        return summary;
       },
       listVersions: async (actor, verticalSlug: string, page) => {
         const rows = await this.cp.listVersions(verticalSlug, page);
@@ -12740,8 +12840,10 @@ export class CloudflareScopeHost implements ScopeHost {
       endImpersonation: async (
         actor: PlatformActorId,
         id: ImpersonationSessionId,
+        of?: { tenantId: TenantId },
       ): Promise<ImpersonationSession> => {
-        const row = await this.cp.readImpersonation(String(id));
+        // K-68: named, the read goes where that tenant's sessions are kept; unnamed, the directory looks it up.
+        const row = await this.cp.readImpersonation(String(id), of?.tenantId);
         if (!row) throw new ImpersonationRefused(`unknown impersonation session: ${id}`);
         const before = mapImpersonationRow(row);
         // Idempotent: "stop that session" must not fail because somebody else
@@ -13323,6 +13425,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // promise, which is callable (for pipelining) where `Promise<boolean>` is not (#2131).
       settleUnrecordedOutcome: async (actor, input) =>
         this.cp.settleUnrecordedOutcome({ actor, intentId: input.intentId, error: input.error }),
+      recordProjectClone: async (actor, { tenantId, principal, slug, projectId, operationId, phase }) => {
+        await this.recordAdmin(actor, 'issueProjectClone', { tenantId }, null, { principal, slug, projectId, operationId, phase });
+      },
       /** #2005: one change to a scope's copy marker, written around the vertical's own change. */
       recordCopyMark: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = copyMarkAudit.parse(entry);
@@ -15028,6 +15133,49 @@ export class CloudflareScopeHost implements ScopeHost {
     },
   };
 
+  /**
+   * The signal socket of `GET /api/reads` for one person (#4361 row 6, RFC live-client §4): the same
+   * gates as `liveReads.subscribe`, then the object's own door. A read whose module needs an
+   * entitlement the tenant does not hold is left off the table, as the batch refuses it here; the
+   * object checks its own projection of the rest on every run, as it does for an ask.
+   */
+  private async watchReads(
+    request: Request,
+    table: ReadTable,
+    principal: PrincipalId,
+    tenantId: TenantId,
+    scopeId: ScopeId,
+    verifiedEmail: string | null,
+  ): Promise<Response> {
+    if (!isUpgradeRequest(request)) return liveRefusalStatus(426, 'signals for reads are a WebSocket surface', 'not-an-upgrade');
+    if (isOrangeToOrange(request)) {
+      return liveRefusalStatus(501, 'signals for reads cannot cross a proxied customer zone; poll instead', 'poll');
+    }
+    await this.assertLive(tenantId, scopeId, 'subscribe');
+    await this.migrateAndRecord(tenantId, scopeId);
+    const held = new Map<string, boolean>();
+    const shapes: Record<string, ReadShape> = {};
+    for (const [operation, shape] of Object.entries(readTableSchema.parse(table))) {
+      const { entitlement: _fromApp, ...rest } = shape;
+      const key = requiredEntitlementFor(operation, this.operationEntitlement.get(operation), undefined);
+      if (key !== undefined) {
+        if (!held.has(key)) held.set(key, await this.cp.tenantHoldsEntitlement(tenantId, key));
+        if (!held.get(key)) continue;
+      }
+      shapes[operation] = { ...rest, ...(key === undefined ? {} : { entitlement: key }) };
+    }
+    const headers = new Headers(request.headers);
+    headers.set(LIVE_PRINCIPAL_HEADER, principal);
+    headers.set(LIVE_TENANT_HEADER, tenantId);
+    headers.set(LIVE_SCOPE_HEADER, scopeId);
+    headers.set(READS_TABLE_HEADER, toHeaderText(JSON.stringify(shapes)));
+    if (verifiedEmail !== null) headers.set(READS_EMAIL_HEADER, toHeaderText(verifiedEmail));
+    else headers.delete(READS_EMAIL_HEADER);
+    for (const name of [LIVE_WITHIN_HEADER, LIVE_EXPIRES_HEADER]) headers.delete(name);
+    const stub = this.scopeStub(scopeId) as unknown as { fetch(request: Request): Promise<Response> };
+    return stub.fetch(new Request(new URL(READS_SOCKET_PATH, 'https://scope.substrat.internal'), { method: 'GET', headers }));
+  }
+
   // -- scope-local projection (docs/architecture/scope-local-permissions.md, Phase 2) --
   // The write side of the local reader (Phase 1): after any tenant-level change,
   // the coordinator PROJECTS the tenant's current roles + tenant-level tuples into
@@ -15921,6 +16069,16 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type (`scopeTypeRoleRefusal` refuses nothing), so a
+   * caller seating a list of roles (a vertical's service accounts) seats only these. A host that
+   * declares no types asks the scope nothing.
+   */
+  async scopeTypeHasRole(scopeId: ScopeId, roleKey: string): Promise<boolean> {
+    if (!this.scopeTypePlan.declared) return true;
+    return scopeTypeRoleRefusal(this.scopeTypePlan, await this.scopeTypeAt(scopeId), roleKey) === null;
+  }
+
+  /**
    * Take a scope-level role back — the counterpart `assignScopeRole` went without (#1161).
    * A tombstone, exactly as `HostAdmin.unassignRole` writes for a scope-level assignment:
    * the row stays with `revoked_at` set and the local checker's walk skips it, so the
@@ -16373,6 +16531,15 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90, K-77 step 3 (a proposed amendment): a process run the calling app started here by a queued
+   * call, as that app reads it through its own peer door (`runStatus` on the peer stub), or null.
+   */
+  async verticalRunStatusLocal(caller: VerticalCaller, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+    const stub = await this.verticalStub(caller, tenantId, scopeId);
+    return stub.runStatus ? stub.runStatus(runId) : null;
   }
 
   /**

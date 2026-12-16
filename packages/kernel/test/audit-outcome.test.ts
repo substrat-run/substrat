@@ -423,3 +423,13 @@ describe('connection binding audit settlement', () => {
     expect(outcome.failure).toMatchObject({ operation: 'audit.bindConnectionScope', reference: after.operationId, tenantId, scopeId });
   });
 });
+
+it('settles an interrupted project clone without claiming successful issuance', () => {
+  const after = { operationId: 'clone-1', phase: 'intent', principal: 'member', slug: 'acme/todo', projectId: 'one' };
+  const outcome = unknownOutcomeOf(
+    { id: 'row-1', action: 'issueProjectClone', tenant_id: 't1', scope_id: null, vertical: null, after: JSON.stringify(after) },
+    'row-1', 'unconfirmed',
+  );
+  expect(outcome.after).toEqual({ ...after, phase: 'unknown', error: 'unconfirmed' });
+  expect(outcome.failure).toMatchObject({ operation: 'audit.issueProjectClone', reference: 'clone-1' });
+});

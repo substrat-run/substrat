@@ -29,6 +29,7 @@ import {
  */
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { SessionExpired } from './config.js';
 import { fetchWhoami } from './whoami.js';
 import { ControlPlaneError, type DumpTable, type ExportBreakAck, type PromoteReviewBinding, type PulledDump } from '@substrat-run/control-plane-client';
 import { planeFor, refusalBody, viaPlane } from './plane.js';
@@ -57,7 +58,8 @@ export async function resolveTenantId(
     throw new Error('no tenant — pass --tenant <id-or-slug> or set a default with `substrat login`');
   }
   if (ULID.test(tenant)) return tenant.toUpperCase();
-  const { tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  if (user === null && header.authorization) throw new SessionExpired('session expired — run `substrat login`');
   const match = tenants.find((t) => t.slug === tenant || t.id === tenant);
   if (!match) {
     throw new Error(
@@ -431,7 +433,7 @@ export async function scopeStatus(opts: {
 /** #1756: the ack a move sends when asked, and a refusal's own words plus the apps it breaks. */
 const ackBody = (ackExportBreak?: boolean): ExportBreakAck =>
   ackExportBreak ? { acknowledge: { exportBreak: true } } : {};
-function refusalText(body: unknown, fallback: string): string {
+export function refusalText(body: unknown, fallback: string): string {
   const breaks = (body as { exportBreaks?: ExportBreaks } | null)?.exportBreaks;
   return (problemDetail(body) ?? fallback) + (breaks ? exportBreakListing(breaks) : '');
 }

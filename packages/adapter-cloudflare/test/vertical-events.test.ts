@@ -49,6 +49,12 @@ const refuseAdminRows = async (scope: string, phase: string) => {
   return () => exec(drop);
 };
 
+const forgetBindingIdentity = async (_t: TenantId, s: ScopeId) => {
+  await runInDurableObject(env.CRM_SCOPE.get(env.CRM_SCOPE.idFromName(s)), (_instance, state) => {
+    state.storage.sql.exec("DELETE FROM _substrat_tuples WHERE substr(relation, 1, 10) = 'bound-app:'");
+  });
+};
+
 // #1705 on workerd: the export read (the (type, id) seek and the recursive hop walk), the
 // import journal and the watermark's compare-and-set are DO SQL here, run by real Durable
 // Objects. Two deployments, one class each, over a directory of their own.
@@ -67,6 +73,7 @@ verticalEventsContractSuite('adapter-cloudflare (workerd)', async () => {
     consumer,
     refuseAdminRows,
     door: async (_t, s) => consumer.peerGrantsStatusLocal(s),
+    forgetBindingIdentity,
     seatContractBindings: seatContractBindingsOn(producer),
     cleanup: async () => {},
   };
@@ -341,6 +348,7 @@ verticalEventsContractSuite('adapter-cloudflare (workerd, hosted transport)', as
     afterInstall: async (t, s, vertical) => {
       await (vertical === CRM_VERTICAL ? crm : board).provision(t, s);
     },
+    forgetBindingIdentity,
     seatContractBindings: seatContractBindingsOn(producer),
     // The suite ran over the wire, not around it: every verb crossed its deployment's
     // `/internal` surface. Without this, a suite that fell back to the in-process reach would

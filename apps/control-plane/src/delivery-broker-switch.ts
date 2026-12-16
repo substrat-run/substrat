@@ -92,7 +92,7 @@ export function parseTenantSwitch(name: string, value: unknown): TenantSwitch {
 const holds = (s: TenantSwitch, tenant: string) => s.all || s.tenants.has(tenant);
 
 /** Legacy tenant entries, `all`, and exact `<tenant id>:<registry app slug>` entries can share a list. */
-function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
+export function parseAppSwitch(name: string, value: unknown): { tenants: TenantSwitch; apps: ReadonlySet<string> } {
   if (typeof value !== 'string' || !value.includes(':')) {
     return { tenants: parseTenantSwitch(name, value), apps: new Set() };
   }

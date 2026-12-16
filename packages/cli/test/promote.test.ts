@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
+import { problemForStatus, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
 import { formatMigrationDiff, formatRegistryDiff, parseReviewToken, promote, reviewToken, safetyCopyLines, waitingLine } from '../src/promote.js';
 
 /**
@@ -238,6 +238,31 @@ describe('the diff formatters', () => {
     expect(formatRegistryDiff(delegating([todo(['desk:read'])]), reg(), true)).toEqual(['- delegation todo may no longer act for a person here']);
   });
 
+  it('formatRegistryDiff: an offered contract is itemised by operations and keys, since an app bound for it acts here (app contracts §6)', () => {
+    const offering = (operations: string[], permissions: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions, declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering(['desk/list'], ['desk:read']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list here, holding desk:read',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), offering(['desk/list', 'desk/new'], ['desk:new', 'desk:read']), true)).toEqual([
+      '~ offer an app bound for @desk/tickets@1: now also calls desk/new; now also holds desk:new',
+    ]);
+    expect(formatRegistryDiff(offering(['desk/list'], ['desk:read']), reg(), true)).toEqual([
+      '- offer @desk/tickets@1 is no longer offered: an app bound for it may no longer call here',
+    ]);
+  });
+
+  it('formatRegistryDiff: an offer that names no operation says the app may call nothing, and prints an operation name\'s controls as marks', () => {
+    const offering = (operations: string[]) =>
+      ({ ...reg(), offers: [{ contract: '@desk/tickets@1', operations, permissions: [], declaredBy: ['desk'] }] }) as unknown as PermissionRegistry;
+    expect(formatRegistryDiff(reg(), offering([]), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call nothing here, holding no key',
+    ]);
+    expect(formatRegistryDiff(reg(), offering(['desk/list\u001b[2J\nFAKE']), true)).toEqual([
+      '+ offer @desk/tickets@1 is now offered: an app a tenant binds for it may call desk/list<U+001B>[2J<U+000A>FAKE here, holding no key',
+    ]);
+  });
+
   // Copilot on #1766: the digest hashes the whole registry, the diff itemises keys, roles and
   // grant shapes. A change in anything else must never print as "none".
   const withExports = (type: string) =>
@@ -467,6 +492,34 @@ describe('substrat promote — the acknowledgement answers the review it printed
 describe('substrat promote — a safety copy that failed (K-79)', () => {
   const REFUSED = 'nothing was changed: the safety copy of install s1 could not be taken (the copy holds no tables). Try again';
 
+  it('prints a waiver bound to an empty channel on a first release', async () => {
+    const digest = 'a'.repeat(64);
+    const seen = plane({ serving: null, refusal: REFUSED, reason: 'pre_promote_copy_failed', migrations: null, review: { base: null, digest } });
+    expect(await refusalOf()).toContain(`--review -:${digest} --without-copy`);
+    expect(seen.at(-1)).toMatch(/\/migrations$/);
+  });
+
+  it('drops unbound acknowledgements when prod moves between the failed copy and the review read', async () => {
+    const digest = 'b'.repeat(64);
+    const acknowledge = { migrationChange: true, permissionChange: true, exportBreak: true, entitlementChange: true };
+    const bodies: unknown[] = [];
+    const state = {
+      serving: 'v4', refusal: REFUSED, reason: 'pre_promote_copy_failed', migrations: diff(),
+      review: { base: 'v5', digest }, bodies,
+    };
+    const seen = plane(state);
+    const request = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const response = await request(input, init);
+      if (init?.method === 'POST') state.serving = 'v5';
+      return response;
+    };
+    const result = promote({ controlPlaneUrl: 'http://cp/api', header: {}, slug: 'desk', channel: 'prod', versionId: 'v4', acknowledge });
+    await expect(result).rejects.toThrow(`substrat promote desk --version v4 --review v5:${digest} --without-copy`);
+    expect(bodies).toEqual([{ versionId: 'v4', acknowledge }]);
+    expect(seen.at(-1)).toContain('/versions/v4/migrations?base=v5');
+  });
+
   it('prints why, and the same promote without the copy; no diff is read, since none is in question', async () => {
     const bodies: unknown[] = [];
     const seen = plane({ refusal: REFUSED, migrations: diff(), reason: 'pre_promote_copy_failed', bodies });
@@ -480,6 +533,74 @@ describe('substrat promote — a safety copy that failed (K-79)', () => {
     // It waits on nobody's reading of a diff, so it does not point at the pane that shows them.
     await expect(refused).rejects.not.toThrow('waiting for a person');
     expect(seen).toHaveLength(1);
+  });
+
+  describe('a promote whose answer is lost says what prod says, and never more', () => {
+    /** The promote dies as `die` says; the channel list answers `prod`, or fails on null. */
+    const lost = async (die: () => Response, prod: string | null, acknowledge = {}, major = {}, servingVersionId?: string) => {
+      globalThis.fetch = (async (input: string) => {
+        if (new URL(input).pathname.endsWith('/promote')) return die();
+        return prod === null ? new Response('gone', { status: 500 }) : Response.json({ entries: [{ channel: 'prod', versionId: prod, servingVersionId }], nextCursor: null });
+      }) as typeof fetch;
+      return promote({ controlPlaneUrl: 'https://cp.test', header: {}, slug: 'desk', channel: 'prod', versionId: 'v2', acknowledge, ...major })
+        .then(() => 'released', (e: Error) => e.message);
+    };
+    const killed = () => new Response('error code: 1102', { status: 503 });
+    const dropped = () => { throw new TypeError('fetch failed'); };
+
+    it.each([['a killed request', killed, '503'], ['a dropped connection', dropped, 'fetch failed']])(
+      '%s leaves the outcome unknown', async (_, die, cause) => {
+        const text = await lost(die, 'v1', { migrationChange: true });
+        expect(text).toContain(cause);
+        expect(text).toContain('outcome of this request is unknown. prod names v1.');
+        expect(text).toContain('substrat versions desk');
+        expect(text).not.toContain('--without-copy');
+      });
+
+    it.each(['v2', 'v3'])('reports the current pointer %s even if the request was superseded', async (pointer) => {
+      const text = await lost(killed, pointer, { migrationChange: true });
+      expect(text).toContain(`outcome of this request is unknown. prod names ${pointer}.`);
+      expect(text).not.toMatch(/has not been released|--without-copy|Promote it again/);
+    });
+
+    it('reports the live version separately when a later serve stalled', async () => {
+      expect(await lost(killed, 'v3', {}, {}, 'v2')).toContain('prod names v3. Currently serving v2.');
+    });
+
+    it('looks up the pointer after a reset mid-body', async () => {
+      const reset = () => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{'));
+          controller.error(new TypeError('stream reset'));
+        },
+      }));
+      const text = await lost(reset, 'v3');
+      expect(text).toContain('stream reset');
+      expect(text).toContain('prod names v3');
+    });
+
+    it('reports an unreadable channel without guessing the outcome', async () => {
+      expect(await lost(killed, null)).toContain('outcome of this request is unknown. prod could not be read.');
+    });
+
+    it.each([502, 503])('a %i the control plane wrote itself, with no code, is left as it was', async (status) => {
+      const own = () => Response.json(problemForStatus(status, 'Nothing was promoted; retry the promote'), { status });
+      expect(await lost(own, 'v1', { migrationChange: true })).toMatch(/^promote failed \(\d+\): Nothing was promoted; retry the promote$/);
+    });
+
+    it('a release into an earlier major, which prod never shows, is not judged by prod', async () => {
+      for (const prod of ['v1', 'v2']) {
+        const text = await lost(killed, prod, { migrationChange: true }, { earlierMajor: 1 });
+        expect(text).toContain('whether this version was released into major 1 is not known');
+        expect(text).not.toMatch(/has not been released|names this version|--without-copy/);
+      }
+    });
+
+    it('a listed app’s new major is judged by prod, with no word of a copy it never takes', async () => {
+      const text = await lost(killed, 'v1', { migrationChange: true }, { earlierMajorEndsAt: '2027-06-01T00:00:00.000Z' });
+      expect(text).toContain('prod names v1');
+      expect(text).not.toContain('--without-copy');
+    });
   });
 
   it('a release says which copies it took and when each ends', () => {

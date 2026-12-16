@@ -245,6 +245,13 @@ export type ImportedEvent = Omit<ExportedEvent, 'hops'> & {
   source: { vertical: string; scopeId: z.infer<typeof scopeId> };
 };
 
+/**
+ * A withheld event as the receiving module is told of it (K-75, #4511): the row named and not carried,
+ * and where it came from. What a module that keeps a copy needs to read the entity again when the
+ * withheld event was its last: no later event will say so.
+ */
+export type WithheldImport = WithheldEvent & { source: ImportedEvent['source'] };
+
 /** How many vertical boundaries a cause chain may cross before its next export is withheld. */
 export const EXPORT_HOP_CAP = 8;
 

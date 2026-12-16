@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Checkbox, Dialog } from '@substrat-run/ui/wa';
-import { delegationNote, grantShapeHolderNotes, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
+import { delegationNote, grantShapeHolderNotes, offerNote, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
 import { outstanding, readyToPromote, type Acks, type Checkpoint, type PermissionSection, type Unverifiable } from '../lib/promote-review';
 import { ExportBreakAck } from './ExportBreakAck';
 import { PromoteMigrations } from './PromoteMigrations';
@@ -39,13 +39,15 @@ export function PromoteDialog({
   const [permissionTicked, setPermissionTicked] = useState(false);
   const [migrationTicked, setMigrationTicked] = useState(false);
   const [exportBreakTicked, setExportBreakTicked] = useState(false);
+  const [withoutCopyTicked, setWithoutCopyTicked] = useState(false);
   const left = outstanding(checkpoint);
-  const ready = readyToPromote(left, { permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked });
+  const ready = readyToPromote(left, { permission: permissionTicked, migration: migrationTicked, exportBreak: exportBreakTicked, copyFailed: withoutCopyTicked });
 
   const answer = (): Acks => ({
     ...(left.permission && permissionTicked ? { permissionChange: true as const } : {}),
     ...(left.migration && migrationTicked ? { migrationChange: true as const } : {}),
     ...(left.exportBreak && exportBreakTicked ? { exportBreak: true as const } : {}),
+    ...(left.copyFailed && withoutCopyTicked ? { withoutCopy: true as const } : {}),
   });
 
   return (
@@ -103,6 +105,21 @@ export function PromoteDialog({
             onTick={setExportBreakTicked}
           />
         )}
+        {checkpoint.copyFailed && (
+          <Section title="The safety copy failed">
+            <div style={muted}>{checkpoint.copyFailed.summary}</div>
+            {left.copyFailed ? (
+              <Checkbox
+                label="Release it without a copy"
+                description="The data is changed with no copy of it from before this version. To try the copy again instead, cancel and promote again."
+                checked={withoutCopyTicked}
+                onChange={setWithoutCopyTicked}
+              />
+            ) : (
+              <Acknowledged>You agreed to release without a copy.</Acknowledged>
+            )}
+          </Section>
+        )}
       </div>
     </Dialog>
   );
@@ -120,8 +137,8 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Acknowledged() {
-  return <div style={{ fontSize: 12.5, color: 'var(--status-success-fg)' }}>Acknowledged.</div>;
+function Acknowledged({ children = 'Acknowledged.' }: { children?: ReactNode }) {
+  return <div style={{ fontSize: 12.5, color: 'var(--status-success-fg)' }}>{children}</div>;
 }
 
 const UNVERIFIABLE: Record<Unverifiable, (serving: string | null, incoming: string) => string> = {
@@ -231,6 +248,13 @@ function PermissionBody({ section, servingLabel, incomingLabel }: { section: Per
         <Group label="Apps acting for a person" kind="warning">
           {diff.delegationChanges.map((c) => (
             <KeyLine key={c.actor} k={c.actor} note={delegationNote(c)} />
+          ))}
+        </Group>
+      )}
+      {diff.offerChanges.length > 0 && (
+        <Group label="Apps bound for a contract" kind="warning">
+          {diff.offerChanges.map((c) => (
+            <KeyLine key={c.contract} k={c.contract} note={offerNote(c)} />
           ))}
         </Group>
       )}

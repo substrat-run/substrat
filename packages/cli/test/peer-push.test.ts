@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { push } from '../src/push.js';
+import { checkedDependencies, push } from '../src/push.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -48,7 +48,8 @@ function pushed(
         try {
           const built = await push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {},
             calls: readVerticalMeta(dir).calls, people: readVerticalMeta(dir).people, issuerScopes: readVerticalMeta(dir).issuerScopes,
-            dependencies: readVerticalMeta(dir).dependencies, linted: { root: dir, gate: 'passed' } });
+            dependencies: readVerticalMeta(dir).dependencies, offers: readVerticalMeta(dir).offers, uses: readVerticalMeta(dir).uses,
+            provides: readVerticalMeta(dir).provides, requires: readVerticalMeta(dir).requires, linted: { root: dir, gate: 'passed' } });
           console.log('MANIFEST:' + built.form.get('manifest'));
         } finally { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); }
       `,
@@ -61,6 +62,13 @@ function pushed(
     };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+
+// D-89 (row 14 step 4): the platform protocol contract reaches the manifest as the capability it stands for.
+it('push carries substrat.uses of the issuer contract as requires, beside a connector', () => {
+  const result = pushed({ uses: ['@substrat/oidc-issuer@1'], requires: ['scrive'] });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.manifests[0]!.requires).toEqual(['scrive', 'oidc-issuer']);
+});
 
 // One push per row: the peer calls (#1706) are always sent, the issuer scopes (#3134) only when declared.
 it.each([
@@ -170,4 +178,22 @@ it('substrat push refuses a dependency that disagrees with substrat.people, befo
     }),
   ).rejects.toThrow('substrat.dependencies');
   expect(fetch).not.toHaveBeenCalled();
+});
+
+// D-89 (row 14 step 7): the old spellings keep working and the push says what replaces them.
+it.each([
+  ['calls and people', { calls: ['todo', 'billing'], people: { master: 'todo', ttlSeconds: 30 } }, '`substrat.calls` and `substrat.people` are spellings'],
+  ['calls alone, beside a dependency', { calls: ['billing'], dependencies: [{ app: 'todo' }] }, '`substrat.calls` is a spelling'],
+  ['calls naming nobody', { calls: [] }, 'Drop `substrat.calls`'],
+  ['the dependency alone', { dependencies: [{ app: 'todo' }] }, null],
+])('substrat push warns on %s, naming a replacement that folds to the same declaration', (_, declared, says) => {
+  const warn = vi.fn();
+  const folded = checkedDependencies(declared, warn);
+  if (says === null) return expect(warn).not.toHaveBeenCalled();
+  expect(warn).toHaveBeenCalledOnce();
+  const message = String(warn.mock.calls[0]![0]);
+  expect(message).toContain(says);
+  const written = /"dependencies": (\[.*\]), and drop/.exec(message)?.[1];
+  const replaced = checkedDependencies({ dependencies: written ? JSON.parse(written) : undefined }, () => {});
+  expect({ calls: replaced.calls ?? [], people: replaced.people }).toEqual({ calls: folded.calls, people: folded.people });
 });

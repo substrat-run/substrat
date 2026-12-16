@@ -1,6 +1,6 @@
 import { reviewLine, type EmittedModel, type MigrationDiff } from '@substrat-run/contracts';
 import type { AppDeployments, ChannelHistoryEntry, DeploymentVersion, ReleaseRow } from './api';
-import { delegationNote, grantShapeHolderNotes, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
+import { delegationNote, grantShapeHolderNotes, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDiff, type RegistryLike } from './registry-diff';
 
 /**
  * The Deployments tab's derivations (#1767): the running → available comparison as
@@ -53,6 +53,9 @@ export function permissionDiffItems(diff: RegistryDiff, from: RegistryLike, to: 
   }
   for (const c of diff.delegationChanges) {
     items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `delegation ${c.actor}`, note: delegationNote(c) });
+  }
+  for (const c of diff.offerChanges) {
+    items.push({ kind: c.isNew ? 'added' : c.isGone ? 'removed' : 'changed', name: `offer ${c.contract}`, note: offerNote(c) });
   }
   return items;
 }

@@ -4,6 +4,7 @@ import { actor, domainEvent } from './events.js';
 import { impersonationStamp } from './impersonation.js';
 import { errorCode } from './errors.js';
 import { HOME_SCOPE_TYPE, SCOPE_TYPE_NAME } from './scope-types.js';
+import { processRunStatus } from './declared-wait.js';
 
 /**
  * Platform intents (docs/architecture/platform-intents.md) — how a sandbox-clean vertical asks the
@@ -262,6 +263,57 @@ export type ProvisionChildPayload = z.infer<typeof provisionChildPayload>;
 export const PROVISION_CHILD_KIND = 'provision-child';
 
 /**
+ * The scope a `provision-sibling` or `provision-child` request makes (K-31, two phases): the id an
+ * earlier pass minted and recorded in the request's `result`, so a retry provisions the same scope,
+ * or `mint()`'s on the first pass. One rule for every drain that fulfils one: the control plane's,
+ * and `substrat serve`'s (#4592), which carries no kernel and so passes its own minter.
+ */
+export function provisionedScopeIdOf(prior: unknown, mint: () => string): z.infer<typeof scopeId> {
+  return scopeId.parse(prior && typeof prior === 'object' && 'scopeId' in prior ? (prior as { scopeId: unknown }).scopeId : mint());
+}
+
+/** #2995 (K-64): a child's siblings are its parent's to provision, so a child asking for one is refused in these words. */
+export const childSiblingRefusal = (scopeId: string, parentScopeId: string): string =>
+  `scope ${scopeId} is a child of ${parentScopeId}: its siblings are provisioned by its parent, through provision-child`;
+
+/**
+ * #2995: a parent holds only the child types its own type declares, so another is refused in these
+ * words, the declared ones named (none, where the app declares no types).
+ */
+export const childTypeRefusal = (parentType: string, childType: string, declared: Iterable<string>): string => {
+  const names = [...declared].sort();
+  return `a '${parentType}' scope holds no '${childType}' children (its type declares: ${names.length ? names.join(', ') : 'none'})`;
+};
+
+/** #2995 (K-64): children are one level deep, so a child named as a parent is refused in these words. */
+export const childAsParentRefusal = (parentScopeId: string): string =>
+  `scope ${parentScopeId} is a child itself, and children are one level deep`;
+
+/**
+ * What an app's `/internal/provision` answer left unfixed, or null when it fixed everything it was
+ * asked to: a typed scope is provisioned only once the app answers back its type (#2993), a child
+ * only once it answers back its parent (#2995), because an app built on packages older than either
+ * ignores the field and answers 201 without it. One check for every caller of the door: the control
+ * plane's vertical client, and `substrat serve` (#4592).
+ */
+export function provisionAnswerShortfall(
+  asked: { scopeId: string; scopeType?: string; childOf?: string },
+  answer: unknown,
+): string | null {
+  const body = (answer && typeof answer === 'object' ? answer : {}) as Record<string, unknown>;
+  if (asked.scopeType !== undefined && body['scopeType'] !== asked.scopeType) {
+    return (
+      `the app did not fix scope ${asked.scopeId} as a '${asked.scopeType}' scope (its answer named ` +
+      `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`
+    );
+  }
+  if (asked.childOf !== undefined && body['childOf'] !== asked.childOf) {
+    return `the app did not fix scope ${asked.scopeId} as a child of ${asked.childOf}; it predates child scopes — redeploy it`;
+  }
+  return null;
+}
+
+/**
  * The `archive-scope` intent kind (multi-scope-manyfold.md) — a vertical asking the platform to
  * archive a sibling scope (retiring a Manyfold "site"). The target must belong to the same tenant
  * and vertical as the scope that enqueued the intent; the platform verifies that against its
@@ -305,6 +357,39 @@ export type PeerInvokePayload = z.infer<typeof peerInvokePayload>;
 export const PEER_INVOKE_KIND = 'peer-invoke';
 
 /**
+ * D-90, a proposed K-77 amendment (K-77 step 3): the header the platform sends on the call it delivers
+ * for a queued `peer-invoke`, saying the call was queued. Only on such a call may the calling app start
+ * a process in the target (`InvokeOptions.queued`); a synchronous call never carries it. A header and
+ * not a field of the strict invoke body, so a door from before it ignores it, and the target's kernel
+ * then refuses the start as it always did. Behind the platform credential like every `/internal/*` call,
+ * and the router strips every `x-substrat-*` header from a public request.
+ */
+export const PEER_CALL_QUEUED_HEADER = 'x-substrat-peer-queued';
+/** The one value of {@link PEER_CALL_QUEUED_HEADER}; anything else is not queued. */
+export const PEER_CALL_QUEUED = 'queued';
+
+/**
+ * What the target's peer door answers a queued call: the operation's result and, when the call started
+ * a process there, that run as the app that started it reads it. A run still `running` is the target
+ * answering **accepted**: the drain keeps the intent pending, follows the run
+ * (`/internal/vertical-run-status`), and settles it when the run ends.
+ */
+export const queuedPeerAnswer = z.object({ result: z.unknown(), process: processRunStatus.optional() });
+export type QueuedPeerAnswer = z.infer<typeof queuedPeerAnswer>;
+
+/**
+ * What the drain journals on a queued call whose target is still running the process it started: the
+ * operation's result, and the run with the instance it runs in, so every later pass follows that run
+ * where it is rather than resolving the target again. Read back off the pending row's `result`.
+ */
+export const peerProcessFollow = z.object({
+  invoked: z.string().min(1),
+  result: z.unknown(),
+  process: z.object({ runId: z.string().min(1), scopeId }),
+});
+export type PeerProcessFollow = z.infer<typeof peerProcessFollow>;
+
+/**
  * What a command answers (one-model RFC §5.11): **done** with its result, **accepted** with a
  * handle to follow it by, or **refused** with a taxonomy code. Declared from the start, so a
  * command that later finishes its work after answering does not break a caller who wrote
@@ -337,7 +422,9 @@ export type CommandAnswer = z.infer<typeof commandAnswer>;
  * The settle also writes `peer-call.done` or `peer-call.refused` into the scope (D-90), so a consumer
  * learns of the end without polling, and reads the answer here.
  *
- * The target itself cannot yet answer `accepted`: an operation answers when it has run.
+ * The target answers `accepted` too, when the call started a process there (K-77 step 3, a proposed
+ * amendment): the row stays pending while the run goes on, so the answer stays `accepted` with the
+ * same handle, and becomes `done` when the run ends done, or `refused` (`conflict`) when it fails.
  */
 export function peerInvokeAnswerOf(request: PlatformRequest): CommandAnswer {
   if (request.status === 'pending') return { outcome: 'accepted', handle: request.id };

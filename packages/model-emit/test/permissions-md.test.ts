@@ -110,4 +110,51 @@ describe('renderPermissionsMd', () => {
     expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);
     expect(render({ operations: ['desk/gone'], permissions: ['ticket:write'] })).toThrow(/operation `desk\/gone` \(not registered\)/);
   });
+
+  it('renders every contract this app uses, as whom and with or without personal data (D-89 Q3)', () => {
+    const using = [
+      {
+        ...modules[0]!,
+        manifest: {
+          ...modules[0]!.manifest,
+          uses: [
+            { contract: '@acme/crm.customer@1', as: 'app' as const, personalData: false },
+            { contract: '@acme/people.person@1', as: 'person' as const, personalData: true },
+          ],
+        },
+      },
+    ];
+    const md = renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: using, roles, entityGrants } });
+    expect(md).toContain('Used through a binding');
+    expect(md).toContain('| `@acme/crm.customer@1` | `desk` | the app | withheld |');
+    expect(md).toContain('| `@acme/people.person@1` | `desk` | **the person** | **received** |');
+  });
+
+  it('keeps a pipe in an offered operation inside the May invoke cell', () => {
+    const mod = {
+      manifest: { ...modules[0]!.manifest, offers: [{ contract: '@acme/desk.ticket@1', operations: ['desk/a|b'], permissions: ['ticket:read'] }] },
+      operations: { handlers: { 'desk/a|b': () => null } },
+    };
+    const md = renderPermissionsMd({ pkg: 'desk', entry: 'src/provision.ts', permissions: { modules: [mod], roles, entityGrants } });
+    expect(md).toContain('| `desk/a\\|b` | `ticket:read` |');
+  });
+
+  it('shows each event member an offer releases with the read key it skips, and refuses one the module does not export (D-89)', () => {
+    const offering = (events: string[]) => [
+      {
+        ...modules[0]!,
+        manifest: {
+          ...modules[0]!.manifest,
+          events: { exports: [{ type: 'desk.ticket-opened', schemaVersion: 1, readPermission: 'ticket:read' }] },
+          offers: [{ contract: '@acme/desk.ticket@1', operations: [], permissions: [], events }],
+        },
+      },
+    ];
+    const render = (events: string[]) => () =>
+      renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(events), roles, entityGrants } });
+    expect(render(['desk.ticket-opened'])()).toContain(
+      '| `@acme/desk.ticket@1` | `desk` | — none — | — none — | `desk.ticket-opened` (without `ticket:read`) |',
+    );
+    expect(render(['desk.ticket-closed'])).toThrow(/offer `@acme\/desk\.ticket@1` → event `desk\.ticket-closed` \(not exported\)/);
+  });
 });

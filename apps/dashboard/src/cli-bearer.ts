@@ -49,8 +49,8 @@ export const newBearerMemo = (): BearerMemo => ({ entries: new Map() });
  */
 export type AskWhoami = (token: string) => Promise<Response>;
 
-/** The path the control-plane API answers whoami on, behind the service binding. */
-export const WHOAMI_URL = 'https://control-plane/api/auth/whoami';
+/** Ask only for the login. Older planes also send tenants, which bearerUser ignores. */
+export const WHOAMI_URL = 'https://control-plane/api/auth/whoami?identityOnly=1';
 
 /** The token an `Authorization: Bearer <token>` header carries, or undefined for anything else. */
 export function bearerToken(header: string | undefined | null): string | undefined {

@@ -60,16 +60,20 @@ export interface PublicProvider {
 export async function setupState(): Promise<IssuerState> {
   // Checked rather than trusted — see `wire.ts`. This read gates every screen, so an answer
   // that is not an answer has to become a sentence instead of an eternal "Loading…".
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   return readIssuerJson(await fetch('/api/setup-state'), 'The issuer state', isIssuerState);
+  // boundary-lint-end R14
 }
 
 /** Create the first administrator (only possible while there are no users). */
 export async function createFirstAdmin(body: { email: string; password: string; name: string }): Promise<void> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch('/api/setup', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+  // boundary-lint-end R14
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'setup failed');
 }
 
@@ -83,11 +87,15 @@ export async function createFirstAdmin(body: { email: string; password: string; 
  * administrator they were not one, because the envelope is a truthy object with no `role`.
  */
 export async function currentSession(): Promise<Session | null> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   return readIssuerJson(await fetch('/api/session'), 'The current session', isSessionOrNull);
+  // boundary-lint-end R14
 }
 
 async function githubEmailRequest(path: string, body?: unknown): Promise<Record<string, unknown>> {
+  // boundary-lint-allow R14 a Better Auth route the issuer mounts; auth-server has no app model to generate a client from
   const res = await fetch(`/api/auth/github-email/${path}`, body === undefined ? undefined : { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  // boundary-lint-end R14
   const value = await res.json();
   if (!res.ok) throw new Error(value.message ?? 'Email verification failed. Try signing in again.');
   return value;
@@ -302,7 +310,9 @@ export async function getUser(userId: string): Promise<AdminUser | null> {
  * stay on the server — see the endpoint in `src/admin-api.ts`.
  */
 export async function adminSignInMethods(userId: string): Promise<AdminSignInMethod[]> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/sign-in-methods`);
+  // boundary-lint-end R14
   if (!res.ok) throw new Error(await adminError(res, 'could not read their sign-in methods'));
   return ((await res.json()) as { methods: AdminSignInMethod[] }).methods;
 }
@@ -481,11 +491,13 @@ export function pendingConsent(url: URL): ConsentRequest | null {
  * which is what lets the LOGIN screen name the application too, not just the consent screen.
  */
 export async function oauthClient(clientId: string, oauthQuery: string | null): Promise<OAuthClient | null> {
+  // boundary-lint-allow R14 a Better Auth route the issuer mounts; auth-server has no app model to generate a client from
   const res = await fetch('/api/auth/oauth2/public-client-prelogin', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ client_id: clientId, ...(oauthQuery ? { oauth_query: oauthQuery } : {}) }),
   });
+  // boundary-lint-end R14
   if (!res.ok) return null;
   const body = (await res.json()) as { client_id?: string; client_name?: string; logo_uri?: string };
   return { clientId: body.client_id ?? clientId, name: body.client_name ?? '', icon: body.logo_uri ?? null };
@@ -497,11 +509,13 @@ export async function oauthClient(clientId: string, oauthQuery: string | null): 
  * refuse. A denial is an answer the relying party receives, not a dead end.
  */
 export async function answerConsent(input: { accept: boolean; oauthQuery: string }): Promise<string> {
+  // boundary-lint-allow R14 a Better Auth route the issuer mounts; auth-server has no app model to generate a client from
   const res = await fetch('/api/auth/oauth2/consent', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ accept: input.accept, oauth_query: input.oauthQuery }),
   });
+  // boundary-lint-end R14
   const body = (await res.json().catch(() => ({}))) as {
     // A same-origin `fetch` gets Better Auth's redirect envelope; a top-level navigation gets
     // a 302 and never reaches here. `redirect_uri` is the documented field name and is
@@ -659,7 +673,9 @@ export function linkErrorFrom(url: URL): string | null {
  * parameter to pass — asking about anyone else is not a request this client can even make.
  */
 export async function myPlaces(): Promise<Place[]> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch('/api/account/places', { credentials: 'same-origin' });
+  // boundary-lint-end R14
   return placesOf(await readIssuerJson(res, 'Your places', isPlacesAnswer));
 }
 
@@ -776,11 +792,13 @@ export type SignInRoute =
  * routed to a directory would only send them to a form the issuer then refuses.
  */
 export async function resolveSignInRoute(clientId: string | null, identifier: string): Promise<SignInRoute> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch('/api/sign-in-route', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ client_id: clientId, identifier }),
   });
+  // boundary-lint-end R14
   if (!res.ok) throw new Error('Could not look up how to sign in. Try again.');
   return (await res.json()) as SignInRoute;
 }
@@ -820,7 +838,9 @@ export async function clientOptions(clientId: string | null, issuerProviders: Pu
     // built-in console application (`src/console-client.ts`). The browser never spells that
     // id out, so there is one place the default lives and it is not this one.
     const query = clientId === null ? '' : `?client_id=${encodeURIComponent(clientId)}`;
+    // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
     const res = await fetch(`/api/client-options${query}`);
+    // boundary-lint-end R14
     if (!res.ok) return fallback;
     const body = (await res.json()) as Partial<ClientOptions>;
     return { theme: body.theme ?? {}, defaultLocale: body.defaultLocale ?? 'en', signIn: body.signIn ?? fallback.signIn };
@@ -926,10 +946,12 @@ export async function bankidCancel(orderRef: string): Promise<void> {
  * field names, so this file has one client shape.
  */
 async function authApi<T>(path: string, init?: RequestInit): Promise<T> {
+  // boundary-lint-allow R14 a Better Auth route the issuer mounts; auth-server has no app model to generate a client from
   const res = await fetch(`/api/auth${path}`, {
     ...init,
     headers: init?.body ? { 'content-type': 'application/json', ...init.headers } : init?.headers,
   });
+  // boundary-lint-end R14
   const body = (await res.json().catch(() => ({}))) as {
     error?: string;
     error_description?: string;
@@ -942,10 +964,12 @@ async function authApi<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 async function admin<T>(path: string, init?: RequestInit): Promise<T> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch(`/api/admin${path}`, {
     ...init,
     headers: init?.body ? { 'content-type': 'application/json', ...init.headers } : init?.headers,
   });
+  // boundary-lint-end R14
   const body = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(body.error ?? `request failed (${res.status})`);
   return body as T;
@@ -1132,7 +1156,9 @@ export const PAGE_TEMPLATE_PREVIEW_URL = `/api/admin${PAGE_TEMPLATE_PATH}/previe
 
 /** The install's page template, or null when the built-in page is used. */
 export async function pageTemplate(): Promise<string | null> {
+  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
   const res = await fetch(`/api/admin${PAGE_TEMPLATE_PATH}`);
+  // boundary-lint-end R14
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(await adminError(res, 'could not read the page template'));
   return ((await res.json()) as { body: string }).body;

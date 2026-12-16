@@ -1,8 +1,8 @@
 import { TENANT_HEADER } from '@substrat-run/control-plane-api';
 import type { BuilderAuth, BuilderIdentity } from '@substrat-run/control-plane-api';
-import { PLATFORM_IDENTITY_PROVIDER, platformActorId, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
-import type { ScopeHost } from '@substrat-run/kernel';
-import { sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
+import { PLATFORM_IDENTITY_PROVIDER, platformActorId, substratError, type PlatformActorId, type PrincipalId, type TenantId } from '@substrat-run/contracts';
+import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
+import { emailRefusalOf, sessionFromHeaders, verifySession, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
 
 /**
  * The BUILDER identity seam on the edge (builder-plane.md §4). The mirror of
@@ -91,7 +91,7 @@ export interface StudioTenant extends ResolvedTenant {
  * trial for access.
  */
 export async function studioTenantsFor(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   user: Pick<SessionUser, 'id'>,
 ): Promise<StudioTenant[]> {
   const tenants = await builderTenantsFor(host, user);
@@ -115,19 +115,14 @@ export async function studioTenantsFor(
  * Reads the shared identity directory; empty when the user has not signed up yet.
  */
 export async function builderTenantsFor(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   user: Pick<SessionUser, 'id'>,
 ): Promise<ResolvedTenant[]> {
   const admin = host.admin;
   // The pool must exist to ask which tenants a login is in (central topology). Idempotent.
   await admin.registerIdentityPool(BUILDER_RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
-  const ids = await admin.listIdentityTenants(BUILDER_RESOLVER, PROVIDER, user.id);
-  const out: ResolvedTenant[] = [];
-  for (const id of ids) {
-    const t = await admin.getTenant(BUILDER_RESOLVER, id);
-    if (t) out.push({ id, slug: t.slug, name: t.name });
-  }
-  return out;
+  const tenants = await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id);
+  return tenants.map(({ id, slug, name }) => ({ id, slug, name }));
 }
 
 /**
@@ -136,22 +131,29 @@ export async function builderTenantsFor(
  * several). Null user ⇒ not signed in.
  */
 export async function resolveWhoami(
-  host: ScopeHost,
+  host: CloudflareScopeHost,
   env: OidcEnv,
   request: Request,
-): Promise<{ user: { id: string; email?: string } | null; tenants: ResolvedTenant[] }> {
+): Promise<{ user: { id: string; email?: string } | null; tenants?: ResolvedTenant[] }> {
   const user = await sessionUser(env, request);
   if (!user?.id) return { user: null, tenants: [] };
-  return { user: { id: user.id, email: user.email }, tenants: await builderTenantsFor(host, user) };
+  // The dashboard resolves memberships itself. Only an explicit opt-in skips the directory.
+  const identity = { id: user.id, email: user.email };
+  if (new URL(request.url).searchParams.get('identityOnly') === '1') return { user: identity };
+  return { user: identity, tenants: await builderTenantsFor(host, user) };
 }
 
-export function oidcBuilderReader(host: ScopeHost, env: OidcEnv): BuilderAuth {
+export function oidcBuilderReader(host: CloudflareScopeHost, env: OidcEnv): BuilderAuth {
   return async (request): Promise<BuilderIdentity | null> => {
     const user = await sessionUser(env, request);
     if (!user?.id) return null;
 
-    const tenants = await builderTenantsFor(host, user);
-    if (tenants.length === 0) return null; // no workspace yet — sign up in the dashboard first
+    // Install writes must not register an identity pool during authentication.
+    // A verified login with no matching membership is forbidden, even after removal.
+    const install = request.method === 'POST' && /\/tenants\/[^/]+\/installs(?:\/[^/]+\/update)?$/.test(new URL(request.url).pathname);
+    const tenants = install
+      ? await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id)
+      : await builderTenantsFor(host, user);
 
     // Pick the tenant: an explicit `--tenant` (id or slug), else the sole membership. A
     // multi-tenant user with no selection is ambiguous → decline (the CLI must pass one).
@@ -161,8 +163,16 @@ export function oidcBuilderReader(host: ScopeHost, env: OidcEnv): BuilderAuth {
       : tenants.length === 1
         ? tenants[0]
         : undefined;
+    if (!chosen && install) throw substratError('forbidden', 'Installing or updating apps requires app management permission in this workspace.');
     if (!chosen) return null;
 
-    return { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug };
+    const builder = { actor: await builderActorFor(user.id), tenantId: chosen.id, tenantSlug: chosen.slug };
+    if (!install) return builder;
+    // #4599: the person, for an install's owner seat — their address only where their issuer verified it.
+    const verifiedEmail = user.email && emailRefusalOf(user) === null ? user.email : undefined;
+    return {
+      ...builder,
+      person: { id: user.id, ...(verifiedEmail ? { verifiedEmail } : {}) },
+    };
   };
 }

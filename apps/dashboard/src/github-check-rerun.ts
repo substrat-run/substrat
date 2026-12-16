@@ -1,6 +1,7 @@
 /**
  * A rerun asked for on GitHub, accepted as a new platform build of the same commit (#2957, the
- * rerun half). The pure acceptance boundary only: nothing calls it yet.
+ * rerun half). The pure acceptance boundary: the App webhook calls it through the repository's
+ * link object, behind `GITHUB_PUSH_BUILDS`, off (`github-build-deliveries.ts`).
  *
  * A platform build reported as check runs (apps/builder/src/check-runs.ts) shows a **Re-run**
  * button on each run, and pressing it sends the App a `check_run` delivery with the action
@@ -34,10 +35,9 @@
  * restore) is taken over by a later press or redelivery once `PUSH_CLAIM_STALE_MS` old, as a push's
  * is; a fresh one answers `duplicate`.
  *
- * Not wired, for the reasons the push boundary is not (github-push-build.ts): no route calls it, no
- * link stores an opt-in, and the dashboard has no credential that may start a build. It also needs
- * the App to receive `check_run` deliveries, an App setting beside the `Checks: write` that
- * reporting the runs already needs, which is a person's to change.
+ * Wired off, as the push boundary is (github-push-build.ts): the switch is off, and the dashboard
+ * has no credential that may start a build. It also needs the App to receive `check_run`
+ * deliveries, an App setting beside the `Checks: write` that reporting the runs already needs.
  *
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */

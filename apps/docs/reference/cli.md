@@ -56,6 +56,8 @@ whatever the setting says.
 | `substrat status [slug]` | One app at a glance: what prod serves, the promote waiting for a person and what it needs, recent versions, live previews and recent failures. `--json` for a script. |
 | `substrat changes [slug]` | The open changes: GitHub pull requests, or a hosted repository's studio chat branches, each with its checks and preview. |
 | `substrat installs <slug>` | This workspace's installs of an app, with each one's directory status and served hostname. |
+| `substrat install <slug>` | Install an app this workspace owns at its `prod` version. [No dashboard visit](#install-update). |
+| `substrat update <slug\|scopeId>` | Move an install to its app's current `prod` version, or print why it cannot. |
 | `substrat environment ls\|add\|rm\|serve\|effects\|record\|connector-recording\|pair` | An app's [named environments](#environment): name a pinned preview, serve a version on its own script, give it connections of its own. |
 | `substrat review upload [dir]` / `review list` / `review <id>` | Upload a committed branch for the hosted code review, list your reviews, and print one in the checklist's report shape (`--wait` polls until it has run). Needs the `review` entitlement on the workspace. |
 | `substrat dashboard <path>` | Read one of the dashboard's team routes as JSON with your browser login: an app's members, traffic, settings. [Reads only](#dashboard). |
@@ -177,7 +179,7 @@ written from the declarations the rest of the project is emitted from.
 | `services` | the key the app's service accounts are recorded under, one per role the provision module exports as `SERVICE_ROLES` |
 | `people` | `{ "resolve": "<master>/resolve-person", "profile"?: "<master>/person-profile" }`, for a plugin that takes its people from another app; with `profile`, its operations can read the [profile copy](/concepts/identity) of each person (`ctx.personProfile`) |
 | `refreshTokens` | `true`: the master's half, so a route of its own can call another app as the signed-in person |
-| `signUp` | `{ "role", "record"?, "setting"? }`: open sign-up, below |
+| `signUp` | `{ "role", "admits"?, "record"?, "setting"? }`: open sign-up, below |
 
 **Open sign-up.** With `signUp`, someone signed in whom nothing else lets in (no binding, no open
 owner seat, no invite) and whose issuer verified their address is seated in `role`, and the door
@@ -188,6 +190,14 @@ It is off unless declared: a tenant cannot open it. With `setting`, a non-secret
 module's `envSpec` declares, each install closes or reopens it for itself in its Settings: only
 `open` (in any case) or no value lets a newcomer in, so `closed` or a mistyped value keeps sign-up
 shut, while whoever is already bound still signs in.
+
+With `admits`, an operation that takes no input, the door runs it as the newcomer before it seats
+the role or runs `record`, and a refusal (`permission_denied` or `forbidden`) lets them not in, as if
+sign-up were closed: nothing is written and the request is answered 401. The newcomer holds no role
+when it runs, so it checks nothing that needs one: declare it `narrows: { reason, checks: [],
+unchecked: true }` and read only what is theirs, such as `ctx.verifiedEmail`. That opens sign-up only to the people your own
+records expect. Todo's `todo/invited` refuses everyone no pending invite names, so its invite mail,
+"sign in with this address", is true and nobody else can let themselves in.
 
 The entry is rendered by the `@substrat-run/model-emit` the project itself depends on, so add it
 as a devDependency. The CLI loads it from your `node_modules`, never its own copy. The output is
@@ -237,6 +247,7 @@ is and where the file goes:
 | `types` | a hand-stated type for a schema the printer cannot spell, keyed by the path its refusal prints |
 | `out` | the file to write, a `*.generated.ts` inside the project |
 | `name` | the interface becomes `<name>Client` |
+| `session` | `true`: the app signs in through `@substrat-run/vertical-auth`, so the client gets `me()`, the session read at `/api/me`. It answers the `Session` signed in, a `NeedsSetup` while nobody holds the owner seat, and `null` on a 401. `me<Extra>()` types fields your own session route adds |
 
 `substrat.client` may also be a list, one entry for each base URL the app serves.
 
@@ -265,11 +276,13 @@ Three files describe an app's surface for review: `model.json` (the entities, em
 reads them at run time. They are what a reviewer reads and what the platform records for a version.
 
 A project that declares [`substrat.client`](#client) has that file written and checked by this command
-too. The platform's build does not judge it.
+too, and the platform's build holds it to the source the same way. A project pinning a
+`@substrat-run/model-emit` older than 0.25 cannot render one, so its client is not compared: this command
+and the build both say so and refuse nothing.
 
 **The platform's build holds them to the source.** Every release is built from your source, and
-before the build assembles anything it re-emits each of the three files your source declares and
-compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
+before the build assembles anything it re-emits each of the three files your source declares, and a
+declared client, and compares it with yours, byte for byte. If one differs or is missing, the release is refused: nothing is uploaded
 and no version is recorded, and the refusal names the file, its first differing line and this
 command. Run `substrat surface`, read the diff (`PERMISSIONS.md` is a human checkpoint), commit it
 and push again. `substrat surface --check` in CI catches the same thing before a push.
@@ -545,6 +558,7 @@ substrat serve --peer ../crm=8892 # serve another app beside it, and carry peer 
 substrat serve --tenant acme-co   # model calls for this workspace instead
 substrat serve --no-models        # leave model access out
 substrat serve --any-outbound     # let the app call a host it does not declare, in this run
+substrat serve --peer ../crm --peer-query-only   # a peer call made as the app reaches only queries
 ```
 
 It runs the worker entry your project declares (`substrat.runtimeNeeds.entry`, the generated
@@ -617,6 +631,14 @@ would teach you), a chain of calls stops at the same depth, and the target's own
 the contracts it offers and its switch decide what runs, as on the platform. A target you do not
 serve answers as an app not installed in the tenant.
 
+`serve` marks calls as the platform's router does. With `--peer-query-only` (or
+`PEER_CALLS_QUERY_ONLY=on`, the router's own switch), a call your app makes as itself reaches only an
+operation the target declares a query, and anything else is refused before it runs, as it will be
+once the platform turns its switch on (D-90). It is off by default, as it is hosted. A call made for
+a person is never held this way. And an app answering a call made for a person by another app may
+ask that app who the person is, naming the scope the call came from, as a question about a person
+alone (D-96).
+
 **Contracts.** An app that uses a contract is bound, when `serve` starts, to a served app that offers
 it with a fitting shape, read from each project's `model.json`. A plugin is bound to one app that
 offers everything it uses. Hosted, a person makes that choice when installing. Here the first app
@@ -645,12 +667,16 @@ the copy before you commit it.
 ```bash
 substrat whoami
 # signed in as you@acme.com
-#   acme-co   (Acme Co)
-#   side-org  (Side Org)
+#   Acme Co  [acme-co]  https://app.substrat.net/acme-co-x1y2z3
+#   Side Org  [side-org]  https://app.substrat.net/side-org-a4b5c6
 ```
 
 Prints the signed-in identity and every workspace you can build for — useful before a push if
-you're unsure which workspace a project will act as.
+you're unsure which workspace a project will act as. Each workspace's slug is in brackets,
+followed by its dashboard address. The dashboard addresses a team by a slug of its own, so the
+address is read from the dashboard with your browser login: with a service token, or a control
+plane no dashboard pairs with (`--dashboard <url>` or `SUBSTRAT_DASHBOARD_URL` names one), none
+is printed. The [dashboard's addresses](/platform/dashboard#addresses) continue under it.
 
 ### `push`
 
@@ -671,6 +697,35 @@ input defaults from the project; flags override each:
 | schedules run? | refuse if a module declares `schedules` and they would still go unrun: your own `defineScopeSweeperDO` unbound, the platform's `SWEEPER`/`SweeperDO` names taken, or a `@substrat-run/vertical-host` too old for the platform's sweeper | `--allow-unswept-schedules` |
 | reviewed surface | the platform build refuses a release whose `model.json`, `openapi.json` or `PERMISSIONS.md` is not what its source emits | none: run [`substrat surface`](#surface) and commit |
 | permission surface | derived from `"substrat": { "permissions" }` and shipped in the manifest | check it without pushing: [`--check`](#push-check-the-local-gate-without-pushing) |
+
+#### Push results for tools
+
+`substrat push --promote prod --json` writes one object to stdout and progress and diagnostics
+to stderr. The same contract applies to `push --follow <buildId> --json` and to a push without
+`--promote`. [`push --check --json`](#push-check-the-local-gate-without-pushing) keeps its
+separate permission artifact.
+
+```json
+{"outcome":"live","version":"01J00000000000000000000000","needs":[],"review":null}
+```
+
+- `version` is the published version ID for `promote --version`, or `null` before publication.
+- `live` (exit 0) means the requested channel confirmed that version.
+- `waiting` with `--promote` (exit 2) means admission or a human decision is required.
+  For pending admission, `needs` is `["admission"]`. For a review, `review` has the same fields
+  as `promote --review-only --version <id> --json`, including its text and review binding.
+  It also retains acknowledgements and affected apps from the refusal, even if a fresh
+  comparison shows no changes or the channel has already moved. Check `review.exportBreaks`
+  for installs that still need a decision. When the host reports only counts after serving,
+  `review.exportBreakCounts` gives `{eventTypes, apps}` instead. Show the review to the person making the decision. `needs` lists the acknowledgement flags, including
+  any additional choice reported by the refusal, such as `--without-copy` or `--ack-entitlement-change`.
+  Never apply those flags automatically.
+- Without `--promote`, a successful push exits 0 with `waiting` and `["promotion"]` or
+  `["admission"]`. It leaves the channel alone.
+- `failed` (exit 1 for build, promotion or review-read errors) means completion could not be
+  confirmed. A lost response can follow a successful write. Check the channel before retrying.
+
+Outside a review, `review` is `null`. For `live` and `failed`, `needs` is empty.
 
 **Push refuses a UI that nothing would serve.** A front end ships as native assets: the push
 runs your declared `build`, hashes the output and uploads it to the runtime's asset store.
@@ -765,6 +820,14 @@ on upload and stays the authority. A tree declaring no scope stores asks the pla
 held to the same schema the plane's are. On a push it replaces the plane's registry, so nothing
 is read from the plane; on [`push --check`](#push-check-the-local-gate-without-pushing) it
 replaces the built-in one. Use it for a fork or a driver the platform registry does not hold yet.
+
+Before upload, `push` warns on stderr when a module's `entitlementKey` differs from the
+bare app slug (`team/todo` expects `todo`). An install can succeed but leave operations
+without their required entitlement. Published module keys and tenant-provisioner plan keys
+are allowed. The server checks registry collisions and the separate deployment entitlement list.
+The warning leaves the exit code unchanged. Push checks literal manifest keys in local imports
+of `substrat.permissions` without executing the app. `push --check` also checks computed keys
+on the loaded modules, naming the permissions entry when the declaration file is unknown.
 
 #### `push --check` (the local gate, without pushing)
 
@@ -880,7 +943,10 @@ for a workspace whose key you cannot grant yourself.
 
 A version that changes the database of a private app is released only after the platform has copied
 each install's data, and the promote prints the copies it took. When a copy fails the promote is
-refused, nothing has changed, and the refusal prints the same command with `--without-copy`, which
+refused, nothing has changed, and the refusal prints a command with `--review` and `--without-copy`. The review
+must still match the channel, including when nothing serves yet. If the original command had
+no review binding, the suggested command drops its earlier acknowledgements. Production may
+have moved, so the gate asks again about changes that need approval. The waiver
 releases the version without one and is recorded with the acknowledgements. See
 [a release that changes the database](/guide/deploying#copy-before-the-release).
 
@@ -1084,6 +1150,35 @@ A platform hostname (`--surface` with no `--domain`) is live immediately on the 
 `--domain` custom hostname walks DNS validation. To attach a custom domain to a bare scope id (a
 preview, a test env), reach for [`scope domain`](#scope-domain) instead.
 
+### `install` / `update`
+
+```bash
+substrat install helpdesk --json                       # {"app_scope_id", "hostname", "status", …}
+substrat install helpdesk --name "Support" --config AUTH_PROVIDER=oidc --config OIDC_ISSUER=https://id.example.com
+substrat install helpdesk --people-master <scopeId>    # when more than one install could supply its people
+substrat install <plugin> --host <scopeId> --use <contract>=<scopeId>
+substrat update helpdesk                               # the one install of helpdesk, or name it by scope id
+substrat update <scopeId> --ack-export-break
+```
+
+Both commands require a personal sign-in with permission to manage apps in the selected workspace.
+Owners, admins and members have this permission. Viewers cannot install or update apps.
+
+Choose an app this workspace owns with a `prod` version. The command checks its declared settings.
+If it needs you to choose a people provider, plugin host or contract binding, it lists the
+available installs and the flag to use. A new install requests an owner seat for your verified address. An app that needs a sign-in
+issuer it does not configure itself is refused with the `--config` pair to pass.
+
+A workspace has one install of an app. `install` refuses a second one and names the `update` that
+moves the first. If installation stopped before binding the version, rerun `substrat install`
+with the same options. The retry finishes the existing install. When it skips provisioning,
+`ownerSeat` is `unknown` because the earlier reservation cannot be verified.
+
+`update` moves an install to the version its app's `prod` points at, and says so when it is
+already there. A move that would drop something another app reads is refused with that list, as
+`promote` refuses; `--ack-export-break` moves it anyway. A slug names the workspace's one install
+of that app; with several, name the scope id `substrat installs <slug>` prints.
+
 ### `entitlements`
 
 ```bash
@@ -1188,6 +1283,35 @@ The pull crosses the platform's trust boundary on purpose, so the server side is
   move its data outside the pin.
 
 One-way by design: you pull and diverge; nothing syncs back.
+
+## JSON for builder tools
+
+Append `--json` to these commands. On success stdout is one JSON value, with diagnostics
+on stderr. Lists are arrays, including `[]` when empty. Credential values are omitted.
+
+- `whoami` returns `{user: {id, email}, tenants: [{id, slug, name, dashboardUrl}]}`.
+  An unavailable email or dashboard link is `null`.
+- `login --list` returns `[{controlPlaneUrl, defaultTenant, active, kind}]` in origin order.
+  The default workspace can be `null`. The current environment has `active: true`.
+  Credential kind is `session`, `service`, `both` or `none`. Listing does not test the credentials.
+- `installs <slug>` returns `[{scopeId, name, status, hostname, createdAt}]` newest first,
+  excluding forks. Filter out `status === "archived"` to hide archived installs.
+  The hostname is `null` when no active binding is known. Creation times retain the full timestamp.
+- `hostnames <slug>` returns an array of bindings. `hostnames verify <hostname>` and
+  `hostnames bind <slug> --surface <surface>` return one binding.
+  Each has `{hostname, scopeId, surface, canonical, status, statusNote, validationRecords}`.
+  The note can be `null`. Publish the DNS entries in `validationRecords`, an array of
+  `{type, name, value, status}` with type `CNAME` or `TXT` and nullable status.
+- `entitlements list` returns `[{entitlementKey, plan, quota, expiresAt}]`.
+  Unset plan, quota and expiry are `null`.
+
+Exit **3** means no signed-in identity or no configured login. Exit **4** means a stored
+browser identity was rejected or expired. If a workspace request returns 401 but the
+identity is still valid, the command exits 1. Check the workspace selection with `--tenant`.
+The original request is never replayed to check a session. A service token alone has no browser identity.
+When the identity endpoint returns no user, `whoami --json` emits `{"user":null,"tenants":[]}`
+with the corresponding exit code. A missing login or failed request can leave stdout empty.
+Check the exit code before parsing. `login --list --json` succeeds even with no saved logins.
 
 ## Auth resolution
 

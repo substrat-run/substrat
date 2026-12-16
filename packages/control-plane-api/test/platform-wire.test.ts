@@ -331,7 +331,7 @@ describe('every call a client makes, resolved for a scope', () => {
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
       'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'deleteScope', 'erasePerson', 'personLogins',
-      'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
+      'answerPlatformContract', 'sweepOrphanAttachments', 'verticalInvoke', 'verticalRunStatus', 'exportedEvents', 'importState', 'importEvents', 'importCursorMove'),
     ...each([T, S], 'ownerSeat', 'listMembers', 'listPlatformRequests', 'issuerDeliveryMode', 'listPlatformRequestHistory', 'routeDueDeliveries'),
     ...each([T, S, X, 'x'], 'getPendingPlatformRequest', 'retryPlatformRequest', 'retryExecutorDelivery'),
     ...each([{ scopeId: S }], 'connectorGrant', 'connectorRevoke', 'setLifecycle', 'systemSwitch', 'switchFence', 'systemGrantsStatus',
