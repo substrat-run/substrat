@@ -306,3 +306,5 @@ export {
   connectorCallDataPoint,
 } from './connector-calls.js';
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+
+export { signV4 } from './directory-object-export.js';

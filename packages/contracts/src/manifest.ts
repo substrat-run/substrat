@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { moduleId, permissionKey, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { uploadLinkPolicy } from './attachments.js';
-import { offerSpec, peerSpec } from './peer.js';
-import { parseContractName } from './app-contracts.js';
+import { offerSpec, peerSpec, useSpec } from './peer.js';
+import { contractMemberName, parseContractName } from './app-contracts.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { connectionLandingSpec } from './connection-landing.js';
 import { isKernelNamespace } from './object-ref.js';
@@ -183,6 +183,31 @@ export const consumedEventRef = eventTypeRef.extend({
   delivery: receiverDelivery.optional(),
 });
 export type ConsumedEventRef = z.infer<typeof consumedEventRef>;
+
+/**
+ * An event this module takes THROUGH A USE (D-89, row 14 step 2): a member of a contract another app
+ * offers, from whichever install the tenant's admin bound this one to for that contract. It names
+ * the contract and the member, never the app and never the producer's own type, so the consuming
+ * code depends on what the contract promises and not on how the offering app spells it.
+ *
+ * Its handler goes in `ModuleRegistration.imports[use][event]`. The platform delivers an event its
+ * producer stamps as that member (`ExportedEvent.offered`), and the handler runs AS THIS APP, as an
+ * in-scope consumer does: the default of D-89 Q3, "as the app, without personal data". No
+ * `schemaVersion`: the contract's major is the version, and the push holds a use to the bound offer.
+ *
+ * Its own list, beside `consumes` rather than in it, so no reader of `consumes` can take an entry
+ * that names no `from` and no `type` for an in-scope one. A host that predates the list strips it,
+ * and then refuses the module, since its handler is under a key the manifest does not declare.
+ */
+export const usedContractEvent = z
+  .object({
+    /** The contract, in its canonical `@<owner>/<name>@<major>` spelling. */
+    use: z.string().min(1),
+    /** The event member of that contract. */
+    event: contractMemberName,
+  })
+  .strict();
+export type UsedContractEvent = z.infer<typeof usedContractEvent>;
 
 /**
  * An event type this module lets OTHER verticals of the same tenant receive (#1705).
@@ -650,6 +675,9 @@ export const moduleManifest = z.object({
     // #1705: what other verticals of the same tenant may receive. Optional and additive
     // (D-28): every earlier manifest parses unchanged and exports nothing.
     exports: z.array(eventExport).optional(),
+    // D-89 (row 14 step 2): events taken through a use, by contract and member. Optional and
+    // additive (D-28). See `usedContractEvent`.
+    uses: z.array(usedContractEvent).optional(),
   }),
   migrations: z.object({
     journalDir: z.string().min(1), // Drizzle journal location within the package
@@ -760,6 +788,13 @@ export const moduleManifest = z.object({
   //
   // Optional: additive-only surface (D-28) — every earlier manifest still parses.
   offers: z.array(offerSpec).optional(),
+  // USES (D-89 Q3): the contracts this module's app uses, each with whom a call through it is made as
+  // and whether a person's data reaches the app through it, derived from the model by `usesDeclaredBy`.
+  // PERMISSIONS.md renders every one, so acting as the person, or receiving personal data, is part of
+  // the reviewed permission diff. See `useSpec`.
+  //
+  // Optional: additive-only surface (D-28) — every earlier manifest still parses.
+  uses: z.array(useSpec).optional(),
   // DELEGATIONS (#3161): other apps of the same tenant that may act for a PERSON here — a master
   // calling its plugin as the signed-in person, with that person's token exchanged at the issuer
   // — each with the keys of this vertical it may act with. Where `peers` seats keys for the app
@@ -947,6 +982,26 @@ export const moduleManifest = z.object({
       });
     }
   }
+  // D-89: one entry per (contract, member), the contract spelled canonically, as an offer's is.
+  const usedEvents = new Set<string>();
+  for (const [i, u] of (m.events.uses ?? []).entries()) {
+    if (parseContractName(u.use)?.canonical !== u.use) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['events', 'uses', i, 'use'],
+        message: `module '${m.id}' takes events through '${u.use}', which is not a contract name in its canonical @<owner>/<name>@<major> spelling`,
+      });
+    }
+    const key = `${u.use}\u0000${u.event}`;
+    if (usedEvents.has(key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['events', 'uses', i],
+        message: `module '${m.id}' takes '${u.event}' through ${u.use} twice — one entry per contract and member`,
+      });
+    }
+    usedEvents.add(key);
+  }
   const exported = new Set<string>();
   for (const [i, e] of (m.events.exports ?? []).entries()) {
     if (exported.has(e.type)) {
@@ -1002,6 +1057,21 @@ export const moduleManifest = z.object({
           "`delivery: { key: 'entity' }` on each in `events.emits` (`deliveryDeclaredBy`), so one entity's events are sent in order",
       });
     }
+  }
+  // D-89 Q3: one entry per contract, spelled canonically, as an offer's.
+  const used = new Set<string>();
+  for (const [i, u] of (m.uses ?? []).entries()) {
+    if (parseContractName(u.contract)?.canonical !== u.contract) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['uses', i, 'contract'],
+        message: `module '${m.id}' uses '${u.contract}', which is not a contract name in its canonical @<owner>/<name>@<major> spelling`,
+      });
+    }
+    if (used.has(u.contract)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['uses', i, 'contract'], message: `module '${m.id}' uses ${u.contract} more than once — declare it once` });
+    }
+    used.add(u.contract);
   }
   // #3161: one entry per actor, for the reason `peers` has one per vertical: two would be read
   // as their union, and a reviewer reading the second would not see the first.

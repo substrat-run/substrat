@@ -231,6 +231,9 @@ export interface DeploymentRow {
   listed: boolean;
   versions: DeploymentVersion[];
   channels: ({ channel: string; versionId: string; servingVersionId?: string | null })[];
+  repository: { state: string; kind: string; projectId?: string; branch?: string; owner?: string; repo?: string; directory?: string };
+  versionsTotal: number;
+  gitRepo: string | null;
 }
 
 /** `deploymentVersion` — a published schema, not a stored row. */
@@ -472,10 +475,10 @@ export interface ProcessMapView {
 
 /** `promotionReviewRow` — a published schema, not a stored row. */
 export interface PromotionReviewRow {
-  serving: { versionId: string } | null;
-  incoming: { versionId: string };
-  servingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; offers?: { contract: string; operations: string[]; permissions: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
-  incomingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; offers?: { contract: string; operations: string[]; permissions: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
+  serving: { versionId: string; version?: string } | null;
+  incoming: { versionId: string; version?: string };
+  servingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; uses?: ({ contract: string; as: "app" | "person"; personalData: boolean })[]; offers?: { contract: string; operations: string[]; permissions: string[]; events?: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
+  incomingRegistry: { permissions: { key: string; description: string; declaredBy: string[]; holder?: "system" }[]; roles: ({ key: string; permissions: string[]; source: string | "vertical"; holder?: "person" | "system" })[]; entityGrants?: ({ entityType: string; permissions: string[]; bootstrap?: true; holder?: "self" | "grantee" | { table: string; idColumn: string; principalColumn: string }; retired?: string[]; bind?: { permission: string } })[]; exports?: { type: string; schemaVersion: number; readPermission: string; declaredBy: string[] }[]; imports?: { from: string; type: string; schemaVersion: number; declaredBy: string[] }[]; connections?: { provider: string; operation: string; permission: string; options?: Record<string, unknown>; bind?: "on-request"; declaredBy: string[] }[]; connectors?: { provider: string; grants: string[] }[]; delegations?: ({ actor: string; permissions: string[] | "own"; channels?: ("mcp" | "peer")[]; declaredBy: string[] })[]; uses?: ({ contract: string; as: "app" | "person"; personalData: boolean })[]; offers?: { contract: string; operations: string[]; permissions: string[]; events?: string[]; declaredBy: string[] }[]; stores?: { binding: string; operations: { operation: string; permission: string }[] }[]; scopeTypes?: ({ name: string; modules: string[]; roles: string[]; stores: string[]; children: string[]; accepts: ("direct" | "parent" | "app")[]; ownerRole?: string })[] } | null;
   migrations: { baseline: "version" | "none" | "unavailable"; added: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; changed: ({ moduleId: string; version: string; sql: string | null; moves?: Record<string, string>; discards?: Record<string, string>; declarationsLeftOut?: true; edited?: "sql" | "declarations" })[]; total: number; truncated: boolean } | null;
   exportBreaks: { affected: ({ tenantId: string; scopeId: string; vertical: string; version: string | null; type: string; schemaVersion: number; incoming: number | null })[]; otherTenants?: number } | null;
   review: { base: string | null; digest: string } | null;
@@ -1093,6 +1096,13 @@ export interface DashboardClient {
   getPromotionReview(input: { slug: string; versionId: string }): Promise<PromotionReviewRow>;
 
   /**
+   * This team's id, name and the slug its dashboard pages are addressed by
+   *
+   * `GET /about` — `dashboard/get-team`
+   */
+  getTeam(input: Record<string, never>): Promise<{ id: string; name: string; slug: string }>;
+
+  /**
    * One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited
    *
    * `GET /traces/{traceId}` — `dashboard/get-trace`
@@ -1282,11 +1292,11 @@ export interface DashboardClient {
   listDeploymentIssues(input: { slug: string }): Promise<FailureGroupRow[]>;
 
   /**
-   * The verticals this team pushed, with their versions and where the prod channel points
+   * Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.
    *
    * `GET /deployments` — `dashboard/list-deployments`
    */
-  listDeployments(): Promise<DeploymentRow[]>;
+  listDeployments(input: { versions?: string }): Promise<DeploymentRow[]>;
 
   /**
    * One page of this team's custom domains (the platform default each app rides is not listed)
@@ -1933,6 +1943,8 @@ export const reads = {
   getProcessNote: read("dashboard/get-process-note", "getProcessNote"),
   /** What promoting a version to prod would change in the permission surface and the SQL, read before the acknowledgement is given */
   getPromotionReview: read("dashboard/get-promotion-review", "getPromotionReview"),
+  /** This team's id, name and the slug its dashboard pages are addressed by */
+  getTeam: read("dashboard/get-team", "getTeam"),
   /** One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited */
   getTrace: read("dashboard/get-trace", "getTrace"),
   /** One PR of a linked repo and its preview: what the Build preview page shows */
@@ -1979,7 +1991,7 @@ export const reads = {
   listDeploymentFailures: read("dashboard/list-deployment-failures", "listDeploymentFailures"),
   /** A vertical's failures grouped by shape, over the evidence window */
   listDeploymentIssues: read("dashboard/list-deployment-issues", "listDeploymentIssues"),
-  /** The verticals this team pushed, with their versions and where the prod channel points */
+  /** Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions. */
   listDeployments: read("dashboard/list-deployments", "listDeployments"),
   /** One page of this team's custom domains (the platform default each app rides is not listed) */
   listDomains: read("dashboard/list-domains", "listDomains"),
@@ -2274,6 +2286,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "GET", undefined, omit(input, ["scopeId"])),
     getPromotionReview: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote-review`, "GET", undefined, omit(input, ["slug"])),
+    getTeam: (input: Args) =>
+      send("/about", "GET", undefined, input),
     getTrace: (input: Args) =>
       send(`/traces/${encodeURIComponent(String(input.traceId))}`, "GET", undefined, omit(input, ["traceId"])),
     githubPreviewRequest: (input: Args) =>
@@ -2328,8 +2342,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/failures`, "GET", undefined, omit(input, ["slug"])),
     listDeploymentIssues: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/issues`, "GET", undefined, omit(input, ["slug"])),
-    listDeployments: () =>
-      send("/deployments", "GET", undefined, undefined),
+    listDeployments: (input: Args) =>
+      send("/deployments", "GET", undefined, input),
     listDomains: (input: Args) =>
       send("/domains", "GET", undefined, input),
     listEntitlements: () =>
