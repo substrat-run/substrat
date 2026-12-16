@@ -688,7 +688,11 @@ export function admitImport(
   caller: VerticalCaller,
   offers: OfferDeclarations | undefined,
   wants: { peerHandled: boolean; useHandled: boolean },
+  pushed = false,
 ): ImportAdmission {
+  // A push has no watermark. Journal unhandled events (including withheld uses) without
+  // granting a peer subject or retrying a delivery that can never run a handler.
+  if (pushed && !wants.peerHandled && !wants.useHandled) return { peer: null };
   try {
     return { peer: admitPeer(db, peers, caller, null, offers) };
   } catch (err) {

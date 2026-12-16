@@ -146,14 +146,14 @@ it('answers an install bound to the caller for a contract, which takes the type 
   await host.admin.createTenant(staff, { id: t, slug: `usesub-${t.toLowerCase()}`, name: 'Uses' });
   const ORDERS = '@acme/shop.orders@1';
   const event = { payload: { type: 'object' } };
-  const installed = async (vertical: string, model: unknown) => {
+  const installed = async (vertical: string, model: unknown, extra: Parameters<typeof manifest>[0] = {}) => {
     const s = scopeId.parse(ulid());
     await dir().provisionScope(t, s, resolveScopeRecord({ tenantId: t, scopeId: s, vertical }), new Date().toISOString());
     await host.admin.activateScope(staff, t, s);
     const version = ulid();
     await host.admin.publishVersion(staff, {
       id: version, verticalSlug: vertical, version: `1.0.${version.toLowerCase()}`, manifestDigest: `m-${version}`, permissionDigest: 'p', migrationDigest: 'g',
-      deploymentRef: `d-${version.toLowerCase()}`, manifestJson: JSON.stringify({ ...JSON.parse(manifest({})), model }),
+      deploymentRef: `d-${version.toLowerCase()}`, manifestJson: JSON.stringify({ ...JSON.parse(manifest(extra)), model }),
     });
     await host.admin.bindScopeVersion(staff, t, s, version);
     return s;
@@ -180,4 +180,23 @@ it('answers an install bound to the caller for a contract, which takes the type 
       ],
     },
   });
+
+  for (const slug of ['acme/second', 'acme/mixed']) {
+    await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: t });
+  }
+  // The relay reaches the first install. The second install cannot subscribe it.
+  await installed('acme/second', uses(['order-paid']));
+  const second = await installed('acme/second', uses(['order-paid']));
+  await host.admin.setPeerBinding(staff, t, second, PRODUCER, shop, [ORDERS]);
+  expect((await dir().relaySubscribers(t, shop, PRODUCER, TYPE)).subscribers.map((s) => s.app)).not.toContain('acme/second');
+
+  const mixed = await installed('acme/mixed', uses(['item-viewed']), {
+    imports: imports(TYPE), importDelivery: [{ from: PRODUCER, type: TYPE, delivery: { attempts: 3, ordered: true } }],
+  });
+  await host.admin.setPeerBinding(staff, t, mixed, PRODUCER, shop, [ORDERS]);
+  const paid = await dir().relaySubscribers(t, shop, PRODUCER, TYPE);
+  const viewed = await dir().relaySubscribers(t, shop, PRODUCER, 'shop.item-viewed');
+  expect(paid.subscribers).toContainEqual({ app: 'acme/mixed', delivery: { attempts: 3, ordered: true } });
+  expect(paid.types?.['acme/mixed']).toEqual([TYPE, 'shop.item-viewed']);
+  expect(viewed.types?.['acme/mixed']).toEqual(paid.types?.['acme/mixed']);
 });

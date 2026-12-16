@@ -6629,6 +6629,7 @@ export class SqliteScopeHost implements ScopeHost {
         { vertical: source.vertical, scope: source.scopeId },
         this.offerDeclarations(),
         this.crossVertical.wants(source.vertical, batch),
+        edge === null,
       );
       if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
       const subject = admission.peer;

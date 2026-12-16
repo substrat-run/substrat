@@ -17,7 +17,7 @@ import {
   type RelaySubscriber,
   type TenantId,
 } from '@substrat-run/contracts';
-import type { PeerCallerState } from './peer-call-target.js';
+import { readPeerCallTarget, type PeerCallerState } from './peer-call-target.js';
 
 /**
  * The directory's answer to a sending broker's `subscribers` (K-74, rfc/broker-and-tenant-isolation.md
@@ -56,7 +56,8 @@ import type { PeerCallerState } from './peer-call-target.js';
  * A member the offer maps to a type another member already took is left out: a type is offered as one
  * member. A named environment's caller is answered by imports alone, since a binding is between installs.
  *
- * Three SQL reads, the bindings one only for a production caller; two JSON paths of each manifest leave
+ * The relay forwards by app. Only the install that forward resolves to can subscribe through a use.
+ * For production, resolve each bound app once. Two JSON paths of each manifest leave
  * SQLite, plus the model's uses of each bound install and the caller's own offers.
  */
 export interface RelaySubscribersRow {
@@ -170,6 +171,7 @@ export function readRelaySubscribers(
 
   const byApp = new Map<string, RelaySubscriber>();
   const types: Record<string, string[]> = {};
+  const imported = new Map<string, string[]>();
   const tenant: PeerTenant = { id: tenantId as TenantId, slug };
   // Production's install for production's caller; for a named environment's, the scope of its pair.
   const answers = (s: { scope_id: string; vertical: string; kind: string | null; forked_from: string | null }): boolean => {
@@ -199,6 +201,7 @@ export function readRelaySubscribers(
     // registered app, in either spelling a pinned install allows (#2252).
     const names = (from: string) => samePeerVertical(producer, from, slug);
     const taken = imports.rows.filter((r) => names(r.from)).map((r) => r.type);
+    imported.set(s.scope_id, taken);
     if (!taken.includes(type)) continue;
     types[s.vertical] = taken;
     const delivery = importDeliveryOfManifestJson(stored);
@@ -209,7 +212,15 @@ export function readRelaySubscribers(
     const declared = delivery.kind === 'declared' ? delivery.rows.find((r) => r.type === type && names(r.from)) : undefined;
     byApp.set(s.vertical, { app: s.vertical, ...(declared ? { delivery: declared.delivery } : {}) });
   }
-  const offered = bound.length > 0 ? usesTaking(installs, bound, callerScopeId, producer, type, byApp, types) : {};
+  const targets = new Map<string, string | null>();
+  const receives = (app: string, scope: string) => {
+    if (!targets.has(app)) {
+      const { row } = readPeerCallTarget(sql, tenantId, callerScopeId, producer, app);
+      targets.set(app, row.outcome === 'resolved' ? row.target?.scope_id ?? null : null);
+    }
+    return targets.get(app) === scope;
+  };
+  const offered = bound.length > 0 ? usesTaking(installs, bound, callerScopeId, producer, type, byApp, types, imported, receives) : {};
   return {
     caller: { state, status },
     subscribers: [...byApp.values()],
@@ -231,6 +242,8 @@ function usesTaking(
   type: string,
   byApp: Map<string, RelaySubscriber>,
   types: Record<string, string[]>,
+  imported: ReadonlyMap<string, string[]>,
+  receives: (app: string, scope: string) => boolean,
 ): Record<string, OfferedMember[]> {
   const own = installs.find((s) => s.scope_id === callerScopeId);
   const offers = own?.offers_json ? appContractsOfManifestJson(JSON.stringify({ model: { offers: JSON.parse(own.offers_json) as unknown } }))?.offers : undefined;
@@ -241,6 +254,7 @@ function usesTaking(
     // An install not live, the caller's own app, or an app already answered for (one subscriber per app).
     if (!consumer || consumer.vertical === producer || out[consumer.vertical]) continue;
     const app = consumer.vertical;
+    if (!receives(app, consumer.scope_id)) continue;
     const read =
       Number(consumer.has_manifest) === 1 && Number(consumer.manifest_valid) !== 1
         ? null
@@ -257,9 +271,13 @@ function usesTaking(
         if (t && !taken.some((r) => r.type === t)) taken.push({ type: t, contract, event });
       }
     }
-    if (!taken.some((r) => r.type === type)) continue;
+    // sequence.previous spans the whole subscription, including the other delivery path.
+    const usesType = taken.some((r) => r.type === type);
+    if (taken.length && (usesType || types[app])) {
+      types[app] = [...new Set([...(types[app] ?? imported.get(consumer.scope_id) ?? []), ...taken.map((r) => r.type)])];
+    }
+    if (!usesType) continue;
     out[app] = taken;
-    types[app] = [...new Set([...(types[app] ?? []), ...taken.map((r) => r.type)])];
     if (!byApp.has(app)) byApp.set(app, { app });
   }
   return out;
