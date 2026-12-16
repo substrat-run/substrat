@@ -153,9 +153,10 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
+  row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
-    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'revokeConnection', 'linkIdentity',
+    'grantEntitlement', 'revokeEntitlement', 'insertConnection', 'updateConnectionSecret', 'selectConnectorReleaseAndAudit', 'revokeConnection', 'linkIdentity',
     'unlinkIdentity'].map((m) => row(m, 'writeAndAudit → D', 'tenant')),
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
