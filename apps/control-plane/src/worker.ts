@@ -368,6 +368,8 @@ import {
   type OutsideConnectorReleaseBytes,
   type OutsideConnectorNamespace,
   type OutsideConnectorScriptUploader,
+  type OutsideConnectorReleaseOf,
+  outsideConnectorReleaseOf,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -2525,7 +2527,7 @@ function storeReleasesFor(env: Env) {
  */
 function outsideConnectorReleasesFor(
   env: Env,
-): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader } | undefined {
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader; namespace?: OutsideConnectorNamespace } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
   // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
@@ -2535,7 +2537,8 @@ function outsideConnectorReleasesFor(
       ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
       : undefined;
   return {
-    ...(deploy ? { deploy } : {}),
+    // The binding is used only beside the namespace scripts are put up in, so a call reaches what was deployed.
+    ...(deploy ? { deploy, ...(env.OUTSIDE_CONNECTORS ? { namespace: env.OUTSIDE_CONNECTORS } : {}) } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);
@@ -2545,6 +2548,21 @@ function outsideConnectorReleasesFor(
         await bucket.put(key, bytes);
       },
     },
+  };
+}
+
+/** #2614: the upsert relay's `outsideRelease` on a vertical's doors, when this control plane keeps releases. */
+function outsideReleaseOptionFor(env: Env): { outsideRelease?: OutsideConnectorReleaseOf } {
+  const releases = outsideConnectorReleasesFor(env);
+  if (!releases) return {};
+  const host = hostFor(env);
+  return {
+    outsideRelease: outsideConnectorReleaseOf({
+      admin: host.admin,
+      actor: CONNECTION_RELAY_ACTOR,
+      bytes: releases.bytes,
+      compiled: (provider) => !!connectionInspectorsFor(env)[provider],
+    }),
   };
 }
 
@@ -3092,6 +3110,9 @@ function connectionUpsertOptionsFor(
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
     declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    // #2614 (RFC §3): an outside provider's fields and standing grants are its approved release's, on
+    // this door as on the tenant's: the same reading, so no door holds a connection to the caller's.
+    ...outsideReleaseOptionFor(env),
     // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
     // environment given connections of its own may hold its own of with no landing (Scrive).
     scopeOwned: {

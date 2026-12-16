@@ -41,6 +41,7 @@ import {
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
+  outsideConnectorProvider,
   outsideConnectorReleaseUpload,
   SubstratError,
   substratError,
@@ -52,6 +53,7 @@ import {
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
+import type { OutsideConnectorReleaseOf } from './connection-relay.js';
 import { PLATFORM_MODULES } from './platform-entry.js';
 import { newestAdminRow } from './store-releases.js';
 
@@ -284,6 +286,128 @@ export async function liveOutsideConnectorApproval(input: {
     },
   });
   return found?.approval ?? undefined;
+}
+
+/**
+ * The release a new connection of `provider` runs (RFC §3, Q2): its newest live approval that records
+ * no isolation condition unmet, admitted on this read. Approving is the staff action that sets it, so a
+ * newer approval becomes the default for new connections and an existing connection stays where it is
+ * until it is moved. Undefined when no such approval is among the newest rows read.
+ */
+export async function currentOutsideConnectorRelease(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  scan?: number;
+}): Promise<{ release: OutsideConnectorRelease; approval: OutsideConnectorApproval } | undefined> {
+  // The newest row naming a digest is its state: an approval is live, a revoke is not.
+  const seen = new Set<string>();
+  const digest = await newestAdminRow<string>({
+    admin: input.admin,
+    actor: input.actor,
+    action: [OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke],
+    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+    unreadable: `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+    match: (entry) => {
+      const after = entry.after as Partial<OutsideConnectorReleaseAudit> | null;
+      if (after?.provider !== input.provider || typeof after.digest !== 'string' || seen.has(after.digest)) return undefined;
+      seen.add(after.digest);
+      if (entry.action !== OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve) return undefined;
+      const review = (after as OutsideConnectorReleaseAuditApproval).isolationReview;
+      return OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.every((c) => review?.[c]?.met === true) ? after.digest : undefined;
+    },
+  });
+  return digest === undefined ? undefined : admitOutsideConnectorRelease({ ...input, digest });
+}
+
+/**
+ * #2614 (RFC §3): the release an outside provider's connection is held to at every door into the
+ * upsert relay (the tenant's, a consent round's, a vertical's own relay): the one `digest` names,
+ * admitted, or the provider's current release. A provider `compiled` names, a provider no outside
+ * connector may be, or one with no admitted release, is no outside connector here, and is connected
+ * as before. One function, so no door holds a connection to the caller's grants by leaving it out.
+ */
+export function outsideConnectorReleaseOf(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  compiled: (provider: string) => boolean;
+}): OutsideConnectorReleaseOf {
+  return async (provider, digest) => {
+    if (input.compiled(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+    try {
+      const admitted = digest
+        ? await admitOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider, digest })
+        : await currentOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider });
+      if (!admitted) return undefined;
+      return { digest: admitted.release.digest, approvalId: admitted.approval.approvalId, manifest: admitted.release.manifest };
+    } catch (e) {
+      // A refusal of the release (403, 404, 409) is the caller's answer. An unreadable admin log
+      // (503), or any other 5xx, is the platform's: it reaches the boundary as itself, to be retried.
+      if ((e instanceof SubstratError || e instanceof ControlPlaneError) && e.status < 500) {
+        return { refused: `the release '${provider}' would run cannot be used: ${e.message}` };
+      }
+      throw e;
+    }
+  };
+}
+
+/**
+ * The providers an approval names among the newest rows read, newest first: the outside connectors
+ * the catalog may list. Each is then read through {@link outsideConnectorCatalogEntry}, which leaves out
+ * one with no admitted release.
+ */
+export async function outsideConnectorProviders(input: { admin: HostAdmin; actor: PlatformActorId; scan?: number }): Promise<string[]> {
+  const providers: string[] = [];
+  await newestAdminRow<never>({
+    admin: input.admin,
+    actor: input.actor,
+    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve,
+    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+    unreadable: 'the approvals of outside connectors could not be read; try again shortly',
+    match: (entry) => {
+      const provider = (entry.after as Partial<OutsideConnectorReleaseAudit> | null)?.provider;
+      if (typeof provider === 'string' && !providers.includes(provider)) providers.push(provider);
+      return undefined;
+    },
+  });
+  return providers;
+}
+
+/** One provider's entry in the catalog a connect form reads: what its current release asks for. */
+export interface OutsideConnectorCatalogEntry {
+  readonly provider: string;
+  readonly digest: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly roles: readonly string[];
+  readonly grants: readonly string[];
+  readonly outbound: readonly string[];
+  /** The credential's fields; a value is sent only to its hosts, added by the relay. */
+  readonly credentialFields: readonly { readonly name: string; readonly sentTo: readonly string[] }[];
+}
+
+/** The catalog entry of `provider`, from its current release (RFC §3), or undefined when it has none. */
+export async function outsideConnectorCatalogEntry(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+}): Promise<OutsideConnectorCatalogEntry | undefined> {
+  const current = await currentOutsideConnectorRelease(input);
+  if (!current) return undefined;
+  const { manifest } = current.release;
+  return {
+    provider: input.provider,
+    digest: current.release.digest,
+    packageName: manifest.packageName,
+    packageVersion: manifest.packageVersion,
+    roles: manifest.roles,
+    grants: manifest.grants,
+    outbound: manifest.outbound,
+    credentialFields: manifest.credentialFields.map((f) => ({ name: f.name, sentTo: f.sentTo })),
+  };
 }
 
 /**
