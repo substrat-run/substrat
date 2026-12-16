@@ -254,8 +254,8 @@ listed them as deferred:
   alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
   `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
   from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
-  platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
-  unset by default). The `*/15` pass still runs, as the check.
+  platform-intent drain arms the scope's own wake too, and so can the lake drain (behind
+  `SCOPE_WAKE_PHASES=events`, unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
   erasures owed to apps that take their people from an erased person's app
   (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed

@@ -28,8 +28,11 @@ import { BROKER_LIVE_HOLD_MS, brokerHoldFrom, lakeHoldOf } from '../src/delivery
 // A valid ULID platform actor; the dev stub (enabled via ALLOW_DEV_ACTOR in
 // vitest.config.ts) trusts this header verbatim.
 const ACTOR = ulid();
-/** K-69: every kick is answered who owns each phase; with `SCOPE_WAKE_PHASES` unset, the pass owns both. */
-const PASS_OWNS_BOTH = { platformRequests: 'pass', events: 'pass', broker: 'off' };
+/**
+ * K-69: every kick is answered who owns each phase. The drain object is bound here, so the intents are
+ * the scope's; the lake stays the pass's with `SCOPE_WAKE_PHASES` unset.
+ */
+const INTENTS_TO_SCOPE = { platformRequests: 'scope', events: 'pass', broker: 'off' };
 const authed = {
   [DEV_ACTOR_HEADER]: ACTOR,
   'content-type': 'application/json',
@@ -551,7 +554,7 @@ describe('router kick — /internal/drain-scope', () => {
     it("asks the producer's coalescer, and a second kick inside the window is deferred, not a second pass", async () => {
       const first = await kickRoute({}, exportsKick(producers[0]!));
       expect(first.status).toBe(200);
-      expect(await first.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, wake: PASS_OWNS_BOTH, crossVertical: 'ran' });
+      expect(await first.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, wake: INTENTS_TO_SCOPE, crossVertical: 'ran' });
       expect(await (await kickRoute({}, exportsKick(producers[0]!))).json()).toMatchObject({ crossVertical: 'deferred' });
       // Another producer is its own coalescer.
       expect(await (await kickRoute({}, exportsKick(producers[1]!))).json()).toMatchObject({ crossVertical: 'ran' });
@@ -580,7 +583,7 @@ describe('router kick — /internal/drain-scope', () => {
       const res = await kickRoute({}, intentsKick(producers[0]!));
       expect(res.status).toBe(200);
       // Run from the object's alarm, never in the router's `waitUntil` that this request lives in.
-      expect(await res.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: PASS_OWNS_BOTH });
+      expect(await res.json()).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, drain: 'deferred', wake: INTENTS_TO_SCOPE });
       const spy = spyNamespace();
       expect(await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(ulid()))).json()).toMatchObject({ drain: 'not-on-record' });
       expect(spy.asked).toEqual([]);
@@ -612,9 +615,9 @@ describe('router kick — /internal/drain-scope', () => {
     it("A5: tells an install its tenant's delivery mode, a fork always off, and declines a broker's ask unless the tenant is live", async () => {
       const intentsKick = (scopeId: string, extra: object = {}) => ({ tenantId: t, scopeId, platformRequests: true, exports: false, ...extra });
       const wakeOf = async (over: Record<string, unknown>, body: object) => ((await (await kickRoute(over, body)).json()) as { wake: unknown }).wake;
-      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, broker: 'shadow' });
+      expect(await wakeOf({ DELIVERY_BROKER_SHADOW: t }, intentsKick(producers[0]!))).toEqual({ ...INTENTS_TO_SCOPE, broker: 'shadow' });
       // Live: the scope keeps looking on its back-off, which is the backstop behind its broker.
-      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!))).toEqual({ ...PASS_OWNS_BOTH, platformRequests: 'scope', broker: 'live' });
+      expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(producers[0]!))).toEqual({ ...INTENTS_TO_SCOPE, broker: 'live' });
       // `all` follows the running version, and this install's is on no record.
       expect(await wakeOf({ DELIVERY_BROKER_LIVE: 'all' }, intentsKick(producers[0]!))).toMatchObject({ broker: 'off' });
       expect(await wakeOf({ DELIVERY_BROKER_LIVE: t }, intentsKick(fork))).toMatchObject({ broker: 'off' });
