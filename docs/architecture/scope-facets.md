@@ -199,7 +199,7 @@ is sealed and recorded while it is still empty, as a move would leave it, and a 
 (`newScopes: 'supervised'` on the scope host). A release that runs the object form alone (the
 declaration taken back) refuses a scope started this way, as one routed before the move, and a
 rollback (below) gives it its rows in the object form. It is behind the same switches as the first
-spelling, off in every environment.
+spelling: on in TEST since 16 December, off in production.
 
 **Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
@@ -301,7 +301,8 @@ call, which a cache would have to bound without letting a route outlive a move.
 ## 7. What is not built, and what is not measured
 
 - **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), and a push can ship
-  its facet, behind two switches that are off in every environment (#3466). A deployed var holds
+  its facet, behind two switches (#3466): `SCOPE_FACETS` on the control plane and the builder, on in
+  TEST since 16 December for new scopes and off in production. A deployed var holds
   5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
   adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
   digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform
