@@ -46,6 +46,13 @@ describe('the contract bindings an install was last handed (app contracts step 5
   const bound = seatedContractsOf([{ callerScopeId: 'S-notes', vertical: 'notes', contracts: [PERSON] }]);
   const FOLLOW_UP = { target: 'v4', receiptBehind: false };
 
+  it('reseats legacy binding markers once even when the directory list has not changed', () => {
+    const legacy = install({ boundShapes: { versionId: 'v4', types: [], contracts: [`notes S-notes ${PERSON}`] } });
+    expect(provisionReconcileTarget(legacy, SERVING, bound)).toEqual(FOLLOW_UP);
+    const refreshed = install({ boundShapes: { versionId: 'v4', types: [], contracts: bound } });
+    expect(provisionReconcileTarget(refreshed, SERVING, bound)).toBeNull();
+  });
+
   it('is due while the directory holds another list than the reconcile delivered, either way round, and not judged unread', () => {
     const handed = install({ boundShapes: { versionId: 'v4', types: [], contracts: bound } });
     expect(provisionReconcileTarget(install(), SERVING, bound)).toEqual(FOLLOW_UP);

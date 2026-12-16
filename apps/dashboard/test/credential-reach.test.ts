@@ -13,7 +13,8 @@ import { tenantCredentialPin } from '@substrat-run/control-plane-api';
  * dashboard's suite injects a fake plane and never issues the request, and both stay
  * green while a tab returns 403 in production.
  *
- * So this reads the call sites out of `authority.ts` and asks the plane's own predicate
+ * So this reads the call sites out of `authority.ts`, and out of the shared `TenantPlane` its
+ * class extends (`@substrat-run/control-plane-api`, #4599), and asks the plane's own predicate
  * about each. It is a source-level test, which is unusual here and is the point: the
  * fact it checks is "which routes does this file call", and that fact only exists in
  * the file. Writing the list by hand instead is exactly how `GET /scopes` — the Data
@@ -23,16 +24,24 @@ import { tenantCredentialPin } from '@substrat-run/control-plane-api';
  * what it cannot read is a test that goes green as its subject drifts out of reach.
  */
 describe('the tenant credential reaches every route the authority seam calls', () => {
-  const src = readFileSync(join(import.meta.dirname, '../src/authority.ts'), 'utf8');
+  /**
+   * The seam's source: the dashboard's class and the shared base it inherits its routes from. A
+   * route the base calls is one the dashboard's credential must reach as much as its own.
+   */
+  const files = [
+    ['authority.ts', join(import.meta.dirname, '../src/authority.ts')],
+    ['tenant-plane.ts', join(import.meta.dirname, '../../../packages/control-plane-api/src/tenant-plane.ts')],
+  ] as const;
 
   /** One `this.call/callWithHeaders/post/page/listAll/walkList(...)` — its HTTP method and its path. */
   interface Site {
     method: string;
     path: string;
     line: number;
+    file: string;
   }
 
-  const sites = ((): Site[] => {
+  const sitesIn = (file: string, src: string): Site[] => {
     const out: Site[] = [];
     const re = /this\.(call|callWithHeaders|post|page|listAll|walkList)\s*(<[\s\S]*?>)?\(/g;
     for (let m = re.exec(src); m; m = re.exec(src)) {
@@ -55,7 +64,7 @@ describe('the tenant credential reaches every route the authority seam calls', (
       if (!literal) {
         expect(
           /^\s*(path|url)\b/.test(head),
-          `authority.ts:${line}: a call site this test cannot read — ${args.slice(0, 60)}`,
+          `${file}:${line}: a call site this test cannot read — ${args.slice(0, 60)}`,
         ).toBe(true);
         continue;
       }
@@ -65,7 +74,7 @@ describe('the tenant credential reaches every route the authority seam calls', (
         // a route: the route it walks was named at the call site that passed `path` in.
         expect(
           raw.startsWith('${path'),
-          `authority.ts:${line}: a path this test cannot read — ${raw.slice(0, 60)}`,
+          `${file}:${line}: a path this test cannot read — ${raw.slice(0, 60)}`,
         ).toBe(true);
         continue;
       }
@@ -82,22 +91,25 @@ describe('the tenant credential reaches every route the authority seam calls', (
       // method it can be: reading only the first literal took the peer switch for a GET.
       const methodExpr = /method:\s*([^,\n]+)/.exec(args)?.[1] ?? '';
       const methods = m[1] === 'post' ? ['POST'] : [...methodExpr.matchAll(/'(GET|POST|PUT|PATCH|DELETE)'/g)].map((x) => x[1]!);
-      for (const method of methods.length > 0 ? methods : ['GET']) out.push({ method, path, line });
+      for (const method of methods.length > 0 ? methods : ['GET']) out.push({ method, path, line, file });
     }
     return out;
-  })();
+  };
+  const sites = files.flatMap(([file, at]) => sitesIn(file, readFileSync(at, 'utf8')));
 
   it('found the call sites — a parser that reads nothing proves nothing', () => {
     // A floor, not the exact count: the assertion is that the extraction still works,
     // not that the seam has a particular size.
     expect(sites.length).toBeGreaterThan(60);
     expect(sites.some((s) => s.path === '/scopes' && s.method === 'GET')).toBe(true);
+    // And the inherited half is read too: a route only the shared base calls.
+    expect(sites.some((s) => s.path === '/tenants/x/install-preflight' && s.method === 'GET' && s.file === 'tenant-plane.ts')).toBe(true);
   });
 
   it('every one of them is on the credential’s allowlist', () => {
     const unreachable = sites
       .filter((s) => tenantCredentialPin(s.method, s.path) === undefined)
-      .map((s) => `${s.method} ${s.path} (authority.ts:${s.line})`);
+      .map((s) => `${s.method} ${s.path} (${s.file}:${s.line})`);
     expect(unreachable).toEqual([]);
   });
 

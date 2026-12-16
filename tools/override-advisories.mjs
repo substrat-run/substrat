@@ -67,10 +67,27 @@ export function parseBlock(yaml, block) {
 
 export const parseOverrides = (yaml) => parseBlock(yaml, 'overrides');
 
+/** One named catalog under `catalogs:` (`catalogs:\n  docs:\n    vite: 6.4.6`), as `{ name: range }`. */
+export function parseNamedCatalog(yaml, catalogName) {
+  const lines = [];
+  let inCatalogs = false;
+  for (const raw of yaml.split('\n')) {
+    const line = raw.replace(/\s+#.*$/, '').trimEnd();
+    if (line === 'catalogs:') {
+      inCatalogs = true;
+      continue;
+    }
+    if (!inCatalogs) continue;
+    if (line.trim() !== '' && !/^\s/.test(line)) break; // next top-level key
+    lines.push(line.slice(2));
+  }
+  return parseBlock(lines.join('\n'), catalogName);
+}
+
 /**
  * What each override actually says: a `catalog:` / `catalog:default` value is replaced by the
- * default catalog's entry for the package it overrides. Throws on a missing entry or a named
- * catalog, which this does not read.
+ * default catalog's entry for the package it overrides, and a `catalog:<name>` value by that
+ * named catalog's entry. Throws on a missing entry.
  */
 export function effectiveOverrides(yaml) {
   const catalog = parseBlock(yaml, 'catalog');
@@ -81,9 +98,10 @@ export function effectiveOverrides(yaml) {
       continue;
     }
     const name = overriddenName(key);
-    if (value !== 'catalog:' && value !== 'catalog:default') throw new Error(`override-advisories: "${key}: ${value}" names a catalog this does not read`);
-    if (catalog[name] === undefined) throw new Error(`override-advisories: "${key}: ${value}" but the catalog has no ${name}`);
-    out[key] = catalog[name];
+    const catalogName = value.slice('catalog:'.length) || 'default';
+    const entries = catalogName === 'default' ? catalog : parseNamedCatalog(yaml, catalogName);
+    if (entries[name] === undefined) throw new Error(`override-advisories: "${key}: ${value}" but the ${catalogName === 'default' ? 'catalog' : `catalog ${catalogName}`} has no ${name}`);
+    out[key] = entries[name];
   }
   return out;
 }

@@ -675,7 +675,12 @@ function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<
     removed: (name) => push('minor', `uses.${name}`, 'contract no longer used'),
     added: (name) => push('major', `uses.${name}`, 'contract used — an install made before has no binding for it'),
     both: (name, bu, hu) => {
-      if (canon(bu, false) !== canon(hu, false)) push('major', `uses.${name}`, 'what the use relies on changed — a bound install is judged against it again');
+      // D-89 Q3: whom the use acts as, and whether personal data reaches it, are not what it relies
+      // on: a move of either is a permission change, flagged where PERMISSIONS.md is classified.
+      const { as: bAs, personalData: bPd, ...bMembers } = recordOf(bu);
+      const { as: hAs, personalData: hPd, ...hMembers } = recordOf(hu);
+      if (canon(bMembers, false) !== canon(hMembers, false)) push('major', `uses.${name}`, 'what the use relies on changed — a bound install is judged against it again');
+      if (bAs !== hAs || bPd !== hPd) push('minor', `uses.${name}`, 'whom the use acts as, or whether personal data reaches it, changed');
     },
   });
   if (b.plugin !== h.plugin) push('major', 'plugin', h.plugin ? 'now a plugin: installed under a host it binds to' : 'no longer a plugin');
@@ -947,10 +952,12 @@ export interface PermissionSnapshot {
   readonly schedules: Record<string, { keys: string[]; terms: string[] }>;
   /** Peer vertical and its declaring module (#1706) → the keys it holds here, then what it may invoke. */
   readonly peers: Record<string, { keys: string[]; terms: string[] }>;
-  /** App contracts step 5: an offered contract and its declaring module → the keys a bound install holds, then what it may invoke. */
-  readonly offers: Record<string, { keys: string[]; terms: string[] }>;
+  /** An offer and its declaring module → held keys, permitted operations and received event types. */
+  readonly offers: Record<string, { keys: string[]; terms: string[]; events: string[] }>;
   /** #3161: an app that may act for a person here, and its declaring module → the keys it may act with, and its channels. */
   readonly delegations: Record<string, { keys: string[]; channels: string[] }>;
+  /** D-89 Q3: a used contract and its declaring module → whether it acts as the person, and receives personal data. */
+  readonly uses: Record<string, { person: boolean; personalData: boolean }>;
   /**
    * Operation → the key it declares it checks, then how it narrows and who declares it (#2384).
    * `undefined` when the artifact has no Operations section: an emitter that predates it.
@@ -1120,8 +1127,9 @@ export function parsePermissions(text: string): PermissionSnapshot {
     grantShapes: {} as Record<string, { keys: string[]; terms: string[] }>,
     schedules: {} as Record<string, { keys: string[]; terms: string[] }>,
     peers: {} as Record<string, { keys: string[]; terms: string[] }>,
-    offers: {} as Record<string, { keys: string[]; terms: string[] }>,
+    offers: {} as PermissionSnapshot['offers'],
     delegations: {} as Record<string, { keys: string[]; channels: string[] }>,
+    uses: {} as Record<string, { person: boolean; personalData: boolean }>,
     unread: {} as Record<string, string>,
   } as PermissionSnapshot;
   for (const section of permissionsSections(text)) {
@@ -1155,11 +1163,13 @@ export function parsePermissions(text: string): PermissionSnapshot {
         };
       }
     } else if (/^Offered to bound installs\b/.test(heading)) {
-      // | Contract | Declared by | May invoke | Holds | — named by both, as a peer's row is.
+      // Receives appears only when some offer releases events. Each entry names the event
+      // first, then the read key the binding skips. Neither is a held key.
       for (const cells of rowsOf(body)) {
         snap.offers[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
-          keys: codesIn(cells[cells.length - 1] ?? ''),
-          terms: cells.slice(2, -1),
+          keys: codesIn(cells[3] ?? ''),
+          terms: cells.slice(2, 3),
+          events: (cells[4] ?? '').split(',').flatMap((entry) => /^`([^`]+)`/.exec(entry.trim())?.[1] ?? []),
         };
       }
     } else if (/^Delegations\b/.test(heading)) {
@@ -1168,6 +1178,14 @@ export function parsePermissions(text: string): PermissionSnapshot {
         snap.delegations[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
           keys: codesIn(cells[2] ?? ''),
           channels: codesIn(cells[3] ?? ''),
+        };
+      }
+    } else if (/^Used through a binding\b/.test(heading)) {
+      // | Contract | Declared by | Acts as | Personal data | — named by both, as an offer's row is.
+      for (const cells of rowsOf(body)) {
+        snap.uses[`${firstKey(cells)} (declared by ${firstKey(cells.slice(1))})`] = {
+          person: /person/.test(cells[2] ?? ''),
+          personalData: /received/.test(cells[3] ?? ''),
         };
       }
     } else if (/^Operations\b/.test(heading)) {
@@ -1254,6 +1272,11 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   // An offered contract is ranked as a peer app is: what any install bound for it may do here is the
   // keys shown. Taking one away from a bound install is refused at push (app-contracts step 4).
   holders('offered contract', keysOf(b.offers), keysOf(h.offers));
+  for (const name of new Set([...Object.keys(b.offers), ...Object.keys(h.offers)])) {
+    const d = setDiff(b.offers[name]?.events ?? [], h.offers[name]?.events ?? []);
+    if (d.removed.length) flag(`offered contract ${name}`, `no longer receives ${d.removed.join(', ')} — narrowing`);
+    if (d.added.length) flag(`offered contract ${name}`, `now receives ${d.added.join(', ')} — widening`);
+  }
   for (const [what, bm, hm] of [
     ['entity grant shape', b.grantShapes, h.grantShapes],
     ['scheduled operation', b.schedules, h.schedules],
@@ -1270,6 +1293,18 @@ export function classifyPermissions(baseText: string | null, headText: string | 
   // #3161: another app acting for the people here. Gaining a key or a channel widens what it may do
   // as them, flagged minor like any widening. Losing one, or the delegation going, breaks the app
   // that acts: its calls are refused from the next promote, so that is major.
+  // D-89 Q3: a use acting as the person, or receiving a person's data, is a widening the checkpoint
+  // reads. Every move of either is flagged minor: what a use relies on is the model's to rank.
+  const usesWords = (u: { person: boolean; personalData: boolean }) =>
+    `as ${u.person ? 'the person' : 'the app'}, personal data ${u.personalData ? 'received' : 'withheld'}`;
+  keyed(b.uses, h.uses, {
+    removed: (name, u) => flag(`use ${name}`, `no longer declared (was ${usesWords(u)})`),
+    added: (name, u) => flag(`use ${name}`, `declared (${usesWords(u)})${u.person || u.personalData ? ' — widening' : ''}`),
+    both: (name, bu, hu) => {
+      if (bu.person !== hu.person) flag(`use ${name}`, hu.person ? 'now acts as the person — widening' : 'now acts as the app — narrowing');
+      if (bu.personalData !== hu.personalData) flag(`use ${name}`, hu.personalData ? "now receives a person's data — widening" : "no longer receives a person's data — narrowing");
+    },
+  });
   keyed(b.delegations, h.delegations, {
     removed: (name, d) => push('major', `delegation ${name}`, `removed (acted with: ${d.keys.join(', ')}) — the acting app's calls are refused`, true),
     added: (name, d) => flag(`delegation ${name}`, `added (may act with: ${d.keys.join(', ')}; over ${d.channels.join(', ')}) — widening`),

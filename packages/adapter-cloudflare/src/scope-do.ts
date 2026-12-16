@@ -46,6 +46,7 @@ import {
   type PermissionKey,
   type PrincipalId,
   type ProcessRunStatus,
+  type VerticalSlug,
   type ScopeId,
   type ScopeDumpTable,
   type ScopeDumpChange,
@@ -473,7 +474,13 @@ import { asyncLocalStorageClass, meterScopeWorkEntries, ScopeWorkMeter, type Sco
 import { assertNoRuntimeStorage, doScopedSql, doBuiltColumnsOf, doRedactionSql, doSpineSql } from './sql.js';
 import {
   actorOf,
+  admitImport,
   admitPeer,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
+  type ImportHandler,
   applyContractBindings,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
@@ -565,6 +572,10 @@ import {
   totalChanges,
   type ProcessPass,
   declaredJobsOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
+  peerCallerAt,
   processRunStatusFor,
   jobRunDueAt,
   jobRunEndedOutbox,
@@ -2551,7 +2562,7 @@ function scopeClass(
      * App contracts step 5: every registered module's `offers`. A caller bound here for one of them
      * (a live `bound:<contract>` marker naming its install) is admitted to its operations.
      */
-    private readonly offerSources: { offers?: readonly OfferSpec[] }[] = [];
+    private readonly offerSources: { moduleId: string; offers: readonly OfferSpec[] }[] = [];
     private offerUnion: OfferDeclarations | undefined;
     private get offers(): OfferDeclarations {
       return (this.offerUnion ??= collectOffers(this.offerSources));
@@ -2888,7 +2899,7 @@ function scopeClass(
       // #2068: refused before anything is recorded, as on the pure host.
       const erasure = moduleErasurePlan(registration);
       if (manifest.peers?.length) this.peerSources.push({ peers: manifest.peers });
-      if (manifest.offers?.length) this.offerSources.push({ offers: manifest.offers });
+      if (manifest.offers?.length) this.offerSources.push({ moduleId: manifest.id, offers: manifest.offers });
       // #827: the FTS indexes `searchables` declares, appended after the module's
       // own migrations so the content table exists when the trigger references it.
       // Same derivation as the pure adapter — both call the kernel, neither owns
@@ -3260,14 +3271,21 @@ function scopeClass(
         more: false,
       };
       if (plan.types.length === 0) return quiet;
-      const missing = held
-          ? (plan.keys as PermissionKey[])
-          : (await this.peerCoverage(tenantId, scopeId, input.consumer, plan.keys as PermissionKey[]))
-              .filter((c) => !c.held)
-              .map((c) => c.permission);
-      if (missing.length > 0) return { ...quiet, paused: { missing } };
+      if (held) return { ...quiet, paused: { missing: plan.keys as PermissionKey[] } };
       const due = exportDue(this.crossVertical.exports(), input);
-      return await this.queue.enqueue(() => {
+      // Decide the binding, switch and key coverage in the same turn that reads the batch.
+      return this.queue.enqueue(async () => {
+        const released = input.offered?.length
+          ? bindingReleases(
+              this.crossVertical.exports(),
+              scopeTypePlan.declared ? collectOffers(this.offerSources.filter((m) => this.runs(m.moduleId))) : this.offers,
+              input.offered,
+              boundContractsOfApp(this.switchSql(), input.consumer),
+            )
+          : new Map<string, { contract: string; event: string }>();
+        const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+        const coverage = await this.checker.covers({ kind: 'vertical', id: input.consumer, scope: scopeId }, keys, { tenantId, scopeId });
+        if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
         const q = exportReadQuery(plan.types, input.after, input.limit);
         const rows = this.sql.exec(q.sql, ...q.params).toArray() as unknown as ExportRow[];
         const batch = planExportBatch({
@@ -3287,7 +3305,7 @@ function scopeClass(
                     | { number: number | null }
                     | undefined,
         });
-        return { ...batch, unexported: plan.unexported, paused: null };
+        return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
       });
     }
 
@@ -3605,12 +3623,16 @@ function scopeClass(
         const result: ImportResult = emptyImportResult({ after: edge?.after ?? null });
         // #1706's door, for a delivery (`operation: null`), inside the queued body: the producer
         // is a declared peer with its switch on, or nothing runs and the edge pauses.
-        let peerSubject: CheckSubject;
-        try {
-          peerSubject = admitPeer(this.switchSql(), this.peers, { vertical: source.vertical, scope: source.scopeId }, null, this.offers);
-        } catch (err) {
-          return { ...result, paused: { reason: err instanceof Error ? err.message : String(err) } };
-        }
+        // D-89 (row 14 step 2): or its only handlers here are a use's, which run as this app.
+        const admission = admitImport(
+          this.switchSql(),
+          this.peers,
+          { vertical: source.vertical, scope: source.scopeId },
+          this.offers,
+          this.crossVertical.wants(source.vertical, batch),
+        );
+        if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
+        const peerSubject = admission.peer;
         const current =
           ((this.sql.exec(IMPORT_CURSOR_OF_SQL, source.scopeId).toArray()[0] as { cursor: string } | undefined)
             ?.cursor ?? null);
@@ -3637,7 +3659,7 @@ function scopeClass(
         // #1901: one line per (event, importing module), as for the scope's own consumers.
         // The handler runs as the producer's peer, so that is who the line says it ran as.
         const lines = asyncLinePass();
-        const unitOf = (moduleId: string, eventId: string, eventType: string) => ({
+        const unitOf = (moduleId: string, eventId: string, eventType: string, principalKind: CheckSubject['kind'] = peerSubject?.kind ?? 'system') => ({
           kind: 'consumer' as const,
           tenantId,
           scopeId,
@@ -3647,7 +3669,7 @@ function scopeClass(
           eventId,
           attempt: 1,
           startedAt: Date.now(),
-          principalKind: peerSubject.kind,
+          principalKind,
           versionId: this.env.SUBSTRAT_VERSION_ID ?? null,
         });
 
@@ -3657,7 +3679,9 @@ function scopeClass(
           for (const { moduleId, handler } of this.crossVertical.withheldFor(source.vertical, w.type)) {
             const note = withheldNote(w.reason, source.vertical);
             const unit = unitOf(moduleId, w.id, w.type);
-            if (!handler) {
+            // A use-only batch is admitted with no peer (D-89), and then no `from` import of the
+            // source runs here, so neither does a withheld handler: it is the import's.
+            if (!handler || !peerSubject) {
               deadLetter(w.id, moduleId, at, note);
               lines.write({ ...unit, outcome: 'dead-lettered' });
               continue;
@@ -3681,11 +3705,53 @@ function scopeClass(
           result.withheld += 1;
         }
 
+        // One handler, in its own transaction; a failure is its dead letter (v0), outside the
+        // rolled-back transaction.
+        const runHandler = async (
+          moduleId: string,
+          e: PushedImport['events'][number],
+          handler: ImportHandler,
+          asPeer: CheckSubject | null,
+          journalKey = moduleId,
+        ): Promise<void> => {
+          const { hops: _hops, ...fact } = e;
+          const event: ImportedEvent = structuredClone({ ...fact, source });
+          const unit = unitOf(moduleId, e.id, e.type, asPeer?.kind ?? 'system');
+          try {
+            await this.revision.transaction(async () => {
+              // A `from` import runs as the producer's principal: real checks against the grants
+              // this vertical's `peers` gave it; its emits carry `{ vertical, scope }` and what they
+              // passed. A use's runs as this app, as an in-scope consumer does (D-89 Q3). What it
+              // emits was emitted BECAUSE of the producer's event (#1237).
+              const delivery = { causedBy: e.id, invocationId: unit.invocationId };
+              const ctx = asPeer
+                ? this.importContext(tenantId, scopeId, asPeer, delivery)
+                : this.consumerContext(tenantId, scopeId, moduleId, delivery);
+              const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
+              await handler(ctx, event);
+              stamps?.assertHeld(ctx, `${moduleId} consuming ${e.type}`);
+              this.sql.exec(
+                `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
+                 VALUES (?, ?, ?, NULL)`,
+                e.id,
+                journalKey,
+                new Date().toISOString(),
+              );
+            });
+            result.delivered += 1;
+            lines.write({ ...unit, outcome: 'delivered' });
+          } catch (err) {
+            deadLetter(e.id, journalKey, new Date().toISOString(), String(err));
+            result.deadLettered += 1;
+            lines.write({ ...unit, outcome: 'dead-lettered', error: err });
+          }
+        };
+
         for (const e of batch.events) {
           this.sql.exec(IMPORT_RECORD_SQL, e.id, source.scopeId, source.vertical, e.type, e.schemaVersion,
             e.occurredAt, e.entity.entityType, e.entity.entityId, e.hops, null, at);
           let ran = false;
-          for (const imp of this.crossVertical.handlersFor(source.vertical, e.type)) {
+          for (const imp of peerSubject ? this.crossVertical.handlersFor(source.vertical, e.type) : []) {
             if (journaled(e.id, imp.moduleId)) continue;
             ran = true;
             if (imp.schemaVersion !== e.schemaVersion) {
@@ -3694,34 +3760,13 @@ function scopeClass(
               result.deadLettered += 1;
               continue;
             }
-            const { hops: _hops, ...fact } = e;
-            const event: ImportedEvent = structuredClone({ ...fact, source });
-            const unit = unitOf(imp.moduleId, e.id, e.type);
-            try {
-              await this.revision.transaction(async () => {
-                // As the producer's principal: real checks against the grants this vertical's
-                // `peers` gave it; its emits carry `{ vertical, scope }` and what they passed.
-                // What it emits was emitted BECAUSE of the producer's event (#1237).
-                const ctx = this.importContext(tenantId, scopeId, peerSubject, { causedBy: e.id, invocationId: unit.invocationId });
-                const stamps = watchUpdatedStamps(doSpineSql(this.sql), this.updatedStampPlans);
-                await imp.handler(ctx, event);
-                stamps?.assertHeld(ctx, `${imp.moduleId} consuming ${e.type}`);
-                this.sql.exec(
-                  `INSERT INTO _substrat_deliveries (event_id, consumer_module, delivered_at, invocation_id)
-                   VALUES (?, ?, ?, NULL)`,
-                  e.id,
-                  imp.moduleId,
-                  new Date().toISOString(),
-                );
-              });
-              result.delivered += 1;
-              lines.write({ ...unit, outcome: 'delivered' });
-            } catch (err) {
-              // Dead-letter (v0), outside the rolled-back transaction.
-              deadLetter(e.id, imp.moduleId, new Date().toISOString(), String(err));
-              result.deadLettered += 1;
-              lines.write({ ...unit, outcome: 'dead-lettered', error: err });
-            }
+            await runHandler(imp.moduleId, e, imp.handler, peerSubject);
+          }
+          // D-89: the member of a used contract the producer stamped this event as.
+          for (const use of e.offered ? this.crossVertical.useHandlersFor(e.offered.contract, e.offered.event) : []) {
+            if (journaled(e.id, use.journalKey)) continue;
+            ran = true;
+            await runHandler(use.moduleId, e, use.handler, null, use.journalKey);
           }
           if (!ran) result.duplicates += 1;
         }
@@ -5374,8 +5419,11 @@ function scopeClass(
         // D-90: the process runs this call starts, when the caller asked (`onProcessStarted`): the
         // callback's presence is the request, and the runs travel back in the envelope. A keyed
         // call collects them too, to record them with its result for its replay.
-        this.jobsStarted = invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
+        this.jobsStarted = invokeOptions?.queued || invokeOptions?.onProcessStarted !== undefined || idempotencyKey !== undefined ? [] : null;
         const jobsStarted = this.jobsStarted;
+        // D-90, the kernel's `process.ts` rule 12: a queued peer call, on which the calling app may
+        // start a process. An older coordinator never sends it, so the start is refused as before.
+        this.queued = invokeOptions?.queued === true;
         let result: unknown;
         let committedVersion: string | null = null;
         // #116: set when this invocation was answered from a recording rather
@@ -5452,6 +5500,7 @@ function scopeClass(
                 | undefined;
               if (prior) {
                 const replay = replayFor(idempotencyKey, fingerprint, prior);
+                assertProcessReplay(doSpineSql(this.sql), replay.jobsStarted, delegated);
                 result = replay.result;
                 // Only a guarded operation may report a tag (#129).
                 if (guardedRef) committedVersion = replay.entityVersion;
@@ -5510,6 +5559,10 @@ function scopeClass(
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
             heldWatch?.assertUnchanged();
+            // The queued reply can follow only one run. Check before commit, after savepoint rollbacks.
+            if (this.queued && jobsStarted?.some((run) => run.runId !== jobsStarted[0]?.runId)) {
+              throw substratError('conflict', 'a queued peer call can start only one process', { reason: 'multiple_queued_processes' });
+            }
             if (unchanged !== undefined) assertDelegatedRead(operation, survivingChanges(doSpineSql(this.sql), answers) - unchanged);
             if (guardedRef && invokeOptions?.ifMatch !== undefined) {
               assertIfMatch(guardedRef, invokeOptions.ifMatch, seen ?? null);
@@ -5661,6 +5714,7 @@ function scopeClass(
           this.traceId = null;
           this.logTally = null;
           this.jobsStarted = null;
+          this.queued = false;
         }
       });
     }
@@ -9328,26 +9382,31 @@ function scopeClass(
     async processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null> {
       await this.ensureMigrations();
       const resume = this.processResume();
-      const read = () =>
-        this.sql
-          .exec('SELECT job, module_id, started_by, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
-          .toArray()[0] as
-          | { job: string; module_id: string; started_by: string | null; hold_until: string | null; hold_terms: string | null }
-          | undefined;
-      const run = resume ? await this.queue.enqueue(read) : read();
-      if (!run) return PROCESS_NO_STARTER_NOTE;
-      const declared = this.declaredJobs.get(run.job);
-      const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
-      return processStepRefusal(
-        run,
-        new Date().toISOString(),
-        async (principal) =>
-          startKey !== undefined &&
-          (await this.queue.enqueue(() =>
-            this.checker.check({ kind: 'principal', id: principal as PrincipalId }, startKey, { tenantId, scopeId }),
-          )).allowed,
-        resume,
-      );
+      return this.queue.enqueue(async () => {
+        const run = this.sql
+          .exec('SELECT job, module_id, started_by, started_under, hold_until, hold_terms FROM _substrat_job_runs WHERE id = ?', runId)
+          .toArray()[0] as Pick<JobRunRow, 'job' | 'module_id' | 'started_by' | 'started_under' | 'hold_until' | 'hold_terms'> | undefined;
+        if (!run) return PROCESS_NO_STARTER_NOTE;
+        const declared = this.declaredJobs.get(run.job);
+        const startKey = declared?.moduleId === run.module_id ? declared.declaration.start.permission : undefined;
+        const note = await processStepRefusal(
+          run,
+          new Date().toISOString(),
+          async (starter) => startKey !== undefined &&
+            (await this.checker.check(starter, startKey, { tenantId, scopeId })).allowed,
+          resume,
+        );
+        if (note !== null || run.started_under == null) return note;
+        // A callback may act before its first invoke, or never invoke the scope at all.
+        try {
+          const via = startedUnderOf(run.started_under)?.via;
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers);
+          return null;
+        } catch (error) {
+          if (errorCodeOf(error) !== 'forbidden') throw error;
+          return 'the calling app that started this process is no longer admitted';
+        }
+      });
     }
 
     /**
@@ -9367,6 +9426,27 @@ function scopeClass(
     async processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
       await this.ensureMigrations();
       const subject = { kind: 'principal' as const, id: principal };
+      return this.queue.enqueue(() =>
+        processRunStatusFor(
+          {
+            sql: doSpineSql(this.sql),
+            jobs: this.declaredJobs,
+            subject,
+            check: (permission, entity) => this.checker.check(subject, permission, { tenantId, scopeId }, entity),
+          },
+          runId,
+        ),
+      );
+    }
+
+    /**
+     * `ScopeStub.runStatus` on a peer stub (the kernel's `process.ts` rule 12): the run another app
+     * started here by a queued call, read by that app from the instance that started it, in the queue
+     * as the person's read is. A method of its own, so an object running older code refuses it.
+     */
+    async appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+      await this.ensureMigrations();
+      const subject: CheckSubject = { kind: 'vertical', id: vertical as VerticalSlug, scope: callerScope };
       return this.queue.enqueue(() =>
         processRunStatusFor(
           {
@@ -12220,6 +12300,8 @@ function scopeClass(
         'ALTER TABLE _substrat_job_runs ADD COLUMN hold_terms TEXT',
         // §6 row 30: the trace of the call that started the run. NULL = none recorded, right for every run there.
         'ALTER TABLE _substrat_job_runs ADD COLUMN trace_id TEXT',
+        // K-77 as amended 2026-12-11: the delegation a process runs under. NULL = started directly, right for every run there.
+        'ALTER TABLE _substrat_job_runs ADD COLUMN started_under TEXT',
         // D-90: the runs a keyed call started, replayed with it. NULL = none recorded.
         'ALTER TABLE _substrat_idempotency ADD COLUMN jobs_started TEXT',
         // Executor retry state (#100). The defaults read as "terminal", which is
@@ -13905,6 +13987,8 @@ function scopeClass(
     private logTally: { logLines: number } | null = null;
     /** D-90: where the `invoke` now running notes the process runs it starts, or null. Set and cleared beside `logTally`. */
     private jobsStarted: { job: string; runId: string }[] | null = null;
+    /** D-90, rule 12: whether the `invoke` now running is a queued peer call. Set and cleared beside `jobsStarted`. */
+    private queued = false;
 
     private async dispatch(
       tenantId: TenantId,
@@ -14694,7 +14778,15 @@ function scopeClass(
           mintId: ulid,
           assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
-          ...(impersonation ? { onBehalf: 'impersonation' as const } : delegation || ceiling ? { onBehalf: 'delegation' as const } : {}),
+          ...(impersonation
+            ? { onBehalf: 'impersonation' as const }
+            : delegation || ceiling
+              ? { onBehalf: 'delegation' as const, ...(processDelegationOf(delegation) ? { startedUnder: processDelegationOf(delegation)! } : {}) }
+              : {}),
+          // D-96: a process run outlives the call, so its start rests on what the person holds without it.
+          ...(checker !== this.checker
+            ? { standing: (permission: PermissionKey, entity?: EntityRef) => this.checker.check(subject, permission, { tenantId, scopeId }, entity) }
+            : {}),
           minted,
           ...(answers ? { answers } : {}),
           processResume: this.processResume(),
@@ -14702,6 +14794,8 @@ function scopeClass(
           traceId: this.traceId,
           // D-90: noted for the call's `onProcessStarted`, when it asked.
           onProcessStarted: (started) => this.jobsStarted?.push(started),
+          // D-90, rule 12: a queued peer call may start a process as the calling app.
+          queued: this.queued,
         }),
         attachments: createAttachmentVerbs({
           sql: doSpineSql(sql),
