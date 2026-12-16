@@ -68,10 +68,12 @@ export {
   type ScopeClass,
   type ScopeClassRecord,
 } from './scope-facet-move.js';
-// Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
-// them from a deployed script, and the uploader supplies the broker as an object.
+// Track B (#3466): the delivery broker as a facet behind its supervisor, switched — an upload carries
+// the facet only behind the control plane's `SCOPE_FACETS`, and the platform's supplied broker forwards
+// to the supervisor a generated entry registers (`registerSupervisedDeliveryBroker`).
 export {
   defineDeliveryBrokerSupervisorDO,
+  registerSupervisedDeliveryBroker,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
@@ -243,7 +245,6 @@ export {
   type DeliveryBrokerRelayRpc,
   type DeliveryBrokerRpc,
   type DeliveryBrokerSubscription,
-  type DeliveryComparisonOptions,
 } from './delivery-broker-do.js';
 export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.

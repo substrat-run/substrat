@@ -1,10 +1,17 @@
 ---
-status: built
+status: historical
 layer: plan
-description: The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it.
+description: The protocol that proved one controlled event of the pilot app reached the lake through its broker, once, sealed and within seconds, with the drain shipping nothing. A record: the pilot is signed off and its check removed.
 ---
 
 # The broker-to-lake pilot: proving one event
+
+**Status:** **historical**. The pilot is signed off, and the lake has been live since 12 December
+2026. Its read-only check (`scripts/lake-pilot-check.mjs`), the preflight beside it and their
+rules are removed, with the staff comparison its latency check read (`GET
+/api/delivery-broker/comparison`), in the PR that deleted the broker's shadow recorder (K-74). The
+payload-shape rule outlived it, in `scripts/lake/seal-rules.mjs`, for the seal census and
+`demos/todo/test/lake-seal.test.ts`. What follows is the protocol as it was run.
 
 #3472 makes the lake one subscriber of the delivery broker (K-74). The code is on `main` behind
 switches that are off by default ([target-architecture.md](../target-architecture.md), the row "The

@@ -53,7 +53,6 @@ import {
   type ScopeStub,
   type PersonScopeOptions,
   brokerName,
-  comparisonSince,
   loadedFromScopeNote,
 } from '@substrat-run/kernel';
 import type { DelegatedRefusal } from '@substrat-run/vertical-auth/people';
@@ -157,6 +156,8 @@ import {
   type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
@@ -258,7 +259,6 @@ import {
   signedRelayProofOf,
   supervisorSignedRelayOn,
   type SignedRelayProof,
-  DELIVERY_COMPARISON_PATH,
   PLATFORM_BROKER_BINDING,
   BROKER_DEAD_LETTERS_PATH,
   BROKER_DEAD_LETTER_RESEND_PATH,
@@ -2462,44 +2462,6 @@ export function mountPlatformSurface<Env extends object>(
     return c.json({ bytes: await host.databaseSizeLocal(scope) });
   });
 
-  // K-74, A5 (#3471): the shadow comparison for one tenant of this app — what the drain delivered
-  // against what the broker recorded, with latency — read from the broker the upload binds as
-  // `SUBSTRAT_DELIVERY_BROKER`. Ids, types and times only. 404 with no broker bound; 501 when the
-  // broker records nothing (one from before A5). #3639: `environment` names a named environment's
-  // broker; absent, production's. #3684: `scopeId` compares one scope, with no cursor, and `since`
-  // leaves out what was committed before it. A broker from before #3684 ignores both, so an answer
-  // that does not name what it was asked for is refused (501), never passed on as filtered.
-  app.get(DELIVERY_COMPARISON_PATH, async (c) => {
-    const tenant = tenantIdOf.parse(c.req.query('tenantId'));
-    const cursor = c.req.query('cursor') || undefined;
-    const named = c.req.query('environment');
-    const environment = named ? environmentName.parse(named) : undefined;
-    const scopeAsked = c.req.query('scopeId') || undefined;
-    const scope = scopeAsked === undefined ? undefined : scopeIdOf.parse(scopeAsked);
-    const sinceAsked = c.req.query('since') || undefined;
-    const since = sinceAsked === undefined ? undefined : comparisonSince(sinceAsked);
-    if (since === null) return refuseStatus(c, 400, `since must be an ISO 8601 instant with a zone, not '${sinceAsked}'`);
-    if (scope !== undefined && cursor !== undefined) return refuseStatus(c, 400, 'a comparison of one scope takes no cursor');
-    const env = c.env as Record<string, unknown>;
-    const ns = env[PLATFORM_BROKER_BINDING] as { idFromName(n: string): unknown; get(id: unknown): unknown } | undefined;
-    if (!ns || typeof ns.idFromName !== 'function') return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-    const app = typeof env.SUBSTRAT_VERTICAL === 'string' ? env.SUBSTRAT_VERTICAL : 'vertical';
-    const broker = ns.get(ns.idFromName(brokerName(tenant, app, environment))) as {
-      deliveryComparison?(o: { cursor?: string; scopeId?: string; since?: string }): Promise<unknown>;
-    };
-    const out = await broker.deliveryComparison?.({
-      ...(cursor ? { cursor } : {}),
-      ...(scope !== undefined ? { scopeId: scope } : {}),
-      ...(since !== undefined ? { since } : {}),
-    });
-    if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
-    const filter = (out as { filter?: { scopeId?: unknown; since?: unknown } }).filter;
-    if ((scope !== undefined && filter?.scopeId !== scope) || (since !== undefined && filter?.since !== since)) {
-      return refuseStatus(c, 501, "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684). Redeploy it");
-    }
-    return c.json(out);
-  });
-
   // #3316: the Durable Object id this deployment derives for one scope, so the platform maps
   // Cloudflare's billed analytics (rows written, duration) to it. An id, nothing of the scope: the
   // derivation wakes no object. Behind the one gate above, as every route here is.
@@ -3374,6 +3336,9 @@ export function mountPlatformSurface<Env extends object>(
     // D-90, a proposed K-77 amendment: a call the platform delivers from the caller's queue, on which
     // the calling app may start a process here. Never for a person, and never a person question.
     const queued = onBehalf === undefined && body.asks === undefined && c.req.header(PEER_CALL_QUEUED_HEADER) === PEER_CALL_QUEUED;
+    // For the line alone: a call the platform placed from a queue, which the router's queued call
+    // carries as well, and which survives a signed call's entry. It admits nothing.
+    const placedFromQueue = queued || c.req.header(PEER_CALL_PLACED_HEADER) === PEER_CALL_PLACED_QUEUE;
     const processes: { job: string; runId: string }[] = [];
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
@@ -3478,6 +3443,12 @@ export function mountPlatformSurface<Env extends object>(
           operation: body.operation,
           emitted,
           logLines,
+          // D-90: which app made a call as itself, and whether this app reads it as a query, so a
+          // read names the calls the query-only switch would refuse before it is on. A queued call
+          // may write, so it is marked as one instead, and the read counts it apart.
+          ...(onBehalf === undefined
+            ? { peerCaller: body.caller.vertical, ...(placedFromQueue ? { peerQueued: true } : { peerQuery: host.servesQuery?.(body.operation) }) }
+            : {}),
           started,
         });
       }

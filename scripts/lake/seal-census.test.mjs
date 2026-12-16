@@ -1,7 +1,7 @@
 // #3464 (K-74): the rules the lake seal census is judged by (`seal-census.mjs`). Synthetic rows only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LAKE_VISIBLE_AFTER_MS } from './pilot-judge.mjs';
+import { LAKE_VISIBLE_AFTER_MS } from './seal-rules.mjs';
 import { CENSUS_FORMAT, SHAPE_PREDICATE, calibrationOf, calibrationQuery, censusOf, censusQueries, judgeCensus, sha256 } from './seal-census.mjs';
 
 const since = '2026-12-01T00:00:00.000Z';

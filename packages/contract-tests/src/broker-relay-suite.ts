@@ -347,15 +347,15 @@ export function brokerRelayContractSuite(
       expect((await sender.relayHops(m.id)).find((h) => h.app === RELAY_RECEIVER)?.state).toBe('accepted');
     });
 
-    it('relays an event handed off live with the relay on, and none handed off without it or in shadow', async () => {
+    it('relays an event handed off live with the relay on, and none handed off without it or in shadow by a scope from before', async () => {
       const [owed, liveOnly, shadow] = [await emitted(), await emitted(), await emitted()];
       await sender.handOff([owed], { mode: 'live', relay: true });
       await sender.handOff([liveOnly], { mode: 'live', lake: true });
-      await sender.handOff([shadow], { mode: 'shadow', relay: true });
+      await sender.handOff([shadow], { mode: 'shadow', relay: true } as unknown as HandOffOptions);
       await passes(sender, 2);
       await passes(receiver, 2);
       expect(deliveredOf(owed.id)).toHaveLength(1);
-      // Owed the recorder (and the lake) alone: the relay never sees them, so no hop is resolved.
+      // Owed the lake alone, or nothing: the relay never sees them, so no hop is resolved.
       for (const m of [liveOnly, shadow]) {
         expect(await sender.relayHops(m.id)).toEqual([]);
         expect(deliveredOf(m.id)).toHaveLength(0);

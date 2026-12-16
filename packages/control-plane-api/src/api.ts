@@ -2,6 +2,7 @@ import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformAc
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
+import type { OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
@@ -184,6 +185,8 @@ import {
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_FEATURE_SOURCE_BUILDS,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   type ScopeStoreNeed,
   type StoreErasure,
@@ -234,7 +237,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, comparisonSince, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -576,7 +579,16 @@ import {
 import { backupDirectoryIfDue } from './directory-backup.js';
 import { readReconcileParity, readReconcileProgress } from './reconcile-progress.js';
 import { tenantDueEvidenceRange, type TenantDueEvidenceReader } from './tenant-due-evidence.js';
-import { brokerHandOffRefusal, deployedDoClasses, platformBrokerDecision, platformBrokerSweepHandOffDecision, platformPassesDecision, platformScopeFacetDecision, platformSweeperDecision } from './platform-entry.js';
+import {
+  brokerHandOffRefusal,
+  deployedDoClasses,
+  platformBrokerDecision,
+  platformBrokerFacetDecision,
+  platformBrokerSweepHandOffDecision,
+  platformPassesDecision,
+  platformScopeFacetDecision,
+  platformSweeperDecision,
+} from './platform-entry.js';
 import {
   extractedMigrationsDigest,
   extractedMigrationsProblem,
@@ -585,6 +597,7 @@ import {
   MigrationLoaderUnavailable,
   type ExtractMigrationsFn,
 } from './migration-extract.js';
+import { importSpellingWarning } from './import-spellings.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
@@ -601,6 +614,7 @@ import {
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
@@ -1008,8 +1022,9 @@ export interface ControlPlaneApiOptions {
   /**
    * Ship a supervised scope's facet (#3466, Track B): a push whose bundle carries one is uploaded with
    * the Worker Loader it is loaded through, and the plane lists `PLATFORM_FEATURE_SCOPE_FACET`, which
-   * `substrat push` asks for. Absent ⇒ off: such a push is refused, and nothing is listed. A version
-   * accepted while it was on is never refused at a later upload.
+   * `substrat push` asks for. A supervised broker's facet rides the same switch
+   * (`PLATFORM_FEATURE_BROKER_FACET`, scope-facets.md §8). Absent ⇒ off: such a push is refused, and
+   * nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
   /**
@@ -1109,9 +1124,10 @@ export interface ControlPlaneApiOptions {
   /**
    * #2614 (outside-connectors.md §2): where an outside connector's release bytes are kept, by
    * provider and the digest the control plane takes of them. Absent ⇒ the outside connector release
-   * routes answer 501. Nothing runs a release: they store, approve and revoke only.
+   * routes answer 501. `deploy` (#2614, RFC Q1) puts an admitted release up as its own script in the
+   * outside connectors' dispatch namespace; absent, a release is approved and never deployed.
    */
-  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes };
+  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader };
   /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
@@ -3492,7 +3508,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       PLATFORM_FEATURE_SCOPE_SWEEPER,
       ...(options.sourceBuilds ? [PLATFORM_FEATURE_SOURCE_BUILDS] : []),
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
-      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET] : []),
+      // #3466: a supervised broker's facet rides the same switch as the scope's.
+      ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
     ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
@@ -4544,76 +4561,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const raw = c.req.query('tenantId');
     const tenantId = raw ? tenantIdSchema.parse(raw) : undefined;
     return c.json(await c.var.admin.readMeters(c.get('actor'), tenantId ? { tenantId } : undefined));
-  });
-
-  // K-74, A5 (#3471): the delivery broker's shadow comparison for one (tenant, app): per kind, the
-  // messages the drain delivered and the broker did not, the reverse, and both sides' latency, read
-  // from the broker in the app's serving deployment. Staff-only like `/meters`. Ids, types and times
-  // only. The deployment is the one an active, primary install of the app resolves to; a tenant with
-  // none has no broker to read (404). #3639: `environment` reads a named environment's broker, through
-  // the deployment its scope resolves to; naming none, or `prod`, is production's.
-  //
-  // #3684, for a controlled trial: `scopeId` compares that one scope alone (no `cursor` beside it), and
-  // `since`, an ISO 8601 instant, leaves out what was committed before it, on both sides and before
-  // either side's limits. The grace still bounds the window above. The scope must be the tenant's, of
-  // this app, and of the environment asked for (an install for production's, one of the environment's
-  // scopes for a named one), or the read is refused (404) before any deployment is asked. A deployment
-  // from before #3684 ignores both and would answer the whole app's comparison: the client refuses that
-  // answer (501) rather than return it under a filtered label.
-  app.get('/delivery-broker/comparison', async (c) => {
-    const q = z
-      .object({
-        tenantId: tenantIdSchema,
-        vertical: z.string().min(1),
-        cursor: z.string().optional(),
-        environment: z.union([z.literal(PRODUCTION_ENVIRONMENT), environmentName]).optional(),
-        scopeId: scopeIdSchema.optional(),
-        since: z.string().optional(),
-      })
-      .parse({
-        tenantId: c.req.query('tenantId'),
-        vertical: c.req.query('vertical'),
-        cursor: c.req.query('cursor') || undefined,
-        environment: c.req.query('environment') || undefined,
-        scopeId: c.req.query('scopeId') || undefined,
-        since: c.req.query('since') || undefined,
-      });
-    const since = q.since === undefined ? undefined : comparisonSince(q.since);
-    if (since === null) throw new ControlPlaneError(400, `since must be an ISO 8601 instant with a zone, not '${q.since}'`);
-    if (q.scopeId !== undefined && q.cursor !== undefined) throw new ControlPlaneError(400, 'a comparison of one scope takes no cursor');
-    const named = q.environment && q.environment !== PRODUCTION_ENVIRONMENT ? q.environment : undefined;
-    const environment = named
-      ? (await c.var.admin.listEnvironments(c.get('actor'), q.tenantId, q.vertical)).find((e) => !e.production && e.name === named)
-      : undefined;
-    if (named && !environment?.scopeIds.length) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
-    let at: Scope | undefined;
-    if (q.scopeId !== undefined) {
-      // K-3: another tenant's scope is no record here, the same as one that does not exist.
-      const record = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, q.scopeId);
-      const ours =
-        record !== undefined &&
-        record.vertical === q.vertical &&
-        (environment ? environment.scopeIds.includes(q.scopeId) : isPrimaryScope(record));
-      if (!ours) {
-        throw new ControlPlaneError(
-          404,
-          `scope ${q.scopeId} is not a scope of ${q.vertical} in ${named ? `environment ${named}` : 'production'} of tenant ${q.tenantId}`,
-        );
-      }
-      // The named scope can run on a different deployment or earlier major from the first install.
-      at = record;
-    } else if (environment) {
-      at = await c.var.admin.getScopeRecord(c.get('actor'), q.tenantId, environment.scopeIds[0]!);
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no environment ${named} of ${q.vertical}`);
-    } else {
-      const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId: q.tenantId, vertical: q.vertical, status: 'active' });
-      at = scopes.find((s) => s.vertical === q.vertical && s.status === 'active' && isPrimaryScope(s));
-      if (!at) throw new ControlPlaneError(404, `tenant ${q.tenantId} has no active install of ${q.vertical}`);
-    }
-    const vertical = await verticalForScope(c, at);
-    if (!vertical) throw new ControlPlaneError(502, `no deployment resolves for app ${q.vertical}`);
-    const filter = { ...(q.scopeId !== undefined ? { scopeId: q.scopeId } : {}), ...(since !== undefined ? { since } : {}) };
-    return c.json(await vertical.deliveryComparison(q.tenantId, q.cursor, named, filter));
   });
 
   // Storage, read on demand (#1524): one tenant's scope-database sizes and their sum.
@@ -14746,6 +14693,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
+    // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -14818,6 +14768,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
         ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
@@ -15089,6 +15040,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const supplyScopeFacet = facetDecision.supply;
+    // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
@@ -15125,6 +15079,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {
@@ -16375,6 +16330,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const facetSupply = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetSupply) return refuseStatus(c, 422, facetSupply.refuse);
+    // #3466 (scope-facets.md §8): a supervised broker's facet, behind the same switch.
+    if (modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE) && !options.scopeFacets) {
+      return refuseStatus(
+        c,
+        422,
+        'this release serves its broker through the supervisor (substrat.entry.broker: "supervised"), and this platform ' +
+          'does not ship a supervised broker\'s facet: remove substrat.entry.broker, run `substrat entry`, and push again',
+      );
+    }
+    const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply);
+    if ('refuse' in brokerFacetSupply) return refuseStatus(c, 422, brokerFacetSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -16442,6 +16408,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...relayCallsOf(manifest),
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
+          ...(brokerFacetSupply.supply ? { supplyBrokerFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.
@@ -16560,6 +16527,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // opts out of the check entirely.
     // #4347's rebuild round: a bundle older than what the control plane's settings ask of it is named.
     const warnings: string[] = wireUploadWarnings(options.wireUpload, wire.record);
+    // D-89 (row 14): an import that names its sender is a spelling the one dependency replaces.
+    const importSpelling = importSpellingWarning(manifest.registry?.imports);
+    if (importSpelling) warnings.push(importSpelling);
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
@@ -16809,6 +16779,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (narrowed.length === 0) return c.json([]);
     const rows = await options.observability.serviceMetricsSeries({ hours, services: narrowed });
     return c.json(rows.filter((r) => owned.has(r.service)));
+  });
+
+  // D-90: which deployed apps make a synchronous call into another app, as themselves, that is
+  // not a query, so `PEER_CALLS_QUERY_ONLY` would refuse it. A fleet read: staff only, by both
+  // allowlists' default-deny and again here, since no tenant's answer is a narrowing of it.
+  app.get('/observability/peer-calls', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) throw new ControlPlaneError(403, 'the peer-call read is the fleet’s, for staff');
+    if (!options.observability?.peerCallCounts) {
+      return refuseStatus(c, 501, 'the peer-call read is not configured on this control plane');
+    }
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(PEER_CALL_READ_HOURS_MAX).default(PEER_CALL_READ_HOURS_MAX) })
+      .parse({ hours: c.req.query('hours') });
+    const now = Date.now();
+    const counts = await options.observability.peerCallCounts({
+      since: new Date(now - hours * 3_600_000).toISOString(),
+      until: new Date(now).toISOString(),
+    });
+    return c.json(peerCallReport(counts));
   });
 
   app.get('/observability/logs', async (c) => {
@@ -21114,6 +21103,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     revoke: { write: 'an outside connector release revoke', person: 'an outside connector release is revoked by a person' },
     select: { write: "a connection's outside connector release", person: "a connection's release is chosen by a person" },
     status: { write: 'outside connector release status', person: 'outside connector release status is read by a person' },
+    deploy: { write: 'an outside connector release deploy', person: 'an outside connector release is deployed by a person' },
   };
   const outsideApprovalBody = z.object({
     reason: auditText,
@@ -21163,7 +21153,34 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const parsed = outsideApprovalBody.safeParse(await readCappedJson(c.req.raw, 64 * 1024));
     if (!parsed.success) throw new ControlPlaneError(422, `not an outside connector approval: ${parsed.error.issues.map(safeIssue).join('; ')}`);
     const approval = await approveOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest, approval: parsed.data });
-    return c.json({ provider, digest, approval }, 201);
+    // RFC Q1: an approval that admits the release puts it up as its script. One that records an isolation
+    // condition unmet is never deployed (Q3). A failed upload leaves the approval standing and says so;
+    // the deploy route below finishes it.
+    const deploy = options.outsideConnectorReleases?.deploy;
+    let deployed: boolean | null = null;
+    let deployError: string | undefined;
+    if (deploy && approval.unmet.length === 0) {
+      try {
+        await deploy(await readOutsideConnectorRelease({ bytes: outsideBytes(), provider, digest }));
+        deployed = true;
+      } catch (e) {
+        deployed = false;
+        deployError = String((e as Error)?.message ?? e).slice(0, 500);
+      }
+    }
+    return c.json({ provider, digest, approval, deployed, ...(deployError ? { deployError } : {}) }, 201);
+  });
+
+  // Put an admitted release up as its script again (RFC Q1). Idempotent: the script is named by the digest.
+  app.post('/connectors/outside/:provider/releases/:digest/deploy', async (c) => {
+    const provider = outsideProvider(c.req.param('provider'));
+    const actor = await byAPerson(c, outsideWords.deploy);
+    const digest = releaseSha(c.req.param('digest'));
+    const deploy = options.outsideConnectorReleases?.deploy;
+    if (!deploy) throw new ControlPlaneError(501, 'this control plane has no namespace for outside connector scripts');
+    const { release } = await admitOutsideConnectorRelease({ admin: c.var.admin, actor, bytes: outsideBytes(), provider, digest });
+    await deploy(release);
+    return c.json({ provider, digest, deployed: true });
   });
 
   app.post('/connectors/outside/:provider/releases/:digest/revoke', async (c) => {
@@ -21319,6 +21336,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const supplyPasses = 'supply' in passesDecision && passesDecision.supply;
     const facetDecision = platformScopeFacetDecision(manifest, { entry: manifest.entry, modules });
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
+    const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
+    if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     const wire = await deployVerticalScript(
       options.deployVertical,
       admin,
@@ -21349,6 +21368,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(manifest.calls ? { calls: manifest.calls } : {}),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
+        ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {

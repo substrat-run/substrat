@@ -209,7 +209,6 @@ it.each([
   ['DELETE', '/internal/managed-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), appScopeId: ulid() })],
   ['POST', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid(), hostname: 'build.acme.test', clientName: 'Studio' })],
   ['DELETE', '/internal/studio-client', () => ({ tenantId: ulid(), scopeId: ulid(), appTenantId: ulid() })],
-  ['GET', `/internal/delivery-comparison?tenantId=${ulid()}`, undefined],
 ] as const)('%s %s refuses a call without the platform secret before touching any DO', async (method, path, body) => {
   const res = await app.request(path, {
     method,
@@ -568,38 +567,16 @@ describe('/internal/studio-client (D-94 — the studio’s sign-in client at a t
   });
 });
 
-describe('the journal beside the delivery broker (#3695)', () => {
+describe('the journal handed to the delivery broker (#3695)', () => {
   const platformGet = (path: string, over: Partial<Env> = {}) =>
     app.request(path, { headers: { 'x-substrat-platform': PLATFORM_SECRET } }, { ...env, ...over });
 
-  it("passes the drain's told mode to the issuer, and a value it does not know as none", async () => {
+  it("passes the drain's told mode to the issuer, shadow from a control plane from before as off, and a value it does not know as none", async () => {
     const [t, s] = [ulid(), ulid()];
-    for (const q of ['&broker=shadow&brokerEnvironment=staging', '&broker=bogus', '']) {
+    for (const q of ['&broker=live&brokerEnvironment=staging', '&broker=shadow', '&broker=bogus', '']) {
       expect((await platformGet(`/internal/platform-requests?tenantId=${t}&scopeId=${s}${q}`)).status).toBe(200);
     }
-    expect(auth.told).toEqual([{ mode: 'shadow', environment: 'staging' }, undefined, undefined]);
-  });
-
-  it("asks the tenant's broker for the comparison, narrowed as asked, and refuses what it cannot answer", async () => {
-    const t = ulid();
-    const asked: { name: string; opts: unknown }[] = [];
-    const SUBSTRAT_DELIVERY_BROKER = {
-      idFromName: (name: string) => name,
-      get: (name: unknown) => ({
-        deliveryComparison: async (opts: unknown) => (asked.push({ name: String(name), opts }), { tenantId: t, filter: opts }),
-      }),
-    };
-    const scope = ulid();
-    const ok = await platformGet(`/internal/delivery-comparison?tenantId=${t}&scopeId=${scope}&since=2026-12-01T00:00:00Z`, { SUBSTRAT_DELIVERY_BROKER });
-    expect(ok.status).toBe(200);
-    expect(asked).toEqual([{ name: `${t}/vertical`, opts: { scopeId: scope, since: '2026-12-01T00:00:00.000Z' } }]);
-    const refused = await Promise.all([
-      platformGet(`/internal/delivery-comparison?tenantId=${t}`),
-      platformGet(`/internal/delivery-comparison?tenantId=${t}&since=yesterday`, { SUBSTRAT_DELIVERY_BROKER }),
-      platformGet(`/internal/delivery-comparison?tenantId=${t}&scopeId=${scope}&cursor=x`, { SUBSTRAT_DELIVERY_BROKER }),
-    ]);
-    expect(refused.map((r) => r.status)).toEqual([404, 400, 400]);
-    expect(asked).toHaveLength(1);
+    expect(auth.told).toEqual([{ mode: 'live', environment: 'staging' }, { mode: 'off' }, undefined, undefined]);
   });
 });
 
