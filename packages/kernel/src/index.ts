@@ -1181,6 +1181,7 @@ export type { SplitManifest } from './version-migrations.js';
 export {
   OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS,
   OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_HOLD_SWEEP,
   beginOutsideConnectorStartIn,
   endOutsideConnectorStartIn,
   outsideConnectorStartsPendingIn,

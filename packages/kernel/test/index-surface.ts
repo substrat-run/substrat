@@ -314,6 +314,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
   'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
+  'OUTSIDE_CONNECTOR_HOLD_SWEEP',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
