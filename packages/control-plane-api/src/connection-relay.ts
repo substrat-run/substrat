@@ -262,8 +262,10 @@ export async function relayConnectionUpsert(
   // declaration makes every field optional — a connector that needs no credential, connected with
   // its fields left empty. That is judged below, against the declaration; any other provider is
   // refused here, before touching the host, as it always was.
+  // #2614: a door that reads outside releases asks the provider's release first, since one that
+  // declares no credential field is connected with none. Judged below, after the release answers.
   const emptySecret = Object.keys(input.secret).length === 0;
-  if (emptySecret && !isVerticalConnectorProvider(input.provider)) {
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !options.outsideRelease) {
     throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
@@ -458,6 +460,11 @@ export async function relayConnectionUpsert(
       grants = release.manifest.grants;
       outside = { digest: release.digest, approvalId: release.approvalId };
     }
+  }
+  // The empty secret deferred above: connected only to a release that asks for no field (one that
+  // asks for any was refused for the missing field just now), refused for any other provider as before.
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !outside) {
+    throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
   // #2100: the platform's half of the credential, made here — before the probe, so what is
