@@ -112,3 +112,65 @@ code rollback sign the prior bundle against the current fleet version.
 Placement remains recorded. This test has one ingress, no hosted sweeper,
 and a one-time entitlement copy. Keep it restricted. Production ingress,
 ongoing reconciliation, failover and cold restore need separate validation.
+
+## Optional custom app domains on a regional ingress
+
+Use this only for public, initialized apps served entirely by the regional
+router. Keep the existing control, restricted setup and static UI sites
+separate. Reserve their zones and all platform zones in `protectedZones`.
+Check for overlapping wildcard sites before adding an import. Each allowed
+name must be a lowercase ASCII DNS name with its expected installation IDs.
+
+```json
+{
+  "regionId": "west",
+  "protectedZones": ["region.example.test", "platform.example.test"],
+  "upstreams": ["127.0.0.1:8084"],
+  "bindings": [
+    {
+      "hostname": "shop.example.test",
+      "tenantId": "replace-with-team-id",
+      "scopeId": "replace-with-scope-id",
+      "verticalSlug": "shop"
+    }
+  ]
+}
+```
+
+[custom-domains.mjs](custom-domains.mjs) reads the authenticated directory
+already installed in regional KV. The publisher selects active bindings for
+placed apps. Only a matching primary app entry in that region can enable a
+site. Keep using Substrat's existing verification process. This tool cannot
+activate a pending name or independently prove DNS ownership. Check that the
+binding stays active after pointing DNS at ingress, especially when an
+existing verification provider depends on the routing CNAME.
+
+1. Save the private configuration outside the web root. Use Node 22+, Caddy
+   2.11 and the region's celld CLI environment. Preview with
+   `node custom-domains.mjs /etc/region/domains.json`. Use only trusted
+   regional HTTP upstreams reachable from this ingress. With several IPv4
+   address/port pairs Caddy preserves Host and uses round robin. Keep
+   loopback-only listeners local unless private transport already exists.
+2. In the directory containing the authoritative `Caddyfile`, create a **new**
+   `regional-apps.caddy` containing only `# Generated regional app sites`
+   followed by a newline. Add `import regional-apps.caddy` on its own line at
+   top level. Validate and load the complete file. Use the same service user,
+   Caddy storage, environment and local admin socket for subsequent reloads.
+3. Run `node custom-domains.mjs /etc/region/domains.json /etc/caddy` with
+   the actual Caddyfile directory as the last argument. Schedule one
+   non-overlapping run per minute and serialize other Caddy edits with it.
+   The script replaces only its import, validates the whole configuration,
+   reloads on change and restores the file on failure. Alert on failures and
+   check the running configuration after an interrupted reload.
+4. Allow ACME validation on the ingress and persist Caddy's certificate
+   storage. Each exact site selects Let's Encrypt for issuance and renewal.
+   Removal from either input withdraws routing and certificate management
+   together on the next successful sync. A missing, unreadable, wrong-region
+   or expired directory withdraws all managed sites. Cached certificates
+   can remain until expiry. Withdrawal does not revoke them.
+
+Run `node --test apps/router/adopt/custom-domains.test.mjs` locally. It
+adapts the ACME policy offline and runs Caddy with an isolated internal CA
+and three simulated backends sharing a test cookie. Public DNS validation,
+ACME issuance and renewal, and real cross-node session state need separate
+verification before rollout.
