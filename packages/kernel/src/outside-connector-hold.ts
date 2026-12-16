@@ -10,7 +10,8 @@
  * - **A delivery's stamp** is the release its first start ran. Every later start of the delivery runs
  *   that release, whatever its connection has moved to, and a normal revoke of it is refused until the
  *   delivery settles (`outsideReleaseHoldersIn`). Settled stamps are deleted, so the table holds the
- *   deliveries still owed.
+ *   deliveries still owed. A stamp moves with a delivery whose connection was replaced, and one older
+ *   than the drain could still be retrying (`OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS`) holds nothing.
  *
  * Both tables are platform-wide, beside the release approvals they guard: a revoke reads them across
  * every tenant, as it reads the connections that select a release.
@@ -63,10 +64,24 @@ export function beginOutsideConnectorStartIn(sql: SwitchSql, ask: OutsideConnect
       | { provider: string; digest: string; connection_id: string }
       | undefined;
     if (!stamped) throw new Error(`delivery ${ask.delivery.key} carries no stamp after it was written`);
-    if (stamped.provider !== ask.provider || stamped.connection_id !== ask.connectionId) {
-      throw new Error(`delivery ${ask.delivery.key} is stamped for another connection or provider than this start names`);
+    if (stamped.provider !== ask.provider) throw new Error(`delivery ${ask.delivery.key} is stamped for another provider than this start names`);
+    if (stamped.connection_id === ask.connectionId) {
+      digest = stamped.digest;
+    } else {
+      // The tenant connected again while the delivery was owed: the stamped connection is revoked (or
+      // gone), and the live one now carries the provider's deliveries. The delivery moves to it, with
+      // the release it selects, so the event reaches the tenant's provider and the old release is no
+      // longer held by a delivery that will not run it. A stamped connection still live is another
+      // account, and moving to it would be a choice nothing made.
+      const prior = sql.all('SELECT revoked_at FROM _substrat_connections WHERE id = ?', stamped.connection_id)[0] as { revoked_at: string | null } | undefined;
+      if (prior && prior.revoked_at === null) {
+        throw new Error(`delivery ${ask.delivery.key} is stamped for connection ${stamped.connection_id}, which is live and not the one this start names`);
+      }
+      sql.run(
+        'UPDATE outside_connector_deliveries SET digest = ?, connection_id = ?, stamped_at = ? WHERE delivery_key = ?',
+        ask.digest, ask.connectionId, now, ask.delivery.key,
+      );
     }
-    digest = stamped.digest;
   }
   sql.run('DELETE FROM outside_connector_starts WHERE provider = ? AND digest = ? AND lease_expires_at <= ?', ask.provider, digest, now);
   const leaseExpiresAt = new Date(at.nowMs + ask.leaseMs).toISOString();
@@ -97,13 +112,24 @@ export function outsideConnectorStartsPendingIn(sql: SwitchSql, provider: string
 }
 
 /**
- * What holds a release against a normal revoke, at most `max` of each: the live connections that select
- * it and the deliveries stamped with it. Read in the unit that writes the revoke.
+ * How long a delivery's stamp holds its release against a normal revoke. Past the drain's horizon (100
+ * attempts, about a day at the sweep's cadence) with room for a sweep that runs late: a delivery that
+ * never returns to its handler (its scope reaped, its tenant ended, its handler gone) leaves a stamp
+ * nothing else settles, and an unbounded one would refuse every normal revoke of the release for good.
  */
-export function outsideReleaseHoldersIn(sql: SwitchSql, provider: string, digest: string, max: number): OutsideReleaseHolders {
+export const OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * What holds a release against a normal revoke, at most `max` of each: the live connections that select
+ * it and the deliveries stamped with it within {@link OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS}. Read in the
+ * unit that writes the revoke; the release's stamps older than that are cleared in it.
+ */
+export function outsideReleaseHoldersIn(sql: SwitchSql, provider: string, digest: string, max: number, nowMs: number): OutsideReleaseHolders {
   const connections = sql
     .all('SELECT id FROM _substrat_connections WHERE provider = ? AND release_digest = ? AND revoked_at IS NULL ORDER BY id LIMIT ?', provider, digest, max)
     .map((r) => r['id'] as ConnectionId);
+  const horizon = new Date(nowMs - OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS).toISOString();
+  sql.run('DELETE FROM outside_connector_deliveries WHERE provider = ? AND digest = ? AND stamped_at <= ?', provider, digest, horizon);
   const deliveries = sql
     .all('SELECT delivery_key FROM outside_connector_deliveries WHERE provider = ? AND digest = ? ORDER BY delivery_key LIMIT ?', provider, digest, max)
     .map((r) => r['delivery_key'] as string);

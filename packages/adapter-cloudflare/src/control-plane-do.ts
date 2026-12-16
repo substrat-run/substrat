@@ -8722,7 +8722,7 @@ export class ControlPlaneDO extends DurableObject {
   revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): { connections: string[]; deliveries: string[] } {
     let holders: { connections: string[]; deliveries: string[] } = { connections: [], deliveries: [] };
     this.writeAndAudit(() => {
-      const held = outsideReleaseHoldersIn(this.kernelSql, provider, digest, max);
+      const held = outsideReleaseHoldersIn(this.kernelSql, provider, digest, max, Date.now());
       holders = { connections: [...held.connections], deliveries: [...held.deliveries] };
       return holders.connections.length === 0 && holders.deliveries.length === 0;
     }, audit);
