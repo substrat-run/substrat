@@ -324,9 +324,10 @@ export const FacetSweeperDO = defineScopeSweeperDO<FixtureEnv>({
 });
 
 /**
- * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), and checks
- * a peer call's envelope there before its facet runs it: both switches on, the router's public key
- * and its own audience, as an upload would give the script. Its broker
+ * #3466: a supervised scope that takes relayed messages at its supervisor (`relaySigned`), checks
+ * a peer call's envelope there before its facet runs it, and holds the control plane's calls to its
+ * signature: the three switches on, the router's and the platform's public keys and its own audience,
+ * as an upload would give the script. Its broker
  * records what it is handed, so the suite sees exactly what an admitted relay delivered. The key pair
  * is minted by the suite's config for each run; nothing here is a key.
  */
@@ -337,6 +338,9 @@ export interface SignedRelayEnv extends FixtureEnv {
   SIGNED_RELAY_ROUTER_PUBLIC: string;
   /** Its private key, which the suite signs with as the router would. */
   SIGNED_RELAY_ROUTER_PRIVATE: string;
+  /** #3466, Track B row 25: the control plane's public key for this run, and its private one. */
+  SIGNED_PLATFORM_PUBLIC: string;
+  SIGNED_PLATFORM_PRIVATE: string;
 }
 
 /** The deployment's own dispatch name, which every admitted envelope's `aud` names. */
@@ -349,7 +353,9 @@ export class SignedRelayScopeDO extends PlatformScopeDO {
       FACET_BROKER: env.SIGNED_RELAY_BROKER,
       SUBSTRAT_SUPERVISOR_SIGNED_RELAY: 'on',
       SUBSTRAT_SUPERVISOR_SIGNED_PEER: 'on',
+      SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM: 'on',
       SUBSTRAT_WIRE_ROUTER_KEYS: env.SIGNED_RELAY_ROUTER_PUBLIC,
+      SUBSTRAT_WIRE_PLATFORM_KEYS: env.SIGNED_PLATFORM_PUBLIC,
       SUBSTRAT_WIRE_AUDIENCE: SIGNED_RELAY_AUDIENCE,
     } as FixtureEnv);
   }

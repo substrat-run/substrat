@@ -1,0 +1,121 @@
+/**
+ * #3466, Track B row 25: the supervisor holds the control plane's own calls to its signature. In local
+ * workerd, through the platform's own `CloudflareScopeHost`, against a supervised scope with
+ * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` on (`SignedRelayScopeDO`, fixture/worker.ts), signed as the
+ * control plane signs a call to the door (`platformSignedFetch`: a version 2 `call`, issuer and actor
+ * `platform`, naming the tenant, the scope and the app).
+ *
+ * What it holds, for the methods `PLATFORM_SIGNED_SCOPE_CALLS` names:
+ *   - a call with no proof (the app's own code holds the scope namespace) is refused for now, and so
+ *     is one with only a version 1 signature;
+ *   - exactly the control plane's call, through a door route that reaches the method, for this
+ *     deployment, tenant and scope, runs once; its replay is refused;
+ *   - another deployment (audience), tenant or scope, a route that does not reach the method, the router's signature
+ *     and a body changed after signing are refused, finally;
+ *   - before any platform call pinned the scope's tenant, the signed tenant is admitted.
+ * A method the table does not name runs as before (the provisioning and the invoke below).
+ *
+ * Every scope is fresh: storage carries across `it`s in this pool.
+ */
+import { env } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
+import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
+import { ulid } from '@substrat-run/kernel';
+import { OWNER_ROLE_KEY } from './fixture/module.js';
+import { PLATFORM_ROLES } from './fixture/platform-module.js';
+import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
+
+const e = env as unknown as SignedRelayEnv;
+const owner = principalId.parse(ulid());
+const host = platformHost(e.SIGNED_RELAY_SCOPE);
+
+interface Call {
+  readonly method: 'GET' | 'POST';
+  readonly target: string;
+  readonly body?: string;
+}
+
+interface Change {
+  readonly v?: 1 | 2;
+  readonly iss?: 'platform' | 'router';
+  readonly tenantId?: string;
+  readonly scopeId?: string;
+  readonly aud?: string;
+  /** What the door received as the body, where it differs from what was signed. */
+  readonly bodyReceived?: string;
+}
+
+/** The door call `call` to scope `s` of tenant `t`, signed as the control plane signs one, with any one fact changed. */
+async function signed(t: string, s: string, call: Call, change: Change = {}): Promise<SignedPlatformProof> {
+  const v = change.v ?? 2;
+  const iss = change.iss ?? 'platform';
+  const body = call.body ?? '';
+  const issued = await signWireEnvelope(await importWireSigningKey(iss === 'platform' ? e.SIGNED_PLATFORM_PRIVATE : e.SIGNED_RELAY_ROUTER_PRIVATE), {
+    v,
+    iss,
+    kind: 'call',
+    aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
+    tenantId: change.tenantId ?? t,
+    scopeId: change.scopeId ?? s,
+    // The control plane's call names no app; the router's names the one it calls.
+    ...(iss === 'router' ? { vertical: PLATFORM_APP } : {}),
+    // Away from the peer invocation, both issuers' version 2 call carries the platform caller row.
+    ...(v === 2 ? { actor: 'platform' as const } : {}),
+    method: call.method,
+    target: call.target,
+    body,
+  });
+  return { envelope: issued.header, signature: issued.signature, body: change.bodyReceived ?? body, method: call.method, target: call.target };
+}
+
+const exportCall = (s: string): Call => ({ method: 'GET', target: `/internal/export?scopeId=${s}` });
+const deleteCall = (t: string, s: string): Call => ({ method: 'POST', target: '/internal/delete-scope', body: JSON.stringify({ scopeId: s, tenantId: t }) });
+
+/** A provisioned scope, pinned by the platform's own call (its first invoke) unless `pinned` is false. */
+async function freshScope(pinned = true): Promise<{ t: TenantId; s: ScopeId }> {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: PLATFORM_ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  if (pinned) await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
+  return { t, s };
+}
+
+const FOR_NOW = /refused for now: it carries no version 2 signature of the control plane/;
+const FINALLY = /refused: the control plane's call was not signed for it at this scope/;
+
+describe("the control plane's calls, held at the supervisor (#3466, Track B row 25)", () => {
+  it("runs exactly the control plane's signed call once, and refuses the same method unsigned or replayed", async () => {
+    const { t, s } = await freshScope();
+    await expect(host.exportScopeLocal(s)).rejects.toThrow(FOR_NOW);
+    const proof = await signed(t, s, exportCall(s));
+    const tables = await host.withPlatformProof(proof).exportScopeLocal(s);
+    expect(tables.map((table) => table.name)).toContain('fixture_notes');
+    await expect(host.withPlatformProof(proof).exportScopeLocal(s)).rejects.toThrow(FINALLY);
+  });
+
+  it('refuses a call signed for another instance, route, issuer or body, finally, and a version 1 one for now', async () => {
+    const { t, s } = await freshScope();
+    const refusals: [string, Promise<SignedPlatformProof>, RegExp][] = [
+      ['another scope', signed(t, s, exportCall(s), { scopeId: ulid() }), FINALLY],
+      ['another tenant', signed(t, s, exportCall(s), { tenantId: ulid() }), FINALLY],
+      ["another deployment's audience", signed(t, s, exportCall(s), { aud: 'dispatch-another-app' }), FINALLY],
+      ['a route that does not reach the method', signed(t, s, { method: 'POST', target: '/internal/rewind', body: '{}' }), FINALLY],
+      ["the router's signature", signed(t, s, exportCall(s), { iss: 'router' }), FINALLY],
+      ['version 1', signed(t, s, exportCall(s), { v: 1 }), FOR_NOW],
+    ];
+    for (const [why, proof, refused] of refusals) {
+      await expect(host.withPlatformProof(await proof).exportScopeLocal(s), why).rejects.toThrow(refused);
+    }
+    const changed = await signed(t, s, deleteCall(t, s), { bodyReceived: JSON.stringify({ scopeId: s, tenantId: t, more: 1 }) });
+    await expect(host.withPlatformProof(changed).deleteScopeLocal(s, t)).rejects.toThrow(FINALLY);
+    // Nothing was exported or destroyed: the scope still answers its own reads.
+    expect(await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'after' })).toBeDefined();
+  });
+
+  it('admits the signed tenant before any platform call has pinned one', async () => {
+    const { t, s } = await freshScope(false);
+    await expect(host.deleteScopeLocal(s, t)).rejects.toThrow(FOR_NOW);
+    await host.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+  });
+});

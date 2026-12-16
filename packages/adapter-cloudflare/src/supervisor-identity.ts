@@ -36,7 +36,15 @@
  * peer call the control plane makes itself (signed by the platform, never the router), are not
  * admitted on this path.
  */
-import { BROKER_RELAY_PATH, relayEnvelope, scopeId as scopeIdOf, type RelayEnvelope, type SignedRelayProof, type VerticalCaller } from '@substrat-run/contracts';
+import {
+  BROKER_RELAY_PATH,
+  relayEnvelope,
+  scopeId as scopeIdOf,
+  type RelayEnvelope,
+  type SignedPlatformProof,
+  type SignedRelayProof,
+  type VerticalCaller,
+} from '@substrat-run/contracts';
 import { samePeerVertical } from '@substrat-run/kernel';
 import {
   decodeWireEnvelope,
@@ -306,4 +314,134 @@ function withoutRowCursors(input: unknown): unknown {
   if (!isRecord(input) || !('rowCursors' in input)) return input;
   const { rowCursors: _internal, ...rest } = input;
   return rest;
+}
+
+// -- the control plane's calls (#3466, Track B row 25) ------------------------------------------------
+
+/**
+ * The door routes whose scope methods a supervisor holds to the control plane's own signature, and
+ * which methods each may reach. A held method is one the control plane alone asks for, through these
+ * routes: a call to it made any other way (the app's own code in the script's isolate, which holds the
+ * scope namespace) is refused once `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on. The first group is the
+ * calls that move a scope's whole data out, replace it, rewind it, redact a person in it or destroy it.
+ * Every other method is forwarded as before, so the move's own copy, a carry in pages and the reads stay
+ * as they are until they join a group of their own.
+ */
+export const PLATFORM_SIGNED_SCOPE_CALLS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  '/internal/export': ['exportDump', 'exportDumpStamped'],
+  '/internal/restore': ['importDumpChecked', 'importDumpJudged'],
+  '/internal/rewind': ['rewindToBookmark'],
+  '/internal/redact-subject': ['redactSubject'],
+  '/internal/delete-scope': ['destroyStorage'],
+});
+
+/** Every method `PLATFORM_SIGNED_SCOPE_CALLS` names: the ones a supervisor holds to a signature. */
+export const PLATFORM_HELD_SCOPE_METHODS: ReadonlySet<string> = new Set(Object.values(PLATFORM_SIGNED_SCOPE_CALLS).flat());
+
+/** One isolate's platform key set, built once per configured list. */
+let platformKeys: { readonly text: string; readonly keys: Promise<WireVerificationKeys> } | undefined;
+
+/**
+ * The control plane's public keys, from the supervisor's own env (`SUBSTRAT_WIRE_PLATFORM_KEYS`). An
+ * unset or blank list is a deployment fault, as the router's is.
+ */
+export function supervisorPlatformKeys(text: unknown): Promise<WireVerificationKeys> {
+  if (typeof text !== 'string' || text.trim() === '') {
+    return Promise.reject(new SupervisorIdentityFault("scope supervisor: no platform keys are configured, so no control plane's call can be verified"));
+  }
+  if (platformKeys?.text !== text) platformKeys = { text, keys: wireVerificationKeys({ platform: text }) };
+  return platformKeys.keys;
+}
+
+/**
+ * What the supervisor serves, for a call of the control plane's: its tenant may not be pinned yet. A
+ * platform call's envelope names no app; the audience, this deployment's own name, binds it to one.
+ */
+export interface PlatformCallServes {
+  /** The pinned tenant, or null before any platform call pinned one (a fresh scope's restore). */
+  readonly tenantId: string | null;
+  readonly scopeId: string;
+}
+
+export type SupervisorPlatformVerdict =
+  | { readonly ok: true; readonly tenantId: string }
+  | { readonly ok: false; readonly reason: SupervisorRelayRefusal | 'route'; readonly wire?: WireRefusalReason };
+
+/**
+ * Admit one held method's call at the supervisor, or refuse it: a version 2 `call` the control plane
+ * signed (issuer `platform`, actor `platform`) for this deployment (the audience, which names the app),
+ * naming the tenant this supervisor has pinned (any tenant before a pin, which the signed one then is)
+ * and its own scope,
+ * through a door route that may reach `method` (`PLATFORM_SIGNED_SCOPE_CALLS`), with the request line
+ * and body the signature binds. The verifier spends the nonce last, in the supervisor's own store.
+ */
+export async function admitSignedPlatform(input: {
+  readonly proof: unknown;
+  readonly method: string;
+  readonly keys: WireVerificationKeys;
+  readonly audience: unknown;
+  readonly serves: PlatformCallServes;
+  readonly nonces: WireNonceCache;
+  readonly nowSeconds: number;
+  readonly clockSeconds: () => number;
+}): Promise<SupervisorPlatformVerdict> {
+  const { serves } = input;
+  if (typeof input.audience !== 'string' || input.audience === '') {
+    throw new SupervisorIdentityFault("scope supervisor: no wire audience is configured, so no control plane's call can be verified");
+  }
+  const refuse = (reason: SupervisorRelayRefusal | 'route', wire?: WireRefusalReason): SupervisorPlatformVerdict =>
+    wire === undefined ? { ok: false, reason } : { ok: false, reason, wire };
+  const proof = input.proof as Partial<SignedPlatformProof> | null | undefined;
+  if (
+    !proof?.envelope ||
+    !proof.signature ||
+    typeof proof.envelope !== 'string' ||
+    typeof proof.signature !== 'string' ||
+    typeof proof.body !== 'string' ||
+    typeof proof.method !== 'string' ||
+    typeof proof.target !== 'string'
+  ) {
+    return refuse('missing');
+  }
+  const decoded = decodeWireEnvelope(proof.envelope);
+  if (!decoded) return refuse('unverified', 'malformed');
+  const lines = decoded.claims;
+  if (lines.v !== 2) return refuse('version');
+  if (lines.iss !== 'platform' || lines.kind !== 'call' || lines.actor !== 'platform') return refuse('issuer');
+  if (lines.tenantId === null || (serves.tenantId !== null && lines.tenantId !== serves.tenantId)) return refuse('tenant');
+  if (lines.scopeId !== serves.scopeId) return refuse('scope');
+  // The route the door received the call on, and whether it may reach this method. The path is read
+  // off the signed target, which the verifier below holds to the envelope's digest.
+  let path: string;
+  try {
+    path = new URL(proof.target, 'https://door.invalid').pathname;
+  } catch {
+    return refuse('route');
+  }
+  const reaches = Object.hasOwn(PLATFORM_SIGNED_SCOPE_CALLS, path) ? PLATFORM_SIGNED_SCOPE_CALLS[path]! : [];
+  if (!reaches.includes(input.method)) return refuse('route');
+  let wire: WireRefusalReason | undefined;
+  const verdict = await verifyWireEnvelope({
+    headers: { get: (name) => (name === WIRE_ENVELOPE_HEADER ? proof.envelope! : name === WIRE_SIGNATURE_HEADER ? proof.signature! : null) },
+    keys: input.keys,
+    expected: {
+      iss: 'platform',
+      kind: 'call',
+      aud: input.audience,
+      method: proof.method,
+      target: proof.target,
+      body: proof.body,
+      tenantId: lines.tenantId,
+      scopeId: serves.scopeId,
+      minVersion: 2,
+      replay: input.nonces,
+    },
+    nowSeconds: input.nowSeconds,
+    clockSeconds: input.clockSeconds,
+    onRefusal: (reason) => {
+      wire = reason;
+    },
+  });
+  if (!verdict.ok) return refuse('unverified', wire);
+  return { ok: true, tenantId: lines.tenantId };
 }

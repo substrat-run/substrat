@@ -26,6 +26,8 @@ const fixture = join(here, 'scope-facets', 'fixture');
 const config = join(here, 'node_modules/.cache/scope-facets/wrangler.json');
 // #3466: the router's key pair for this run, so no key is written into the repository.
 const routerPair = await generateScopeStoreKeyPair();
+// #3466, Track B row 25: the control plane's key pair for this run, which the signed suite signs with.
+const platformPair = await generateScopeStoreKeyPair();
 mkdirSync(dirname(config), { recursive: true });
 writeFileSync(
   config,
@@ -101,6 +103,8 @@ writeFileSync(
       SUBSTRAT_VERTICAL: 'facets-fixture',
       SIGNED_RELAY_ROUTER_PUBLIC: routerPair.publicKey,
       SIGNED_RELAY_ROUTER_PRIVATE: routerPair.privateKey,
+      SIGNED_PLATFORM_PUBLIC: platformPair.publicKey,
+      SIGNED_PLATFORM_PRIVATE: platformPair.privateKey,
     },
   }),
 );

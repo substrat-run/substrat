@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -14569,7 +14569,23 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs);
+    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof);
+  }
+
+  /** #3466, Track B row 25: the control plane's proof of the door call this view serves, if any. */
+  private platformProof: SignedPlatformProof | undefined;
+
+  /**
+   * #3466, Track B row 25: this host as it serves one door call the control plane made: every scope
+   * call it makes hands a supervisor the control plane's proof of that call, for the methods the
+   * supervisor holds to it (`PLATFORM_HELD_SCOPE_METHODS`). A view for the one request: it shares
+   * everything with this host but the proof. The platform's door makes it only while
+   * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on.
+   */
+  withPlatformProof(proof: SignedPlatformProof): this {
+    const view = Object.create(this) as this;
+    view.platformProof = proof;
+    return view;
   }
 
   /**

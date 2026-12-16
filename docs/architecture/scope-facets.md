@@ -499,7 +499,7 @@ call, which a cache would have to bound without letting a route outlive a move.
   signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
   `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
   scope served as an object, which ignores the proof. Every other path, the control plane's calls
-  included, is still forwarded unchecked.
+  but the five below included, is still forwarded unchecked.
 
   What this covers is production's synchronous peer call. Peer calls run in a matching named
   environment too (D-83: a named environment's scope reaches the same environment's scope of the
@@ -519,6 +519,32 @@ call, which a cache would have to bound without letting a route outlive a move.
   the door's gate itself: the gate's hold half is the host's read of the deployment's hold store, not
   the scope's. The switch stays off in every environment
   until the app pair, the signers' coverage and the owner's choices are verified.
+
+  The third is the first group of the control plane's own calls: the export, a restore, a
+  point-in-time rewind, a person's redaction and a scope's delete, the door routes
+  `PLATFORM_SIGNED_SCOPE_CALLS` lists with the scope methods each may reach (`exportDump`,
+  `exportDumpStamped`, `importDumpChecked`, `importDumpJudged`, `rewindToBookmark`, `redactSubject`,
+  `destroyStorage`). With `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` set to `on`, `vertical-host`'s door
+  reads the exact body before it parses it and hands the control plane's two wire headers, the body,
+  the method and the target (`SignedPlatformProof`) to the host (`withPlatformProof`), which makes a
+  held method through `serveSigned` on whichever class serves the scope. The supervisor verifies it
+  before the facet is called (`admitSignedPlatform`), with the platform's keys
+  (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
+  `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
+  can be a fresh scope's first call) and its own scope, at a target whose path reaches the method, so
+  a signed export cannot be spent on a delete, with the request line and body the signed ones. A
+  platform call names no app; the audience, which is the deployment's own, binds it to this one. The
+  nonce is spent in the supervisor's storage. With no signature, or only a version 1 one, a held
+  method is refused for now; one signed for another instance, route or body is refused finally. Both
+  are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
+  So this switch is turned on for a deployment only once the control plane signs version 2 for it
+  (`WIRE_SIGN_VERSION`), or every export, restore and delete of its supervised scopes fails. A
+  scope served as an object runs the call as `serveCall` would. A proof is spent at the supervisor
+  even when the facet then answers that the scope moved back to the object form, which runs it; only
+  if it has moved again since does the host send the same proof twice, and the second is refused as
+  a replay, which the control plane's next, newly signed attempt clears. Shown in local workerd
+  (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
+  migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not
