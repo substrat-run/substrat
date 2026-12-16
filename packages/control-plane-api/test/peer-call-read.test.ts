@@ -30,9 +30,12 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
     line('acme/target', 'peer/list', { peerCaller: 'acme/other', peerQuery: true, eventCount: 2 }),
     // A target whose host cannot say what is a query.
     line('acme/target', 'peer/odd', { peerCaller: 'acme/caller' }),
-    // Queued calls (K-81): named, counted apart, out of `calls` and `emitted` even when they wrote.
-    line('acme/target', 'peer/list', { peerCaller: 'acme/caller', peerQueued: true, eventCount: 1 }),
-    line('acme/target', 'peer/queue', { peerCaller: 'acme/caller', peerQueued: true, eventCount: 1 }),
+    // Queued calls (K-81): counted apart by operation and caller, out of `calls`, `emitted` and
+    // `untargeted` even when they wrote. The control plane's delivery names no target; one that
+    // does is still queued.
+    line(null, 'peer/list', { peerCaller: 'acme/caller', peerQueued: true, eventCount: 1 }),
+    line(null, 'peer/queue', { peerCaller: 'acme/caller', peerQueued: true, eventCount: 1 }),
+    line('acme/target', 'peer/queue', { peerCaller: 'acme/caller', peerQueued: true }),
     // A target built before the field: no calling app named.
     line('acme/old', 'peer/note'),
     line('acme/old', 'peer/note'),
@@ -76,11 +79,14 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
     });
     const key = (r: { target: string; operation: string; caller?: string }) => `${r.target} ${r.operation} ${r.caller ?? ''}`;
     expect([...counts.rows].sort((a, b) => key(a).localeCompare(key(b)))).toEqual([
-      { target: 'acme/target', operation: 'peer/list', caller: 'acme/caller', calls: 1, queued: 1, query: 1, notQuery: 0, emitted: 0 },
-      { target: 'acme/target', operation: 'peer/list', caller: 'acme/other', calls: 1, queued: 0, query: 1, notQuery: 0, emitted: 1 },
-      { target: 'acme/target', operation: 'peer/note', caller: 'acme/caller', calls: 2, queued: 0, query: 0, notQuery: 2, emitted: 2 },
-      { target: 'acme/target', operation: 'peer/odd', caller: 'acme/caller', calls: 1, queued: 0, query: 0, notQuery: 0, emitted: 0 },
-      { target: 'acme/target', operation: 'peer/queue', caller: 'acme/caller', calls: 0, queued: 1, query: 0, notQuery: 0, emitted: 0 },
+      { target: 'acme/target', operation: 'peer/list', caller: 'acme/caller', calls: 1, query: 1, notQuery: 0, emitted: 0 },
+      { target: 'acme/target', operation: 'peer/list', caller: 'acme/other', calls: 1, query: 1, notQuery: 0, emitted: 1 },
+      { target: 'acme/target', operation: 'peer/note', caller: 'acme/caller', calls: 2, query: 0, notQuery: 2, emitted: 2 },
+      { target: 'acme/target', operation: 'peer/odd', caller: 'acme/caller', calls: 1, query: 0, notQuery: 0, emitted: 0 },
+    ]);
+    expect([...counts.queued].sort((a, b) => a.operation.localeCompare(b.operation))).toEqual([
+      { operation: 'peer/list', caller: 'acme/caller', calls: 1 },
+      { operation: 'peer/queue', caller: 'acme/caller', calls: 2 },
     ]);
     expect(counts).toMatchObject({ unnamed: [{ target: 'acme/old', operation: 'peer/note', calls: 2 }], untargeted: 1, sampled: false, complete: true });
 
@@ -90,20 +96,29 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
       ['peer/list', 'acme/other', 'command'],
       ['peer/odd', 'acme/caller', 'unknown'],
       ['peer/list', 'acme/caller', 'query'],
-      ['peer/queue', 'acme/caller', 'queued'],
     ]);
-    expect(report.summary).toEqual({ command: 2, query: 1, unknown: 1, queued: 1, unnamed: 2, untargeted: 1 });
+    expect(report.summary).toEqual({ command: 2, query: 1, unknown: 1, queued: 3, unnamed: 2, untargeted: 1 });
     expect(report.clear).toBe(false);
   });
 
-  it('a window of queries and queued calls, all attributed and whole, is clear; an incomplete one is not', () => {
+  it('a query-level sample marks the counts sampled, whatever each point says', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        const series = [{ time: '2026-12-02T00:00:00.000Z', data: [{ groups: [{ key: 'principalKind', value: 'vertical' }], value: 1, sampleInterval: 1 }] }];
+        return new Response(JSON.stringify({ success: true, result: { calculations: [{ series }], statistics: { abr_level: 10 } } }), { status: 200 });
+      }),
+    );
+    const counts = await createCfObservabilityReader({ accountId: 'acct', apiToken: 't' }).peerCallCounts!({ since: '2026-12-02T00:00:00.000Z', until: '2026-12-09T00:00:00.000Z' });
+    expect(counts.sampled).toBe(true);
+  });
+
+  it('a window of queries and queued calls, all attributed, whole and exact, is clear; an incomplete or sampled one is not', () => {
     const counts: PeerCallCounts = {
       since: 'a',
       until: 'b',
-      rows: [
-        { target: 't', operation: 'o', caller: 'c', calls: 3, queued: 2, query: 3, notQuery: 0, emitted: 0 },
-        { target: 't', operation: 'write', caller: 'c', calls: 0, queued: 4, query: 0, notQuery: 0, emitted: 0 },
-      ],
+      rows: [{ target: 't', operation: 'o', caller: 'c', calls: 3, query: 3, notQuery: 0, emitted: 0 }],
+      queued: [{ operation: 'write', caller: 'c', calls: 4 }],
       unnamed: [],
       untargeted: 0,
       sampled: false,
@@ -111,6 +126,7 @@ describe('the Cloudflare reader counts the lines a target’s door writes', () =
     };
     expect(peerCallReport(counts).clear).toBe(true);
     expect(peerCallReport({ ...counts, complete: false }).clear).toBe(false);
+    expect(peerCallReport({ ...counts, sampled: true }).clear).toBe(false);
   });
 });
 
@@ -125,7 +141,7 @@ describe('GET /observability/peer-calls', () => {
     recentLogs: async () => ({ events: [], incomplete: false }),
     peerCallCounts: async (w: { since: string; until: string }) => {
       windows.push(w);
-      return { ...w, rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, queued: 0, query: 0, notQuery: 1, emitted: 0 }], unnamed: [], untargeted: 0, sampled: false, complete: true };
+      return { ...w, rows: [{ target: 't', operation: 'o', caller: 'c', calls: 1, query: 0, notQuery: 1, emitted: 0 }], queued: [], unnamed: [], untargeted: 0, sampled: false, complete: true };
     },
   } as unknown as ObservabilityReader;
   const appWith = (observability?: ObservabilityReader) =>
