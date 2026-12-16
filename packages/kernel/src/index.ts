@@ -1203,8 +1203,10 @@ export {
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
 export {
+  admitImport,
   admitPeer,
   applyContractBindings,
+  boundContractsOfApp,
   boundMarker,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
@@ -1217,6 +1219,9 @@ export {
   contractsColumnOf,
   contractsToInstalls,
   peerBindingOf,
+  peopleColumnAfter,
+  peopleMasterAppIn,
+  peopleMasterUnbound,
   seatedContractsOf,
   platformCalledOfferKeysOf,
   platformCalledOffererOf,
@@ -1283,9 +1288,11 @@ export {
 // #3625 (K-64): the home scope of (tenant, app, environment), the install it refuses, and the parent a typed child defaults to.
 export { claimsHome, homeParentOf, homeScopeIn, secondHomeRefusal, SIBLING_OF_HOME_REASON } from './home-scope.js';
 export type { HomeClaimFacts } from './home-scope.js';
+// The same rule over scope rows already read (a list, not a directory): what an adoption of an install keys on (#4599).
+export { homeScopeAmong, isHomeScopeCandidate } from './home-scope-candidate.js';
 export type { ChildDoorActor } from './scope-types.js';
-export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
-export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
+export { PEER_BINDINGS_DDL, isBoundPeerTarget, isPeerInstanceOf, peerBindingFor, peerBindingGoneMessage, peerBindingHeldMessage, peerBindingName, peerBindingWrite, peerCallerAt, peerVerticalSpellings, resolveNamedPeerScopeFrom, resolvePeerInstanceFrom, samePeerVertical } from './peer.js';
+export type { ContractBindingTo, ContractBindingsApplied, ContractBindingsOfTarget, HeldPeerBinding, ImportAdmission, OfferDeclaration, OfferDeclarations, PeerDeclaration, PeerDeclarations, PeerGrantsRow, PeerSeat, PeerTenant, VerticalInstanceCandidate } from './peer.js';
 export {
   DENIAL_WINDOW_QUERY,
   denialListQuery,
@@ -1458,6 +1465,9 @@ export {
   jobRunEndedOutbox,
   jobRunLedgerOutbox,
   jobSystemKeysOf,
+  assertProcessReplay,
+  processDelegationOf,
+  startedUnderOf,
 } from './job-start.js';
 // D-85, K-70: a pass record's way to the usage ledger — closed, lost at a takeover or when an erasure or a copy
 // settles its run, egress counted — announced as job.pass-ended.
@@ -1474,6 +1484,7 @@ export type {
   JobStartInput,
   JobStarted,
   JobVerbs,
+  ProcessDelegation,
 } from './job-start.js';
 export {
   ENTITY_HELD,
@@ -1489,8 +1500,6 @@ export {
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_NO_STARTER_NOTE,
-  PROCESS_RESUME_BINDING,
-  PROCESS_RESUME_ON,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
   PROCESS_UNDO_NOT_APPLIED_NOTE,
@@ -1501,9 +1510,12 @@ export {
   assertProcessUnchanged,
   holdTermsOf,
   holdingRunOf,
+  isAppStarter,
   processDeadlineOf,
   processDueBy,
   processPassHolds,
+  processStarterOf,
+  processStarterSubject,
   processStepRefusal,
   refuseHeldEntity,
   survivingChanges,
@@ -1947,10 +1959,14 @@ export {
   exportDue,
   exportReadPlan,
   planExportBatch,
+  bindingReleases,
+  keysStillNeeded,
+  stampReleased,
   withheldNote,
   CrossVerticalRegistry,
   type ExportRow,
   type RegisteredImport,
+  type RegisteredUse,
 } from './vertical-events.js';
 export { attributedView, type ConsumerDelivery, type HostAttribution } from './attribution.js';
 export {
@@ -2083,4 +2099,5 @@ export {
   type EventRowShape,
   type PipelineColumn,
 } from './pipelines-sink.js';
+export { deploymentPage, type DeploymentPage, type DeploymentSnapshot } from './deployment-page.js';
 export { versionSummary } from './version-summary.js';

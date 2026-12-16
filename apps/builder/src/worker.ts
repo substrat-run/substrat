@@ -6,12 +6,7 @@
  * 1. OIDC (via @substrat-run/oidc-rp) + ACCESS: platform staff
  *    (`staff_actor` in the CP's auth D1, read-only here — builder-studio.md
  *    §1.1) or membership in ANY team (resolved by the identity-tenants lookup
- *    below). The studio is open to every team: the `builder` entitlement
- *    (builder-plane.md §7) used to gate it and is deliberately no longer read
- *    here — the console can still grant it, and per-team spending limits are
- *    what will narrow access next. Access follows the team, never a
- *    platform-side email list, and holding it grants nothing on the control
- *    plane. A per-member `builder:use` role is the planned narrowing (§15).
+ *    below). For non-staff the dashboard also checks current app-management access.
  * 2. Team membership (builder-studio.md §14): every studio URL and API call is
  *    scoped to a TEAM (= tenant, dashboard-teams.md), and each team gets its
  *    own BuilderAgent DO — `idFromName(tenantId)`, mirroring the per-tenant
@@ -62,6 +57,7 @@ import {
 } from './studio-preview.js';
 // The membership read and its per-isolate cache — parsed against the schema the
 // control plane's directory answer is declared as (teams.ts, part of #971).
+import { allowed, STUDIO_DENIED, type StudioAccessEnv } from './studio-access.js';
 import { studioPlaneClient, teamsFor, type Team } from './teams.js';
 import { scopeStudio, type ScopeStudioDeps } from './scope-studio.js';
 import { studioAgentName } from './scope-workspace.js';
@@ -109,7 +105,7 @@ export { Sandbox } from '@cloudflare/sandbox';
 // conversation (src/record.ts). The module list is src/studio.ts's.
 export const ScopeDO = defineScopeDO(STUDIO_MODULES, {});
 
-export interface Env extends OidcEnv, StaffEnv {
+export interface Env extends OidcEnv, StaffEnv, StudioAccessEnv {
 	BUILDER_AGENT: DurableObjectNamespace;
 	/** The studio's own kernel scope (#646) — usage metering and the conversation record live here. */
 	SCOPE: DurableObjectNamespace;
@@ -259,7 +255,7 @@ app.all('/internal/*', async (c) => {
 	const acceptScopeBuild = c.req.method === 'POST' && path === '/internal/scope-builds';
 	const acceptBuild = acceptScopeBuild || (c.req.method === 'POST' && path === '/internal/builds');
 	// A vertical's project repository, read or named by the dashboard's CI setup (#2953).
-	const projectRepository = (c.req.method === 'GET' || c.req.method === 'PUT') && path === '/internal/project-repository';
+	const projectRepository = ['GET', 'PUT', 'POST'].includes(c.req.method) && path === '/internal/project-repository';
 	// D-94: the scope a workspace was for is reaped, so everything in it goes. Asked first whether anything runs there.
 	const reapedWorkspace = (c.req.method === 'GET' || c.req.method === 'DELETE') && path === '/internal/workspace';
 	if (path !== '/internal/build' && path !== '/internal/projects' && !reapedWorkspace && !changesRead && !buildRead && !sandboxObjectsRead && !acceptBuild && !projectRepository) return refuse(404, 'not found');
@@ -497,15 +493,20 @@ app.use('*', async (c, next) => {
 	}
 	const { staff, refused } = await staffAccessOf(c.env, user);
 	// Staff are decided by the one D1 read above — no directory walk on their
-	// asset requests. Only a non-staff user needs teams AT THE GATE (their access
-	// IS their memberships); the walk is deferred for staff until a route that
+	// asset requests. Only non-staff need teams at the gate; the walk is deferred for staff until a route that
 	// actually needs teams (usableTeams below).
 	let usable: Team[] | null = null;
 	if (!staff) {
-		usable = await teamsFor(c.env, user.id);
+		const memberships = await teamsFor(c.env, user.id);
+		usable = memberships;
+		// Filter the picker and page loads. Team API calls check just the addressed team below.
+		if (c.req.path === '/api/me' || c.req.header('accept')?.includes('text/html')) {
+			const verdicts = await Promise.all(memberships.map((t) => allowed(c.env, t.id, user.id)));
+			usable = memberships.filter((_, i) => verdicts[i]);
+		}
 		if (usable.length === 0) {
 			// Same split as the 401 above: a page for browsers, JSON for API callers.
-			const detail = deniedDetail(user, refused);
+			const detail = memberships.length ? STUDIO_DENIED : deniedDetail(user, refused);
 			if (c.req.header('accept')?.includes('text/html')) {
 				return c.html(deniedPage(detail), 403);
 			}
@@ -570,13 +571,17 @@ app.all('/api/*', async (c) => {
 	const teams = await usableTeams(c);
 	const team = teams.find((t) => t.id === selected);
 	if (!team) return refuse(403, `not a member of team '${selected}'`);
+	const user = c.get('user' as never) as SessionUser;
+	const staff = c.get('staff' as never) as boolean;
+	if (!staff && !(await allowed(c.env, team.id, user.id))) return refuse(403, STUDIO_DENIED);
 	const id = c.env.BUILDER_AGENT.idFromName(team.id);
 	const headers = new Headers(c.req.raw.headers);
 	headers.set(TENANT_HEADER, team.id);
 	headers.set('x-substrat-tenant-slug', team.slug);
 	// Who is acting, for the conversation record (record.ts). Always overwritten,
 	// so a browser cannot name somebody else.
-	headers.set('x-substrat-actor', (c.get('user' as never) as SessionUser).id);
+	headers.set('x-substrat-actor', user.id);
+	headers.set('x-substrat-studio-staff', staff ? '1' : '0');
 	headers.delete('x-service-token');
 	// Names a scope's own builder, which a team's request never is (scope-studio.ts).
 	headers.delete(BUILT_FOR_SCOPE_HEADER);

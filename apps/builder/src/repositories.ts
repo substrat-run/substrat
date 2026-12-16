@@ -20,13 +20,16 @@ export async function repositoryAccess(
   repository: ProjectRepository,
   scope: 'read' | 'write',
   github: (owner: string, repo: string, scope: 'read' | 'write') => Promise<{ remote: string; token: string }>,
+  revoked?: AbortSignal,
 ): Promise<RepositoryAccess> {
+  revoked?.throwIfAborted();
   if (repository.kind === 'github') {
     const access = await github(repository.owner, repository.repo, scope);
     return { remote: access.remote, authorization: `Basic ${btoa(`x-access-token:${access.token}`)}` };
   }
   const handle = await artifacts.get(repository.name);
   try {
+    revoked?.throwIfAborted();
     const [info, token] = await Promise.all([handle.info(), handle.createToken(scope, 600)]);
     const remote = new URL(info.remote);
     if (remote.protocol !== 'https:' || !remote.hostname.endsWith('.artifacts.cloudflare.net') || remote.username || remote.password) {
@@ -38,12 +41,21 @@ export async function repositoryAccess(
   }
 }
 
+// A turn exposes only this Git operation to repository helpers. It can
+// finish credential cleanup and acknowledge an already dispatched push.
+export interface RepositorySandbox extends SandboxLike {
+  runRepositoryGit?(access: RepositoryAccess, args: string[], cwd?: string): Promise<string>;
+}
+
 /** Credentials exist only for the Git invocation; never stored in remotes or build env. */
-export async function repositoryGit(sb: SandboxLike, access: RepositoryAccess, args: string[], cwd?: string): Promise<string> {
+export async function repositoryGit(sb: RepositorySandbox, access: RepositoryAccess, args: string[], cwd?: string, revoked?: AbortSignal): Promise<string> {
+  revoked?.throwIfAborted();
+  if (sb.runRepositoryGit) return sb.runRepositoryGit(access, args, cwd);
   if (/[\r\n]/.test(access.authorization)) throw new Error('invalid repository credential');
   const file = `/tmp/substrat-git-${crypto.randomUUID()}`;
-  await sb.writeFile(file, `Authorization: ${access.authorization}`);
   try {
+    await sb.writeFile(file, `Authorization: ${access.authorization}`);
+    revoked?.throwIfAborted();
     const r = await sb.exec(
       `GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c core.hooksPath=/dev/null -c http.extraHeader="$(cat ${shellQuote(file)})" ${args.map(shellQuote).join(' ')}`,
       cwd ? { cwd } : undefined,
@@ -99,10 +111,11 @@ export async function checkoutRepository(sb: SandboxLike, access: RepositoryAcce
   }
 }
 
-export async function saveRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string): Promise<string> {
+export async function saveRepository(sb: SandboxLike, access: RepositoryAccess, root: string, branch: string, revoked?: AbortSignal): Promise<string> {
+  revoked?.throwIfAborted();
   const revision = await checkedExec(sb, 'git rev-parse HEAD', root);
   // Ordinary push is compare-and-swap against the remote's history, never force-push.
-  await repositoryGit(sb, access, ['push', access.remote, `HEAD:refs/heads/${branch}`], root);
+  await repositoryGit(sb, access, ['push', access.remote, `HEAD:refs/heads/${branch}`], root, revoked);
   return revision;
 }
 

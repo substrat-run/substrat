@@ -67,8 +67,8 @@ read is missing.
    down; this document does not name them.
 3. **The switches (owner's step).** On the production control plane, set outside the checked-in
    configuration:
-   - `DELIVERY_BROKER_LIVE` includes `<tenant id>:<registry app id>` (live implies shadow).
-   - `DELIVERY_BROKER_LAKE` includes the same entry.
+   - `DELIVERY_BROKER_LAKE` includes `<tenant id>:<registry app id>`. The scope is live by itself
+     once its running version hands everything to the broker (K-74); no setting makes it so.
    - `LAKE_PAYLOAD_SEAL` is unset or `on` (sealed), not `off`.
    ✓ `ownership` fails unless the scope reads `mode: live`, `intents: broker`, `lake: broker`.
    `DELIVERY_BROKER_LAKE_ENVIRONMENTS` stays unset: this pilot is production's install only.
@@ -117,8 +117,8 @@ one quiet scope.
   broker's lake receiver, the control plane's ship and the production stream sink, and judges the
   row the stream took with this checker's rules: `once` and `sealed` pass with sealing on, and
   `sealed` fails with it off.
-- **The switches (owner's step)**: the Todo pair's entry in `DELIVERY_BROKER_LIVE` and
-  `DELIVERY_BROKER_LAKE`, beside the pilot pair's, and `LAKE_PAYLOAD_SEAL` not `off`. That last
+- **The switches (owner's step)**: the Todo pair's entry in `DELIVERY_BROKER_LAKE`, beside the
+  pilot pair's, and `LAKE_PAYLOAD_SEAL` not `off`. That last
   switch is deployment-wide: it seals every classified payload the deployment ships to the lake, by
   the drain and the broker alike. Sealing is its default (sealing costs no reader anything, since
   the lake gateway returns no payload), and setting it `off` is an owner's decision.
@@ -181,7 +181,8 @@ days. A clean pilot leaves it empty, and only the binding read says the stream i
 
 | Check fails | Most likely | Next read |
 |---|---|---|
-| `ownership`: `lake-not-switched`, `not-switched`, `shadow-only` | a switch entry is missing or misspelled (it must be the registry app id, `<team>/<slug>`) | the switches, owner's step |
+| `ownership`: `lake-not-switched` | the `DELIVERY_BROKER_LAKE` entry is missing or misspelled (it must be the registry app id, `<team>/<slug>`) | the switches, owner's step |
+| `ownership`: `not-switched` | the scope is not live: its running version is not recorded as handing everything to the broker | a serve of a version that does, owner's step |
 | `ownership`: `pushed-before-broker`, `platformBroker` false | the app was not served after the release | precondition 4 |
 | `once`: no row after 6 min | the broker's ask was declined or failed | the broker's dead letters for the scope (dashboard), `delivery-events` |
 | `once`: two rows | shipped twice: one owner was not one | stop the pilot (rollback), keep the JSON |
@@ -198,8 +199,13 @@ last:
    broker's next ask is answered `declined`, and the drain ships the scope again from its next
    run (the `*/15` pass, or the scope's own wake). Nothing is lost: an event either carries the
    stamp or is shipped by the drain, and the stamp is the ownership test.
-2. **Stop the broker being live** for the pair, if wanted: remove it from `DELIVERY_BROKER_LIVE`.
-   The drain is the path for intents again at once, and the broker hands back what it owed.
+2. **Stop the broker being live**, if wanted: serve a version not recorded as handing everything
+   to the broker. This is not scoped to the pair. Serving moves the app's serving pointer, and every
+   scope on that serving script runs what the pointer names, in every tenant, so each of those
+   installs changes its running version and its broker mode with it. Before this step the owner
+   lists the other installs on the app's serving script and accepts the change for each. Step 1 is
+   the rollback scoped to the pair. Once a scope is no longer live, the drain is the path for its
+   intents again at its next wake, and the broker hands back what it owed.
 3. **Unbind the delivery-events stream**: a PR narrowing `BROKER_DELIVERY_LAKE_APPS` (or removing
    `BROKER_DELIVERY_LAKE_STREAM`), its release, then a serve of the app. Version scripts keep the
    binding until replaced or reaped. Clearing the list while the stream is set makes every app

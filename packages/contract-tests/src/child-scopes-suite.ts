@@ -154,6 +154,22 @@ export function childScopesContractSuite(
       expect((await host.admin.peerBindings(staff, t, caller)).map((b) => [b.vertical, b.targetScopeId])).toEqual([[ownName, own]]);
     });
 
+    it('refuses moving a marked master to a child unless the mark is cleared', async () => {
+      const { host } = state;
+      const t = await tenantOn(host);
+      const home = await provisioned(host, t);
+      const child = await provisioned(host, t, { type: 'record', parent: home });
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: 'caller' });
+      await host.admin.activateScope(staff, t, caller);
+      await host.admin.setPeerBinding(staff, t, caller, VERTICAL, home, undefined, { people: true });
+      const contracts = ['@todo/lists@1'];
+      await expect(host.admin.setPeerBinding(staff, t, caller, VERTICAL, child, contracts)).rejects.toMatchObject({ code: 'not_found' });
+      expect(await host.admin.peerBinding(staff, t, caller, VERTICAL)).toMatchObject({ targetScopeId: home, people: true });
+      await host.admin.setPeerBinding(staff, t, caller, VERTICAL, child, contracts, { people: false });
+      expect(await host.admin.peerBinding(staff, t, caller, VERTICAL)).toMatchObject({ targetScopeId: child });
+    });
+
     it("records the link on the child's record, and fixes it at provisioning", async () => {
       const { host, t } = state;
       expect(await host.admin.getScopeRecord(staff, t, state.record)).toMatchObject({ parentScopeId: state.home, scopeType: 'record' });

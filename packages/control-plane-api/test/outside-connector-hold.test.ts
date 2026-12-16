@@ -179,5 +179,17 @@ describe("the provider's hold around an outside connector release (#2614)", () =
     expect(await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(person, {
       action: 'revoke', provider: PROVIDER, digest: next, approvalId: 'A1', reason: 'probe the guard', emergency: false,
     })).toEqual({ connections: [], deliveries: [] });
+
+    // A retry that ends in a refusal the handler answers, not throws, settles the stamp an earlier attempt
+    // wrote: here the scope is no longer production's by then.
+    const fresh = await approved('2.0.4');
+    await choose(stamped, fresh);
+    const refusedId = ulid();
+    await expect(handler(ctx, request(refusedId, 0))).rejects.toThrow(/did not answer/);
+    expect(await handler({ ...ctx, connections: 'own' } as PlatformRequestContext, request(refusedId, 1))).toMatchObject({ status: 'failed' });
+    await choose(fresh, stamped);
+    expect(await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(person, {
+      action: 'revoke', provider: PROVIDER, digest: fresh, approvalId: 'A1', reason: 'probe the guard', emergency: false,
+    })).toEqual({ connections: [], deliveries: [] });
   });
 });

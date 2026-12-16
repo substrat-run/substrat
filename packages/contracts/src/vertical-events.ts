@@ -46,6 +46,13 @@ export const exportedEvent = z.object({
   payload: z.unknown(),
   hops: z.number().int().positive(),
   sequence: z.object({ number: z.number().int().positive(), previous: z.number().int().positive().nullable() }).optional(),
+  /**
+   * D-89 (row 14 step 2): the contract member this event is, stamped by the producer's platform from
+   * the offer its running code makes, for a receiver bound to it for that contract. The receiver runs
+   * the handlers it declares for the member (`events.uses`). Absent for every other event, and an
+   * older receiver strips it.
+   */
+  offered: z.object({ contract: z.string().min(1), event: z.string().min(1) }).optional(),
 });
 export type ExportedEvent = z.infer<typeof exportedEvent>;
 
@@ -101,6 +108,13 @@ export type WantedEvent = z.infer<typeof wantedEvent>;
  * request, not an authority: the producer answers from its own running `exports`, so a type
  * it does not export is never released however it is asked for.
  */
+/**
+ * D-89 (row 14 step 2): one type a consumer takes as a member of a contract, with the contract and
+ * member the directory read off the producer's running offer.
+ */
+export const offeredMember = z.object({ type: eventType, contract: z.string().min(1), event: z.string().min(1) });
+export type OfferedMember = z.infer<typeof offeredMember>;
+
 export const exportReadInput = z.object({
   consumer: verticalSlug,
   /** The consumer's watermark: the last event id it has taken from this producer, or null. */
@@ -113,6 +127,17 @@ export const exportReadInput = z.object({
    * `sequence` is sent. Absent: `wants` is all of it.
    */
   due: z.array(eventType).nullable().optional(),
+  /**
+   * D-89 (row 14 step 2): the wanted types the consumer takes as members of a contract, each with
+   * the contract and member the directory read off this app's running offer. A type listed here is
+   * released to a consumer bound to this scope for that contract (a live bound marker) without the
+   * export's `readPermission`, and each event of it carries `offered`. An older producer strips it,
+   * and then asks for the key, as it always did.
+   */
+  offered: z
+    .array(offeredMember)
+    .refine((rows) => new Set(rows.map((r) => r.type)).size === rows.length, { message: 'a type is offered as one member' })
+    .optional(),
 });
 export type ExportReadInput = z.infer<typeof exportReadInput>;
 
