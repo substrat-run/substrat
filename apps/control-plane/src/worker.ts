@@ -295,6 +295,8 @@ import {
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
+  admitOutsideConnectorRelease,
+  createOutsideConnectorScriptUploader,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -363,6 +365,8 @@ import {
   type PlatformScopeStores,
   type PreviewAuthDeps,
   type OutsideConnectorReleaseBytes,
+  type OutsideConnectorNamespace,
+  type OutsideConnectorScriptUploader,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -1146,6 +1150,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * release either way: no connection selects one.
    */
   OUTSIDE_CONNECTOR_RELEASES?: string;
+  /**
+   * #2614 (RFC Q1): the dispatch namespace an approved release is put up in, as its own script per
+   * digest, and nothing else is. Unset (every environment today), an approval deploys nothing and the
+   * deploy route answers 501. Its outbound worker is the relay (`vertical-egress`'s
+   * `outside-connector-egress` entry), named on the `OUTSIDE_CONNECTORS` binding with the
+   * `OUTSIDE_CONNECTOR` parameter.
+   */
+  OUTSIDE_CONNECTOR_NAMESPACE?: string;
+  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound nowhere yet. */
+  OUTSIDE_CONNECTORS?: OutsideConnectorNamespace;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
   /**
@@ -2546,10 +2560,19 @@ function storeReleasesFor(env: Env) {
  * the store-release bucket, whose keys a release's never meet (`outsideConnectorReleaseKey`). Off, or
  * no bucket, none, and the routes answer 501.
  */
-function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorReleaseBytes } | undefined {
+function outsideConnectorReleasesFor(
+  env: Env,
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
+  // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
+  const namespace = env.OUTSIDE_CONNECTOR_NAMESPACE;
+  const deploy =
+    namespace && env.CF_API_TOKEN && env.CF_ACCOUNT_ID && namespace !== dispatchNamespaceOf(env)
+      ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
+      : undefined;
   return {
+    ...(deploy ? { deploy } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);
@@ -5372,6 +5395,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
     }
     const host = hostFor(this.env);
     const box = secretBoxFor(this.env);
+    const outsideReleases = outsideConnectorReleasesFor(this.env);
     return resolveInjectedCredential(
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
@@ -5379,6 +5403,13 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
           (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
+        // #2614: a call from an outside connector's release, admitted again on this use, nothing cached.
+        ...(outsideReleases
+          ? {
+              outsideRelease: async (provider: string, digest: string) =>
+                (await admitOutsideConnectorRelease({ admin: host.admin, actor: CREDENTIAL_RESOLVER_ACTOR, bytes: outsideReleases.bytes, provider, digest })).release.manifest,
+            }
+          : {}),
         ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
         now: () => new Date().toISOString(),
       },

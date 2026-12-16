@@ -245,4 +245,79 @@ describe('resolveInjectedCredential', () => {
     expect(answer).toMatchObject({ ok: false, status });
     expect(JSON.stringify(answer)).not.toContain(SECRET_VALUE);
   });
+
+  // #2614 (RFC §4): a call from an outside connector's release, for the one connection the control plane named.
+  describe('for a call from an outside connector release', () => {
+    const OUTSIDE = 'acme';
+    const DIGEST = 'd'.repeat(64);
+    const manifest = {
+      provider: OUTSIDE,
+      packageName: '@acme/connector',
+      packageVersion: '1.0.0',
+      protocolMajor: 1,
+      entry: 'worker.js',
+      roles: ['probe'],
+      grants: [],
+      outbound: ['api.acme.example'],
+      credentialFields: [
+        { name: 'apiKey', sentTo: ['api.acme.example'], injectAs: BEARER },
+        { name: 'plainKey', sentTo: ['api.acme.example'] },
+      ],
+    } as never;
+    const outsideCaller = (over: Record<string, unknown> = {}) => ({
+      outsideConnector: { provider: OUTSIDE, digest: DIGEST },
+      vertical: SLUG,
+      tenantId: TENANT,
+      connectionId: CONNECTION,
+      ...over,
+    });
+    function outsideDeps(world: { releaseDigest?: string | null; admission?: () => Promise<unknown>; outside?: false } = {}) {
+      const opened: unknown[][] = [];
+      const d: CredentialResolverDeps = {
+        reads: {} as VerticalConnectorReads,
+        open: async (...args) => {
+          opened.push(args);
+          return { id: CONNECTION, tenantId: TENANT, vertical: SLUG, provider: OUTSIDE, secret: { apiKey: SECRET_VALUE, plainKey: 'x' }, expiresAt: null } as OpenConnection;
+        },
+        connection: async (tenantId, vertical, provider, id) =>
+          tenantId === TENANT && vertical === SLUG && provider === OUTSIDE && id === CONNECTION
+            ? { ...CONNECTION_ROW, releaseDigest: 'releaseDigest' in world ? world.releaseDigest : DIGEST }
+            : undefined,
+        ...(world.outside === false ? {} : { outsideRelease: async () => ((await world.admission?.()) ?? manifest) as never }),
+        now: () => NOW,
+      };
+      return { d, opened };
+    }
+    const outsideRef = (over: Record<string, string> = {}) => ({ provider: OUTSIDE, field: 'apiKey', ...over });
+
+    it('answers the value with the hosts and the scheme the approved manifest declares', async () => {
+      const { d, opened } = outsideDeps();
+      expect(await resolveInjectedCredential(d, outsideCaller(), outsideRef())).toEqual({ ok: true, value: SECRET_VALUE, binding: { hosts: ['api.acme.example'] }, scheme: BEARER });
+      expect(opened).toEqual([[TENANT, SLUG, OUTSIDE, 'acct-1', undefined]]);
+    });
+
+    it.each([
+      ['another provider', outsideCaller(), outsideRef({ provider: 'other' }), {}, 403],
+      ['another connection', outsideCaller({ connectionId: '01JZ00000000000000000000C8' }), outsideRef(), {}, 403],
+      ['a connection moved to another release', outsideCaller(), outsideRef(), { releaseDigest: 'e'.repeat(64) }, 409],
+      ['a connection that selects no release', outsideCaller(), outsideRef(), { releaseDigest: null }, 409],
+      ['a field the manifest does not declare', outsideCaller(), outsideRef({ field: 'otherKey' }), {}, 404],
+      ['a field declared with no injectAs', outsideCaller(), outsideRef({ field: 'plainKey' }), {}, 409],
+      ['a control plane that runs no outside connector', outsideCaller(), outsideRef(), { outside: false as const }, 503],
+    ] as const)('refuses %s and opens nothing', async (_name, c, r, world, status) => {
+      const { d, opened } = outsideDeps(world);
+      const answer = await resolveInjectedCredential(d, c, r);
+      expect(answer).toMatchObject({ ok: false, status });
+      expect(opened).toEqual([]);
+    });
+
+    it('refuses as the admission does, and rethrows a read that failed', async () => {
+      const { SubstratError } = await import('@substrat-run/contracts');
+      const revoked = outsideDeps({ admission: async () => { throw new SubstratError('forbidden', 'no live approval names it'); } });
+      expect(await resolveInjectedCredential(revoked.d, outsideCaller(), outsideRef())).toMatchObject({ ok: false, status: 403 });
+      expect(revoked.opened).toEqual([]);
+      const broken = outsideDeps({ admission: async () => { throw new Error('the bucket did not answer'); } });
+      await expect(resolveInjectedCredential(broken.d, outsideCaller(), outsideRef())).rejects.toThrow('the bucket did not answer');
+    });
+  });
 });

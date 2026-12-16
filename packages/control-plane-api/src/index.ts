@@ -383,6 +383,17 @@ export {
   type OutsideConnectorReleaseBytes,
   type OutsideConnectorTransport,
 } from './outside-connectors.js';
+// #2614 (RFC Q1): where an approved release runs, a script of its own per digest behind the relay.
+export {
+  OUTSIDE_CONNECTOR_COMPATIBILITY_DATE,
+  OUTSIDE_CONNECTOR_NOT_DEPLOYED_REASON,
+  createOutsideConnectorScriptUploader,
+  outsideConnectorScriptMetadata,
+  outsideConnectorWorkerTransport,
+  type OutsideConnectorNamespace,
+  type OutsideConnectorScriptUploader,
+  type OutsideConnectorScriptUploaderOptions,
+} from './outside-connector-worker.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
