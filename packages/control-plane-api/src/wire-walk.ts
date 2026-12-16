@@ -63,7 +63,7 @@ import {
 import type { HostAdmin } from '@substrat-run/kernel';
 import type { FetchVerticalModulesFn } from './deploy.js';
 import { PLATFORM_ENTRY_MODULE } from './platform-entry.js';
-import { applyWireSettings, CONCURRENT_RETRIES, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
+import { applyWireSettings, CONCURRENT_RETRIES, type WireBindingTypes, type WireSettingsApi, type WireSettingsOutcome } from './wire-settings.js';
 import { wireEntryEnvelopeOf, wireEntryMcpLineCallerOf, wireEntryOf, wireEntryStreamMarkerOf, wireUpCallsOf, wireUploadGiven, type WireDownChannelVerdict, type WireEntry, type WireUploadSettings } from './wire-upload.js';
 
 /** A pass walks this many scripts when it names no limit. */
@@ -74,6 +74,8 @@ export const WIRE_WALK_LIMIT_MAX = 50;
 export const WIRE_WALK_RELEASE_MAX = 50;
 
 const PAGE = 50;
+/** How many differing names a verify failure's message gives the types of. */
+const TYPES_NOTED = 8;
 /** The cursor's position inside a vertical just after its serving script: nothing after the `|`. */
 const AFTER_SERVING = '';
 
@@ -472,6 +474,18 @@ export async function runWireWalk(
       bindings.length > WALK_HOLD_BINDINGS_MAX
         ? `${bindings.slice(0, WALK_HOLD_BINDINGS_MAX).join(', ')} and ${bindings.length - WALK_HOLD_BINDINGS_MAX} more`
         : bindings.join(', ');
+    /**
+     * The first `TYPES_NOTED` differing names' binding types, expected against read, so a person can tell
+     * a binding whose type changed (a secret, say) from one with another value. Never a value.
+     */
+    const typesNote = (types: readonly WireBindingTypes[]) => {
+      const list = (x: readonly string[]) => (x.length > 0 ? x.join('+') : 'none');
+      const noted = types
+        .slice(0, TYPES_NOTED)
+        .map((t) => (list(t.expected) === list(t.read) ? `${t.name} ${list(t.read)}, another value` : `${t.name} expected ${list(t.expected)}, read ${list(t.read)}`))
+        .join('; ');
+      return types.length > TYPES_NOTED ? `${noted}; and ${types.length - TYPES_NOTED} more` : noted;
+    };
     const holdNote = (held: boolean) => (held ? 'held until a person looks' : 'and the hold itself could not be written: look at it now');
 
     try {
@@ -558,6 +572,12 @@ export async function runWireWalk(
             'unidentified',
             "its settings read as no script's or as another's (an empty list, no SUBSTRAT_VERTICAL or SUBSTRAT_VERSION_ID, or one naming another script): nothing was written; a person reads its bindings, then pushes it again or releases it",
           );
+        case 'secret-held':
+          // Nothing was written: writing the setting as plain text would replace the secret.
+          return failed(
+            'secret-held',
+            `it holds ${named(outcome.bindings)} as a secret binding, which the walk never writes over: nothing was written; a person removes the secret, then walks again`,
+          );
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
         case 'serve-in-flight': {
@@ -573,7 +593,7 @@ export async function runWireWalk(
           const held = await hold(entry, 'verify', outcome.bindings);
           return failed(
             'verify',
-            `after its update, these bindings read differently: ${named(outcome.bindings)}; ${holdNote(held)}`,
+            `after its update, these bindings read differently: ${named(outcome.bindings)}; ${holdNote(held)}; their types: ${typesNote(outcome.types)}`,
             {
               bindings: outcome.bindings.slice(0, WALK_HOLD_BINDINGS_MAX),
               ...(outcome.bindings.length > WALK_HOLD_BINDINGS_MAX ? { more: outcome.bindings.length - WALK_HOLD_BINDINGS_MAX } : {}),
