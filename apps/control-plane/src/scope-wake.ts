@@ -3,10 +3,12 @@
  * platform-intent drain and the lake drain are driven by each scope's own wake
  * (`scope-wake.ts` in adapter-cloudflare), and the `*\/15` pass only checks that nothing was left.
  *
- * One switch, `SCOPE_WAKE_PHASES`, names the phases the scopes own: `platform-requests`, `events`,
- * or both, comma-separated. Unset (the default) names none, and everything runs as before: the pass
- * drains both phases for every scope, and a scope's kick gets one drain of its intents (as the
- * router's kick always did) and no lake shipping. Each phase reverts alone, by leaving its word out.
+ * The platform-intent drain is the scopes' wherever this deployment binds the drain object
+ * (`PLATFORM_DRAIN_KICK`), with no switch: `SCOPE_WAKE_PHASES=platform-requests` ran in production from
+ * 2026-12-11 and its switch was removed after the wait with no rollback. One switch, `SCOPE_WAKE_PHASES`,
+ * still names whether the scopes own the lake drain too (`events`); unset, the pass drains the lake for
+ * every scope and a scope's kick ships nothing. The word `platform-requests` is still accepted, and
+ * changes nothing, so a value set before the removal reads the same.
  *
  * A phase the scopes own:
  * - a scope's kick is answered `scope`, so the scope keeps looking on its back-off while the work
@@ -29,9 +31,8 @@
  * index is the next PR, once the `rescued` counts have been watched.
  */
 
-/** The phases `SCOPE_WAKE_PHASES` can hand to the scopes. */
+/** The phase `SCOPE_WAKE_PHASES` can still hand to the scopes: the lake drain. */
 export interface ScopeWakePhases {
-  platformRequests: boolean;
   events: boolean;
 }
 
@@ -73,18 +74,18 @@ export const LAKE_BACKLOG_AT_KEY = 'lake-backlog-at';
  */
 export const LAKE_BACKLOG_LEASE_MS = 10 * 60_000;
 
-const WORDS: Record<string, keyof ScopeWakePhases> = { 'platform-requests': 'platformRequests', events: 'events' };
-
 /**
- * `SCOPE_WAKE_PHASES` → the phases the scopes own. A word it does not know is warned about and
- * ignored, so a typo leaves that phase with the pass, which is the safe side.
+ * `SCOPE_WAKE_PHASES` → whether the scopes own the lake drain. `platform-requests` is accepted and
+ * changes nothing: that phase is the scopes' with no switch. A word it does not know is warned about
+ * and ignored, so a typo leaves the lake with the pass, which is the safe side.
  */
 export function scopeWakePhasesOf(raw: string | undefined): ScopeWakePhases {
-  const phases: ScopeWakePhases = { platformRequests: false, events: false };
+  const phases: ScopeWakePhases = { events: false };
   for (const word of (raw ?? '').split(',').map((w) => w.trim()).filter(Boolean)) {
-    const phase = WORDS[word];
-    if (phase) phases[phase] = true;
-    else console.warn(`SCOPE_WAKE_PHASES: '${word}' is not platform-requests or events; ignored, its phase stays with the pass`);
+    if (word === 'events') phases.events = true;
+    else if (word !== 'platform-requests') {
+      console.warn(`SCOPE_WAKE_PHASES: '${word}' is not events; ignored, the lake drain stays with the pass`);
+    }
   }
   return phases;
 }
@@ -96,13 +97,14 @@ export interface ScopeWakeAnswer {
 }
 
 /**
- * The answer to a scope's kick. A phase is the scope's only when the switch names it AND this
- * deployment can run it from the scope's drain object: the object bound, and for events the lake
- * sink bound and a vertical reachable. Otherwise the pass keeps it, and the scope asks no more.
+ * The answer to a scope's kick. The intent drain is the scope's wherever this deployment can run it
+ * from the scope's drain object (the object bound). The lake drain is the scope's only when the switch
+ * names it too, and the lake sink is bound and a vertical reachable. Otherwise the pass keeps a phase,
+ * and the scope asks no more.
  */
 export function scopeWakeAnswerOf(phases: ScopeWakePhases, can: { kick: boolean; ship: boolean }): ScopeWakeAnswer {
   return {
-    platformRequests: phases.platformRequests && can.kick ? 'scope' : 'pass',
+    platformRequests: can.kick ? 'scope' : 'pass',
     events: phases.events && can.kick && can.ship ? 'scope' : 'pass',
   };
 }

@@ -20,8 +20,11 @@
  *   and handed on at its end; a ship resolves once the supervisor's stream has the rows, as one
  *   straight to the stream does. What the supervisor does not bind is off, as in a script binding none.
  *
- * Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds no relay, so its
- * broker opens without one.
+ * - the relay (#3469): where the supervisor carries it, the broker opens with one whose router and
+ *   scope ends are calls on the handle, which the supervisor answers with its script's relay binding
+ *   and the app's own host over its scopes, pinned to the broker's tenant. The imports the version
+ *   declares are a constant of the facet's entry, as the uploader's var is a script's. Not carried,
+ *   the broker opens without one, as a script that binds no relay does.
  */
 import {
   DeliveryFailure,
@@ -37,7 +40,33 @@ import {
   type IntentState,
 } from '@substrat-run/kernel';
 import { brokerClass, type DeliveryBrokerDOClass, type DeliveryBrokerOptions } from './delivery-broker-do.js';
-import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv } from './broker-facet-seam.js';
+import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv, type BrokerPlatformHandle as Handle } from './broker-facet-seam.js';
+
+/** #3469: the relay a facet's broker runs with where its supervisor carries one, every end a call on the handle. */
+function handleRelay(env: BrokerFacetEnv) {
+  return {
+    router: {
+      subscribers: async (input: Parameters<Handle['relaySubscribers']>[0]) =>
+        unwrapAsk(await env.platform().relaySubscribers(input)),
+      forward: async (tenantId: string, handoff: Parameters<Handle['relayForward']>[1]) =>
+        unwrapAsk(await env.platform().relayForward(tenantId, handoff)),
+    },
+    exports: {
+      exportOne: async (input: Parameters<Handle['relayExportOne']>[0]) =>
+        unwrapAsk(await env.platform().relayExportOne(input)),
+    },
+    local: {
+      deliver: async (envelope: Parameters<Handle['relayDeliver']>[0]) => {
+        unwrapAsk(await env.platform().relayDeliver(envelope));
+      },
+    },
+    resume: {
+      resume: async (input: Parameters<Handle['relayResume']>[0]) => {
+        unwrapAsk(await env.platform().relayResume(input));
+      },
+    },
+  };
+}
 
 /**
  * The broker class built for a facet, with `defineDeliveryBrokerDO`'s options over `BrokerFacetEnv`.
@@ -116,5 +145,6 @@ export function definePlatformDeliveryBrokerFacet(
           ...(overrides.lakeSettleWaitsMs ? { settleWaitsMs: overrides.lakeSettleWaitsMs } : {}),
         }),
     },
+    relay: (env) => (brokerCarriedOf(env).has('relay') ? handleRelay(env) : null),
   });
 }

@@ -1,4 +1,6 @@
 import {
+  CREDENTIAL_BINDING_MAX_HOSTS,
+  SubstratError,
   connectionId as connectionIdSchema,
   credentialRef,
   credentialResolution,
@@ -12,9 +14,11 @@ import {
   type CredentialResolution,
   type CredentialResolutionCaller,
   type OpenConnection,
+  type OutsideConnectorManifest,
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { isPrimaryScope } from '@substrat-run/kernel';
 import type { CredentialCandidate } from './credential-candidate.js';
 import { resolveVerticalConnectorTarget, type VerticalConnectorReads } from './vertical-connectors.js';
@@ -62,7 +66,19 @@ export interface CredentialResolverDeps {
   /** `HostAdmin.openConnection`: the live connection's opened credential, or undefined. Throws when several are live and no account is named. */
   open(tenantId: TenantId, vertical: string, provider: string, account?: string, ownerScopeId?: ScopeId): Promise<OpenConnection | undefined>;
   /** The live connection with this id among the (tenant, vertical, provider)'s, or undefined. Metadata only. */
-  connection(tenantId: TenantId, vertical: string, provider: string, id: string): Promise<Pick<Connection, 'id' | 'externalAccountRef' | 'ownerScopeId'> | undefined>;
+  connection(
+    tenantId: TenantId,
+    vertical: string,
+    provider: string,
+    id: string,
+  ): Promise<(Pick<Connection, 'id' | 'externalAccountRef' | 'ownerScopeId'> & { releaseDigest?: string | null }) | undefined>;
+  /**
+   * #2614 (RFC §4): the manifest of an outside connector's release, read only once the release is
+   * admitted on this use (`admitOutsideConnectorRelease`: its bytes, a live approval, no isolation
+   * condition unmet). A refusal throws as the admission words it. Absent: this control plane runs no
+   * outside connector, and a call naming one is refused.
+   */
+  outsideRelease?(provider: string, digest: string): Promise<OutsideConnectorManifest>;
   /**
    * #3476: the typed credential a trial's sealed token holds, or null when it does not open, has ended or
    * is not one (`openCredentialCandidate`). Absent: this control plane tries none without handing it over.
@@ -162,6 +178,8 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
   const { vertical } = asking;
   const { provider, field } = ref.data;
   const named = `${provider} field '${field}'`;
+  // Before the vertical connector's paths: this caller names a connection too.
+  if ('outsideConnector' in asking) return resolveForOutsideConnector(deps, tenant.data, asking, ref.data);
   if (!isVerticalConnectorProvider(provider)) {
     return refuse(403, `${provider} is a platform connector: its credential is used by the platform's own code and is never injected into an app's request`);
   }
@@ -200,6 +218,58 @@ export async function resolveInjectedCredential(deps: CredentialResolverDeps, ra
 
   const answer = credentialResolution.safeParse({ ok: true, value, binding: declared.sentTo, scheme });
   // Only the value can fail here: the binding and the scheme were parsed where they were declared.
+  if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent in a header`);
+  return answer.data;
+}
+
+/**
+ * #2614 (RFC §4): the credential a call made from an outside connector's release names, for the one
+ * connection the control plane dispatched it for. Answered only while that connection is live, is of
+ * the release's provider and still selects that digest, and while the release is admitted; the
+ * field's hosts and scheme are the approved manifest's, never anything the call says.
+ */
+async function resolveForOutsideConnector(
+  deps: CredentialResolverDeps,
+  tenantId: TenantId,
+  asking: Extract<CredentialResolutionCaller, { outsideConnector: unknown }>,
+  ref: CredentialRef,
+): Promise<CredentialResolution> {
+  const { provider, digest } = asking.outsideConnector;
+  const named = `${ref.provider} field '${ref.field}'`;
+  if (ref.provider !== provider) return refuse(403, `a call from a release of '${provider}' names a credential of '${ref.provider}'`);
+  if (!deps.outsideRelease) return refuse(503, 'this control plane runs no outside connector');
+  const id = connectionIdSchema.safeParse(asking.connectionId);
+  if (!id.success) return refuse(400, 'the caller names no valid connection');
+  const row = await deps.connection(tenantId, asking.vertical, provider, id.data);
+  if (!row) return refuse(403, `this call is made for another connection than a live ${provider} one of '${asking.vertical}' in this tenant`);
+  if (ref.account !== undefined && ref.account !== row.externalAccountRef) {
+    return refuse(403, `this call is made for one ${provider} connection, and the reference names another account`);
+  }
+  if (row.releaseDigest !== digest) return refuse(409, `connection ${row.id} no longer runs release ${digest} of '${provider}'`);
+  let manifest: OutsideConnectorManifest;
+  try {
+    manifest = await deps.outsideRelease(provider, digest);
+  } catch (e) {
+    // The admission's own refusal is the answer; a read that failed is not, and the fence answers it as none.
+    if (e instanceof SubstratError || e instanceof ControlPlaneError) return refuse(e.status, e.message);
+    throw e;
+  }
+  const declared = manifest.credentialFields.find((f) => f.name === ref.field);
+  if (!declared) return refuse(404, `release ${digest} of '${provider}' declares no credential field '${ref.field}'`);
+  if (!declared.injectAs) return refuse(409, `${named} declares no way to be injected (injectAs), so it is never sent`);
+  if (declared.sentTo.length > CREDENTIAL_BINDING_MAX_HOSTS) {
+    return refuse(409, `${named} names ${declared.sentTo.length} hosts, more than the ${CREDENTIAL_BINDING_MAX_HOSTS} one credential may be sent to, so it is never injected`);
+  }
+  const open = await openStored(deps, tenantId, asking.vertical, provider, {
+    scopeId: null,
+    account: row.externalAccountRef ?? undefined,
+    owner: row.ownerScopeId ?? undefined,
+    only: row.id,
+  });
+  if ('ok' in open) return open;
+  const value = (open.secret as Record<string, unknown>)[ref.field];
+  if (typeof value !== 'string' || value.length === 0) return refuse(404, `the ${provider} connection holds no value for '${ref.field}'`);
+  const answer = credentialResolution.safeParse({ ok: true, value, binding: { hosts: declared.sentTo }, scheme: declared.injectAs });
   if (!answer.success) return refuse(422, `the stored value of ${named} cannot be sent in a header`);
   return answer.data;
 }

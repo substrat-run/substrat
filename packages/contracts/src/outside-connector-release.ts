@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { connectionProbe, connectionProvider, type ConnectionId } from './connections.js';
+import { credentialInjectionScheme } from './credential-injection.js';
 import { permissionKey } from './ids.js';
 import { outboundHost } from './outbound-host.js';
 import {
@@ -18,7 +19,8 @@ import {
  * manifest below, as JSON. The control plane names the release by the digest it takes of the bytes
  * it received (the same digest a vertical's version is admitted on, #3612), so the manifest is
  * covered by the digest and its facts cannot change under an approval. A release's worker speaks the
- * connector worker protocol below; where that worker runs (RFC Q1) is not built. A connection selects
+ * connector worker protocol below, and runs as a script of its own per digest
+ * ({@link outsideConnectorScriptName}) behind a narrow relay (RFC Q1, {@link outsideConnectorEgressCall}). A connection selects
  * its release by digest and moves between approved ones explicitly (Q2, {@link OutsideConnectorSelection}).
  */
 
@@ -78,9 +80,21 @@ export const outsideConnectorManifest = z
     grants: uniqueStrings(permissionKey, 64),
     /** The hosts it may call. */
     outbound: uniqueStrings(outboundHost, 64),
-    /** The credential's input fields, each with the hosts its value may be sent to (D-81). */
+    /**
+     * The credential's input fields, each with the hosts its value may be sent to (D-81) and how the
+     * relay adds it to a request that names it by reference (`injectAs`, as a vertical connector's field
+     * declares it). A release is never handed a value, so a field without `injectAs` is never sent.
+     */
     credentialFields: z
-      .array(z.object({ name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/), sentTo: uniqueStrings(outboundHost, 16).refine((h) => h.length > 0, { message: 'at least one host' }) }).strict())
+      .array(
+        z
+          .object({
+            name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/),
+            sentTo: uniqueStrings(outboundHost, 16).refine((h) => h.length > 0, { message: 'at least one host' }),
+            injectAs: credentialInjectionScheme.optional(),
+          })
+          .strict(),
+      )
       .max(16)
       .refine((fields) => new Set(fields.map((f) => f.name)).size === fields.length, { message: 'each field once' }),
     /** The file-source contract version, for a connector that lands `fileSourceChange`. */
@@ -230,3 +244,41 @@ export function outsideConnectorResultOf(role: OutsideConnectorRole): z.ZodType 
       return z.unknown();
   }
 }
+
+/**
+ * The script a release runs as, in the outside connectors' own dispatch namespace (RFC §4, Q1 decided
+ * 2026-12-08): one per approved digest. The digest covers the manifest, which names the provider, so
+ * no two providers' releases share a script. Sixty hex digits keep the name inside the 63 characters
+ * a script name may have.
+ */
+export const OUTSIDE_CONNECTOR_SCRIPT_PREFIX = 'oc-';
+export function outsideConnectorScriptName(digest: string): string {
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('an outside connector release digest is 64 lowercase hex characters');
+  return `${OUTSIDE_CONNECTOR_SCRIPT_PREFIX}${digest.slice(0, 60)}`;
+}
+
+/**
+ * The dispatch parameter the control plane sets on every call into a release's script, under this
+ * name, and the only thing the relay (the outbound worker of that namespace) judges the script's
+ * requests by. The script cannot see or change it: a dispatch's outbound parameters reach the
+ * outbound worker alone. It names the one connection the call is made for, so a release cannot reach
+ * another connection's credential by naming it, and the hosts its manifest declares.
+ */
+export const OUTSIDE_CONNECTOR_EGRESS_PARAMETER = 'OUTSIDE_CONNECTOR';
+export const outsideConnectorEgressCall = z
+  .object({
+    provider: outsideConnectorProvider,
+    digest: z.string().regex(/^[0-9a-f]{64}$/),
+    vertical: z.string().min(1).max(200),
+    tenant: z.string().min(1).max(200),
+    connection: z.string().min(1).max(200),
+    hosts: uniqueStrings(outboundHost, 64),
+  })
+  .strict();
+export type OutsideConnectorEgressCall = z.infer<typeof outsideConnectorEgressCall>;
+
+/**
+ * The ceilings one call into a release's script runs under, set by the dispatch itself (Workers for
+ * Platforms' custom limits), so the manifest does not choose them: CPU time and subrequests.
+ */
+export const OUTSIDE_CONNECTOR_CALL_LIMITS = { cpuMs: 10_000, subRequests: 100 } as const;
