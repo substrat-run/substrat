@@ -1,7 +1,7 @@
-import { env } from 'cloudflare:test';
+import { env, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { errorCodeOf, permissionKey, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { boundMarker, ulid } from '@substrat-run/kernel';
 import { PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
@@ -55,5 +55,40 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
     });
     expect(await lists(notes)).toBe('forbidden');
     expect(await hostFor().peerCovers(t, s, notes.vertical, [READ])).toEqual([{ permission: READ, held: false }]);
+  });
+
+  // #4631: an install bound while a `peers` entry folded its pinned name to the bare slug keeps that
+  // name once a version drops the entry. `peerMod` names neither spelling: the entry is the dropped one.
+  it('admits an install under the name its markers carry, its switch still holds, and a reconcile keeps the name', async () => {
+    const pinned: VerticalCaller = { vertical: 'acme/notes', scope: scopeId.parse(ulid()) };
+    await provision({ contractBindings: [] });
+    expect(await lists(pinned)).toBe('forbidden');
+    const marker = boundMarker({ vertical: 'notes', contract: CONTRACT, callerScopeId: pinned.scope });
+    const write = (rows: [string, string, string, string | null][]) =>
+      runInDurableObject(env.SCOPE.get(env.SCOPE.idFromName(s)), (_instance, state) => {
+        for (const [subject, relation, object, revoked] of rows) {
+          state.storage.sql.exec(
+            'INSERT OR REPLACE INTO _substrat_tuples (subject, relation, object, expires_at, revoked_at) VALUES (?, ?, ?, NULL, ?)',
+            subject, relation, object, revoked,
+          );
+        }
+      });
+    // What the earlier version's binding wrote: the marker and the seated key under the bare slug.
+    await write([[marker.subject, marker.relation, marker.object, null], [marker.subject, `granted:${READ}`, `scope:${s}`, null]]);
+    expect(await lists(pinned)).toBe('admitted');
+    expect(await lists({ vertical: pinned.vertical, scope: scopeId.parse(ulid()) })).toBe('forbidden');
+    // An operator's switch-off, recorded under the same name, still applies.
+    await write([[marker.subject, 'switch:off', `scope:${s}`, null]]);
+    expect(await lists(pinned)).toBe('forbidden');
+    await write([[marker.subject, 'switch:off', `scope:${s}`, '2026-12-16T00:00:00.000Z']]);
+    expect(await lists(pinned)).toBe('admitted');
+    // The directory's reconcile names the install by its registered spelling; the marker stays under the recorded name.
+    await provision({ contractBindings: [{ callerScopeId: pinned.scope, vertical: pinned.vertical, tenantSlug: 'acme', contracts: [CONTRACT] }] });
+    const live = await hostFor().introspectScopeQuery(s, {
+      sql: `SELECT subject FROM _substrat_tuples WHERE relation = '${marker.relation}' AND object = '${marker.object}' AND revoked_at IS NULL`,
+    });
+    expect(live.rows).toEqual([['vertical:notes']]);
+    expect(await lists(pinned)).toBe('admitted');
+    await provision({ contractBindings: [] });
   });
 });
