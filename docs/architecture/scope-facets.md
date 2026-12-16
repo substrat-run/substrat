@@ -531,9 +531,11 @@ call, which a cache would have to bound without letting a route outlive a move.
 The same two layers serve the delivery broker (#3466, broker RFC §6.2), one object per
 `brokerName(tenant, app, environment)` as today. Both halves are in `@substrat-run/adapter-cloudflare`:
 `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet`, with the platform's receivers as
-`definePlatformDeliveryBrokerFacet`. Nothing exports them from a deployed script: the uploader supplies
-the broker as an object (`SubstratDeliveryBrokerDO`), and every broker runs as it did. The local suite
-is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.config.ts`.
+`definePlatformDeliveryBrokerFacet`. A deployed script runs one only where its release declares
+`substrat.entry.broker: "supervised"` and the control plane ships facets (below, **An upload carries
+it**); everywhere else the uploader's broker (`SubstratDeliveryBrokerDO`) forwards to a broker object,
+and every broker runs as it did. The local suite is `packages/adapter-cloudflare/broker-facets/`, run by
+`vitest.broker-facets.config.ts`.
 
 - **The facet** is the broker class unchanged (`brokerClass` in `delivery-broker-do.ts`, run as a
   facet): its store, retries, pauses, lanes and dead letter over the facet's own SQLite. It sets no
@@ -568,7 +570,7 @@ handoff, the alarm that delivers it, a failed attempt's retry and the ack each s
 and a reset of the whole object; every request outside the pins is refused before it reaches a scope or
 the control plane; and both fences.
 
-**The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
+**The packaged module.** What a supervised broker's facet is loaded from is built by the CLI:
 `bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
 adapter-cloudflare and kernel the app pins, never the CLI's own, into one ES module exporting
 `BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
@@ -586,8 +588,7 @@ through the same loader. The generated entry then also exports the broker's supe
 migration, its facet the packaged broker as the `SUBSTRAT_BROKER_FACET` var. `brokerFacetCodeFrom`
 also reads the text a script published from a Text module (`BROKER_FACET_KEY`), as a scope's facet is
 read in a deployed script; the var wins (`test/workerd-broker/` holds both). With no opt-in, or scopes alone, nothing changes: the entry
-is byte for byte what it was, and no broker is bound locally. Every push path refuses the broker
-opt-in (the upload, `--check` and the platform build), since no plane uploads it. Without a control
+is byte for byte what it was, and no broker is bound locally. Without a control
 plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. A local run binds
 the platform credential for its internal routes, which alone would make its scope supervisor an
 incomplete managed configuration that waits for a trusted kick. So serve also sets its local-serve marker
@@ -623,6 +624,42 @@ points when it hands them on. A binding the script lacks is off, as in a script 
 facet records no delivery events for it. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`).
 
-Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds none, so the broker
-opens without one, as a script that binds none does today. Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
-and the switch that would do either.
+**An upload carries it** (#3466), `switched` behind the switch that ships a scope's facet
+(`SCOPE_FACETS`, on in TEST and off in production). `substrat push` asks the control plane first and
+refuses unless it lists `broker-facet` in its features header, which it does only beside `scope-facet`;
+then `buildRelease` packages the broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the
+app pins) into the release as a second Text module, `substrat-broker-facet.txt`, inside the bundle
+digest. The platform build adds it only where the builder's `SCOPE_FACETS` switch is on and refuses the
+release otherwise, and `substrat push --check`, which asks no control plane, always refuses it. The
+push route refuses a bundle carrying one unless the control plane's switch is on, and then only beside a
+scope facet the same upload ships, with the platform's own broker supplied, and from an
+adapter-cloudflare that reads the published text (`platformBrokerFacetDecision`; every later upload of
+the version reads the same answer from the same bundle). The class the uploader binds as
+`SUBSTRAT_DELIVERY_BROKER` stays the platform's `SubstratDeliveryBrokerDO`: the generated entry
+registers the broker's supervisor where that class looks for the broker to forward to
+(`registerSupervisedDeliveryBroker`, under `PLATFORM_DELIVERY_BROKER_KEY`), so every binding that follows
+the broker decision (the relay's transport, the lake writer, the issuer's mail, the telemetry) is given
+as before, and no class or migration of the app's own is added. The platform entry imports the text and
+publishes it under `Symbol.for('substrat.broker-facet')`, where `brokerFacetCodeFrom` reads it, and the
+supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
+`packages/control-plane-api/test/platform-entry.workerd.test.ts`: the wrapped bundle's supplied class
+forwards to the registered supervisor, which loads the published broker facet through the loader. Only
+beside `scopes: "supervised"`, as locally: an app that runs both scope classes has brokers that already
+hold rows, which the forward fence refuses, and moving a broker into a facet is not built.
+
+**The relay** (#3469, #3491) is carried through the same handle. Where the supervisor's script binds the
+relay's transport (`SUPERVISOR_RELAY_BINDING`, which the uploader gives a script carrying the platform's
+broker behind `SUPERVISOR_RELAY_SERVICE`) and the supervisor was given the app's modules and permissions
+(`relayHost`, which the generated entry passes from its provision module), the facet is told the relay is
+carried, and the version's declared imports (`RELAY_IMPORTS_BINDING`) are compiled into its entry beside
+its name, the isolate id carrying their digest. Its broker then opens with a relay whose router and scope
+ends are calls on the handle: the router's `subscribers` and `relay`, the producer's export read, the
+delivery into this app's scope, and a request's outcome handed to its waiting scope. The supervisor runs
+them as the object form's broker does (`platformBrokerRelay`: the router binding, and the app's own host
+over its scopes), each refused before anything is reached unless it names the broker's tenant; the
+router holds the sending scope to its directory, and the host's door holds a scope to the tenant. A
+failure past the pins comes back as values, so the relay's policy reads its status and retry-after.
+Without the transport or the modules, nothing is carried, the handle refuses every relay call, and the
+broker answers a relayed message `no-broker`, as a script that binds none does. Held in local workerd
+(`packages/adapter-cloudflare/broker-facets/`). The router still holds every call (RFC §6.4), so a hop
+fails and is retried there as it does for a broker object.

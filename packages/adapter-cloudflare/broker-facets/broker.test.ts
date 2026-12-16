@@ -12,6 +12,8 @@
  *   - with a telemetry dataset and the two lake streams bound on the supervisor's script, the facet's
  *     points, counts and delivery events reach them through the supervisor, and nothing naming
  *     another tenant, app or environment does;
+ *   - with the relay's transport bound and the app's modules given, the facet's broker relays through
+ *     the supervisor, pinned to its tenant, and takes a relayed event; with neither it relays nothing;
  *   - the two fences: an object that held a broker's rows is refused, and the broker class as an
  *     object refuses storage a supervisor served.
  *
@@ -19,13 +21,14 @@
  */
 import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RELAY_IMPORTS_BINDING } from '@substrat-run/contracts';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import { BROKER_COUNT_SHIP_MS, brokerName, ulid, type BrokerCountDay, type BrokerMessage, type HandoffMarks } from '@substrat-run/kernel';
 import { BrokerFacetFenced, BrokerSupervisedFenced } from '../src/broker-facet-seam.js';
 import { defineDeliveryBrokerDO } from '../src/delivery-broker-do.js';
 import { servedBySupervisor } from '../src/scope-facets.js';
 import { FIXTURE_APP, FIXTURE_CONTROL_PLANE_URL, FIXTURE_SECRET, RETRY_MS } from './fixture/constants.js';
-import { BrokerDO, carriedSink, type FixtureEnv } from './fixture/worker.js';
+import { BrokerDO, carriedSink, relaySink, type FixtureEnv } from './fixture/worker.js';
 
 const e = env as unknown as FixtureEnv;
 
@@ -39,6 +42,7 @@ interface BrokerStub {
   misuse(tenantId: string, scopeId: string, other: string): Promise<{ what: string; error: string | null }[]>;
   advance(ms: number): Promise<void>;
   misuseCarried(other: string): Promise<{ what: string; error: string | null }[]>;
+  relayProbe(tenantId: string, scopeId: string, other: string): Promise<{ what: string; value?: unknown; error: string | null }[]>;
 }
 interface FakeScope {
   serveFrom(to: 'object' | 'supervised'): Promise<void>;
@@ -51,6 +55,9 @@ const brokerOf = (t: string) => e.BROKER.get(e.BROKER.idFromName(brokerName(t, F
 /** The same broker behind a supervisor whose script binds the telemetry dataset and both lake streams. */
 const observedOf = (t: string) =>
   e.OBSERVED_BROKER.get(e.OBSERVED_BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
+/** The same broker behind a supervisor whose script carries the relay (#3469). */
+const relayingOf = (t: string) =>
+  e.RELAY_BROKER.get(e.RELAY_BROKER.idFromName(brokerName(t, FIXTURE_APP))) as DurableObjectStub & BrokerStub;
 const scopeOf = (s: string, ns = e.FAKE_SCOPE) => ns.get(ns.idFromName(s)) as unknown as FakeScope;
 
 /** A rollout or an eviction of the facet: the supervisor stays, the broker is constructed again. */
@@ -276,6 +283,44 @@ describe('the delivery broker as a facet (Track B, #3466)', () => {
     ).toEqual([]);
     expect(sink.deliveryEvents.filter((r) => r.tenant_id === other || r.app !== FIXTURE_APP || r.environment !== null)).toEqual([]);
     expect(await broker.deadLetters()).toEqual([]);
+  });
+
+  it('relays through the supervisor where its script carries the relay, pinned to its tenant, and not where it does not (#3469)', async () => {
+    const t = ulid();
+    const s = ulid();
+    const other = ulid();
+    const broker = relayingOf(t);
+    // Told it is carried, with the version's imports beside its name: constants, as every other.
+    expect((await broker.probe()).envKeys.sort()).toEqual(['SUBSTRAT_BROKER_CARRIED', 'SUBSTRAT_BROKER_NAME', RELAY_IMPORTS_BINDING].sort());
+    relaySink().calls.length = 0;
+    const tried = await broker.relayProbe(t, s, other);
+    const refused = expect.stringMatching(/names another tenant than this broker's/);
+    expect(tried).toEqual([
+      { what: 'subscribers for this tenant', value: { ok: true, value: [{ app: 'billing', types: ['widget.made'] }] }, error: null },
+      { what: 'a hop for this tenant', value: { ok: true, value: { outcome: 'accepted', duplicate: false } }, error: null },
+      { what: 'subscribers for another tenant', error: refused },
+      { what: 'a hop for another tenant', error: refused },
+      { what: 'a delivery for another tenant', error: refused },
+      { what: 'a resume for another tenant', error: refused },
+      { what: 'an export read for another tenant', error: refused },
+    ]);
+    // Only this tenant's two reached the router, the sending scope named for the router to hold.
+    expect(relaySink().calls).toEqual([
+      { method: 'subscribers', sender: { tenantId: t, scopeId: s }, arg: { type: 'widget.made' } },
+      { method: 'relay', sender: { tenantId: t, scopeId: s }, arg: expect.objectContaining({ to: 'billing' }) },
+    ]);
+    // The facet's broker opens with the relay: a relayed event for this tenant is taken.
+    const event = {
+      tenantId: t,
+      caller: { app: 'billing', scopeId: other, actor: 'app' },
+      target: { app: FIXTURE_APP, scopeId: s },
+      message: { id: ulid(), kind: 'event', scopeId: other, type: 'widget.made', body: {}, committedAt: new Date().toISOString() },
+    };
+    expect(await broker.acceptRelayed(event)).toEqual({ outcome: 'accepted', duplicate: false });
+    // A script that carries none: the handle refuses every relay call, and nothing reaches a router.
+    const plain = await brokerOf(ulid()).relayProbe(t, s, other);
+    expect(plain[0]).toEqual({ what: 'subscribers for this tenant', error: expect.stringMatching(/carries no relay/) });
+    expect(relaySink().calls).toHaveLength(2);
   });
 
   it('refuses an object named for no broker, or for another app', async () => {

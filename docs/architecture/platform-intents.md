@@ -659,9 +659,12 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   intent's attempt ceiling is counted in drains at the pass's cadence; for the lake, it asks no more
   for an hour. A control plane that predates the answer reads as `pass`.
 
-The control plane's `SCOPE_WAKE_PHASES` names the phases the scopes own: `platform-requests`,
-`events`, or both. Unset, the default, the pass owns both and nothing changes but the commit's kick.
-A phase the scopes own runs in check mode in the pass: work younger than an hour is left to its
+The intent phase is the scopes' wherever the control plane binds the drain object, with no switch:
+it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
+was removed after the wait. `SCOPE_WAKE_PHASES` now names only whether the scopes own the lake too
+(`events`); unset, the default, the pass owns the lake and nothing changes for it but the commit's
+kick. The word `platform-requests` is still accepted and changes nothing. A phase the scopes own runs
+in check mode in the pass: work younger than an hour is left to its
 scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
 drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
 

@@ -42,6 +42,8 @@ import {
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   SUPERVISED_SCOPE_CLASS,
   PNPM_LOCKFILE_REQUIRED,
@@ -1689,20 +1691,40 @@ export function declaresSupervisedScopes(dir: string): boolean {
 }
 
 /**
- * #3466: refuse an entry that serves its broker through the supervisor (`substrat.entry.broker`), on
- * every push path and before anything is built or uploaded. It is a local run's opt-in: no plane
- * uploads the broker's facet or binds its supervisor yet. Read here rather than through entry.ts,
- * which imports this module.
+ * #3466: whether the project at `dir` serves its broker through the supervisor
+ * (`substrat.entry.broker: "supervised"`), so its release carries the broker's facet. Read here rather
+ * than through entry.ts, which imports this module. Whether the declaration holds together (only beside
+ * supervised scopes) is `substrat entry`'s to refuse, and the entry check runs before any push.
  */
-export function assertNoSupervisedBroker(dir: string): void {
+export function declaresSupervisedBroker(dir: string): boolean {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return;
+  if (!existsSync(pkgPath)) return false;
   const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { broker?: unknown } } }).substrat;
-  if (s?.entry?.broker === undefined) return;
+  return s?.entry?.broker !== undefined;
+}
+
+/**
+ * Does the target control plane upload a supervised broker's facet (#3466, scope-facets.md §8)? A
+ * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
+ * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
+ * that does not publish the text would deploy a script whose every broker call fails. A plane says so
+ * with `PLATFORM_FEATURE_BROKER_FACET`, listed behind the same switch as the scope facet. Silence is a
+ * refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsBrokerFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_BROKER_FACET)) return;
   throw new Error(
-    'substrat push refused: substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, ' +
-      "and no platform uploads the broker's facet yet (scope-facets.md §8).\n" +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+    `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+      `supervised broker's facet (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
   );
 }
 
@@ -2305,10 +2327,10 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // declaration they fold into are judged here, before upload.
   checkedDependencies(opts);
   checkedProtocolContracts(opts);
-  // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
-  // says it uploads the facet with its loader.
-  assertNoSupervisedBroker(opts.dir);
+  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
+  // a supervised broker only to one that says it uploads the broker's facet too.
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
+  if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2325,8 +2347,6 @@ export async function buildRelease(
   opts: PushOptions,
 ): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
   const concept = readPublishedConcept(opts.dir);
-  // #3466: a supervised broker is a local run's only, refused before anything is built.
-  assertNoSupervisedBroker(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
   // after a wrangler build whose output was never going to be admissible. Skipped only for
@@ -2389,6 +2409,15 @@ export async function buildRelease(
     const facet = new TextEncoder().encode(await bundleScopeFacet(opts.dir));
     modules.push({ name: PLATFORM_SCOPE_FACET_MODULE, content: facet, type: 'text/plain' });
     console.log(`packaged the scope facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's supervisor`);
+  }
+  // #3466 (scope-facets.md §8): a supervised broker's facet, the platform's broker bundled from the
+  // adapter-cloudflare and kernel the vertical pins, as a second Text module. The platform entry publishes
+  // it where the broker's supervisor reads it. Part of the bundle, so part of its digest.
+  if (declaresSupervisedBroker(opts.dir)) {
+    const { bundleBrokerFacet } = await import('./broker-facet.js');
+    const facet = new TextEncoder().encode(await bundleBrokerFacet(opts.dir));
+    modules.push({ name: PLATFORM_BROKER_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the broker facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the broker's supervisor`);
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 
