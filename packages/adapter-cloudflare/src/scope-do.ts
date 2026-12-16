@@ -844,8 +844,8 @@ export interface ScopeDoEnv {
   /**
    * K-69 (#3540): `alarm`, with `SUBSTRAT_PURGE_DUE=event`, runs this scope's ordinary schedules from
    * its own alarm too: a fixed cadence is due at its last run plus the cadence, and the sweeper's pass
-   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The uploader binds it
-   * from the control plane's `VERTICAL_CADENCE_DUE` (`CADENCE_DUE_BINDING`).
+   * only re-arms the alarm. Unset (the default), the pass runs them, as before. The hosted control
+   * plane's uploader binds it on every script it uploads or serves (`CADENCE_DUE_BINDING`).
    */
   SUBSTRAT_CADENCE_DUE?: string;
   /**
