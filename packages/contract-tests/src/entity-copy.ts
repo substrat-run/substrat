@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { dataSubjectId, permissionKey, z, type ExportedEvent, type PositionedPage, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { dataSubjectId, permissionKey, z, type ExportedEvent, type PositionedPage, type ScopeId, type TenantId, type WithheldImport } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 
 // A copy of an entity in another app (K-75), in the two fixture apps of the cross-vertical suite:
@@ -64,18 +64,23 @@ export const accountOperations = { 'crm/change-account': change, 'crm/list-accou
 
 // -- the app that keeps a copy ------------------------------------------------
 
-// `as_of`: the id of the newest event the row already shows. `seen`: that event's number, and null for
-// a row read from the list. `board_rereads`: the accounts something is missing about.
+// `as_of`: the id of the newest event the row already shows. `seen`: the newest number it shows, the
+// event's or, for a row read from the list, the page's (`rowSequences`). `board_rereads`: the accounts
+// something is missing about.
 export const ACCOUNT_COPIES_SQL = `
   CREATE TABLE board_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, as_of TEXT NOT NULL, seen INTEGER);
   CREATE TABLE board_rereads (id TEXT PRIMARY KEY);
 `;
+
+const UNTAKEABLE = 'untakeable';
 
 const takeEvent = async (ctx: OperationContext, event: ExportedEvent) => {
   assertAllowed(await ctx.check(permissionKey.parse('association:sync')));
   const id = event.entity.entityId;
   const held = ctx.sql.query<{ as_of: string; seen: number | null }>('SELECT as_of, seen FROM board_accounts WHERE id = ?', [id])[0];
   if (held && event.id <= held.as_of) return; // the row already shows it
+  const number = event.sequence?.number;
+  if (held?.seen != null && number !== undefined && number <= held.seen) return; // shown, by its number
   const previous = event.sequence?.previous ?? null;
   if (previous !== null && (!held || (held.seen !== null && held.seen < previous))) {
     ctx.sql.exec('INSERT OR IGNORE INTO board_rereads (id) VALUES (?)', [id]);
@@ -86,6 +91,8 @@ const takeEvent = async (ctx: OperationContext, event: ExportedEvent) => {
     return;
   }
   const { name } = z.object({ name: z.string() }).parse(event.payload);
+  // A rename the copy cannot take: its delivery is dead-lettered, so the copy loses it.
+  if (name === UNTAKEABLE) throw new Error('the board cannot take this name');
   ctx.sql.exec('INSERT OR REPLACE INTO board_accounts (id, name, as_of, seen) VALUES (?, ?, ?, ?)', [
     id, name, event.id, event.sequence?.number ?? null,
   ]);
@@ -93,16 +100,31 @@ const takeEvent = async (ctx: OperationContext, event: ExportedEvent) => {
 
 export const accountImports = Object.fromEntries(ACCOUNT_EVENTS.map((type) => [type, takeEvent]));
 
+/** Something about an account was withheld (#4511): unless the row already shows past it, read it again. */
+export const accountWithheld = async (ctx: OperationContext, event: WithheldImport) => {
+  assertAllowed(await ctx.check(permissionKey.parse('association:sync')));
+  if (event.entity.entityType !== ENTITY) return;
+  const id = event.entity.entityId;
+  const held = ctx.sql.query<{ as_of: string }>('SELECT as_of FROM board_accounts WHERE id = ?', [id])[0];
+  if (held && event.id <= held.as_of) return;
+  ctx.sql.exec('INSERT OR IGNORE INTO board_rereads (id) VALUES (?)', [id]);
+};
+
 /** Rows read from the offering app: a page of the start, or the accounts read again after a loss. */
-const takeRows = (async (ctx: OperationContext, input: { rows: AccountRow[]; asOf: string; reread?: string[] }) => {
+const takeRows = (async (
+  ctx: OperationContext,
+  input: { rows: AccountRow[]; rowSequences: number[]; asOf: string; reread?: string[] },
+) => {
   assertAllowed(await ctx.check(permissionKey.parse('association:read')));
   for (const id of input.reread ?? []) {
     ctx.sql.exec('DELETE FROM board_accounts WHERE id = ?', [id]);
     ctx.sql.exec('DELETE FROM board_rereads WHERE id = ?', [id]);
   }
-  for (const r of input.rows) {
-    ctx.sql.exec('INSERT OR IGNORE INTO board_accounts (id, name, as_of) VALUES (?, ?, ?)', [r.id, r.name, input.asOf]);
-  }
+  input.rows.forEach((r, i) => {
+    ctx.sql.exec('INSERT OR IGNORE INTO board_accounts (id, name, as_of, seen) VALUES (?, ?, ?, ?)', [
+      r.id, r.name, input.asOf, input.rowSequences[i] ?? null,
+    ]);
+  });
 }) as OperationHandler<never, unknown>;
 
 const readCopy = (async (ctx: OperationContext) => {
@@ -157,7 +179,7 @@ export function entityCopyCases(world: EntityCopyWorld): void {
 
     const first = await page();
     const asOf = first.position!;
-    await take({ rows: first.entries, asOf });
+    await take({ rows: first.entries, rowSequences: first.rowSequences, asOf });
     // Behind the walk and ahead of it: renamed, created on both sides, deleted, and merged into a listed one.
     await change({ do: 'rename', id: 'a', name: 'a1' });
     await change({ do: 'rename', id: 'e', name: 'e1' });
@@ -168,7 +190,7 @@ export function entityCopyCases(world: EntityCopyWorld): void {
     await change({ do: 'merge', id: 'h', into: 'c' });
     for (let cursor = first.nextCursor; cursor !== null; ) {
       const next = await page(cursor);
-      await take({ rows: next.entries, asOf });
+      await take({ rows: next.entries, rowSequences: next.rowSequences, asOf });
       cursor = next.nextCursor;
     }
     await change({ do: 'rename', id: 'z', name: 'z1' });
@@ -204,7 +226,7 @@ export function entityCopyCases(world: EntityCopyWorld): void {
     expect(await copy()).toEqual({ accounts: [{ id: 'a', name: 'a0' }, { id: 'b', name: 'b1' }], rereads: ['a'] });
 
     const again = await page();
-    await take({ rows: again.entries, asOf: again.position, reread: ['a'] });
+    await take({ rows: again.entries, rowSequences: again.rowSequences, asOf: again.position, reread: ['a'] });
     expect(await copy()).toEqual({ accounts: await truth(), rereads: [] });
 
     // Read again, the row goes on from the events that follow.
@@ -216,5 +238,32 @@ export function entityCopyCases(world: EntityCopyWorld): void {
     await world.replay(t, board);
     await world.deliver();
     expect(await copy()).toEqual(whole);
+  });
+
+  it('a withheld event with none after it is heard of, and the account is read again (K-75, #4511)', async () => {
+    const { change, page, take, copy, truth } = await open();
+    await change({ do: 'create', id: 'a' });
+    await world.deliver();
+    // The last event about `a` is about a person, so it is withheld, and no later event says it was.
+    await change({ do: 'rename', id: 'a', name: 'a person', person: ulid() });
+    await world.deliver();
+    expect(await copy()).toEqual({ accounts: [{ id: 'a', name: 'a0' }], rereads: ['a'] });
+
+    const again = await page();
+    await take({ rows: again.entries, rowSequences: again.rowSequences, asOf: again.position, reread: ['a'] });
+    expect(await copy()).toEqual({ accounts: await truth(), rereads: [] });
+  });
+
+  it('an event lost between the list and the first event after it is heard of (K-75, #4511)', async () => {
+    const { change, page, take, copy } = await open();
+    await change({ do: 'create', id: 'a' });
+    await change({ do: 'rename', id: 'a', name: 'a1' });
+    const first = await page();
+    await take({ rows: first.entries, rowSequences: first.rowSequences, asOf: first.position });
+    // The first rename after the read is lost here; the next is the first event the copy takes about `a`.
+    await change({ do: 'rename', id: 'a', name: UNTAKEABLE });
+    await change({ do: 'rename', id: 'a', name: 'a3' });
+    await world.deliver();
+    expect(await copy()).toEqual({ accounts: [{ id: 'a', name: 'a1' }], rereads: ['a'] });
   });
 }

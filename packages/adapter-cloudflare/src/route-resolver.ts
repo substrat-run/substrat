@@ -396,7 +396,8 @@ export interface PeerCallTargetRowLike {
     /** D-83 (#3530): the environment of the target app the caller's was paired with, when not its own name's. */
     pair?: string;
   };
-  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable';
+  /** `master-unbound` (K-63): the target is the caller's people master, not bound as one (`readPeerCallTarget`). */
+  outcome: 'resolved' | 'not-installed' | 'ambiguous' | 'bound-unavailable' | 'master-unbound';
   count: number;
   target: {
     scope_id: string;
@@ -418,6 +419,8 @@ export interface PeerCallTargetRowLike {
   recorded?: string;
   /** D-96 (#3436): the target was reached only as the install the caller serves; set only when `serving` was asked. */
   asks?: 'person';
+  /** D-96: the registry says one owner holds the caller's app and the target's. A directory from before never says it. */
+  oneOwner?: true;
 }
 
 /**
@@ -462,6 +465,12 @@ export type PeerCallDecision =
        * it to the door on the verified caller (`asks`), where the caller's own code cannot reach it.
        */
       asks?: 'person';
+      /**
+       * D-96: one owner holds the caller's app and the target's, as the registry says, so a call
+       * carrying a person's token may write there directly. The router hands it to the door beside
+       * the call, never from the caller; absent, such a call to an app that owns its people reads.
+       */
+      oneOwner?: true;
     }
   | {
       /**
@@ -844,6 +853,17 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
   if (isServingHeld(row.caller.heldUntil, Date.now())) {
     return { outcome: 'refused', code: 'unavailable', message: SERVING_HELD_DETAIL };
   }
+  // K-63: a directory enforcing the people binding (`PEOPLE_MASTER_BINDING=enforce`) answers a call to the
+  // caller's people master this way when the tenant has not bound which install that is. Before the
+  // named-scope guard, so a call naming its master's scope is told what it lacks, not that no such scope exists.
+  if (row.outcome === 'master-unbound') {
+    return {
+      outcome: 'refused',
+      code: 'conflict',
+      message: `'${caller.vertical}' takes its people from '${target}', and this tenant has not bound which install of it; ` +
+        "choose its people master on this app's peers panel",
+    };
+  }
   // D-96: the scope the call named, or one refusal. Judged on the target the row holds, not on the row's
   // own word: a directory from before `scopeId` ignores it and answers the scope a call by name reaches.
   if (named !== undefined && (row.outcome !== 'resolved' || row.target?.scope_id !== named)) {
@@ -909,6 +929,7 @@ function peerCallDecisionOf(caller: PeerCaller, target: string, row: PeerCallTar
     ...(environment === null ? {} : { targetEnvironment: row.caller.pair ?? environment }),
     // Only for a call the resolver asked as serving: a row is never trusted to widen a call on its own.
     ...(serving && row.asks === 'person' ? { asks: 'person' as const } : {}),
+    ...(row.oneOwner === true ? { oneOwner: true as const } : {}),
   };
 }
 

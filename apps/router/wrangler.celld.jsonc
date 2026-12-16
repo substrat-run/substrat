@@ -1,0 +1,20 @@
+{
+  "name": "substrat-region",
+  "main": "src/region.ts",
+  "compatibility_date": "2026-01-01",
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "RATE_LIMIT_DO", "class_name": "RateLimitDO" },
+      { "name": "DIRECTORY", "class_name": "DirectoryPublisher" },
+      { "name": "APPS", "class_name": "AppSupervisor" }
+    ]
+  },
+  "kv_namespaces": [
+    { "binding": "ROUTES", "id": "routes" },
+    { "binding": "RELEASES", "id": "releases" }
+  ],
+  "vars": {
+    "RATE_LIMITS": "{\"credential\":{\"limit\":1200,\"period\":60},\"ip\":{\"limit\":6000,\"period\":60}}"
+  }
+}

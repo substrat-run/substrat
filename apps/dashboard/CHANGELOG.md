@@ -1,5 +1,97 @@
 # @substrat-run/dashboard
 
+## 0.54.7
+
+### Patch Changes
+
+- 39fbd5d: `substrat install <slug>` installs an app the workspace owns at its prod version, and `substrat update <slug|scopeId>` moves an install to the current prod version, with no visit to the dashboard. Both require the signed-in person to have permission to manage apps in the selected workspace. A resumed binding reports an unknown owner-seat reservation. An install that needs a choice the workspace leaves open is refused, naming the flag that makes it; an update that would break another install's imports is refused with the listing, unless `--ack-export-break`. Running `substrat install` again finishes an install an earlier attempt left part way. Installs made this way appear in the dashboard's Apps list once they finish. The kernel exports the home-scope rule over scope rows already read (`homeScopeAmong`, `isHomeScopeCandidate`).
+- 99d1d55: A promote refused because its safety copy failed asks, in the promote dialog, whether to release it without a copy (K-79).
+- Updated dependencies [e7fa814]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [c978bdd]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/control-plane-client@0.20.0
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/vertical-host@0.269.0
+
+## 0.54.6
+
+### Patch Changes
+
+- 982b7b0: Add `substrat clone` for hosted app source. People who can manage apps can clone the project branch, and the workspace audit records each issued read.
+- 59d7da9: Report each deployment's hosted, connected or missing project repository with a single metadata read per workspace page.
+- cf98a7e: Expose a private service binding to check current app management access for a verified Studio user.
+- 2bc6243: `substrat whoami` prints each workspace's dashboard address, read from the dashboard's new team `about` route, since the dashboard addresses a team by a slug of its own. The dashboard's install page takes `?app=<slug>` and opens on that app's Configure step.
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/adapter-cloudflare@0.268.0
+  - @substrat-run/control-plane-api@0.268.0
+  - @substrat-run/contracts@0.262.0
+  - @substrat-run/vertical-host@0.268.0
+
+## 0.54.5
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/control-plane-api@0.267.0
+  - @substrat-run/adapter-cloudflare@0.267.0
+  - @substrat-run/kernel@0.267.0
+  - @substrat-run/vertical-host@0.267.0
+
+## 0.54.4
+
+### Patch Changes
+
+- Updated dependencies [652548f]
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8631549]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/adapter-cloudflare@0.266.0
+  - @substrat-run/control-plane-api@0.266.0
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+  - @substrat-run/vertical-host@0.266.0
+
+## 0.54.3
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [69b75a8]
+- Updated dependencies [959171b]
+- Updated dependencies [eba64a9]
+- Updated dependencies [b013781]
+- Updated dependencies [fec2fdf]
+- Updated dependencies [d6160e2]
+- Updated dependencies [2969d4f]
+- Updated dependencies [0cc25c6]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/adapter-cloudflare@0.265.0
+  - @substrat-run/control-plane-api@0.265.0
+  - @substrat-run/contracts@0.259.0
+  - @substrat-run/vertical-host@0.265.0
+
 ## 0.54.2
 
 ### Patch Changes

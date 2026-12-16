@@ -129,6 +129,8 @@ interface ScheduleLike {
 interface EventsLike {
   consumes?: { type: string; schemaVersion: number; from?: string }[];
   exports?: { type: string; schemaVersion: number; readPermission: string }[];
+  /** D-89 (row 14 step 2): events taken through a use, by contract and member. */
+  uses?: { use: string; event: string }[];
 }
 interface PeerLike {
   vertical: string;
@@ -140,6 +142,8 @@ interface OfferLike {
   contract: string;
   operations: string[];
   permissions: string[];
+  /** D-89: the exported event types that are the contract's members, released to a bound install without their read key. */
+  events?: string[];
 }
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
@@ -167,6 +171,8 @@ interface ModuleLike {
     entityStates?: { entityType: string; purgeAfterDays?: number }[];
     peers?: PeerLike[];
     offers?: OfferLike[];
+    /** D-89 Q3: the contracts this app uses, as whom and with or without personal data. */
+    uses?: { contract: string; as: 'app' | 'person'; personalData: boolean }[];
     delegations?: DelegationLike[];
     events?: EventsLike;
     /** Upload links: which attachment targets admit a single-use upload URL, and under what policy. */
@@ -426,6 +432,12 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
     for (const offer of m.manifest.offers ?? []) {
       for (const p of offer.permissions) {
         if (!declaredBy.has(p)) orphans.push(`offer ${code(offer.contract)} → ${code(p)}`);
+      }
+      // D-89: an event member is released to a bound install without the export's read key, so it
+      // must be a type this module exports: an offered event nothing exports names a release nobody sees.
+      const exported = new Set((m.manifest.events?.exports ?? []).map((e) => e.type));
+      for (const type of offer.events ?? []) {
+        if (!exported.has(type)) orphans.push(`offer ${code(offer.contract)} → event ${code(type)} (not exported)`);
       }
       if (!opsKnown) continue;
       for (const op of offer.operations) {
@@ -695,8 +707,18 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
   // so what is reviewed is what ANY bound install may invoke and hold. Widening an offer lands
   // here, in the reviewed diff, like widening a peer.
   const offers = modules
-    .flatMap((m) => (m.manifest.offers ?? []).map((o) => ({ module: m.manifest.id, ...o })))
+    .flatMap((m) => {
+      // D-89: each event member with the read key the release skips, from the module's own export.
+      const readKey = new Map((m.manifest.events?.exports ?? []).map((e) => [e.type, e.readPermission]));
+      return (m.manifest.offers ?? []).map((o) => ({
+        module: m.manifest.id,
+        ...o,
+        receives: sorted(o.events ?? []).map((t) => `${code(t)} (without ${code(readKey.get(t) ?? '?')})`),
+      }));
+    })
     .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  // The column is shown once any offer names an event member, so adding the first one moves the table.
+  const receives = offers.some((o) => o.receives.length > 0);
   if (offers.length) {
     out.push(
       `## ${section}. Offered to bound installs — what an app using a contract may do here`,
@@ -706,12 +728,46 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `as \`vertical:<slug>\`, then holds the permissions shown on that instance alone and may`,
       `invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant`,
       `switches a bound app off per scope with \`revokeFromPeer\`, as it does a peer.`,
+      ...(receives
+        ? [
+            `**Receives** lists the exported events that are the contract's members: a bound install`,
+            `receives them without holding the read key each export names, so each is a read granted here.`,
+          ]
+        : []),
       ``,
-      `| Contract | Declared by | May invoke | Holds |`,
-      `| --- | --- | --- | --- |`,
+      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}`,
+      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}`,
       ...offers.map(
         (o) =>
-          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map(code).join(', ')} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |`,
+          `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map((op) => code(op).replaceAll('|', '\\|')).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
+            receives ? ` ${o.receives.join(', ') || '— none —'} |` : ''
+          }`,
+      ),
+      ``,
+    );
+    section += 1;
+  }
+
+  // §_. Used contracts (D-89 Q3): whom this app acts as through each, and whether a person's data
+  // reaches it. Acting as the person, or receiving personal data, is a widening, so it lands here.
+  const uses = modules
+    .flatMap((m) => (m.manifest.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
+  if (uses.length) {
+    out.push(
+      `## ${section}. Used through a binding — as whom this app calls, and what it receives`,
+      ``,
+      `Each is a contract this app uses from the app a tenant binds it to, and what the use declares.`,
+      `**As the app**: a call is made as \`vertical:<this app>\`, holding what the other app's offer opens.`,
+      `**As the person**: a call is made for the person signed in here, within the offer's keys and what`,
+      `that person holds there. **Personal data**: whether the fields the offer marks as a person's data`,
+      `are to reach this app.`,
+      ``,
+      `| Contract | Declared by | Acts as | Personal data |`,
+      `| --- | --- | --- | --- |`,
+      ...uses.map(
+        (u) =>
+          `| ${code(u.contract)} | ${code(u.module)} | ${u.as === 'person' ? '**the person**' : 'the app'} | ${u.personalData ? '**received**' : 'withheld'} |`,
       ),
       ``,
     );
@@ -860,6 +916,24 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| From | Event type | Version | Handled by |`,
       `| --- | --- | --- | --- |`,
       ...imported.map((i) => `| ${code(i.from)} | ${code(i.type)} | ${i.schemaVersion} | ${code(i.module)} |`),
+      ``,
+    );
+    section += 1;
+  }
+  const used = modules
+    .flatMap((m) => (m.manifest.events?.uses ?? []).map((u) => ({ module: m.manifest.id, ...u })))
+    .sort((a, b) => a.use.localeCompare(b.use, 'en') || a.event.localeCompare(b.event, 'en'));
+  if (used.length) {
+    out.push(
+      `## ${section}. Events through a use — what this app takes from the app a tenant binds`,
+      ``,
+      `Delivered from the install a tenant's admin bound this app to for the contract, never from`,
+      `an app named here. The handler runs as this app, as its own consumers do: the offering app`,
+      `holds no key here, and its kill switch still stops the delivery.`,
+      ``,
+      `| Contract | Event | Handled by |`,
+      `| --- | --- | --- |`,
+      ...used.map((u) => `| ${code(u.use)} | ${code(u.event)} | ${code(u.module)} |`),
       ``,
     );
     section += 1;

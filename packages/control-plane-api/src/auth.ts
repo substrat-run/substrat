@@ -170,6 +170,20 @@ export interface BuilderIdentity {
    * deploy routes (`scope-builder-token.ts`). Absent for a team's builder.
    */
   scope?: ScopeBuilderBound;
+  /**
+   * #4599: the person behind a builder's sign-in session, set only by a reader that has one (a CLI
+   * login, a browser session); a push token is no person and carries none. `id` is their account at
+   * the platform's issuer, which the identity directory maps to their principal in each tenant;
+   * `verifiedEmail` is their address only where that issuer said it verified it (#3723), and the one
+   * address an install's owner seat is reserved for.
+   */
+  person?: BuilderPerson;
+}
+
+/** #4599: who signed in, as a builder identity carries them. */
+export interface BuilderPerson {
+  id: string;
+  verifiedEmail?: string;
 }
 
 /** D-94: the scope a scope builder is bound to, and the login the app let build there. */
@@ -251,7 +265,7 @@ export type TenantServiceAuth = (
  */
 export type Principal =
   | { kind: 'staff'; actor: PlatformActorId }
-  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound }
+  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound; person?: BuilderPerson }
   // No `tenantSlug`: the only thing that reads one is the builder's bare-slug
   // prefixing (#417), and a tenant principal resolves a slug through the
   // `x-substrat-tenant` header instead — which the plane pins to this same tenant.

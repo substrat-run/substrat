@@ -69,7 +69,7 @@ import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type Re
 import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
 import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
 import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type LedgerRead, type LedgerReadResult } from './directory-tenant-ledgers.js';
-import { readTenantRowIn, runTenantRowOp, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
+import { readTenantRowIn, runPeerRead, runTenantRowOp, type PeerRead, type PeerReadResult, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
 import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
@@ -502,7 +502,8 @@ export type TupleRead =
   | { kind: 'environmentRead'; q: EnvironmentRead }
   | { kind: 'ledgerRead'; q: LedgerRead }
   | { kind: 'storageRead'; q: StorageRead }
-  | { kind: 'tenantRow' };
+  | { kind: 'tenantRow' }
+  | { kind: 'peerRead'; q: PeerRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -524,6 +525,7 @@ export function runTupleRead(
   | ScopeRow
   | ScopeRow[]
   | HostnameRow[]
+  | HostnameRow
   | RecordReadResult
   | SwitchReadResult
   | ReturnType<typeof runCopyRead>
@@ -531,6 +533,7 @@ export function runTupleRead(
   | LedgerReadResult
   | StorageReadResult
   | ReturnType<typeof readTenantRowIn>
+  | PeerReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -582,5 +585,7 @@ export function runTupleRead(
       return runStorageRead(sql, tenantId, q.q);
     case 'tenantRow':
       return readTenantRowIn(sql, tenantId);
+    case 'peerRead':
+      return runPeerRead(sql, kernelSql, tenantId, q.q);
   }
 }

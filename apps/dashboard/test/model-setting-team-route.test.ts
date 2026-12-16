@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PLATFORM_IDENTITY_PROVIDER, platformActorId, principalId, scopeId, tenantId, toProblem } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
+import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 import { walkAll } from '../src/walk-all.js';
 
 const shared = vi.hoisted(() => ({ host: null as unknown }));
@@ -66,9 +67,17 @@ it('holds every write of a model setting to the catalog, with one problem docume
     await host.admin.linkIdentity(staff, { provider: PLATFORM_IDENTITY_PROVIDER, externalId: sub, principal: node.principal, tenantId: team, scopeId: node.scopeId });
     const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
     await dash.invoke('dashboard/provision-app', { appScopeId, verticalSlug: vertical, name: 'App' });
+    const plane = tenantPlane(host, staff);
     const env = {
-      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: 'test-service-token',
-      CONTROL_PLANE_SVC: { fetch: async () => Response.json({ detail: 'unavailable' }, { status: 501 }) },
+      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: SERVICE_TOKEN,
+      CONTROL_PLANE_SVC: {
+        // Retry checks for a completed team-owned install before replacing a failed one.
+        fetch: async (url: string, init?: RequestInit) => {
+          const u = new URL(url);
+          if (/\/(tenant-tokens|verticals)$/.test(u.pathname)) return plane.request(u.pathname.replace(/^\/api/, '') + u.search, init);
+          return Response.json({ detail: 'unavailable' }, { status: 501 });
+        },
+      },
     };
     const request = (method: string, path: string, body?: unknown) => app.request(`/api/teams/${team}${path}`, {
       method,

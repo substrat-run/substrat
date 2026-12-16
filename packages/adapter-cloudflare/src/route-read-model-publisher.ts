@@ -76,6 +76,14 @@ export function routeKvWriterOf(value: unknown): RouteKvWriter | null {
  */
 export const ROUTE_LEDGER_MARKER_KEY = 'route/v1/meta/ledger';
 const LEDGER_SOURCE = 'ledger-namespace';
+/** K-63: the `route_read_model_cursor` row holding the people-binding position the peer entries were computed under. */
+const PEOPLE_MASTER_SOURCE = 'people-master-binding';
+
+/** What the directory's own switches make of an entry. Each is the CONTROL PLANE's, never a router's. */
+export interface RouteReadModelRules {
+  /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
+  readonly peopleMaster?: boolean;
+}
 
 const TABLES_DDL = [
   // Append-only: `id` is the rowid, so no insert here can meet a constraint.
@@ -158,7 +166,11 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
  * of that tenant: its scopes (the caller and every candidate), the tenant itself (status, and the
  * slug the pinned spellings read), its peer bindings, and its scopes' hostnames (residency). The
  * one input outside a tenant row is a legacy target's own version; its trigger finds the tenants
- * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds.
+ * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds, with one
+ * exception: under `PEOPLE_MASTER_BINDING=enforce` (K-63) the answer depends on the CALLER's people
+ * master, read from the version its script runs, so a caller on its app's serving script has that
+ * version as an input too, and a promote or an earlier major's write re-marks its tenant's answers
+ * (`rrm_peer_verticals_serving_au`).
  */
 const peersOfTenantsIn = (tenants: string) => {
   const range = (t: string, k: string) => `${k}.key >= 'c:' || ${t}.tenant_id || '/' AND ${k}.key < 'c:' || ${t}.tenant_id || '0'`;
@@ -248,6 +260,12 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_au', `AFTER UPDATE OF id, deployment_ref, manifest_json ON vertical_versions BEGIN ${peersOfVersion('OLD')} ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_ad', `AFTER DELETE ON vertical_versions BEGIN ${peersOfVersion('OLD')} END`],
+  // K-63: a caller on its app's serving script takes its people master from the version that script runs.
+  [
+    'rrm_peer_verticals_serving_au',
+    `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals BEGIN
+       ${peersOfTenantsIn(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical IN (OLD.slug, NEW.slug) AND serving_ref IS NOT NULL`)} END`,
+  ],
 ];
 
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
@@ -554,6 +572,7 @@ export function peerCallEntryOf(
     peer: true,
     caller_tenant_slug: row.caller.tenantSlug,
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
+    ...(row.oneOwner ? { one_owner: true as const } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -697,7 +716,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
 }
 
 /** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
-export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null {
+export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteReadModelRules = {}): Entry | null {
   if (key.startsWith('h:')) {
     const hostname = key.slice(2);
     const r = (sql.exec(ROUTE_ENTRY_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined) ?? null;
@@ -714,6 +733,7 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
     if (!peer) return null;
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
+      ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
   }
   if (key.startsWith('v:')) {
@@ -792,14 +812,67 @@ export interface RouteReadModelStatus {
 const FLUSH_BATCH = 100;
 const FLUSH_CONCURRENCY = 8;
 
+/**
+ * K-68 step 3f: a hostname's route read where its tenant's rows are, for a route the directory's copy does
+ * not hold: its tenant's directory object, once that tenant is cut over (`routeSources`). `undefined` when
+ * no cut-over tenant holds the name, so the copy's answer (no entry) stands. A throw means it cannot be
+ * told now: the key is neither published nor queued as absent, and is tried again.
+ */
+export type RouteSourceElsewhere = (hostname: string) => Promise<RouteSourceRead | undefined>;
+
 export class RouteReadModelPublisher {
   private readonly ledger: PublishedLedger;
 
   constructor(
     private readonly sql: Sql,
     private readonly kv: RouteKvWriter,
+    private readonly elsewhere?: RouteSourceElsewhere,
+    private readonly rules: RouteReadModelRules = {},
   ) {
     this.ledger = sqlPublishedLedger(sql);
+  }
+
+  /**
+   * K-63: a published peer entry was computed under the people-binding position it was published at. When
+   * the position moved since (a deploy switched `PEOPLE_MASTER_BINDING`), every published or queued peer
+   * answer is computed again, so a router answering from KV refuses an unbound master as the directory
+   * does, and stops refusing once switched back. The first position recorded re-marks nothing unless it
+   * enforces: before it, no entry was computed under any rule. True when it re-marked.
+   */
+  applyPeopleMasterPosition(): boolean {
+    const want = this.rules.peopleMaster === true ? 'enforce' : 'off';
+    const held = (this.sql.exec('SELECT after FROM route_read_model_cursor WHERE source = ?', PEOPLE_MASTER_SOURCE).toArray()[0] as
+      | { after: string }
+      | undefined)?.after;
+    if (held === want) return false;
+    const remark = held !== undefined || want === 'enforce';
+    if (remark) {
+      this.sql.exec(append(
+        `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
+         UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
+      ));
+    }
+    this.sql.exec(
+      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+      PEOPLE_MASTER_SOURCE, want,
+    );
+    return remark;
+  }
+
+  /**
+   * A route the copy holds no active name for, read where its cut-over tenant's rows are, with its bound
+   * version's fields from this directory's own versions (the registry's rows, never dropped). `undefined`
+   * when the key is not a route, or no cut-over tenant holds it.
+   */
+  private async entryElsewhere(key: string): Promise<Entry | null | undefined> {
+    if (!this.elsewhere || !key.startsWith('h:')) return undefined;
+    const read = await this.elsewhere(key.slice(2));
+    if (!read) return undefined;
+    const id = read.row?.['vertical_version_id'];
+    const version = typeof id === 'string'
+      ? routeVersionOfRow(this.sql.exec(VERSION_POLICY_SQL, id).toArray()[0] as Record<string, unknown> | undefined)
+      : null;
+    return routeEntryOfRead(read, version);
   }
 
   /**
@@ -928,7 +1001,7 @@ export class RouteReadModelPublisher {
    */
   async flush(maxKeys = 1_000, quiet: () => boolean = () => true): Promise<RouteReadModelFlush> {
     const out: RouteReadModelFlush = { written: 0, deleted: 0, unchanged: 0, unreadable: 0, remaining: 0, deferred: false };
-    // A key KV refused goes to the back of the outbox and is not tried again in this flush, so one
+    // A key KV refused (or whose cut-over tenant's object could not be asked) goes to the back of the outbox and is not tried again in this flush, so one
     // failing key never holds back the changes queued behind it; the caller's retry (the alarm) tries
     // it again. The flush still throws at its end, once every write it started has settled.
     const failed = new Map<string, unknown>();
@@ -999,15 +1072,20 @@ export class RouteReadModelPublisher {
 
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
     let value: Entry | null;
+    let read = true;
     try {
-      value = computeRouteReadModelEntry(this.sql, key);
+      value = computeRouteReadModelEntry(this.sql, key, this.rules);
     } catch (err) {
       // A directory row the read cannot parse: the router's own read throws on it too. Absent is
       // the safe entry — the router then asks the directory, as it does today.
       console.error(`route read model: ${key} could not be read; publishing it as absent`, err);
       value = null;
+      read = false;
       out.unreadable += 1;
     }
+    // A route the copy does not hold may be a cut-over tenant's whose copy is gone. An object that cannot
+    // be asked throws here, and the flush keeps the key for its retry rather than publish it as absent.
+    if (value === null && read) value = (await this.entryElsewhere(key)) ?? null;
     const outcome = await writeRouteReadModelEntry({ kv: this.kv, ledger: this.ledger }, key as RouteReadModelKey, value);
     out[outcome] += 1;
     // Only up to the row this publish read: a change landed meanwhile keeps its own row.
@@ -1034,10 +1112,21 @@ export class RouteReadModelPublisher {
         const key = source === 'p' ? k : `${source}:${k}`;
         checked += 1;
         let value: Entry | null;
+        let read = true;
         try {
-          value = computeRouteReadModelEntry(this.sql, key);
+          value = computeRouteReadModelEntry(this.sql, key, this.rules);
         } catch {
           value = null; // the flush publishes an unreadable key as absent, so compare it as that
+          read = false;
+        }
+        if (value === null && read) {
+          // As the flush reads it: a route the copy does not hold, from its cut-over tenant's object. One
+          // that could not be asked tells nothing, and queuing the key would unpublish a live route.
+          try {
+            value = (await this.entryElsewhere(key)) ?? null;
+          } catch {
+            continue;
+          }
         }
         if (await routeReadModelEntryDiffers(this.ledger, key as RouteReadModelKey, value)) {
           this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', key);

@@ -247,12 +247,17 @@ function hostnameOpValue(store: HostnameStore, tenantId: string, op: HostnameOp)
 }
 
 /** The family's read, as the directory asks a cut-over tenant's object: its bindings, filtered. */
-export type HostnameRead = { kind: 'hostnames'; filter: HostnameListFilter };
+export type HostnameRead =
+  | { kind: 'hostnames'; filter: HostnameListFilter }
+  /** K-68 step 3f: the tenant's row of one name, or null: whether it holds the name, and with which scope. */
+  | { kind: 'hostname'; hostname: string };
 
-export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] {
+export function runHostnameRead(sql: SqlStorage, tenantId: string, q: HostnameRead): HostnameRow[] | HostnameRow | null {
   switch (q.kind) {
     case 'hostnames':
       return listHostnamesIn(sql, { ...q.filter, tenantId });
+    case 'hostname':
+      return (sql.exec('SELECT * FROM hostnames WHERE tenant_id = ? AND hostname = ?', tenantId, q.hostname).toArray()[0] as unknown as HostnameRow | undefined) ?? null;
     default:
       throw new Error(`unknown hostname read ${(q as { kind: string }).kind}`);
   }
