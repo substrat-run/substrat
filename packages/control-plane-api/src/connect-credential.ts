@@ -66,8 +66,6 @@ import type { PlatformRequestHandler } from './platform-drain.js';
  *   out of its own journal.
  * - **The value.** Never written to the intent row, its result, the outcome event, an error or a
  *   log line. A refusal names the provider's sentence only on the row, never the value.
- * - **Off by default.** The control plane wires `enabled` from a setting. Off, the page renders no
- *   form and spends nothing, and the drain refuses each request with its event.
  */
 
 /** What the page shows: the form, a refusal (with a validated return, or a page of its own), or a stored credential. */
@@ -84,8 +82,6 @@ export type ConnectCredentialAnswer =
 export interface ConnectCredentialDeps {
   host: ScopeHost;
   actor: PlatformActorId;
-  /** The control plane's setting. Off, no form is rendered and nothing is stored or spent. */
-  enabled: boolean;
   /**
    * Whether a named environment given connections of its own (`reach` `own`) may take a pasted
    * credential: the control plane's `ENVIRONMENT_OWN_CONNECT_CREDENTIAL`, the switch the drain reads
@@ -173,9 +169,6 @@ async function locate(deps: ConnectCredentialDeps, ids: Ids): Promise<Located | 
   const now = deps.now ?? Date.now;
   const unknown: ConnectCredentialAnswer = { kind: 'refused', refusal: 'connect_unknown', status: 404, location: null };
   const unavailable: ConnectCredentialAnswer = { kind: 'refused', refusal: 'connect_unavailable', status: 503, location: null };
-  // Off: nothing is read and nothing is spent. The drain refuses the request with its event.
-  if (!deps.enabled) return unavailable;
-
   const t = tenantIdSchema.safeParse(ids.tenantId);
   const s = scopeIdSchema.safeParse(ids.scopeId);
   const r = platformRequestId.safeParse(ids.requestId);
@@ -464,12 +457,12 @@ export function storeRefusalSentence(status: number): string {
 
 /**
  * The drain's handler for `connect-credential`. A request is used by the platform's form, never by
- * the drain, so with the setting on a fresh one is left alone (`deferred`) and one past its expiry is
- * settled `failed` as `expected`, with its event. Off, each request is refused with its event. One
- * whose credential was stored, though its settle was lost, is settled `done` instead.
+ * the drain, so a fresh one is left alone (`deferred`) and one past its expiry is settled `failed` as
+ * `expected`, with its event. One whose credential was stored, though its settle was lost, is settled
+ * `done` instead.
  */
 export function connectCredentialDrainHandler(
-  opts: Pick<ConnectCredentialDeps, 'host' | 'actor' | 'enabled'> & { now?: () => number },
+  opts: Pick<ConnectCredentialDeps, 'host' | 'actor'> & { now?: () => number },
 ): PlatformRequestHandler {
   const now = opts.now ?? Date.now;
   return async (ctx, request) => {
@@ -480,17 +473,9 @@ export function connectCredentialDrainHandler(
     const { provider } = parsed.data;
     const expiresAtMs = connectCredentialExpiry(request, parsed.data);
     const expired = expiresAtMs === null || expiresAtMs <= now();
-    if (opts.enabled && !expired) return { status: 'deferred' };
+    if (!expired) return { status: 'deferred' };
     const stored = await storedOutcomeOf(opts, { tenantId: ctx.tenantId, vertical: ctx.vertical, provider, requestId: request.id });
     if (stored) return { status: 'done', result: stored, event: storedEvent(request, provider, stored) };
-    if (!opts.enabled) {
-      return {
-        status: 'failed',
-        error: CONNECT_CREDENTIAL_OFF,
-        failure: refusedBy(503),
-        event: refusalEvent(request, provider, 503),
-      };
-    }
     return {
       status: 'failed',
       error: 'the credential request expired before the form was sent',
@@ -500,7 +485,3 @@ export function connectCredentialDrainHandler(
     };
   };
 }
-
-/** Why a request was refused while the control plane does not run this kind. */
-export const CONNECT_CREDENTIAL_OFF =
-  "not stored: this platform does not take a pasted credential on its own form yet (CONNECT_CREDENTIAL_FORM is off)";

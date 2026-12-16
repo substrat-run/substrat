@@ -28,6 +28,8 @@ import {
   PARENT_REQUEST_ID_HEADER,
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
+  PEER_CALL_QUEUED,
+  PEER_CALL_QUEUED_HEADER,
   REQUEST_ID_HEADER,
   SCOPE_GATE_REASONS,
   substratError,
@@ -426,5 +428,68 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
       );
     expect((await post('/internal/vertical-invoke', note('old'))).status).toBe(501);
     expect((await post('/internal/peer-switch', { scopeId: s, vertical: PEER_CALLER, to: 'off' })).status).toBe(501);
+  });
+});
+
+describe('a queued call that starts a process, and the run it answers with (K-77 step 3, proposed)', () => {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  const callerScope = scopeId.parse(ulid());
+  const run = { id: ulid(), job: 'proc/rename', status: 'running' as const, startedAt: '2026-12-12T10:00:00.000Z', endedAt: null };
+  const options: unknown[] = [];
+  const reads: unknown[][] = [];
+  const host = {
+    verticalInvokeLocal: async (...args: unknown[]) => {
+      const opts = args[5] as { onProcessStarted?: (r: { job: string; runId: string }) => void } | undefined;
+      options.push(opts);
+      opts?.onProcessStarted?.({ job: run.job, runId: run.id });
+      return { renamed: true };
+    },
+    verticalRunStatusLocal: async (...args: unknown[]) => (reads.push(args), run),
+  } as unknown as VerticalScopeHost;
+  const appFor = (h: VerticalScopeHost) => {
+    const a = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface<Env>(a, { platformSecret: (env) => env.PLATFORM_SECRET, hostFor: () => h, roles: [], ownerRoleKey: 'admin' });
+    return a;
+  };
+  const app = appFor(host);
+  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
+    app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET, ...headers }, body: JSON.stringify(body) }, ENV);
+  const call = { caller: { vertical: PEER_CALLER, scope: callerScope }, tenantId: t, scopeId: s, operation: 'proc/rename', input: {} };
+  const queued = { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED };
+
+  it('only the platform’s queued mark lets the call start a process, and the answer names the run', async () => {
+    const res = await post('/internal/vertical-invoke', call, queued);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ result: { renamed: true }, process: run });
+    expect(options.at(-1)).toMatchObject({ queued: true });
+    expect(reads.at(-1)).toEqual([{ vertical: PEER_CALLER, scope: callerScope }, t, s, run.id]);
+  });
+
+  it.each([
+    ['without the mark (a synchronous call)', call, {}],
+    ['for a person question, even marked', { ...call, asks: 'person' }, queued],
+  ] as const)('%s: no queued option reaches the host', async (_name, body, headers) => {
+    const res = await post('/internal/vertical-invoke', body, headers);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ result: { renamed: true } });
+    expect(options.at(-1)).not.toHaveProperty('queued');
+  });
+
+  it('the run-status route reads the run as the calling app, takes no other field, and an older host answers 501', async () => {
+    const body = { caller: { vertical: PEER_CALLER, scope: callerScope }, tenantId: t, scopeId: s, runId: run.id };
+    const res = await post('/internal/vertical-run-status', body);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ run });
+    expect(reads.at(-1)).toEqual([{ vertical: PEER_CALLER, scope: callerScope }, t, s, run.id]);
+
+    const before = reads.length;
+    expect((await post('/internal/vertical-run-status', { ...body, principal: principalId.parse(ulid()) })).status).toBe(400);
+    expect((await post('/internal/vertical-run-status', { ...body, asks: 'person' })).status).toBe(400);
+    expect(reads.length).toBe(before);
+
+    const older = appFor({ verticalInvokeLocal: host.verticalInvokeLocal } as unknown as VerticalScopeHost);
+    const res501 = await older.request('/internal/vertical-run-status', { method: 'POST', headers: { 'content-type': 'application/json', [PLATFORM_SECRET_HEADER]: SECRET }, body: JSON.stringify(body) }, ENV);
+    expect(res501.status).toBe(501);
   });
 });

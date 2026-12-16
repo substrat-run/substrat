@@ -51,16 +51,15 @@ export function teamRoute(teamId: string, path: string): string {
 
 export type Fetch = typeof globalThis.fetch;
 
-/** Read one team route. Throws the dashboard's refusal, read as every other command reads one. */
+// The account read has one fixed path. Arbitrary paths always stay under a team.
 export async function readDashboard(opts: {
   dashboardUrl: string;
   /** The browser login, as `substrat login` stored it. */
   bearerToken: string;
-  teamId: string;
-  path: string;
+  signal?: AbortSignal;
   fetch?: Fetch;
-}): Promise<unknown> {
-  const route = teamRoute(opts.teamId, opts.path);
+} & ({ teamId: string; path: string } | { allWorkspaces: true })): Promise<unknown> {
+  const route = 'allWorkspaces' in opts ? '/api/workspaces/deployments' : teamRoute(opts.teamId, opts.path);
   const dashboard = new ControlPlaneTransport({
     baseUrl: opts.dashboardUrl.replace(/\/+$/, ''),
     actor: null,
@@ -70,7 +69,7 @@ export async function readDashboard(opts: {
     ...(opts.fetch ? { fetch: opts.fetch } : {}),
   });
   const url = dashboard.urlFor(route);
-  const res = await dashboard.request(route, { method: 'GET' });
+  const res = await dashboard.request(route, { method: 'GET', ...(opts.signal ? { signal: opts.signal } : {}) });
   const body = await res.text();
   if (!res.ok) {
     const hint =
@@ -90,4 +89,29 @@ export async function readDashboard(opts: {
         : `got a non-JSON answer from ${url}: ${body.slice(0, 200)}`,
     );
   }
+}
+
+/**
+ * Each workspace's dashboard address (#4599): the dashboard's origin and the team segment its
+ * pages are addressed by (`https://app.substrat.net/<team>`), read from the team's own `about`
+ * route. The segment is the dashboard's, not the workspace slug the control plane answers, so
+ * it is read rather than derived. A team the dashboard does not answer for (none there yet, or
+ * a read that failed) maps to null; the reads run side by side.
+ */
+export async function dashboardTeams(opts: {
+  dashboardUrl: string;
+  bearerToken: string;
+  teamIds: readonly string[];
+  fetch?: Fetch;
+}): Promise<Map<string, string | null>> {
+  const origin = opts.dashboardUrl.replace(/\/+$/, '');
+  const read = async (teamId: string): Promise<[string, string | null]> => {
+    try {
+      const team = (await readDashboard({ ...opts, teamId, path: 'about', signal: AbortSignal.timeout(3000) })) as { slug?: unknown };
+      return [teamId, typeof team?.slug === 'string' && team.slug ? `${origin}/${encodeURIComponent(team.slug)}` : null];
+    } catch {
+      return [teamId, null];
+    }
+  };
+  return new Map(await Promise.all(opts.teamIds.map(read)));
 }

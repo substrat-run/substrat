@@ -33,6 +33,7 @@ import { ask, readHidden } from './prompt.js';
 import { doctor } from './doctor.js';
 import { commandUsage, helpRequested } from './help.js';
 import {
+  NotSignedIn, SessionExpired,
   currentEnvironment,
   DEFAULT_CONTROL_PLANE_URL,
   environmentFor,
@@ -74,10 +75,11 @@ import {
 import { printVersions } from './versions.js';
 import { checkOutboundDeclared } from './outbound-scan.js';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
-import { exportBreakLines, parseReviewToken, promote, safetyCopyLines, type PromoteResult } from './promote.js';
-import { formatPromoteReview, readPromoteReview } from './promote-review.js';
+import { exportBreakLines, parseReviewToken, promote, PromotionWaiting, safetyCopyLines, type PromoteResult } from './promote.js';
+import { formatPromoteReview, readPromoteReview, refusedReview } from './promote-review.js';
 import { formatStatus, readStatus } from './status.js';
-import { dashboardUrlFor, readDashboard } from './dashboard.js';
+import { dashboardTeams, dashboardUrlFor, readDashboard } from './dashboard.js';
+import { cloneProject, requestClone } from './clone.js';
 import { formatChanges, readChanges } from './changes.js';
 import { setListing, requestPublish } from './listing.js';
 import { isReleaseSha, packedFilesOf, packStoreDriverDir, parseWaitMs, publishStoreDriver, rebuildStoreDriver, rollBackStoreDriver, skippedInstallerMarkersOf, sourceCommitOf, rollOutStoreDriver, storeDriverPackLines, storeDriverRebuildLines, storeDriverStatus, storeDriverStatusLines, uploadStoreDriverRelease } from './store-driver.js';
@@ -91,6 +93,7 @@ import { dataLossCheckRequired, formatDataLossCheck } from './data-loss-check.js
 import { cliVersion, warnIfDistStale } from './version.js';
 import { pullScope, restoreScope, resolveTenantId, adoptScopeServing, adoptVerticalServing, provisionScope, rebindScopeVertical, bindScopeVersion, scopeStatus } from './scope.js';
 import { printInstalls } from './installs.js';
+import { installApp, updateInstall } from './install.js';
 import { createPreview, deletePreview, listPreviews, formatPreviewLogin, formatPreviews, parsePreviewCopy, parseTtlHours, type PreviewCopy } from './preview.js';
 import { defineEnvironment, formatEnvironments, listEnvironments, removeEnvironment, serveEnvironment, setEnvironmentConnectorRecording, setEnvironmentEffects, setEnvironmentPeerPair, setEnvironmentPeerRecording, setEnvironmentSetting } from './preview.js';
 import { writeCiWorkflow, detectDefaultBranch, nextStepsMessage } from './init.js';
@@ -118,12 +121,14 @@ import {
   bindScopeHostname,
   unbindHostname,
   verifyHostname,
-  formatHostnames,
+  hostnameJson, formatHostnames,
   formatDnsRecords,
 } from './hostnames.js';
 import { ENTITLEMENT_CHANGE_REACH, formatEntitlements, grantEntitlement, listEntitlements, planOf, revokeEntitlement } from './entitlements.js';
 
 const argv = process.argv.slice(2);
+const jsonOutput = argv.includes('--json');
+const printJson = (value: unknown): void => console.log(JSON.stringify(value));
 
 /** `--name value` → value, else undefined. */
 function flag(name: string): string | undefined {
@@ -134,6 +139,14 @@ function flag(name: string): string | undefined {
 function optionValue(name: string): string | undefined {
   const value = flag(name);
   return value && !value.startsWith('--') ? value : undefined;
+}
+
+/** A flag's value, refused when the flag is given with none (`--name` last, or `--name --json`): never read as absent. */
+function requiredOptionValue(name: string): string | undefined {
+  if (!argv.includes(`--${name}`)) return undefined;
+  const value = optionValue(name);
+  if (value === undefined || value.trim() === '') throw new Error(`--${name} needs a value`);
+  return value;
 }
 
 /** Every value of a repeatable flag, for a release's operation catalog. */
@@ -194,7 +207,8 @@ Usage:
                                               Node, the project's wrangler, and on Windows
                                               long paths. --fix turns long paths on (Windows
                                               asks you to allow it, once)
-  substrat whoami                             show who you are + your workspaces
+  substrat whoami                             show who you are + your workspaces, each with
+                                              its dashboard address (/<team>/…)
   substrat workspaces                         list your workspaces (alias of whoami)
   substrat version                            print the CLI version (also --version, -v)
   substrat review upload [dir] [--base <ref>] [--slug <s>] [--json]
@@ -328,6 +342,9 @@ Usage:
   substrat changes  [slug] [--json]           the open changes: GitHub pull requests, or a
                                               hosted repository's studio chat branches, with
                                               each one's checks and preview
+  substrat clone <slug> [dir] [--tenant <workspace>] [--json]
+  substrat dashboard deployments --all-workspaces
+                                              latest and served versions grouped by workspace
   substrat dashboard deployments [--versions <all|count>]
   substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]
                                               one of the dashboard's team reads as JSON, with
@@ -361,6 +378,17 @@ Usage:
   substrat versions <slug>                    list an app's versions + channels
   substrat installs <slug>                    list this workspace's installs of an app
                                               (directory status + served hostname; #424)
+  substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>]
+                    [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json]
+                                              install an app this workspace owns at its prod
+                                              version. Requires app management permission
+                                              and a verified address. A choice the workspace leaves
+                                              open is refused, naming the flag that makes it
+  substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json]
+                                              move an install to its app's prod version
+                                              with app management permission. The move is
+                                              refused with the apps it would break unless
+                                              --ack-export-break
   substrat scope status <scopeId>             one scope's directory truth: status, bound
                                               version, serving script, role health
   substrat scope pull <scopeId> [--full] [--out <dir>]
@@ -607,7 +635,18 @@ authenticated response; an out-of-date CLI prints a one-line upgrade nudge to st
 async function cmdLogin(): Promise<void> {
   // `--list` and `--use` read and switch the stored environments; neither signs anyone in.
   if (argv.includes('--list')) {
-    for (const line of formatStoredLogins(loadConfig())) console.log(line);
+    const cfg = loadConfig();
+    if (jsonOutput) {
+      return printJson(Object.keys(cfg.environments).sort().map((key) => {
+        const { controlPlaneUrl, defaultTenant, bearerToken, serviceToken } = cfg.environments[key]!;
+        const url = new URL(controlPlaneUrl.includes('://') ? controlPlaneUrl : `https://${controlPlaneUrl}`);
+        return {
+          controlPlaneUrl: url.origin + (url.pathname === '/' ? '' : url.pathname), defaultTenant: defaultTenant ?? null, active: key === cfg.current,
+          kind: bearerToken && serviceToken ? 'both' : bearerToken ? 'session' : serviceToken ? 'service' : 'none',
+        };
+      }));
+    }
+    for (const line of formatStoredLogins(cfg)) console.log(line);
     return;
   }
   if (argv.includes('--use')) return useEnvironment(optionValue('use'));
@@ -721,7 +760,7 @@ function cmdLogout(): void {
  * project's package.json — so the question is answered once per project, not once per push.
  * Non-TTY (CI) refuses instead: a script must say which workspace it means.
  */
-async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<string, string> }, dir: string): Promise<string> {
+async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<string, string> }, dir: string, log: (line: string) => void = console.log): Promise<string> {
   const hint = 'add `"substrat": { "tenant": "…" }` to package.json, pass --tenant, or set SUBSTRAT_TENANT';
   if (!process.stdin.isTTY) {
     throw new Error(`no workspace selected — ${hint}`);
@@ -733,13 +772,13 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
   let tenant: string;
   if (tenants.length === 1) {
     tenant = tenants[0]!.slug;
-    console.log(`workspace: ${tenant} (your only one)`);
+    log(`workspace: ${tenant} (your only one)`);
   } else {
-    console.log('this project has no pinned workspace. you belong to:');
-    tenants.forEach((t, i) => console.log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
+    log('this project has no pinned workspace. you belong to:');
+    tenants.forEach((t, i) => log(`  ${i + 1}. ${t.name}  [${t.slug}]`));
     const suggested = environmentFor(loadConfig(), auth.controlPlaneUrl)?.defaultTenant;
     const def = tenants.findIndex((t) => t.slug === suggested) + 1; // 0 = no login default among them
-    const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `);
+    const pick = await ask(`push as [1-${tenants.length}${def ? `, enter = ${def}` : ''}]: `, pushPrompt);
     if (pick === undefined) throw new Error(`no workspace selected — ${hint}`);
     const chosen =
       (pick === '' && def ? tenants[def - 1] : undefined) ??
@@ -748,14 +787,14 @@ async function pickWorkspace(auth: { controlPlaneUrl: string; header: Record<str
     if (!chosen) throw new Error(`'${pick}' is not one of your workspaces`);
     tenant = chosen.slug;
   }
-  const pin = await ask(`pin '${tenant}' in package.json so this project always pushes there? [Y/n]: `);
+  const pin = await ask(`pin '${tenant}' in package.json so this project always pushes there? [Y/n]: `, pushPrompt);
   // Input ended (undefined): no answer is not a yes — the push goes on, package.json untouched.
   if (pin !== undefined && (pin === '' || /^y/i.test(pin))) {
     try {
       pinTenant(dir, tenant);
-      console.log(`✓ pinned — package.json now carries "substrat": { "tenant": "${tenant}" }`);
+      log(`✓ pinned — package.json now carries "substrat": { "tenant": "${tenant}" }`);
     } catch {
-      console.log(`  (could not write ${dir}/package.json — ${hint})`);
+      log(`  (could not write ${dir}/package.json — ${hint})`);
     }
   }
   return tenant;
@@ -767,9 +806,18 @@ function reportOutbound(dir: string, outbound: readonly unknown[] | undefined, l
   checkOutboundDeclared(dir, typeof main === 'string' ? main : undefined, outbound, { strict: argv.includes('--strict'), log });
 }
 
+const jsonPush = argv[0] === 'push' && argv.includes('--json') && !argv.includes('--check');
+const pushLog = argv.includes('--json') ? console.error : console.log;
+const pushPrompt = jsonPush ? { output: process.stderr } : {};
+
+function reviewJson(review: Awaited<ReturnType<typeof readPromoteReview>>) {
+  return { ...review, text: formatPromoteReview(review).join('\n') };
+}
+
 async function cmdPush(): Promise<void> {
   // Directory defaults to '.' — run `substrat push` from inside the vertical.
   const dir = argv[1] && !argv[1].startsWith('--') ? argv[1] : '.';
+  if (jsonPush && argv.includes('--promote') && !optionValue('promote')) throw new Error('--promote needs a channel');
   if (argv.includes('--follow')) return cmdPushFollow(dir);
 
   // Slug + name default from the vertical's package.json (`substrat` block, else derived);
@@ -782,20 +830,20 @@ async function cmdPush(): Promise<void> {
   // assertLayerRules.
   // `--check --json` (#1205) is a machine-readable artifact: the registry is the only thing
   // on stdout, so the gate's own notes go to stderr rather than into whatever file the caller
-  // redirected into. Every other push logs them exactly where it always did.
+  // redirected into. A JSON deploy likewise reserves stdout for its result.
   const jsonCheck = argv.includes('--check') && argv.includes('--json');
-  const linted = assertLayerRules(dir, argv.includes('--skip-lint'), jsonCheck ? console.error : console.log);
+  const linted = assertLayerRules(dir, argv.includes('--skip-lint'), pushLog);
   // A declared generated entry (substrat.entry) is held to its declarations before anything is
   // built or uploaded (#3525, D-76), on `--check` too. A project declaring none is not judged.
   const entryNote = await assertGeneratedEntryCurrent(dir, 'push');
-  if (entryNote) (jsonCheck ? console.error : console.log)(entryNote);
+  if (entryNote) pushLog(entryNote);
   // A supervised entry (#3466): `--check` asks no control plane, so it refuses one. A push asks the
   // plane whether it ships the facet, inside `push()`, before anything is uploaded.
   if (argv.includes('--check')) assertScopesDeployable(dir);
   // Opt-in, off by default (#3525): with --require-generated-entry (or its env var) a deployable
   // vertical whose entry is hand-written is refused, on `--check` too. Without it, nothing changes.
   const generatedNote = assertEntryGeneratedIfRequired(dir, generatedEntryRequired(argv));
-  if (generatedNote) (jsonCheck ? console.error : console.log)(generatedNote);
+  if (generatedNote) pushLog(generatedNote);
 
   const meta = readVerticalMeta(dir);
   // The slug the push deploys as; `--check` judges the declared surface for the same one.
@@ -810,7 +858,7 @@ async function cmdPush(): Promise<void> {
   const storeDrivers = storeDriversFile ? readStoreDriversFile(storeDriversFile) : undefined;
   // Before the network and before `--check` returns, so all three see it; under `--strict`
   // it throws like every other failure of the gate.
-  reportOutbound(dir, meta.outbound, jsonCheck ? console.error : console.log);
+  reportOutbound(dir, meta.outbound, pushLog);
 
   // `--check` (#1205): the push's declared surface and local gates.
   // It resolves `substrat.permissions`, imports the entry, derives the registry and hashes
@@ -822,14 +870,14 @@ async function cmdPush(): Promise<void> {
   if (argv.includes('--check')) {
     const surface = await checkPermissionSurface(
       dir,
-      { require: dataLossCheckRequired(argv), log: jsonCheck ? console.error : console.log },
+      { require: dataLossCheckRequired(argv), log: pushLog },
       slug,
       storeDrivers,
     );
     // The container passes (#3824), bundled exactly as the push bundles them: a pass over the cap, or
     // one that does not bundle, is refused here in the push's own words instead of at the upload.
     const passes = await containerPassesModule(dir);
-    if (passes) (jsonCheck ? console.error : console.log)(formatBundledPasses(passes));
+    if (passes) pushLog(formatBundledPasses(passes));
     // The schedule check (#1646) the push would make — `--check` is the whole local gate, so
     // a vertical whose schedules nothing would run is refused here too. A tree with no deploy
     // config has no bindings to judge; the push itself names that refusal.
@@ -847,7 +895,7 @@ async function cmdPush(): Promise<void> {
         deployCfg,
         surface.schedules,
         argv.includes('--allow-unswept-schedules'),
-        jsonCheck ? console.error : console.log,
+        pushLog,
       );
     }
     // The entity model, reported exactly as the push reports it — a count when there is a
@@ -856,7 +904,7 @@ async function cmdPush(): Promise<void> {
     // artifact refuses here for free: `readDeclaredModel` throws, and this whole branch is
     // the gate. It goes to stderr under `--json` alongside the lint notes, so the registry
     // stays the only thing on stdout.
-    (jsonCheck ? console.error : console.log)(formatDeclaredModel(readDeclaredModel(dir)));
+    pushLog(formatDeclaredModel(readDeclaredModel(dir)));
     // `--json` is the SAME surface as data — for the CI that wants to diff the registry
     // against a checked-in copy rather than read it. Printed alone (never after the prose),
     // so `substrat push --check --json > permissions.json` is a usable artifact.
@@ -877,13 +925,14 @@ async function cmdPush(): Promise<void> {
   const name = flag('name') ?? meta.name;
   if (!slug) {
     console.error('no --slug given and none in package.json — add `"substrat": { "slug": "…" }` or pass --slug');
+    if (jsonPush) pushResult('failed');
     process.exit(1);
   }
   // #399 prevention: a derived slug silently FOLLOWS a package rename, forking the
   // lineage (versions land under the new name while installs stay on the old). One
   // line per push until the project pins it.
   if (!flag('slug') && !meta.slugExplicit) {
-    console.log(
+    pushLog(
       `note: slug '${slug}' is derived from the package name — pin it with ` +
         `\`"substrat": { "slug": "${slug}" }\` so a package rename cannot fork the lineage.`,
     );
@@ -903,19 +952,19 @@ async function cmdPush(): Promise<void> {
   let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
   let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   if (auth.kind === 'session' && !tenant) {
-    tenant = await pickWorkspace(auth, dir);
+    tenant = await pickWorkspace(auth, dir, pushLog);
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  console.log(`authenticating with ${as}`);
+  pushLog(`authenticating with ${as}`);
   // Version defaults to the registry's latest, patch-bumped — no hand-tracking. --version
   // wins. A pinned push may land on `<tenant>/<slug>` or a legacy bare row the pin owns,
   // so both lineages feed the bump (nextVersion takes the max across them).
   const versionSlugs = tenant ? [`${tenant}/${slug}`, slug] : [slug];
   const version = flag('version') ?? (await nextVersion(controlPlaneUrl, header, versionSlugs, meta.versionSeed));
-  console.log(`pushing ${tenant ? `${tenant}/` : ''}${slug}@${version}${name && name !== slug ? ` (${name})` : ''} …`);
+  pushLog(`pushing ${tenant ? `${tenant}/` : ''}${slug}@${version}${name && name !== slug ? ` (${name})` : ''} …`);
   const v = await push({
-    dir, slug, version, name, tenant,
+    dir, slug, version, name, tenant, log: pushLog,
     // The control plane refuses a push that would silently fork a same-named lineage
     // (#388); --allow-fork acknowledges a deliberate second lineage.
     allowFork: argv.includes('--allow-fork'),
@@ -941,6 +990,8 @@ async function cmdPush(): Promise<void> {
     entitlements: meta.entitlements,
     provides: meta.provides,
     requires: meta.requires,
+    offers: meta.offers,
+    uses: meta.uses,
     provisions: meta.provisions,
     sendsEmail: meta.sendsEmail,
     lifecycle: meta.lifecycle,
@@ -974,12 +1025,12 @@ async function cmdPushFollow(dir: string): Promise<void> {
   let tenant = flag('tenant') ?? process.env.SUBSTRAT_TENANT ?? meta.tenant;
   let auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   if (auth.kind === 'session' && !tenant) {
-    tenant = await pickWorkspace(auth, dir);
+    tenant = await pickWorkspace(auth, dir, pushLog);
     auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant, useDefaultTenant: false });
   }
   const { controlPlaneUrl, header, as } = auth;
-  console.log(`authenticating with ${as}`);
-  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header }, target);
+  pushLog(`authenticating with ${as}`);
+  const v = await followSourceBuild({ controlPlaneUrl, authHeader: header, log: pushLog }, target);
   await reportPushed({ controlPlaneUrl, header, slug, label: v.version }, v);
 }
 
@@ -990,8 +1041,12 @@ async function reportPushed(
 ): Promise<void> {
   const { controlPlaneUrl, header, slug } = at;
   const version = at.label ?? v.id;
-  console.log(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
-  console.log(`  ${formatDataLossCheck(v.dataLoss)}`);
+  if (jsonPush) {
+    if (!v.id || !['pending', 'admitted', 'rejected'].includes(v.admission)) throw new Error('invalid release response');
+    pushedId = v.id;
+  }
+  pushLog(`✓ pushed ${v.verticalSlug ?? slug}. version ${v.id}${at.label ? ` (${at.label})` : ''} is ${v.admission}; deploymentRef=${v.deploymentRef}`);
+  pushLog(`  ${formatDataLossCheck(v.dataLoss)}`);
   // Advisory, same spirit as the permission-surface gate: a bound surface the new
   // version stopped declaring keeps serving, but probably not what its users expect.
   for (const w of v.warnings ?? []) console.warn(`⚠ ${w}`);
@@ -1002,21 +1057,55 @@ async function reportPushed(
   // bare name — for staff the two differ, and effectiveSlug keeps the full id valid for
   // builders too.
   const promoteTo = flag('promote');
+  if (jsonPush) {
+    if (v.admission === 'rejected') throw new Error('version rejected');
+    if (v.admission === 'pending' || !promoteTo) {
+      const needs = v.admission === 'pending' ? ['admission'] : ['promotion'];
+      if (promoteTo) process.exitCode = 2;
+      return pushResult('waiting', needs);
+    }
+  }
   if (promoteTo) {
-    const ch = await promote({ controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id });
-    console.log(`✓ ${v.verticalSlug ?? slug} → ${ch.channel} now points at ${version}`);
-    for (const line of safetyCopyLines(ch)) console.log(line);
-    reportStoreBackfill(ch);
+    const opts = { controlPlaneUrl, header, slug: v.verticalSlug ?? slug, channel: promoteTo, versionId: v.id };
+    let ch: PromoteResult;
+    try {
+      ch = await promote({ ...opts, structuredReview: jsonPush });
+    } catch (e) {
+      if (!(e instanceof PromotionWaiting)) throw e;
+      console.error(e.message);
+      const current = await readPromoteReview({ ...opts, copyWaiver: e.needs.includes('--without-copy') });
+      const review = reviewJson(refusedReview(current, e));
+      process.exitCode = 2;
+      return pushResult('waiting', review.needs, review);
+    }
+    if (jsonPush && (ch.channel !== promoteTo || ch.versionId !== v.id)) {
+      throw new Error('promotion did not confirm the pushed version');
+    }
+    pushLog(`✓ ${opts.slug} → ${ch.channel} now points at ${version}`);
+    for (const line of safetyCopyLines(ch)) pushLog(line);
+    reportStoreBackfill(ch, pushLog);
+    if (jsonPush) pushResult('live');
   } else if (v.admission === 'admitted') {
     // A prerelease is a preview or test build: production moves to releases alone, so it is not offered.
-    console.log(
+    pushLog(
       isPrereleaseVersion(version)
         ? '  a prerelease is a preview or test build, never promoted to prod — push a release version to go live.'
         : '  promote it to a channel to go live (or push with --promote prod).',
     );
   } else {
-    console.log('  admit it in the console to let a scope bind it.');
+    pushLog('  admit it in the console to let a scope bind it.');
   }
+}
+
+// Preserve the published ID if promotion or reading its review fails.
+let pushedId: string | null = null;
+
+function pushResult(
+  outcome: 'live' | 'waiting' | 'failed',
+  needs: string[] = [],
+  review: ReturnType<typeof reviewJson> | null = null,
+): void {
+  console.log(JSON.stringify({ outcome, version: pushedId, needs, review }));
 }
 
 async function cmdVersions(): Promise<void> {
@@ -1049,7 +1138,44 @@ async function cmdInstalls(): Promise<void> {
     header,
     defaultWorkspace(controlPlaneUrl),
   );
-  await printInstalls(controlPlaneUrl, header, tenantId, slug);
+  await printInstalls(controlPlaneUrl, header, tenantId, slug, jsonOutput);
+}
+
+/** `substrat install <slug>` (#4599): install an app the workspace owns, as the person signed in. */
+async function cmdInstall(): Promise<void> {
+  const slug = argv[1];
+  if (!slug || slug.startsWith('--')) {
+    console.error('usage: substrat install <slug> [--name <n>] [--config KEY=VALUE ...] [--people-master <scopeId>] [--host <scopeId>] [--use <contract>=<scopeId> ...] [--json] [--tenant <id-or-slug>]');
+    process.exit(1);
+  }
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  await installApp({
+    controlPlaneUrl, header, tenantId, slug,
+    name: requiredOptionValue('name'),
+    config: repeatedFlag('config'),
+    peopleMaster: requiredOptionValue('people-master'),
+    host: requiredOptionValue('host'),
+    use: repeatedFlag('use'),
+    json: argv.includes('--json'),
+  });
+}
+
+/** `substrat update <slug|scopeId>` (#4599): move an install to its app's current prod version. */
+async function cmdUpdate(): Promise<void> {
+  const target = argv[1];
+  if (!target || target.startsWith('--')) {
+    console.error('usage: substrat update <slug|scopeId> [--snapshot] [--ack-export-break] [--json] [--tenant <id-or-slug>]');
+    process.exit(1);
+  }
+  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: requiredOptionValue('tenant') });
+  const tenantId = await resolveTenantId(controlPlaneUrl, header, defaultWorkspace(controlPlaneUrl));
+  await updateInstall({
+    controlPlaneUrl, header, tenantId, target,
+    snapshot: argv.includes('--snapshot'),
+    ackExportBreak: argv.includes('--ack-export-break'),
+    json: argv.includes('--json'),
+  });
 }
 
 /** The slug a read-only command names: its first argument, else this project's (as `push` derives it). */
@@ -1069,9 +1195,9 @@ async function cmdPromoteReview(): Promise<void> {
   const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const review = await readPromoteReview({ controlPlaneUrl, header, slug, channel: flag('channel') ?? 'prod', versionId: optionValue('version') });
   // `text` is the terminal's rendering, so a tool shows a person exactly what the CLI says.
-  const text = formatPromoteReview(review).join('\n');
-  if (argv.includes('--json')) console.log(JSON.stringify({ ...review, text }, null, 2));
-  else console.log(text);
+  const result = reviewJson(review);
+  if (argv.includes('--json')) console.log(JSON.stringify(result, null, 2));
+  else console.log(result.text);
 }
 
 /** `substrat status [slug]` — what prod serves, what waits, previews and failures. */
@@ -1083,13 +1209,7 @@ async function cmdStatus(): Promise<void> {
   else console.log(formatStatus(status).join('\n'));
 }
 
-/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
-async function cmdDashboard(): Promise<void> {
-  const path = argv[1];
-  if (!path || path.startsWith('--')) {
-    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
-    process.exit(1);
-  }
+function dashboardLogin() {
   const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
   const bearerToken = environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken;
   if (auth.kind !== 'session' || !bearerToken) {
@@ -1099,11 +1219,46 @@ async function cmdDashboard(): Promise<void> {
   if (!dashboardUrl) {
     throw new Error(`no dashboard pairs with ${auth.controlPlaneUrl} — pass --dashboard <url> or set SUBSTRAT_DASHBOARD_URL`);
   }
+  return { auth, dashboardUrl, bearerToken };
+}
+
+async function dashboardTeam({ auth, dashboardUrl, bearerToken }: ReturnType<typeof dashboardLogin>) {
   const teamId = await resolveTenantId(
     auth.controlPlaneUrl,
     auth.header,
     defaultWorkspace(auth.controlPlaneUrl),
   );
+  return { dashboardUrl, bearerToken, teamId };
+}
+
+async function cmdClone(): Promise<void> {
+  const valid = !positional(2, ['json']) && (!argv.includes('--tenant') || optionValue('tenant'));
+  const result = await cloneProject(valid ? positional(0, ['json']) : undefined, positional(1, ['json']),
+    async (slug) => requestClone(await dashboardTeam(dashboardLogin()), slug));
+  if (argv.includes('--json')) console.log(JSON.stringify(result));
+  else if (result.error) console.error(result.error);
+  else console.log(`Cloned ${result.slug} into ${result.dir} at ${result.revision}.`);
+  if (result.error) process.exitCode = 1;
+}
+
+/** `substrat dashboard <path>` — one of the dashboard's team reads, with the browser login. */
+async function cmdDashboard(): Promise<void> {
+  const path = argv[1];
+  if (!path || path.startsWith('--')) {
+    console.error('usage: substrat dashboard <path> [--tenant <id-or-slug>] [--dashboard <url>]   e.g. substrat dashboard apps');
+    process.exit(1);
+  }
+  const login = dashboardLogin();
+  const { dashboardUrl, bearerToken } = login;
+  if (argv.includes('--all-workspaces')) {
+    if (path !== 'deployments' || argv.includes('--tenant') || argv.includes('--versions')) {
+      throw new Error('use substrat dashboard deployments --all-workspaces without --tenant or --versions');
+    }
+    const groups = await readDashboard({ dashboardUrl, bearerToken, allWorkspaces: true });
+    console.log(JSON.stringify(groups, null, 2));
+    return;
+  }
+  const { teamId } = await dashboardTeam(login);
   const versions = optionValue('versions');
   const route = path === 'deployments' && versions ? `deployments?versions=${encodeURIComponent(versions)}` : path;
   console.log(JSON.stringify(await readDashboard({ dashboardUrl, bearerToken, teamId, path: route }), null, 2));
@@ -1189,14 +1344,14 @@ async function cmdPromote(): Promise<void> {
  * not complete is a loud warning with the per-scope retry — never a silent gap that
  * surfaces later as a runtime throw in production.
  */
-function reportStoreBackfill(result: PromoteResult): void {
+function reportStoreBackfill(result: PromoteResult, log: (line: string) => void = console.log): void {
   const backfill = result.storeBackfill;
   if (!backfill) return;
   for (const s of backfill.minted) {
-    console.log(`  + minted ${s.binding} (${s.kind}) for tenant ${s.tenantId}`);
+    log(`  + minted ${s.binding} (${s.kind}) for tenant ${s.tenantId}`);
   }
   if (backfill.otherTenants) {
-    console.log(`  + declared store(s) minted for ${backfill.otherTenants} other installed tenant(s)`);
+    log(`  + declared store(s) minted for ${backfill.otherTenants} other installed tenant(s)`);
   }
   if (backfill.error) {
     console.error(
@@ -1530,7 +1685,7 @@ async function cmdEntitlements(): Promise<void> {
     process.exit(1);
   }
   const { controlPlaneUrl, header, as } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  console.log(`authenticating with ${as}`);
+  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
@@ -1543,6 +1698,11 @@ async function cmdEntitlements(): Promise<void> {
       : sub === 'grant'
         ? await grantEntitlement(target, key!, planOf({ plan: flag('plan'), expires: flag('expires'), quota: flag('quota') }))
         : await revokeEntitlement(target, key!);
+  if (jsonOutput && sub === 'list') {
+    return printJson(rows.map(({ entitlementKey, plan, quota, expiresAt }) => ({
+      entitlementKey, plan: plan ?? null, quota: quota ?? null, expiresAt: expiresAt ?? null,
+    })));
+  }
   console.log(formatEntitlements(rows));
   if (sub !== 'list') console.log(`\n${ENTITLEMENT_CHANGE_REACH}`);
 }
@@ -1567,7 +1727,7 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    console.log(`authenticating with ${as}`);
+    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
     await unbindHostname(controlPlaneUrl, header, hostname);
     console.log(`✓ ${hostname.toLowerCase()} unbound — requests to it stop resolving`);
     return;
@@ -1579,8 +1739,9 @@ async function cmdHostnames(): Promise<void> {
       console.error(usage);
       process.exit(1);
     }
-    console.log(`authenticating with ${as}`);
+    (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
     const row = await verifyHostname(controlPlaneUrl, header, hostname);
+    if (jsonOutput) return printJson(hostnameJson(row));
     if (row.status === 'active') {
       console.log(`✓ https://${row.hostname} is live`);
     } else {
@@ -1596,7 +1757,7 @@ async function cmdHostnames(): Promise<void> {
     console.error(usage);
     process.exit(1);
   }
-  console.log(`authenticating with ${as}`);
+  (jsonOutput ? console.error : console.log)(`authenticating with ${as}`);
   const tenantId = await resolveTenantId(
     controlPlaneUrl,
     header,
@@ -1615,6 +1776,7 @@ async function cmdHostnames(): Promise<void> {
       ...(domain ? { domain } : {}),
       ...(flag('scope') ? { scope: flag('scope')! } : {}),
     });
+    if (jsonOutput) return printJson(hostnameJson(bound));
     if (bound.status === 'active') {
       console.log(`✓ https://${bound.hostname} serves surface '${surface}'`);
     } else {
@@ -1627,6 +1789,7 @@ async function cmdHostnames(): Promise<void> {
   }
 
   const rows = await listVerticalHostnames(controlPlaneUrl, header, tenantId, slug);
+  if (jsonOutput) return printJson(rows.map(hostnameJson));
   console.log(formatHostnames(rows));
   if (rows.some((r) => r.canonical)) console.log('\n* = canonical for its (scope, surface)');
   // The reverse of the `versions` cross-check (#399): installs bound here but zero versions
@@ -1751,6 +1914,8 @@ async function cmdPreview(): Promise<void> {
         entitlements: meta.entitlements,
         provides: meta.provides,
         requires: meta.requires,
+        offers: meta.offers,
+        uses: meta.uses,
         provisions: meta.provisions,
         sendsEmail: meta.sendsEmail,
         lifecycle: meta.lifecycle,
@@ -2316,15 +2481,31 @@ function cmdDoctor(): void {
 }
 
 async function cmdWhoami(): Promise<void> {
-  const { controlPlaneUrl, header } = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
-  const { user, tenants } = await fetchWhoami(controlPlaneUrl, header);
+  const auth = resolveAuth({ cp: flag('cp'), token: flag('token'), tenant: flag('tenant') });
+  const { user, tenants } = await fetchWhoami(auth.controlPlaneUrl, auth.header);
   if (!user) {
-    console.log('not signed in.');
+    if (jsonOutput) printJson({ user: null, tenants: [] });
+    else console.log('not signed in.');
+    process.exitCode = auth.kind === 'session' ? 4 : 3;
     return;
   }
-  console.log(`signed in as ${user.email ?? user.id}`);
-  if (tenants.length === 0) console.log('  no workspaces yet.');
-  for (const t of tenants) console.log(`  ${t.name}  [${t.slug}]`);
+  if (!jsonOutput) console.log(`signed in as ${user.email ?? user.id}`);
+  if (!jsonOutput && tenants.length === 0) console.log('  no workspaces yet.');
+  // #4599: each workspace's dashboard address, whose team segment is the dashboard's own and is
+  // read from it with the browser login. A service token, or a plane no dashboard pairs with, prints none.
+  const bearerToken = auth.kind === 'session' ? environmentFor(loadConfig(), auth.controlPlaneUrl)?.bearerToken : undefined;
+  const dashboardUrl = optionValue('dashboard') ?? process.env.SUBSTRAT_DASHBOARD_URL ?? dashboardUrlFor(auth.controlPlaneUrl);
+  const teams = bearerToken && dashboardUrl && tenants.length > 0
+    ? await dashboardTeams({ dashboardUrl, bearerToken, teamIds: tenants.map((t) => t.id) })
+    : new Map<string, string | null>();
+  if (jsonOutput) return printJson({
+    user: { id: user.id, email: user.email ?? null },
+    tenants: tenants.map(({ id, slug, name }) => ({ id, slug, name, dashboardUrl: teams.get(id) ?? null })),
+  });
+  for (const t of tenants) {
+    const page = teams.get(t.id);
+    console.log(`  ${t.name}  [${t.slug}]${page ? `  ${page}` : ''}`);
+  }
 }
 
 async function cmdReview(): Promise<void> {
@@ -2436,14 +2617,25 @@ async function main(): Promise<void> {
       return cmdReview();
     case 'installs':
       return cmdInstalls();
+    case 'install':
+      return cmdInstall();
+    case 'update':
+      return cmdUpdate();
     case 'push':
-      return cmdPush();
+      try {
+        return await cmdPush();
+      } catch (e) {
+        if (jsonPush) pushResult('failed');
+        throw e;
+      }
     case 'promote':
       return argv.includes('--review-only') ? cmdPromoteReview() : cmdPromote();
     case 'status':
       return cmdStatus();
     case 'changes':
       return cmdChanges();
+    case 'clone':
+      return cmdClone();
     case 'dashboard':
       return cmdDashboard();
     case 'publish':
@@ -2512,5 +2704,5 @@ main().catch((err: unknown) => {
   // chatter (`--dry-run: exiting now.`) precedes this line — an unprefixed message after
   // it reads as more narration, not as the reason the command failed.
   console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  process.exit(1);
+  process.exit(err instanceof NotSignedIn ? 3 : err instanceof SessionExpired ? 4 : 1);
 });

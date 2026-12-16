@@ -41,8 +41,6 @@ import { isTerminalDispatchFailure } from './provider-error.js';
  *   person's act: a schedule, a consumer, or a person under impersonation (K-42) is refused.
  * - **Mail.** The platform sends on the vertical's behalf, so the vertical must hold the email-sender
  *   capability, as for `send-email`. The address is the platform's; `fromName` is the vertical's.
- * - **Off by default.** The control plane wires `enabled` from a setting. Off, a request is refused
- *   with `unavailable` and the event says so, and nothing is minted or mailed.
  *
  * ## Retries
  *
@@ -65,15 +63,9 @@ export const CONNECT_LINK_SEND_RETRY_BASE_MS = 30_000;
 /** The longest wait between attempts the backoff alone will choose. */
 export const CONNECT_LINK_SEND_RETRY_MAX_MS = 30 * 60_000;
 
-/** Why a request was refused while the control plane does not run this kind. */
-export const CONNECT_LINK_SEND_OFF =
-  'not sent: this platform does not mint and mail connect links asked for by writing yet (CONNECT_LINK_SEND is off)';
-
 type LinkKey = { tenantId: TenantId; scopeId: ScopeId; linkId: ConnectLinkId };
 
 export interface ConnectLinkSendDeps {
-  /** The control plane's setting. Off, every request is refused and nothing is minted or mailed. */
-  enabled: boolean;
   /** `mintConnectLinkUrl`, for the drained scope and the requester. Refuses with a `status`. */
   mint(input: ConnectLinkMintInput): Promise<{ url: string; link: ConnectLinkView }>;
   /** `connectLinkUrlOf`: the URL of a link minted on an earlier attempt, or `null` if it cannot open now. */
@@ -185,10 +177,6 @@ export function connectLinkSendHandler(deps: ConnectLinkSendDeps): PlatformReque
     };
 
     const prior = retryStateOf(request);
-    if (!deps.enabled) {
-      await withdraw(prior.linkId);
-      return refuse(CONNECT_LINK_SEND_OFF, platformRefusal(503), 503);
-    }
 
     // A mailed link is a person's own act: the kernel's stamp names a principal, and nobody may be
     // acting as them (K-42). A schedule or a consumer mails no consent link.
