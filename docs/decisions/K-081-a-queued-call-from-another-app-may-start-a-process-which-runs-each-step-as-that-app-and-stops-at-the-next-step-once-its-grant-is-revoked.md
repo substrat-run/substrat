@@ -81,9 +81,11 @@ a process may hold, up to 14 days.
 - The drain: a call that started a process stays pending with the run on the intent. Each later pass
   reads the run instead of calling again, and settles the intent when the run ends.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommended answer |
+The owner ratified the record as proposed, taking each recommendation as the answer, on 2026-12-16.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | May another app start a process in a scope at all? | Yes, on a queued call only, running as that app and re-checked at every step, as above |
 | Q2 | Who may resolve a step of such a process that needs action? | Nobody, for now. `ctx.jobs.resolve` answers only the person who started a run, so such a run stays parked until its hold lapses (K-77 Q3). Who may resolve one is a follow-up, once a process another app started has needed it |

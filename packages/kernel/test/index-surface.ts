@@ -968,7 +968,7 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isAcceptedReadSignals',
   'isActiveContentType',
-  // K-81 (proposed): a process another app started by a queued call, its starter read back each step.
+  // K-81: a process another app started by a queued call, its starter read back each step.
   'isAppStarter',
   'isAppStoreProofMinter',
   'isBindExportBreakRefusal',
