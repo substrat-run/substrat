@@ -181,6 +181,17 @@ describe('an outside connector release as a script of its own (#2614)', () => {
     const onTime = async (_r: OutsideConnectorRelease, request: Request) => runScript(join(dir, 'late', digest), counted, request);
     expect(await call(onTime)).toMatchObject({ ok: true });
     expect(loads()).toBe(1);
+
+    // A release whose default export is a class (a WorkerEntrypoint, fetch on its prototype) is made, then called.
+    const entrypoint = {
+      manifest: release.manifest,
+      modules: release.modules.map((m) =>
+        m.name === release.manifest.entry
+          ? { ...m, content: new TextEncoder().encode('export default class { constructor(ctx, env) { this.made = true; } async fetch() { return new Response(String(this.made)); } }') }
+          : m),
+    };
+    const res = await runScript(join(dir, 'class', digest), entrypoint, new Request('https://outside.invalid/', { headers: { [OUTSIDE_CONNECTOR_START_LEASE_HEADER]: new Date(Date.now() + 5_000).toISOString() } }));
+    expect(await res.text()).toBe('true');
   });
 
   it('dispatches into the digest script under the call limits, naming the connection to the relay, and answers a missing script 503', async () => {

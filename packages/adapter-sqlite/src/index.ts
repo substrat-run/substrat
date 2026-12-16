@@ -15108,7 +15108,7 @@ export class SqliteScopeHost implements ScopeHost {
         let holders: OutsideReleaseHolders = { connections: [], deliveries: [] };
         this.directoryWriteAndAudit(
           () => {
-            const held = outsideReleaseHoldersIn(switchSqlOf(this.directory), entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX);
+            const held = outsideReleaseHoldersIn(switchSqlOf(this.directory), entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX, Date.parse(this.clock()));
             holders = { connections: held.connections.map((id) => connectionId.parse(id)), deliveries: held.deliveries };
             return holders.connections.length === 0 && holders.deliveries.length === 0;
           },

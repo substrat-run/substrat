@@ -314,6 +314,7 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTBOX_MARK_SQL',
   'OUTBOX_PRUNED_DDL',
   // #2614 (RFC §3): an outside connector release's hold, its two tables both adapters' directories carry.
+  'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',

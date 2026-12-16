@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { OUTSIDE_CONNECTOR_MANIFEST_MODULE, connectionId, platformActorId, tenantId as tenantIdSchema } from '@substrat-run/contracts';
-import { ulid, webCryptoSecretBox } from '@substrat-run/kernel';
+import { OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS, manualClock, ulid, webCryptoSecretBox, type ScopeHost } from '@substrat-run/kernel';
 import {
   DEV_ACTOR_HEADER,
   OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON,
@@ -71,6 +71,8 @@ describe("the provider's hold around an outside connector release (#2614)", () =
     const entry = (await import(/* @vite-ignore */ pathToFileURL(join(at, release.manifest.entry)).href)) as { default: { fetch(r: Request): Promise<Response> } };
     return entry.default.fetch(request);
   };
+  // The real time, moved only by the case that ages a stamp past its horizon.
+  const clock = manualClock(new Date());
   const tenant = tenantIdSchema.parse(ulid());
   const connection = connectionId.parse(ulid());
   const choose = async (from: string | null, to: string) =>
@@ -80,7 +82,7 @@ describe("the provider's hold around an outside connector release (#2614)", () =
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-outside-hold-'));
-    host = new SqliteScopeHost({ dir, secretBox: webCryptoSecretBox('k1', new Uint8Array(32).fill(7)) });
+    host = new SqliteScopeHost({ dir, clock: clock.read, secretBox: webCryptoSecretBox('k1', new Uint8Array(32).fill(7)) });
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -191,5 +193,57 @@ describe("the provider's hold around an outside connector release (#2614)", () =
     expect(await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(person, {
       action: 'revoke', provider: PROVIDER, digest: fresh, approvalId: 'A1', reason: 'probe the guard', emergency: false,
     })).toEqual({ connections: [], deliveries: [] });
+  });
+
+  it("moves a delivery to the connection that replaced its own, redelivers nothing for a settle that failed, and holds nothing past its horizon", async () => {
+    const [old, renewed] = [await approved('2.0.5'), await approved('2.0.6')];
+    const current = (await host.admin.listConnections(person, { tenantId: tenant }))[0]!.releaseDigest;
+    await choose(current, old);
+    const ran: string[] = [];
+    let fail = true;
+    let settleFails = false;
+    const admin = Object.assign(Object.create(host.admin) as typeof host.admin, {
+      settleOutsideConnectorDelivery: (key: string) => (settleFails ? Promise.reject(new Error('reset')) : host.admin.settleOutsideConnectorDelivery!(key)),
+    });
+    const handler = outsideConnectorDispatchHandler(PROVIDER, {
+      host: { admin } as unknown as ScopeHost,
+      actor: person,
+      bytes,
+      transport: () => async (release, request) => {
+        ran.push(release.digest);
+        if (fail) throw new Error('the provider did not answer');
+        return run(release, request);
+      },
+    });
+    const scopeId = ulid();
+    const ctx = { tenantId: tenant, scopeId, vertical: 'docs' } as unknown as PlatformRequestContext;
+    const event = {
+      id: ulid(), type: 'docs.requested', schemaVersion: 1, occurredAt: '2026-12-16T10:00:00.000Z', tenantId: tenant, scopeId,
+      actor: { system: 'docs' }, entity: { entityType: 'doc', entityId: ulid() }, piiClass: 'none', payload: {},
+    };
+    const id = ulid();
+    const request = (attempts: number) => ({ id, kind: `connector:${PROVIDER}`, attempts, payload: { executorId: 'docs', event } }) as unknown as Parameters<typeof handler>[1];
+    const guard = (digest: string) =>
+      host.admin.revokeOutsideConnectorReleaseUnlessSelected!(person, { action: 'revoke', provider: PROVIDER, digest, approvalId: 'A1', reason: 'probe the guard', emergency: false });
+
+    // The first attempt stamps the old connection's release. The tenant then connects again.
+    await expect(handler(ctx, request(0))).rejects.toThrow(/did not answer/);
+    await host.admin.revokeConnection(person, connection);
+    const replacement = connectionId.parse(ulid());
+    await host.admin.createConnection(person, { id: replacement, tenantId: tenant, vertical: 'docs', provider: PROVIDER, label: 'Fixturebox', secret: { apiKey: 'k2' } });
+    expect(await host.admin.selectOutsideConnectorRelease!(person, { connectionId: replacement, from: null, to: renewed, approvalId: 'A1' })).toBe(true);
+
+    // The retry runs on the live connection's release, and the old one is no longer held by the delivery.
+    // Its settle fails after the release accepted the event: the delivery is still done, never retried.
+    fail = false;
+    settleFails = true;
+    expect(await handler(ctx, request(1))).toMatchObject({ status: 'done' });
+    expect(ran).toEqual([old, renewed]);
+    expect(await guard(old)).toEqual({ connections: [], deliveries: [] });
+
+    // The stamp that settle left behind holds its release, until it is older than the drain could be retrying.
+    expect(await guard(renewed)).toMatchObject({ deliveries: [expect.stringContaining(id)] });
+    clock.advance(OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS + 1);
+    expect(await guard(renewed)).toMatchObject({ deliveries: [] });
   });
 });

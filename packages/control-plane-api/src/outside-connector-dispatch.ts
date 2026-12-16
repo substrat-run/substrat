@@ -112,8 +112,15 @@ export function outsideConnectorDispatchHandler(provider: string, deps: OutsideC
   // terminal throw, and the drain's last attempt.
   return async (ctx, request) => {
     const key = outsideConnectorDeliveryKey(ctx.tenantId, ctx.scopeId, request.id);
+    // Best effort: the call's own outcome decides a retry, never the bookkeeping about its hold. A
+    // settle that fails after the release accepted the event must not have the drain deliver it again;
+    // the stamp it leaves holds only a normal revoke, and only until it ages out.
     const settle = async () => {
-      await deps.host.admin.settleOutsideConnectorDelivery?.(key);
+      try {
+        await deps.host.admin.settleOutsideConnectorDelivery?.(key);
+      } catch {
+        // left behind: see above
+      }
     };
     const last = request.attempts + 1 >= (deps.maxAttempts ?? MAX_PLATFORM_REQUEST_ATTEMPTS);
     try {
