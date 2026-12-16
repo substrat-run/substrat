@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3158,7 +3158,9 @@ export class VerticalClient {
       },
       'peer call',
       undefined,
-      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED },
+      // The second is for the target's line, and the one of the two the platform entry hands on
+      // beside a signed call's envelope (`PEER_CALL_PLACED_HEADER`).
+      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED, [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE },
     );
     const parsed = queuedPeerAnswer.safeParse(answer);
     // The run is a promise the target made about what it is still doing: one that does not parse is

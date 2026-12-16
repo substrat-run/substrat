@@ -15,9 +15,9 @@ import type { ScopePrompt } from './scope-prompt.js';
  * work stays, the alarm stays armed, backing off to the pass's own cadence. A scope with nothing
  * pending arms nothing, so an idle scope costs no request at all (D-79, idle tenant costs storage only).
  *
- * The control plane's answer says, per phase, who owns the work right now: `scope` (its switch,
- * `SCOPE_WAKE_PHASES`, hands the phase to the scopes and its pass only checks) or `pass` (the pass
- * still drains it, as it always has). A phase the pass owns gets the commit's kick and no retries:
+ * The control plane's answer says, per phase, who owns the work right now: `scope` (the phase is the
+ * scopes' and its pass only checks: the intents wherever it binds the drain object, the lake where its
+ * `SCOPE_WAKE_PHASES` names `events` too) or `pass` (the pass still drains it, as it always has). A phase the pass owns gets the commit's kick and no retries:
  * an intent's attempt ceiling is counted in drains and calibrated to the pass's cadence, and two
  * drivers would spend it twice as fast. A control plane that predates the answer is read as `pass`.
  *

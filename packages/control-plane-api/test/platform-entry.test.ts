@@ -9,6 +9,8 @@ import type { VerticalBundle } from '../src/deploy.js';
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PASS_PUBLIC_READS_BINDING,
@@ -45,6 +47,7 @@ import {
   TEXT_MODULE,
   platformEntryFlags,
   platformBrokerDecision,
+  platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
@@ -559,6 +562,47 @@ describe('the platform ships a supervised scope\'s facet (#3466)', () => {
     const meta = JSON.parse(await (form.get('metadata') as File).text()) as Record<string, unknown>;
     expect(meta['bindings']).toContainEqual({ type: 'worker_loader', name: PLATFORM_SCOPE_LOADER_BINDING });
     expect((form.get(PLATFORM_SCOPE_FACET_MODULE) as File).type).toBe(TEXT_MODULE);
+  });
+});
+
+describe('the platform ships a supervised broker\'s facet (#3466, scope-facets.md §8)', () => {
+  /** A vertical whose adapter reads the broker facet the platform entry publishes, and the facet `substrat push` packaged. */
+  const current = js('worker.js', `globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; export default {}`);
+  // The facet's own text names the key too: only the vertical's scripts may say the adapter reads it.
+  const facet = { name: PLATFORM_BROKER_FACET_MODULE, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_BROKER_FACET_KEY}")`), contentType: TEXT_MODULE };
+  const yes = { supply: true };
+  const no = { supply: false };
+
+  it('ships it beside supervised scopes and the platform broker, refuses it without either or from an older adapter, and gives the rest none', () => {
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, yes)).toEqual({ supply: true });
+    expect(platformBrokerFacetDecision(bundle([current]), yes, yes)).toEqual({ supply: false });
+    expect(platformBrokerFacetDecision(bundle([current, facet]), yes, no)).toEqual({ refuse: expect.stringMatching(/scopes are not served through the supervisor/) });
+    expect(platformBrokerFacetDecision(bundle([current, facet]), no, yes)).toEqual({ refuse: expect.stringMatching(/takes no platform broker/) });
+    const older = js('worker.js', 'export default {}');
+    // A copy read back from the archive with its type lost is still not the vertical's script.
+    expect(platformBrokerFacetDecision(bundle([older, { ...facet, contentType: 'application/javascript+module' }]), yes, yes)).toEqual({
+      refuse: expect.stringMatching(/adapter-cloudflare predates reading the broker facet/),
+    });
+  });
+
+  it('imports the facet as text and publishes it under the key, beside the supplied broker and the scope facet', () => {
+    const both = withPlatformEntry({
+      ...bundle([current, { ...facet, contentType: 'application/javascript+module' }]),
+      bindings: [],
+      doClasses: ['ScopeDO'],
+      supplyBroker: true,
+      supplyScopeFacet: true,
+      supplyBrokerFacet: true,
+    });
+    const entry = textOf(both.modules[0]!);
+    expect(entry).toContain(`import __substratBrokerFacet from "./${PLATFORM_BROKER_FACET_MODULE}";`);
+    expect(entry).toContain(`Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)}), { value: __substratBrokerFacet }`);
+    expect(entry).toContain(`export { ${PLATFORM_BROKER_CLASS} } from`);
+    expect(both.modules.find((m) => m.name === PLATFORM_BROKER_FACET_MODULE)?.contentType).toBe(TEXT_MODULE);
+    expect(both.bindings).toContainEqual({ type: 'durable_object_namespace', name: PLATFORM_BROKER_BINDING, class_name: PLATFORM_BROKER_CLASS });
+    // Not published where the version records none.
+    const plain = withPlatformEntry({ ...bundle([current]), bindings: [], supplyBroker: true });
+    expect(textOf(plain.modules[0]!)).not.toContain(PLATFORM_BROKER_FACET_KEY);
   });
 });
 

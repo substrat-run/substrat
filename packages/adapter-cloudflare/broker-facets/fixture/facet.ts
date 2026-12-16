@@ -3,11 +3,13 @@
  * into one text var by the suite's config and loaded inert through the Worker Loader. Its waits and
  * its policy are short so a retry comes due inside a test; production's are the kernel's.
  *
- * `probe`, `misuse`, `advance` and `misuseCarried` are the fixture's own, forwarded only because the
- * fixture's supervisor names them: what the facet's env and network are, what the supervisor answers a
- * request outside its pins, and a clock the suite moves so a count ship comes due inside a test.
+ * `probe`, `misuse`, `advance`, `misuseCarried` and `relayProbe` are the fixture's own, forwarded only
+ * because the fixture's supervisor names them: what the facet's env and network are, what the
+ * supervisor answers a request outside its pins, and a clock the suite moves so a count ship comes due
+ * inside a test.
  */
 import { env as ambient } from 'cloudflare:workers';
+import { scopeId as scopeIdOf, type RelayHandoff } from '@substrat-run/contracts';
 import { brokerIdsOf, brokerLakeRows, type BrokerDeliveryEventRecord, type BrokerStateReport } from '@substrat-run/kernel';
 import { definePlatformDeliveryBrokerFacet } from '../../src/delivery-broker-facet.js';
 import type { BrokerPlatformHandle, BrokerScopeRead } from '../../src/broker-facet-seam.js';
@@ -93,6 +95,33 @@ export class BrokerFacet extends Base {
       try {
         await run();
         out.push({ what, error: null });
+      } catch (err) {
+        out.push({ what, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return out;
+  }
+
+  /** #3469: the relay's router through the handle, for this broker's tenant and for another, and what each answered. */
+  async relayProbe(tenantId: string, scopeId: string, other: string): Promise<{ what: string; value?: unknown; error: string | null }[]> {
+    const platform = (this as unknown as { facetPlatform(): BrokerPlatformHandle }).facetPlatform();
+    const handoff = (t: string): RelayHandoff => ({
+      to: 'billing',
+      message: { id: `m-${t}`, kind: 'event', scopeId: scopeIdOf.parse(scopeId), type: 'widget.made', body: {}, committedAt: new Date().toISOString() },
+    });
+    const tries: [string, () => Promise<unknown>][] = [
+      ['subscribers for this tenant', () => platform.relaySubscribers({ tenantId, scopeId, type: 'widget.made' })],
+      ['a hop for this tenant', () => platform.relayForward(tenantId, handoff(tenantId))],
+      ['subscribers for another tenant', () => platform.relaySubscribers({ tenantId: other, scopeId, type: 'widget.made' })],
+      ['a hop for another tenant', () => platform.relayForward(other, handoff(other))],
+      ['a delivery for another tenant', () => platform.relayDeliver({ tenantId: other } as Parameters<BrokerPlatformHandle['relayDeliver']>[0])],
+      ['a resume for another tenant', () => platform.relayResume({ tenantId: other } as Parameters<BrokerPlatformHandle['relayResume']>[0])],
+      ['an export read for another tenant', () => platform.relayExportOne({ tenantId: other } as Parameters<BrokerPlatformHandle['relayExportOne']>[0])],
+    ];
+    const out: { what: string; value?: unknown; error: string | null }[] = [];
+    for (const [what, run] of tries) {
+      try {
+        out.push({ what, value: await run(), error: null });
       } catch (err) {
         out.push({ what, error: err instanceof Error ? err.message : String(err) });
       }
