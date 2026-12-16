@@ -146,5 +146,13 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     const stored = await upsert({ apiKey: 'k', accountId: 'a' });
     expect(stored.granted).toEqual(['files:land']);
     expect(await held(stored.connectionId)).toBe(v3);
+
+    // An admin log it cannot read is the platform's failure, answered 503 to retry, never a 409 refusal.
+    const unreadable = Object.assign(Object.create(host.admin) as typeof host.admin, {
+      auditLog: () => Promise.reject(new Error('reset')),
+    });
+    await expect(outsideConnectorReleaseOf({ admin: unreadable, actor: person, bytes, compiled: () => false })(PROVIDER)).rejects.toMatchObject({
+      status: 503,
+    });
   });
 });
