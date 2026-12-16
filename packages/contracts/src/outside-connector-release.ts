@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { connectionProbe, connectionProvider } from './connections.js';
+import { connectionProbe, connectionProvider, type ConnectionId } from './connections.js';
 import { permissionKey } from './ids.js';
 import { outboundHost } from './outbound-host.js';
 import {
@@ -18,8 +18,8 @@ import {
  * manifest below, as JSON. The control plane names the release by the digest it takes of the bytes
  * it received (the same digest a vertical's version is admitted on, #3612), so the manifest is
  * covered by the digest and its facts cannot change under an approval. A release's worker speaks the
- * connector worker protocol below; where that worker runs (RFC Q1) and how a connection selects a
- * release (Q2) are not built.
+ * connector worker protocol below; where that worker runs (RFC Q1) is not built. A connection selects
+ * its release by digest and moves between approved ones explicitly (Q2, {@link OutsideConnectorSelection}).
  */
 
 /** The module that carries a release's manifest. */
@@ -152,6 +152,21 @@ export type OutsideConnectorReleaseAudit =
       readonly reason: string;
       readonly emergency: boolean;
     };
+
+/**
+ * A connection's move to a release (RFC §3, Q2): `from` is the digest the caller read on it (`null`
+ * when it has chosen none), `to` the approved one it holds afterwards, and `approvalId` the live
+ * approval the move was admitted on. A rollback is the same move to an earlier digest.
+ */
+export interface OutsideConnectorSelection {
+  readonly connectionId: ConnectionId;
+  readonly from: string | null;
+  readonly to: string;
+  readonly approvalId: string;
+}
+
+/** How many of the connections holding a release a refused revoke names. */
+export const OUTSIDE_RELEASE_HOLDERS_MAX = 10;
 
 /** The admin action each step of a release's life is recorded as. */
 export const OUTSIDE_CONNECTOR_RELEASE_ACTIONS = {
