@@ -13733,7 +13733,8 @@ function scopeClass(
           await this.armAlarmBy(Date.now());
           return false;
         }
-        // A failed attempt ended its capture and discarded its stage: the next try starts again.
+        // A failed attempt ended its capture and discarded its stage, a continuation that failed before
+        // it copied included (`copyAndSeal` releases the ones it was handed): the next try starts again.
         const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
         await this.ctx.storage.put(FACET_MOVE_KEY, {

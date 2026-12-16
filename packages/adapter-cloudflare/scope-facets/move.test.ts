@@ -572,6 +572,29 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     await expect(move({})).resolves.toMatchObject({ attempt: 1 });
   });
 
+  it("ends a paused copy's capture and stage when its continuation fails before it copies", async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const to = side(e.SCOPE, s);
+    const move = (opts: { maxBytes?: number; keepCopying?: () => boolean; resume?: FacetMoveCopyProgress; to?: FacetMoveSide }) =>
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to, toClass: 'supervised', ...opts });
+    const paused = await move({ maxBytes: 512, keepCopying: () => false }).catch((err: unknown) => err);
+    expect(paused).toBeInstanceOf(FacetMovePaused);
+    // The facet is unreachable for the continuation's first call (a reset between two wakes).
+    const unreachable: FacetMoveSide = {
+      ...bound(to),
+      async moveCheck() {
+        throw new Error('the facet was reset');
+      },
+    };
+    await expect(move({ resume: (paused as FacetMovePaused).progress, to: unreachable })).rejects.toThrow('the facet was reset');
+    const captures = await runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE name GLOB '_substrat_capture*'`).toArray(),
+    );
+    expect(captures).toEqual([]);
+    await expect(move({})).resolves.toMatchObject({ attempt: 1 });
+  });
+
   it('finishes a move whose seal committed before its record, on the next wake', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
