@@ -37,9 +37,9 @@ and a connector is small because they exist:
    [Permissions](/concepts/permissions) for how a connection becomes a subject. The hub is
    not the only way in: an app whose users have no dashboard account starts a
    provider's consent round itself by writing a request and redirecting to
-   [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids) — or mints a
-   single-use, revocable link to mail to whoever must approve with
-   [`mintConnectLink`](/reference/vertical-host#mintconnectlink-request-listconnectlinks-request-revokeconnectlink-request) —
+   [`connectRequestUrl`](/reference/vertical-host#connectrequesturl-controlplaneurl-ids) — or asks the platform
+   to mail a [single-use, revocable link](/reference/vertical-host#listconnectlinks-request) to whoever
+   must approve —
    and the connection still lands in this store, stamped with the principal whose permission
    check authorized it.
 

@@ -359,7 +359,8 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   proven caller still presents the credential, whatever `RELAY_REQUIRE_CALLER` says, so a call
   from inside a Durable Object is never accepted on the proof. Every write (this upsert, bind,
   unbind, the connect-link mint and revoke, the mail-in request, rotate and revoke) still
-  presents it until its export goes (decision (d)(3)). The credential path goes with step 7.
+  presents it. `@substrat-run/vertical-host` no longer exports a call for any of them (decision
+  (d)(3)), so only versions built before that make one; the routes go with step 7.
 - **A write with no credential in it is asked for by writing** (decision (d)(1)). Bind, unbind,
   the connect-link revoke and the mail-in request, rotate and revoke are platform intents an
   operation writes after its own check (`requestConnectionBind`, `requestConnectionUnbind`,
@@ -375,15 +376,14 @@ relay (#303) — same secret, same trust derivation, same one uniform posture:
   this upsert's own core with the scope proven, then writes back `connection.credential-stored` or
   `connection.credential-refused` (platform-intents.md §3h). The value is never in the scope. The
   form is paired with the browser that opened it by a per-request cookie and refuses another
-  origin. Off unless the control plane's `CONNECT_CREDENTIAL_FORM` is `on`; the upsert relay stays
-  accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
+  origin. Always on since its switch was removed (#3374); the upsert relay stays accepted until step 7, and a version rebuilt onto the form no longer names its path, so its
   bundle stops counting in the `connection-relay` up-call family.
 - **A mailed connect link is minted and mailed by the platform** (decision (b)). Its URL is a
   bearer capability, so no answer may carry it into the scope. An operation writes a
   `connect-link-send` intent (`requestConnectLink`) naming whom to mail and what to say; the
   drain mints the link with the relay's core, mails it through the platform's sender, and writes
-  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Off unless
-  the control plane's `CONNECT_LINK_SEND` is `on`; the mint relay stays accepted until step 7.
+  back `connect-link.sent` with the link's id (platform-intents.md §3g, §3.5.4 below). Always on
+  since its switch was removed (#3374); the mint relay stays accepted until step 7.
 - **Upsert keyed (tenant, app, provider, externalAccountRef).** No live connection →
   `createConnection` under a fresh id; one live → `updateConnectionSecret` in place —
   rotation preserves the connection id, and with it every `grantToConnection` tuple. The
@@ -599,8 +599,8 @@ Refusals return the same way, as a stable `?error=` slug: a bureau's staff must 
 stranded on a platform page whose only advice is to contact an administrator they do not have.
 
 **A scope's own round** (#3410). An app whose scopes each keep their own books in their own
-company asks for the round as the scope's own: `owner: 'scope'` on the connect-url request
-(`requestConnectUrl({ …, owner: 'scope' })`). Without it the round ends in the tenant's connection,
+company asks for the round as the scope's own: `owner: 'scope'` on the request
+(`requestConnect(ctx, { …, owner: 'scope' })`). Without it the round ends in the tenant's connection,
 which an `every-install` landing binds to every scope of the tenant, so every store would land every
 store's books.
 
@@ -658,10 +658,9 @@ holds one of the scope's 32 slots until it is redeemed, or until the first platf
 `ttlSeconds` elapses.
 
 The relay stays accepted until K-58 step 7, so a version built with `requestConnectUrl` keeps working
-until then; `requestConnectUrl` is deprecated and goes in vertical-host's next major. The mailed link
-(§3.5.4) still calls up to be minted: its URL is a bearer capability for up to thirty days, so an
-intent's result cannot hold it. Revoking one is asked for by writing (`requestConnectLinkRevoke`,
-platform-intents.md §3f).
+until then; `@substrat-run/vertical-host` no longer exports it. The mailed link (§3.5.4) is asked for by
+writing too, and revoked so (`requestConnectLink`, `requestConnectLinkRevoke`, platform-intents.md §3f
+and §3g).
 
 **What is deliberately still absent.** The app cannot list its tenant's connections —
 it learns a landing from the return, and thereafter from the connector's own delivered
