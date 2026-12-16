@@ -1,5 +1,5 @@
 /**
- * D-97, D-98, K-80, D-88: the model gate in the platform's one exit. A store script reaches it over the
+ * D-97, D-98, K-82, D-88: the model gate in the platform's one exit. A store script reaches it over the
  * `ModelGate` entrypoint (`model-gate-entry.ts`) with the app and driver in the binding's props, which
  * only an upload sets, and the tenant and scope as the store entry's claim from the verified object
  * name. The gate calls Workers AI over the exit's `ai` binding (not a credential, D-91), so the caller

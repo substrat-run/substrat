@@ -1,5 +1,5 @@
 /**
- * The embedding half of the model catalog (D-98, K-80): which model answers a call and at what
+ * The embedding half of the model catalog (D-98, K-82): which model answers a call and at what
  * price, until when a replaced one still does, and which jurisdictions a row serves. Over the REAL
  * generated catalog and cards where they hold the case, so a regenerated catalog that drops the
  * default or its price fails here first.
@@ -93,7 +93,7 @@ describe('servesJurisdiction', () => {
 		expect(servesJurisdiction(bge, 'global')).toEqual({ ok: true });
 	});
 
-	it('refuses a scope in eu or us, which no row serves yet, and says so (K-80)', () => {
+	it('refuses a scope in eu or us, which no row serves yet, and says so (K-82)', () => {
 		for (const jurisdiction of ['eu', 'us'] as const) {
 			expect(servesJurisdiction(bge, jurisdiction)).toEqual({
 				ok: false,

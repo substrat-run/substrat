@@ -1774,6 +1774,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
   /** The reads of a tenant's narrowed control plane, answered by the real directory in `host`. */
   const planeOf = (tenant: TenantId) =>
     ({
+      deploymentSnapshots: async () => null,
       listVerticals: async () => (await host.admin.listVerticals(staff)).filter((v) => v.ownerTenant === tenant),
       listVersions: (slug: string) => host.admin.listVersions(staff, slug),
       listChannels: (slug: string) => host.admin.listChannels(staff, slug),
@@ -1801,8 +1802,7 @@ describe('Dashboard Phase 4 — a tenant sees only its own deployments', () => {
     expect(mine.map((d) => d.slug)).toEqual(['helpdesk']); // not callout, not billing
     const hd = mine[0]!;
     expect(hd.displaySlug).toBe('helpdesk');
-    // Newest-first: 0.2.0 (v2) before 0.1.0 (v1).
-    expect(hd.versions.map((v) => v.id)).toEqual([v2, v1]);
+    expect(hd.versions.map((v) => v.id)).toEqual([v2]);
     // No in-place serve ran (host.admin.promoteVersion moves the pointer only), so
     // servingVersionId stays null (#321 advances it only after a successful serve).
     expect(hd.channels).toContainEqual({ channel: 'prod', versionId: v2, servingVersionId: null });

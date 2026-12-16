@@ -28,7 +28,7 @@ interface EmbeddingRow extends CatalogRow {
 	readonly purpose: 'embeddings';
 	/** The length of every vector the model answers. */
 	readonly dimensions: number;
-	/** Where a scope may be for its texts to be sent to this model (K-80). */
+	/** Where a scope may be for its texts to be sent to this model (K-82). */
 	readonly jurisdictions: readonly Jurisdiction[];
 }
 
@@ -120,7 +120,7 @@ export type EmbeddingModelChoice =
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'unknown-model'>; readonly detail: string }
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'model-sunset'>; readonly detail: string; readonly replacedBy: string };
 
-/** Whether a model serves a scope's jurisdiction, or the detail the app can show (K-80). */
+/** Whether a model serves a scope's jurisdiction, or the detail the app can show (K-82). */
 export type JurisdictionServed =
 	| { readonly ok: true }
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'jurisdiction'>; readonly detail: string };
@@ -146,7 +146,7 @@ export function embeddingModel(id: string | null | undefined, now: number): Embe
 	return embeddingModelIn(GENERATED, id, now);
 }
 
-/** Whether `model` serves a scope in `jurisdiction`, and if not, the detail the app can show (K-80). */
+/** Whether `model` serves a scope in `jurisdiction`, and if not, the detail the app can show (K-82). */
 export function servesJurisdiction(model: EmbeddingCatalogEntry, jurisdiction: Jurisdiction): JurisdictionServed {
 	return servesJurisdictionIn(GENERATED.catalog, model, jurisdiction);
 }

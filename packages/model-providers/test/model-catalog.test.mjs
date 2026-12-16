@@ -185,7 +185,7 @@ describe('the allow-list row', () => {
 		}
 	});
 
-	it('refuses an embedding row that says less than D-98 and K-80 ask', () => {
+	it('refuses an embedding row that says less than D-98 and K-82 ask', () => {
 		for (const [why, entry, refusal] of [
 			['no dimensions', { ...bge, dimensions: undefined }, /dimensions/],
 			['no jurisdiction', { ...bge, jurisdictions: [] }, /jurisdictions/],

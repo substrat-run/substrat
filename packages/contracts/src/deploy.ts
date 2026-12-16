@@ -2262,7 +2262,7 @@ export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDele
 /**
  * One contract this vertical offers (app-contracts §6, build step 5), as the module manifests'
  * `offers` for it, merged: the operations an install a tenant binds for the contract may call here,
- * and the keys that caller holds while it does. The door admits the caller on the binding, so this
+ * the keys that caller holds and the event types it may receive without a read key. The door admits the caller on the binding, so this
  * is authority handed to another app, and a widening is a permission change the promote checkpoint
  * acknowledges, as a delegation's is. `copied` is left out: it says which events carry an offered
  * entity on, which opens nothing.
@@ -2272,6 +2272,7 @@ export const permissionRegistryOffer = z.object({
   // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
   operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
+  events: z.array(eventType).min(1).optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
@@ -2302,6 +2303,15 @@ export const permissionRegistryScopeType = z.object({
 });
 export type PermissionRegistryScopeType = z.infer<typeof permissionRegistryScopeType>;
 
+/**
+ * D-89 Q3: one contract the app uses wider than the default, as `buildPermissionRegistry` merges the
+ * modules' `uses`: as the person when any module says so, with personal data when any does.
+ */
+export const permissionRegistryUse = z
+  .object({ contract: z.string().min(1), as: z.enum(['app', 'person']), personalData: z.boolean() })
+  .strict();
+export type PermissionRegistryUse = z.infer<typeof permissionRegistryUse>;
+
 export const permissionRegistry = z.object({
   permissions: z.array(permissionRegistryEntry),
   roles: z.array(roleDefinition),
@@ -2322,6 +2332,10 @@ export const permissionRegistry = z.object({
   // vertical that delegates nothing keeps its digest. Absent therefore does NOT say "delegates to
   // nobody": whether a version's CLI knew the field is read off its `modules` (`delegationsOf`).
   delegations: z.array(permissionRegistryDelegation).optional(),
+  // D-89 Q3: the contracts this app uses as the PERSON, or receiving personal data through, each once.
+  // Only those: a use as the app without personal data is the default and has no row, so a vertical
+  // that widens no use keeps its digest, and one that does cannot be promoted unacknowledged.
+  uses: z.array(permissionRegistryUse).optional(),
   // App contracts §6: the contracts the vertical offers to an app a tenant binds for one. Optional
   // and omitted when none, likewise, so a vertical that offers nothing keeps its digest. Present,
   // an offer gaining an operation or a key cannot be promoted unacknowledged.
@@ -2828,6 +2842,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   );
   if (delegationProblems.length > 0) throw new Error(`buildPermissionRegistry: ${delegationProblems.join('; ')}`);
   const delegations = delegationRowsOf(input.modules);
+  const uses = widenedUsesOf(input.modules);
   const offers = offerRowsOf(input.modules);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
@@ -2850,6 +2865,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
     ...(connections.length ? { connections } : {}),
     // Omitted when none, so a vertical that delegates nothing keeps the digest it had.
     ...(delegations.length ? { delegations } : {}),
+    // D-89 Q3: omitted when no use is wider than the default, so such a vertical keeps its digest.
+    ...(uses.length ? { uses } : {}),
     // Omitted when none, so a vertical that offers nothing keeps the digest it had.
     ...(offers.length ? { offers } : {}),
     // #2996: omitted when none, so a vertical with no scope store keeps the digest it had.
@@ -2983,6 +3000,22 @@ export function scopeTypesOfManifestJson(
   }));
 }
 
+/** D-89 Q3: the modules' uses wider than the default, one row per contract, sorted. */
+function widenedUsesOf(modules: readonly { manifest: Pick<ModuleManifest, 'uses'> }[]): PermissionRegistryUse[] {
+  const rows = new Map<string, PermissionRegistryUse>();
+  for (const m of modules) {
+    for (const u of m.manifest.uses ?? []) {
+      const prior = rows.get(u.contract);
+      rows.set(u.contract, {
+        contract: u.contract,
+        as: prior?.as === 'person' || u.as === 'person' ? 'person' : 'app',
+        personalData: prior?.personalData === true || u.personalData,
+      });
+    }
+  }
+  return [...rows.values()].filter((r) => r.as === 'person' || r.personalData).sort((a, b) => (a.contract < b.contract ? -1 : a.contract > b.contract ? 1 : 0));
+}
+
 /** What a delegation that names no channel admits (`channelsOf` in `delegations.ts`). */
 const DEFAULT_DELEGATION_CHANNELS = ['mcp'];
 
@@ -3005,13 +3038,14 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  */
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; declaredBy: Set<string> }>();
+  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; events: Set<string>; declaredBy: Set<string> }>();
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const o of m.manifest.offers ?? []) {
-      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), declaredBy: new Set() };
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), declaredBy: new Set() };
       for (const op of o.operations) row.operations.add(op);
       for (const p of o.permissions) row.permissions.add(p);
+      for (const type of o.events ?? []) row.events.add(type);
       row.declaredBy.add(m.manifest.id);
       rows.set(o.contract, row);
     }
@@ -3022,6 +3056,7 @@ function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | '
       contract,
       operations: [...r.operations].sort(cmp),
       permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
+      ...(r.events.size ? { events: [...r.events].sort(cmp) } : {}),
       declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
     }));
 }

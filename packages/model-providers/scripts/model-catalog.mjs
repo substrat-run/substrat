@@ -24,7 +24,7 @@ export function allowlistModels(file) {
  * priced by the tokens it reports, so it joins the token card. An embedding model names how it is
  * priced: by the bytes of text sent (`text-byte`, the unit card) when it reports no tokens (D-97),
  * or by the input tokens it reports (`tokens`, the token card). Each entry says what it is for, and
- * an embedding entry also its dimensions, the jurisdictions it serves (K-80) and, once replaced, the
+ * an embedding entry also its dimensions, the jurisdictions it serves (K-82) and, once replaced, the
  * day it was replaced, its sunset and the active model that replaced it (D-98). Exactly one active
  * embedding row is the default, the model that answers a call naming none.
  */

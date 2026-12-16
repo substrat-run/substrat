@@ -26,7 +26,8 @@ describe('the model gate’s wiring (D-97)', () => {
   it.each([undefined, 'test'])('binds the control plane’s door by the contract’s name, with the gate switched off (env %s)', (env) => {
     const read = readConfig(env);
     expect(read.services.find((s) => s.binding === 'MODEL_GATE_CALLS')?.entrypoint).toBe(MODEL_GATE_CALLS_ENTRYPOINT);
-    expect(read.vars['MODEL_GATE']).toBe('off');
+    // Production states no switch, so it is a secret and off while unset; TEST states it off.
+    expect(read.vars['MODEL_GATE']).toBe(env === 'test' ? 'off' : undefined);
     expect(read.ai?.binding).toBe('AI');
     expect(read.durable_objects.bindings).toContainEqual(expect.objectContaining({ name: 'MODEL_BUDGET', class_name: 'ModelBudget' }));
     expect(read.migrations.flatMap((m) => m.new_sqlite_classes ?? [])).toContain('ModelBudget');

@@ -488,8 +488,7 @@ describe('derivationOf — create (#2157)', () => {
     expect(() => define({ 't/new': { ...CREATE, input: z.object({ folderId: z.string() }), derive: 'create' } })).toThrow(
       "model: 't/new' declares `derive: 'create'`, but column 'label' is filled by nothing the model names — no input, stamp or parent link — and cannot be empty.",
     );
-    // Nullable rather than optional: one required field and two optional ones is a field bag,
-    // which the concurrency gate refuses first.
+    // Nullable rather than optional: a field the caller must send, and may send as null.
     expect(() => define({ 't/new': { ...CREATE, input: CREATE.input.extend({ label: z.string().nullable() }), derive: 'create' } })).toThrow(
       "model: 't/new' declares `derive: 'create'`, but input field 'label' may be absent or null, and column 'label' cannot be empty.",
     );

@@ -5,7 +5,7 @@
  *
  * 1. the scope on record as the app's, active, in an active tenant (`ModelGateCalls.scope`, kept
  *    `SCOPE_RECHECK_MS`, D-77's five minutes; a refusal is kept `REFUSAL_RECHECK_MS`);
- * 2. its jurisdiction served by the model (K-80: `eu` and `us` are refused until a row serves them);
+ * 2. its jurisdiction served by the model (K-82: `eu` and `us` are refused until a row serves them);
  * 3. its payer's serving hold (D-88: a held team's apps make no model call);
  * 4. the day's bytes: what was spent and what calls still running reserved, against the day's figure
  *    (`ModelGateCalls.budget`, kept at most 5 minutes and never past a raise's end; the standing

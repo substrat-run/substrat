@@ -75,6 +75,18 @@ describe('audit activity derivations (#1825)', () => {
     expect(filterEntries(list, { kind: 'all', text: 'DANA', appName }).map((e) => e.id)).toEqual(['p']);
   });
 
+  it('names the member who received clone access and finds the grant under that person', () => {
+    const principal = '01K0ANNANNANNANNANNANNANN1';
+    const grant = entry('grant', {
+      actor: '01JZ00000000000000000000SV', action: 'issueProjectClone',
+      onBehalfOf: { tenantId: 't', principal },
+    });
+    const personName = (id: string) => id === principal ? 'ann@acme.com' : null;
+    expect(entrySentence({ ...grant, after: { phase: 'intent' } }, appName)).toBe('requested read access to clone the source');
+    expect(entryActorOf(grant, personName)).toMatchObject({ kind: 'person', name: 'ann@acme.com' });
+    expect(filterEntries([grant], { kind: 'person', text: 'ann@', appName, personName })).toEqual([grant]);
+  });
+
   it('names the person a service acted for, with the service beside them (#977)', () => {
     const DASH = '01JZ000000000000000000DASH';
     const ann = '01K0ANNANNANNANNANNANNANN1';
@@ -111,6 +123,7 @@ describe('audit activity derivations (#1825)', () => {
   });
 
   it('puts every admin action into the past tense', () => {
+    expect(actionWords('issueProjectClone')).toBe('received read access to clone the source');
     const same = new Set(['set', 'reset', 'put']);
     for (const v of adminAction.options) {
       if (WRITTEN_SENTENCES.has(v)) continue;

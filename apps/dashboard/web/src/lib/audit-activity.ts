@@ -41,6 +41,7 @@ type WrittenSentence = { words: string; app: string } | { words: string; vertica
  * names the app (its `vertical`) rather than one of its installs, so the app joins the words by `vertical`.
  */
 export const WRITTEN_SENTENCES: ReadonlyMap<string, WrittenSentence> = new Map<string, WrittenSentence>([
+  ['issueProjectClone', { words: 'received read access to clone the source', app: 'of' }],
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
   ['setStoreSettings', { words: 'sent new settings to a store', app: 'in' }],
   ['setModelBudget', { words: 'changed the daily model budget', vertical: 'of' }],
@@ -138,13 +139,14 @@ export function entryVia(e: Pick<AuditEntry, 'actor' | 'onBehalfOf'>): string | 
 }
 
 /** "assigned role on Acme HR" — the sentence after the actor's bold name. */
-const SCOPE_PERMISSION_ACTIONS = new Set(['assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability']);
+const SCOPE_PERMISSION_ACTIONS = new Set(['issueProjectClone', 'assignRole', 'unassignRole', 'grant', 'grantToOrg', 'grantToSystem', 'grantEntityShape', 'mintCapability']);
 const scopePermissionPhase = (e: Pick<AuditEntry, 'action'> & Partial<Pick<AuditEntry, 'after'>>): string | null =>
   SCOPE_PERMISSION_ACTIONS.has(e.action) && e.after && typeof e.after === 'object' && 'phase' in e.after
     ? String(e.after.phase) : null;
 
 export function entrySentence(e: Pick<AuditEntry, 'action' | 'scopeId'> & Partial<Pick<AuditEntry, 'after' | 'vertical'>>, appName: (scopeId: string) => string | null): string {
   const phase = scopePermissionPhase(e);
+  if (e.action === 'issueProjectClone' && phase === 'intent') return 'requested read access to clone the source';
   const prefix = phase === 'intent' ? 'requested: ' : phase === 'unknown' ? 'outcome unknown: ' : phase === 'refused' ? 'refused: ' : phase === 'failed' ? 'failed: ' : '';
   const written = WRITTEN_SENTENCES.get(e.action);
   if (written && 'vertical' in written) return `${prefix}${written.words}${e.vertical ? ` ${written.vertical} ${e.vertical}` : ''}`;

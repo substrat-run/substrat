@@ -85,7 +85,7 @@ export const embedRequest = z
 export type EmbedRequest = z.input<typeof embedRequest>;
 
 /**
- * Each refusal the gate answers, with its status. `jurisdiction` is K-80's (no model serves the
+ * Each refusal the gate answers, with its status. `jurisdiction` is K-82's (no model serves the
  * scope's jurisdiction, and the detail says so for the app to show); `held` is D-88's serving hold;
  * `not-offered` is the gate switched off, or a model it cannot call and price; `unavailable` is
  * the gate unable to reach what it checks (the budget, the directory), and a call may try again. Both

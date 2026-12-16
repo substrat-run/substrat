@@ -238,14 +238,33 @@ export function runCopyOp(store: CopyStore, tenantId: string, op: CopyOp): CopyO
 }
 
 /** The family's reads, as the directory asks a cut-over tenant's object. */
-export type CopyRead = { kind: 'copies'; filter: CopyListFilter } | { kind: 'nextDue'; now: string; scopeId: string | null };
+export type CopyRead =
+  | { kind: 'copies'; filter: CopyListFilter }
+  | { kind: 'nextDue'; now: string; scopeId: string | null }
+  | { kind: 'moveLive'; scopeId: string; moveId: string; now: string };
 
-export function runCopyRead(sql: SqlStorage, tenantId: string, q: CopyRead): ScopeScriptCopyRow[] | string | null {
+/**
+ * Whether a copy move still owns a live lease on the scope (kernel `COPY_MOVE_LIVE_PREDICATE`, on the ledger
+ * alone): it has entries, and every one is pending, unclaimed by a sweep, and leased past `now`.
+ */
+export function copyMoveLiveIn(sql: SqlStorage, tenantId: string, scopeId: string, moveId: string, now: string): boolean {
+  const row = sql.exec(
+    `SELECT COUNT(*) AS entries,
+            COUNT(CASE WHEN state <> 'pending' OR lease_owner IS NOT NULL OR lease_until IS NULL OR lease_until <= ? THEN 1 END) AS lapsed
+       FROM scope_script_copies WHERE tenant_id = ? AND scope_id = ? AND move_id = ?`,
+    now, tenantId, scopeId, moveId,
+  ).one() as { entries: number; lapsed: number };
+  return row.entries > 0 && row.lapsed === 0;
+}
+
+export function runCopyRead(sql: SqlStorage, tenantId: string, q: CopyRead): ScopeScriptCopyRow[] | string | boolean | null {
   switch (q.kind) {
     case 'copies':
       return listScopeCopiesIn(sql, { ...q.filter, tenantId });
     case 'nextDue':
       return nextScopeCopyDueIn(sql, tenantId, q.now, q.scopeId ?? undefined);
+    case 'moveLive':
+      return copyMoveLiveIn(sql, tenantId, q.scopeId, q.moveId, q.now);
     default:
       throw new Error(`unknown copy read ${(q as { kind: string }).kind}`);
   }

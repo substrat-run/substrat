@@ -100,6 +100,14 @@ export {
 } from './person-profile-suite.js';
 export { readTogetherContractSuite } from './read-together-suite.js';
 export { readTogetherMod } from './read-together-module.js';
+export {
+  readSignalsContractSuite,
+  READ_SIGNALS_SUITE_LIMITS,
+  type ReadSignalsFixture,
+  type ReadSignalsInside,
+  type ReadSignalsListener,
+  type ReadSignalsPage,
+} from './read-signals-suite.js';
 export { checkTallyContractSuite } from './check-tally-suite.js';
 export { checkTallyMod, checkTallyOperations, CHECK_TALLY_MODULE_ID, undeclaredTallyMod } from './check-tally-module.js';
 export { delegationCeilingContractSuite } from './delegation-ceiling-suite.js';

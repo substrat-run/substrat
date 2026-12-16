@@ -86,6 +86,7 @@ There is no `wrangler.jsonc` and you never write one. The `substrat` block in
 pnpm test              # the scenario, including the denials
 pnpm lint:boundaries   # the layer rules
 pnpm typecheck
+pnpm exec substrat push --check  # check the deployment locally without uploading
 ```
 
 `lint:boundaries` is the one to run early and often: it is the mechanical enforcement of the
@@ -292,7 +293,8 @@ decodes `actor` out of the union the column stores it as, and pages on the event
 ## Next steps
 
 - [Running locally](/guide/running-locally) — the development loop, the demos, the personas
-- [Deploying an app](/guide/deploying) — the `substrat` CLI, `push`, and the admission gate
+- [Deploying an app](/guide/deploying) — push an app and promote it. If the connection drops during
+  promotion, [check the channel](/guide/deploying#copy-before-the-release) with `substrat versions <app>`.
 - [The model](/concepts/model) — declaring entities and operations once, and what the compiler
   then checks between them
 - [Tenants & scopes](/concepts/tenancy) — the tenancy tree and how scopes are addressed

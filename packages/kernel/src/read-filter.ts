@@ -21,6 +21,8 @@
  * leave the scope.
  */
 import { tokenizeSql, type SqlToken, SPINE_PREFIX } from '@substrat-run/contracts';
+import { isWriteStatement } from './carried-copy.js';
+import { changesSchema } from './spine-guard.js';
 
 /** How far a commit can be trusted to say a read changed (RFC live-client §5). */
 export type LiveMark = 'full' | 'partly' | 'poll';
@@ -333,5 +335,56 @@ export class OutsideStopped extends Error {
   constructor(what: string) {
     super(`a read run on a commit stopped before reaching outside the scope (${what})`);
     this.name = 'OutsideStopped';
+  }
+}
+
+/** What one statement's text says for the live filter: whether it writes, the tables it names and changes, and its marks. */
+export interface StatementSeen {
+  readonly write: boolean;
+  /** It changes the schema: every table, and what later names mean. */
+  readonly ddl: boolean;
+  readonly read: TableSet;
+  readonly written: TableSet;
+  readonly marks: TextMarks;
+}
+
+/**
+ * One connection's statements, judged by text against its schema (#4591): what a host's write notes
+ * and its read recorder need of each statement it runs. A statement's text is almost always a constant,
+ * so each answer is remembered (bounded). After a statement that changes the schema, `forget`.
+ */
+export class StatementTables {
+  private schemaNow: ScopeSchema | null = null;
+  private readonly seen = new Map<string, StatementSeen>();
+
+  constructor(private readonly schemaRows: () => readonly SchemaRow[]) {}
+
+  of(query: string): StatementSeen {
+    let seen = this.seen.get(query);
+    if (seen === undefined) {
+      const write = isWriteStatement(query);
+      const ddl = write && changesSchema(query);
+      const schema = this.schema();
+      seen = {
+        write,
+        ddl,
+        read: tablesNamed(query, schema),
+        written: ddl ? EVERY_TABLE : write ? tablesWritten(query, schema) : new Set<string>(),
+        marks: textMarks(query, schema),
+      };
+      if (this.seen.size >= 512) this.seen.clear();
+      this.seen.set(query, seen);
+    }
+    return seen;
+  }
+
+  schema(): ScopeSchema {
+    this.schemaNow ??= schemaOf(this.schemaRows());
+    return this.schemaNow;
+  }
+
+  forget(): void {
+    this.schemaNow = null;
+    this.seen.clear();
   }
 }

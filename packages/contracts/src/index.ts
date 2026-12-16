@@ -80,6 +80,8 @@ export {
 export * from './scope-store-proof.js';
 export * from './store-settings.js';
 export * from './routing.js';
+export * from './fleet-region.js';
+export * from './fleet-directory.js';
 export * from './invocation-record.js';
 export * from './wire-headers.js';
 export * from './hostnames.js';
@@ -198,5 +200,6 @@ export * from './changes.js';
 export * from './builder-turns.js';
 export * from './people.js';
 export * from './studio-builder.js';
+export * from './app-install.js';
 export * from './dependencies.js';
 export * from './provision-reconcile.js';

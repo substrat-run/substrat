@@ -1,5 +1,5 @@
 /**
- * D-97, D-88, K-80: the control plane's half of the exit's model gate (`ModelGateCalls`, contracts'
+ * D-97, D-88, K-82: the control plane's half of the exit's model gate (`ModelGateCalls`, contracts'
  * `model-gate.ts`). The exit reaches it over a service binding no upload gives a script, so the caller
  * is the gate; the tenant, scope and app it passes are a store script's claim, and are checked against
  * the directory here again.

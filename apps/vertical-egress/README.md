@@ -61,7 +61,7 @@ Two decisions per subrequest, by **destination hostname**:
   with `MODEL_GATE=on`, which no environment sets yet: otherwise every call is `503 not-offered`
   and no provider is called. In order: the model (`embeddingModel`; only Workers AI models priced
   by the bytes sent), then one call to the pair's `ModelBudget` Durable Object (`src/model-budget.ts`),
-  which checks the scope on record in an active tenant, its jurisdiction (K-80), its payer's
+  which checks the scope on record in an active tenant, its jurisdiction (K-82), its payer's
   serving hold (D-88) and the day's bytes. The daily figure per (tenant, app) is the control
   plane's (`ModelGateCalls.budget`, a raise until its end, else the standing figure), else
   `MODEL_GATE_DAILY_BYTES`, else 4 GB; past it a call is `429 budget` until UTC midnight. The

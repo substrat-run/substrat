@@ -49,18 +49,19 @@
 	// handed the address of is refused by its own outbound policy (#981).
 	//
 	// PUBLIC_READ (D-86): a worker's public reads, judged, budgeted and metered here. Anything but
-	// "on" is off: a request to a host the version did not declare is refused as before. Off in
-	// prod; TEST turns it on below.
+	// "on" is off, unset included: a request to a host the version did not declare is refused as
+	// before. Not stated here, so production's switch is a secret (`wrangler secret put PUBLIC_READ`)
+	// and its rollback a `secret delete`: a var of the same name would make the deploy refuse the
+	// secret. TEST states it on below.
 	//
-	// MODEL_GATE (D-97): the model gate. Anything but "on" answers every call 503 not-offered and calls
-	// no provider. The daily figure per (tenant, app) is 4 GB of text unless MODEL_GATE_DAILY_BYTES or the
-	// control plane says otherwise. Set MODEL_GATE_DAILY_BYTES on the control plane too: it shows a team
-	// the same default (contracts' modelGateDailyBytes).
+	// MODEL_GATE (D-97): the model gate, switched the same way. Anything but "on", unset included,
+	// answers every call 503 not-offered and calls no provider. The daily figure per (tenant, app)
+	// is 4 GB of text unless MODEL_GATE_DAILY_BYTES or the control plane says otherwise. Set
+	// MODEL_GATE_DAILY_BYTES on the control plane too: it shows a team the same default
+	// (contracts' modelGateDailyBytes).
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
-		"PLATFORM_CP_URL": "https://console.substrat.net",
-		"PUBLIC_READ": "off",
-		"MODEL_GATE": "off"
+		"PLATFORM_CP_URL": "https://console.substrat.net"
 	},
 
 	// Egress metering (#303, D-30 "meter, don't bill"): one datapoint per subrequest

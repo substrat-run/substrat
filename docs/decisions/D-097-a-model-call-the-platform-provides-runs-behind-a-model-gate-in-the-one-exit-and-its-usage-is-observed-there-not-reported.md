@@ -23,7 +23,7 @@ tracking: ["#1073", "#2500"]
 > what is built is in [target-architecture.md](../target-architecture.md) §8, and only there.
 > [D-98](./D-098-an-embedding-answer-names-its-model-and-dimensions-and-a-replaced-model-is-accepted-until-a-dated-sunset.md)
 > says what an embedding call answers, [D-99](./D-099-a-store-driver-may-be-handed-named-platform-capabilities-its-reviewed-registration-declares.md)
-> how a store driver reaches the gate, and [K-80](./K-080-no-embedding-for-a-scope-in-eu-until-a-model-row-serves-it-and-never-a-shared-embedding-cache.md)
+> how a store driver reaches the gate, and [K-82](./K-082-no-embedding-for-a-scope-in-eu-until-a-model-row-serves-it-and-never-a-shared-embedding-cache.md)
 > what jurisdiction asks of it.
 
 **An embedding the platform provides runs platform-side, behind a model gate in the platform's one exit
@@ -32,7 +32,7 @@ upload sets, whose props name the caller. For each call it:
 
 - **decides** whether the call may run: the caller is on record (the scope is the app's, in that
   tenant, read from the directory, never from the caller), the model is one the platform offers for
-  embeddings (D-98), and the model's row serves the scope's jurisdiction (K-80);
+  embeddings (D-98), and the model's row serves the scope's jurisdiction (K-82);
 - **checks the budget before the call**: a budget per `(tenant, app)` for the day, which the gate holds
   as the exit holds a public read's (D-86), and D-88's serving hold, applied as D-88 says it: a team the
   ceiling holds has its apps stop answering, and the gate makes no call for it either. The budget is
