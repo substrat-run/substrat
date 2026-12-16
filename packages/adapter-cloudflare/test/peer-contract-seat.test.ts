@@ -61,16 +61,19 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
   it("counts a key delegated through a contract only for a call from an install bound for it", async () => {
     const board: VerticalCaller = { vertical: PEER_CALLER, scope: scopeId.parse(ulid()) };
     // The board room is a declared peer, so its call is admitted whatever is bound: only the ceiling moves.
-    const asPerson = (via: VerticalCaller) =>
+    const asPerson = (via: VerticalCaller, idempotencyKey?: string) =>
       hostFor()
         .getScope(owner, t, s, { delegation: { actor: 'client-board', scope: [], via, bound: [{ contract: CONTRACT, keys: [READ] }] } })
-        .then((stub) => stub.invoke('peer/list'))
+        .then((stub) => stub.invoke('peer/list', undefined, idempotencyKey ? { idempotencyKey } : {}))
         .then(() => 'admitted', (e: unknown) => errorCodeOf(e));
     await provision({ contractBindings: [] });
     expect(await asPerson(board)).toBe('permission_denied');
     await provision({ contractBindings: [{ callerScopeId: board.scope, vertical: board.vertical, contracts: [CONTRACT] }] });
     expect(await asPerson(board)).toBe('admitted');
     expect(await asPerson({ vertical: PEER_CALLER, scope: scopeId.parse(ulid()) })).toBe('permission_denied');
+    expect(await asPerson(board, 'key-1')).toBe('admitted');
     await provision({ contractBindings: [] });
+    // A replay runs no check, so the answer recorded while the binding held is out of reach once it ends.
+    expect(await asPerson(board, 'key-1')).toBe('permission_denied');
   });
 });

@@ -8563,7 +8563,10 @@ export class SqliteScopeHost implements ScopeHost {
           if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
-          const callCeiling = delegation?.bound ? delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), delegation)) : ceiling;
+          // The resolved delegation is also the call's idempotency keyspace: a replay runs no check, so a
+          // recording made while a binding held must be out of reach once it has ended.
+          const keyedDelegation = delegation?.bound ? delegationThroughBindings(switchSqlOf(rt.db), delegation) : delegation;
+          const callCeiling = delegation?.bound ? delegationCeilingOf(keyedDelegation) : ceiling;
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8632,7 +8635,7 @@ export class SqliteScopeHost implements ScopeHost {
             // response it received itself; `idempotency.ts` states what that does
             // and does not promise about authorization.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(subject, idempotencyKey, delegation);
+              const lookup = idempotencyLookupQuery(subject, idempotencyKey, keyedDelegation);
               const prior = (
                 rt.db.prepare(lookup.sql).all(...lookup.params) as IdempotencyRow[]
               )[0];
@@ -8761,7 +8764,7 @@ export class SqliteScopeHost implements ScopeHost {
                 redactSecrets(result, minted),
                 committedVersion ?? null,
                 at,
-                delegation,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               rt.db.prepare(record.sql).run(...record.params);

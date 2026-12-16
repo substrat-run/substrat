@@ -5385,12 +5385,19 @@ function scopeClass(
         }
         // #3161: a person's call arriving through a peer passes that peer's door too, on the same
         // terms: the pin, then declared and switched on. No allowlist: the ceiling governs.
+        // D-89 (row 14): the delegation as resolved through the bindings is also the call's idempotency
+        // keyspace: a replay runs no check, so a recording made while a binding held must be out of
+        // reach once it has ended.
+        let keyedDelegation = delegated;
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
           admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this call's serialized turn.
-          if (delegated.bound) ceiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), delegated));
+          if (delegated.bound) {
+            keyedDelegation = delegationThroughBindings(this.switchSql(), delegated);
+            ceiling = delegationCeilingOf(keyedDelegation);
+          }
         }
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.
@@ -5500,7 +5507,7 @@ function scopeClass(
             // it. Keyed by SUBJECT, so a caller only ever reaches its own
             // responses; `idempotency.ts` states what that does not promise.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, delegated);
+              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, keyedDelegation);
               const prior = this.sql.exec(lookup.sql, ...lookup.params).toArray()[0] as
                 | IdempotencyRow
                 | undefined;
@@ -5590,7 +5597,7 @@ function scopeClass(
                 redactSecrets(result, minted),
                 committedVersion,
                 at,
-                delegated,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               this.sql.exec(record.sql, ...record.params);

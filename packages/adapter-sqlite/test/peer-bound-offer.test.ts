@@ -246,15 +246,20 @@ describe('a person question from the app serving a call of this install (pure ad
         await host.admin.activateScope(staff, t, id);
       }
       // The board room is a declared peer, so its call is admitted whatever is bound: only the ceiling moves.
-      const asPerson = (via: VerticalCaller) =>
+      const asPerson = (via: VerticalCaller, idempotencyKey?: string) =>
         host
           .getScope(alice, t, s, { delegation: { actor: 'client-board', scope: [], via, bound: [{ contract: PEER_OFFERED_CONTRACT, keys: [READ] }] } })
-          .then((stub) => stub.invoke('peer/list'))
+          .then((stub) => stub.invoke('peer/list', undefined, idempotencyKey ? { idempotencyKey } : {}))
           .then(() => 'admitted', (e: unknown) => errorCodeOf(e));
       expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
       await host.admin.setPeerBinding(staff, t, board, 'board', s, [PEER_OFFERED_CONTRACT]);
       expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('admitted');
       expect(await asPerson({ vertical: PEER_CALLER, scope: scopeId.parse(ulid()) })).toBe('permission_denied');
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board }, 'key-1')).toBe('admitted');
+      // Still the same install, no longer bound for the contract: a replay runs no check, so the answer
+      // recorded while the binding held is out of reach once it ends.
+      await host.admin.setPeerBinding(staff, t, board, 'board', s, []);
+      expect(await asPerson({ vertical: PEER_CALLER, scope: board }, 'key-1')).toBe('permission_denied');
       await host.admin.setPeerBinding(staff, t, board, 'board', null);
       expect(await asPerson({ vertical: PEER_CALLER, scope: board })).toBe('permission_denied');
     } finally {
