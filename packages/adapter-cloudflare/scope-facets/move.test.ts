@@ -18,11 +18,13 @@ import { SUPERVISOR_MARKER_TABLE } from '../src/scope-facets.js';
 import {
   copyAndSeal,
   FACET_MOVE_KEY,
+  FacetMovePaused,
   SCOPE_CLASS_KEY,
   facetMoveBackoffMs,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SUPERSEDED_TRANSITION_REFUSAL,
   type CopyAndSealAnswer,
+  type FacetMoveCopyProgress,
   type FacetMoveRegistration,
   type FacetMoveSide,
   type ScopeWorkState,
@@ -509,6 +511,65 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     });
     await runDurableObjectAlarm(stub);
     await eventually(async () => expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+  });
+
+  it('continues a copy paused at a page boundary, keeping a write made while it was paused', async () => {
+    const { t, s } = await existingScope();
+    let progress: FacetMoveCopyProgress | undefined;
+    let pauses = 0;
+    // Paused after the first page of two runs; the third reads on to the end.
+    const move = (resume?: FacetMoveCopyProgress) =>
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised', maxBytes: 512, keepCopying: () => pauses >= 2, ...(resume ? { resume } : {}) });
+    for (;;) {
+      try {
+        await move(progress);
+        break;
+      } catch (err) {
+        if (!(err instanceof FacetMovePaused)) throw err;
+        // Each run reads on from where the last stopped, never from the start.
+        expect(err.progress.pages).toBe((progress?.pages ?? 0) + 1);
+        progress = err.progress;
+        // Written to the source between two runs: the capture the first page opened still logs it.
+        if (pauses++ === 0) await invoke(objectOnly, t, s, 'facets/touch', { noteId: 'while-paused' });
+      }
+    }
+    expect(pauses).toBe(2);
+    expect(await objectStub(s).setScopeClassHere('supervised')).toEqual({ class: 'supervised' });
+    expect(await count(routed, t, s)).toBe(3);
+  });
+
+  it('moves a scope too large for one wake over several wakes', async () => {
+    const paged = hostOver(e.OBJECT_SCOPE_PAGED, e.SCOPE);
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await paged.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    for (const noteId of ['a', 'b']) await invoke(paged, t, s, 'facets/touch', { noteId });
+    // Each wake copies one page and arms the next; the move ends only by continuing.
+    expect(await paged.requestFacetMoveLocal(s)).toMatchObject({ registered: { attempts: 0 } });
+    await runDurableObjectAlarm(e.OBJECT_SCOPE_PAGED.get(e.OBJECT_SCOPE_PAGED.idFromName(s)));
+    await eventually(async () => expect(await paged.facetMoveStateLocal(s)).toEqual({ class: 'supervised', registration: null }));
+    expect(await count(paged, t, s)).toBe(2);
+  });
+
+  it('ends a paused copy\'s capture and stage when its move is withdrawn', async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const move = (opts: { maxBytes?: number; keepCopying?: () => boolean }) =>
+      copyAndSeal({ scopeId: s, tenantId: t, from: side(e.OBJECT_SCOPE, s), to: side(e.SCOPE, s), toClass: 'supervised', ...opts });
+    const paused = await move({ maxBytes: 512, keepCopying: () => false }).catch((err: unknown) => err);
+    expect(paused).toBeInstanceOf(FacetMovePaused);
+    const copy = (paused as FacetMovePaused).progress;
+    await runInDurableObject(stub, (_i, state) =>
+      state.storage.put(FACET_MOVE_KEY, { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0, copy } satisfies FacetMoveRegistration),
+    );
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    // The capture's log and triggers are gone with it, so writes here log nothing more.
+    const captures = await runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT name FROM sqlite_master WHERE name GLOB '_substrat_capture*'`).toArray(),
+    );
+    expect(captures).toEqual([]);
+    // And the facet holds no stage: another copy stages from its first page, where a live one is refused.
+    await expect(move({})).resolves.toMatchObject({ attempt: 1 });
   });
 
   it('finishes a move whose seal committed before its record, on the next wake', async () => {

@@ -455,6 +455,8 @@ import {
   classMoveTarget,
   copyAndSeal,
   facetMoveBackoffMs,
+  FacetMovePaused,
+  FACET_MOVE_WAKE_BUDGET_MS,
   facetMoveDueAt,
   SEALED_SOURCE_CAPTURE_REFUSAL,
   SCOPE_TRANSITION_FENCE_KEY,
@@ -463,6 +465,7 @@ import {
   type FacetMoveCheck,
   type FacetMoveRegistration,
   type FacetMoveSide,
+  type FacetMoveWakeOptions,
   type ScopeClass,
   type ScopeClassRecord,
   type ScopeWorkState,
@@ -2362,8 +2365,17 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * person, handed the object's env: for an app that takes its people from another, the tenant's
    * identity directory in the same script, which the generated entry names. Absent, every read
    * answers null.
+   *
+   * Track B (row 27 step 4): `facetMoveWake` is how much of a registered move one wake copies
+   * before it pauses at the next page boundary (`budgetMs`, default `FACET_MOVE_WAKE_BUDGET_MS`),
+   * and the page size (`maxBytes`, the exporter's default). Only a test gives either.
    */
-  options: { permissions?: DeclaredPermissions; rpc?: 'listed'; personProfiles?: ScopePersonProfiles<E> } = {},
+  options: {
+    permissions?: DeclaredPermissions;
+    rpc?: 'listed';
+    personProfiles?: ScopePersonProfiles<E>;
+    facetMoveWake?: FacetMoveWakeOptions;
+  } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
   const read = options.personProfiles;
@@ -2373,6 +2385,7 @@ export function defineScopeDO<E = ScopeDoEnv>(
     {
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
+      ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
     },
     'object',
   );
@@ -2410,9 +2423,10 @@ function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
   // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
-  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles },
+  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles; facetMoveWake?: FacetMoveWakeOptions },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
+  const facetMoveWake = { budgetMs: FACET_MOVE_WAKE_BUDGET_MS, ...options.facetMoveWake };
   // At definition, not at construction: a worker whose module list drifted fails at its first
   // import, rather than at the first scope it wakes.
   for (const registration of modules) assertModuleDeclared(options.permissions, registration.manifest.id);
@@ -13653,6 +13667,16 @@ function scopeClass(
       if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
       const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
       if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
+      // A paused copy holds a capture here, which logs every write, and a stage on the facet, which
+      // would refuse another copy's until it aged out: both end with the move.
+      if (held?.copy) {
+        await this.endDumpCapture(held.copy.copyId);
+        const target = this.env.SCOPE_SUPERVISED;
+        if (target) {
+          const facet = target.get(target.idFromName(held.scopeId)) as unknown as FacetMoveSide;
+          await facet.discardStagedDump(held.copy.stageId).catch(() => undefined);
+        }
+      }
       return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
     }
 
@@ -13701,6 +13725,8 @@ function scopeClass(
         await this.armAlarmBy(Date.now() + facetMoveBackoffMs(registration.attempts + 1));
         return false;
       }
+      // One wake copies for its budget, then pauses at a page boundary; the next continues (step 4).
+      const copyUntil = Date.now() + facetMoveWake.budgetMs;
       try {
         await copyAndSeal({
           scopeId: scope,
@@ -13710,6 +13736,9 @@ function scopeClass(
           to: target.get(target.idFromName(scope)) as unknown as FacetMoveSide,
           toClass: 'supervised',
           fence: claimed.fence,
+          keepCopying: () => Date.now() < copyUntil,
+          ...(registration.copy ? { resume: registration.copy } : {}),
+          ...(facetMoveWake.maxBytes !== undefined ? { maxBytes: facetMoveWake.maxBytes } : {}),
           beforeAttempt: async () => {
             if ('refused' in (await this.claimScopeTransition(claim, 'supervised'))) {
               throw new Error('the scope transition claim was lost; another move or a rollback holds the scope');
@@ -13722,9 +13751,17 @@ function scopeClass(
         if ('refused' in routed) throw new Error(`the source was sealed but the route did not move (${routed.refused})`);
         return true;
       } catch (err) {
+        if (err instanceof FacetMovePaused) {
+          // Not a failure: the copy goes on at the next wake, armed now, from where this one stopped.
+          await this.ctx.storage.put(FACET_MOVE_KEY, { ...registration, copy: err.progress } satisfies FacetMoveRegistration);
+          await this.armAlarmBy(Date.now());
+          return false;
+        }
+        // A failed attempt ended its capture and discarded its stage: the next try starts again.
+        const { copy: _dropped, ...rest } = registration;
         const attempts = registration.attempts + 1;
         await this.ctx.storage.put(FACET_MOVE_KEY, {
-          ...registration,
+          ...rest,
           attempts,
           lastError: err instanceof Error ? err.message : String(err),
           lastTriedAt: new Date().toISOString(),

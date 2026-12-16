@@ -320,7 +320,17 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** A plan for a scope too large for one wake; and the cost of the record's read on every
+**A scope too large for one wake.** A wake copies for `FACET_MOVE_WAKE_BUDGET_MS` (five minutes,
+inside the alarm's fifteen and the claim's lease) and then pauses at the next page boundary
+(`FacetMovePaused`): the registration keeps the copy id, the stage id, the cursor and the target's
+marker, the source keeps its capture open and the facet its stage, and the alarm is armed at once. The
+next wake continues from the cursor under a fresh claim, whose token the load and the seal carry. A
+pause is not a failure, so it earns no backoff. A wake that comes after the capture has idled out (one
+copy lease) is refused at its next page, discards the stage, and the next try copies from the start. A
+withdrawal ends the capture and discards the stage, which would otherwise refuse another copy's stage
+until it aged out.
+
+**Not built.** A load or a change-batch drain too large for the wake that reads the last page; and the cost of the record's read on every
 call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
