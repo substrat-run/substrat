@@ -24,7 +24,6 @@ brokerLakeContractSuite('adapter-sqlite', async () => {
     if (!b) {
       b = new InProcessDeliveryBroker({
         file: fileOf(tenant),
-        shadow: true,
         live: {
           receiver: liveIntentReceiver({
             state: (m) => host.intentDeliveryState(tenantId.parse(m.tenantId), scopeId.parse(m.scopeId), m.id),
@@ -47,7 +46,6 @@ brokerLakeContractSuite('adapter-sqlite', async () => {
             sleep: async () => {},
           }),
         },
-        ids: { tenantId: tenant, app: 'broker-vertical' },
       });
       brokers.set(tenant, b);
     }
