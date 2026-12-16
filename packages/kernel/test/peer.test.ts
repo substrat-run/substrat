@@ -214,6 +214,15 @@ describe('peerSeats + admitPeer (#1706)', () => {
     });
   });
 
+  it('admitImport: a push matching only a bare import pauses instead of settling', () => {
+    const { sql } = fresh();
+    const caller = { vertical: 'acme/shop', scope: callerScope };
+    const wants = { peerHandled: false, useHandled: false, bareImport: true };
+    expect(admitImport(sql, peers, caller, undefined, wants, true)).toMatchObject({
+      paused: expect.stringContaining('bare name'),
+    });
+  });
+
   // The app holds nothing here, so only the tenant-wide switch writes its marker (`tenantHeld`).
   it('admitImport: the kill switch holds for an app a use takes events from', () => {
     const { sql } = fresh();
