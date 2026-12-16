@@ -109,3 +109,13 @@ it('names the router service the broker relay binds only when the setting is a W
   expect(relay('  ')).toBeUndefined();
   expect(relay('Not A Worker')).toBeUndefined();
 });
+
+/**
+ * K-69 (#3540): purges, `due: 'event'` schedules and fixed cadences run from each scope's own alarm on
+ * every script the hosted uploader uploads or serves. Their switches were retired after their soak, so
+ * an environment with no setting binds both.
+ */
+it('binds the purge and cadence due modes on every upload, with no setting', () => {
+  const bare = { CF_API_TOKEN: 'token', CF_ACCOUNT_ID: 'account', DISPATCH_NAMESPACE: 'substrat-verticals-test' } as unknown as WorkerEnv;
+  expect(wfpUploaderOptionsFor(bare)).toMatchObject({ purgeDue: 'event', cadenceDue: 'alarm' });
+});

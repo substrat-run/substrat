@@ -42,6 +42,7 @@ import {
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
   outsideConnectorReleaseUpload,
+  SubstratError,
   substratError,
   type OutsideConnectorIsolationCondition,
   type OutsideConnectorManifest,
@@ -573,6 +574,8 @@ export async function callOutsideConnector(input: {
   try {
     response = await input.transport(release, request);
   } catch (e) {
+    // A refusal the transport itself words (a script not deployed) is the answer; anything else is an entry not reached.
+    if (e instanceof ControlPlaneError || e instanceof SubstratError) throw e;
     throw new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
   }
   const broken = (why: string) => new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);

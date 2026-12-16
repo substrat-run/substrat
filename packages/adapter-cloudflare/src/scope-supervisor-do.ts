@@ -497,7 +497,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
     // naming none, confirms nothing and keeps the last one, as the scope's last handoff outlives its
     // mode (`handoffEnvironment`).
-    if (answer?.broker === 'shadow' || answer?.broker === 'live') {
+    if (answer?.broker === 'live') {
       this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
     }
     return answer;
@@ -511,7 +511,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     }
     const list = Array.isArray(args) ? args : [];
     // Every tenant and scope the call names is this scope's: the marks it asks for, each message it
-    // hands off, the window start it names, the subject it erases.
+    // hands off, the window start a scope from before K-74 may still name, the subject it erases.
     let tenant: string;
     if (method === 'marks') {
       tenant = this.#pinned('a broker call', list[0], list[1]);

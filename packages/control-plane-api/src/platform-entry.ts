@@ -32,6 +32,8 @@
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
@@ -83,15 +85,18 @@ const SHARES_THE_STAMP = 'substrat.invocation-stamp';
 const isScript = (m: VerticalBundle['modules'][number]) =>
   m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
+/** The facets a supervised release carries as text (#3466): a scope's, and its broker's. */
+const FACET_MODULES: ReadonlySet<string> = new Set([PLATFORM_SCOPE_FACET_MODULE, PLATFORM_BROKER_FACET_MODULE]);
+
 /**
  * The text of each of the vertical's OWN script modules — never ours, never an asset, and never a
- * supervised scope's facet (#3466), which the script holds as text, by name too, since a copy read
- * back from the archive with no type would otherwise pass for script.
+ * supervised scope's or broker's facet (#3466), which the script holds as text, by name too, since a
+ * copy read back from the archive with no type would otherwise pass for script.
  */
 function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
   const decoder = new TextDecoder();
   for (const m of bundle.modules) {
-    if (!PLATFORM_MODULES.has(m.name) && m.name !== PLATFORM_SCOPE_FACET_MODULE && isScript(m)) yield decoder.decode(m.content);
+    if (!PLATFORM_MODULES.has(m.name) && !FACET_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
   }
 }
 
@@ -378,6 +383,40 @@ export function platformScopeFacetDecision(
 }
 
 /**
+ * Whether the platform uploads a version's supervised broker facet (#3466, scope-facets.md §8). Read
+ * from the bundle, as the scope facet's decision is, so every upload of the version gives the same
+ * answer: the bundle carries {@link PLATFORM_BROKER_FACET_MODULE} exactly when `substrat push` built an
+ * entry declaring `substrat.entry.broker: "supervised"`. The broker's class is the platform's supplied
+ * one (`supplyBroker`), which forwards to the supervisor that entry registers, so the relay, lake and
+ * telemetry bindings that follow the broker decision carry over unchanged. Whether this plane ships
+ * facets at all is the push route's switch, not this. Refused, never uploaded with every broker call
+ * failing, when:
+ *
+ * - the version's scopes are not supervised (`facet`): the broker's supervisor loads through the scope
+ *   facet's Worker Loader, and reaches the app's scopes through their supervisor;
+ * - the platform supplies no broker (`broker`): nothing would forward to the supervisor;
+ * - or its adapter-cloudflare predates reading the text the platform entry publishes: no own script
+ *   carries {@link PLATFORM_BROKER_FACET_KEY}, the `Symbol.for` key `brokerFacetCodeFrom` reads.
+ */
+export function platformBrokerFacetDecision(
+  bundle: Pick<VerticalBundle, 'modules'>,
+  broker: { supply: boolean },
+  facet: { supply: boolean },
+): { supply: boolean } | { refuse: string } {
+  if (!bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot serve this version's supervised broker: ${why}` });
+  if (!facet.supply) return refuse('its scopes are not served through the supervisor, whose loader the broker\'s facet is loaded through');
+  if (!broker.supply) {
+    return refuse(
+      "the platform's broker forwards to the supervisor the entry registers, and this version takes no platform broker: " +
+        'its worker binds a broker of its own, or its @substrat-run/adapter-cloudflare predates the broker',
+    );
+  }
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_FACET_KEY)) return { supply: true };
+  return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+}
+
+/**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its
  * manifest declares, plus the platform's sweeper class when the version's recorded decision
  * supplies it, and the platform's broker class when its decision supplies that (A5). The one answer for every reader — `withPlatformEntry` builds the upload from
@@ -445,12 +484,21 @@ export function withPlatformEntry<
     Partial<
       Pick<
         VerticalBundle,
-        'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'supplyPasses' | 'supplyScopeFacet' | 'compatibilityFlags' | 'compatibilityDate'
+        | 'doClasses'
+        | 'bindings'
+        | 'supplySweeper'
+        | 'supplyBroker'
+        | 'supplyPasses'
+        | 'supplyScopeFacet'
+        | 'supplyBrokerFacet'
+        | 'compatibilityFlags'
+        | 'compatibilityDate'
       >
     >,
 >(bundle: B): B {
   const supply = bundle.supplySweeper === true;
   const facet = bundle.supplyScopeFacet === true;
+  const brokerFacet = bundle.supplyBrokerFacet === true;
   const broker = bundle.supplyBroker === true;
   const passes = bundle.supplyPasses === true;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
@@ -477,6 +525,12 @@ export function withPlatformEntry<
     source += `import __substratScopeFacet from "./${PLATFORM_SCOPE_FACET_MODULE}";\n`;
     source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)}), { value: __substratScopeFacet });\n`;
   }
+  // #3466 (scope-facets.md §8): a supervised broker's facet, published the same way, where
+  // `brokerFacetCodeFrom` reads it. The supplied broker class forwards to the supervisor the entry registers.
+  if (brokerFacet) {
+    source += `import __substratBrokerFacet from "./${PLATFORM_BROKER_FACET_MODULE}";\n`;
+    source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)}), { value: __substratBrokerFacet });\n`;
+  }
   const kind = 'application/javascript+module';
   return {
     ...bundle,
@@ -488,9 +542,9 @@ export function withPlatformEntry<
       ...(broker ? [{ name: PLATFORM_BROKER_MODULE, content: encode(PLATFORM_BROKER_SOURCE), contentType: kind }] : []),
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
-      // The facet is the vertical's own module, kept in the archive script; it is always a Text module,
+      // A facet is the vertical's own module, kept in the archive script; it is always a Text module,
       // whatever type a copy read back from the archive came with.
-      ...own.map((m) => (m.name === PLATFORM_SCOPE_FACET_MODULE ? { ...m, contentType: TEXT_MODULE } : m)),
+      ...own.map((m) => (FACET_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
     ],
     ...(facet && !(supply || broker || passes)
       ? { bindings: [...(bundle.bindings ?? []), scopeLoaderBinding] }

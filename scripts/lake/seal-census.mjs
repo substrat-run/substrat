@@ -25,15 +25,14 @@
  *   scale. The two counts are reported apart and never mixed.
  * - **The shape predicate is EXPERIMENTAL.** No query in the repo has tested a payload's shape
  *   inside R2 SQL, and how the engine renders the `json` column as text (key order, whitespace) is
- *   not established. Until a calibration agrees with `payloadShape` (`pilot-judge.mjs`) on rows of
+ *   not established. Until a calibration agrees with `payloadShape` (`seal-rules.mjs`) on rows of
  *   known shape, the census is uncalibrated and can only be UNPROVEN. Calibration uses hand-picked
- *   ids: synthetic fixture rows, or rows the one-event pilot check (`scripts/lake-pilot-check.mjs`)
- *   has judged. The export carries the agreed pairs and drops their ids.
+ *   ids: synthetic fixture rows, or rows whose shape was judged by hand. The export carries the agreed pairs and drops their ids.
  *
  * The output is counts only. No query here selects an id, a payload, a subject or a tenant, except
  * the calibration query, which returns only the ids a person handed it.
  */
-import { LAKE_VISIBLE_AFTER_MS, payloadShape } from './pilot-judge.mjs';
+import { LAKE_VISIBLE_AFTER_MS, payloadShape } from './seal-rules.mjs';
 
 /** The export format the judge reads. A change to what it means is a new version. */
 export const CENSUS_FORMAT = 'seal-census/1';

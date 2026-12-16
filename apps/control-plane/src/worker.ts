@@ -297,6 +297,8 @@ import {
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
+  admitOutsideConnectorRelease,
+  createOutsideConnectorScriptUploader,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -365,6 +367,8 @@ import {
   type PlatformScopeStores,
   type PreviewAuthDeps,
   type OutsideConnectorReleaseBytes,
+  type OutsideConnectorNamespace,
+  type OutsideConnectorScriptUploader,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -787,7 +791,7 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
-  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : boundTenantDueIndex(env)),
+  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : tenantDueIndexFor(env)),
 });
 
 /**
@@ -813,8 +817,9 @@ function connectorSweepOwnerFor(env: Env) {
 }
 
 /**
- * K-69: what a scope's kick is answered — which phases the scope's own wake owns here
- * (`SCOPE_WAKE_PHASES`), given what this deployment can run from the drain object.
+ * K-69: what a scope's kick is answered — which phases the scope's own wake owns here, given what
+ * this deployment can run from the drain object: the intent drain wherever it can, the lake drain
+ * where `SCOPE_WAKE_PHASES` names `events` too.
  */
 function scopeWakeAnswerFor(env: Env) {
   return scopeWakeAnswerOf(scopeWakePhasesOf(env.SCOPE_WAKE_PHASES), {
@@ -1149,6 +1154,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * release either way: no connection selects one.
    */
   OUTSIDE_CONNECTOR_RELEASES?: string;
+  /**
+   * #2614 (RFC Q1): the dispatch namespace an approved release is put up in, as its own script per
+   * digest, and nothing else is. Unset (every environment today), an approval deploys nothing and the
+   * deploy route answers 501. Its outbound worker is the relay (`vertical-egress`'s
+   * `outside-connector-egress` entry), named on the `OUTSIDE_CONNECTORS` binding with the
+   * `OUTSIDE_CONNECTOR` parameter.
+   */
+  OUTSIDE_CONNECTOR_NAMESPACE?: string;
+  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound nowhere yet. */
+  OUTSIDE_CONNECTORS?: OutsideConnectorNamespace;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
   /**
@@ -1525,9 +1540,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_SWEEP_PAUSED?: string;
   /**
-   * K-69, step 4: the phases each scope's own wake owns — `platform-requests`, `events`, or both,
-   * comma-separated (`scope-wake.ts`). Unset, the default: the pass drains both as before. A named
-   * phase is drained by the scope's drain object when the scope asks, and the pass only checks it.
+   * K-69, step 4: whether each scope's own wake owns the lake drain too (`events`, `scope-wake.ts`).
+   * Unset, the default: the pass drains the lake as before. The intent drain is the scopes' with no
+   * switch, and the word `platform-requests` is accepted and changes nothing.
    */
   SCOPE_WAKE_PHASES?: string;
   /**
@@ -1598,22 +1613,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-69: one Durable Object per vertical, where a promote's warm-up steps (`ReconcileWarmupDO`). */
   RECONCILE_WARMUP?: DurableObjectNamespace;
   TENANT_DUE_WORK?: DurableObjectNamespace;
-  /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Read only under `TENANT_DUE_INDEX_NOTES`. */
+  /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Bound, it is noted into and read. */
   TENANT_DUE_INDEX?: DurableObjectNamespace;
   /**
-   * K-69 (#3540): 'on' gives the tenants' due-work objects the index to note into (after the arm, the
-   * adapter's default order), and has the pass's handoff check read the index before it hands over and
-   * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). It also
-   * runs K-69's nudge at the head of each pass, before those checks (`tenantDueIndex: 'nudge'`): the
-   * tenants the index selects as overdue past the hour, at most 500 a pass, are each asked to re-check
-   * themselves. Both lines are also recorded in the index as evidence, kept 90 days and read by staff at
-   * `GET /tenant-due/evidence`. Unset, nothing notes into, records into or reads the index, no nudge
-   * runs, and the objects and the pass run as before. The handoff check stays as the reserve either way: it still rescues whatever
-   * the nudge did not reach, and its coverage line names those.
-   */
-  TENANT_DUE_INDEX_NOTES?: string;
-  /**
-   * K-69's order, the index note before the arm (#3540), with index notes enabled: one exact tenant ID
+   * K-69's order, the index note before the arm (#3540), where the index is bound: one exact tenant ID
    * for the pilot, or `all` for every tenant. Unset is arm-first. Clearing it rolls back to arm-first
    * and keeps each object's stamp floor, as it does for the one tenant.
    */
@@ -1956,13 +1959,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PASS_RECORDS?: string;
   /**
-   * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
-   * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
-   * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
-   * next upload or serve, and unset again, the pass takes them back at the next one.
-   */
-  VERTICAL_CADENCE_DUE?: string;
-  /**
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
@@ -2258,8 +2254,10 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
     // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
     purgeDue: PURGE_DUE_BY_EVENT,
-    // K-69: the schedules with a fixed cadence beside them, off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
+    // K-69: and the schedules with a fixed cadence beside them, a cadence after their last run. The
+    // `VERTICAL_CADENCE_DUE` switch that held this was retired after its prod soak (on since 2026-12-12);
+    // a script uploaded before it keeps what it was bound with, and the sweeper's pass runs its cadences.
+    cadenceDue: CADENCE_DUE_BY_ALARM,
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
@@ -2542,10 +2540,19 @@ function storeReleasesFor(env: Env) {
  * the store-release bucket, whose keys a release's never meet (`outsideConnectorReleaseKey`). Off, or
  * no bucket, none, and the routes answer 501.
  */
-function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorReleaseBytes } | undefined {
+function outsideConnectorReleasesFor(
+  env: Env,
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
+  // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
+  const namespace = env.OUTSIDE_CONNECTOR_NAMESPACE;
+  const deploy =
+    namespace && env.CF_API_TOKEN && env.CF_ACCOUNT_ID && namespace !== dispatchNamespaceOf(env)
+      ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
+      : undefined;
   return {
+    ...(deploy ? { deploy } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);
@@ -4441,18 +4448,18 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
 }
 
 /**
- * The tenant due index wherever it is bound, whatever `TENANT_DUE_INDEX_NOTES` says: where a probe's
- * receipts are kept (the copy probe's, the connector sweep's). Nothing notes into it through this.
+ * K-69's safety net (#3540): the tenant due index wherever it is bound. The tenants' due-work objects
+ * note into it after each arm (the adapter's default order), the pass's handoff checks read it before
+ * they hand over and log what it covered (`tenantDueIndex: 'coverage'`), the nudge runs from it at the
+ * head of each pass (`tenantDueIndex: 'nudge'`), and both readings are kept in it 90 days as evidence,
+ * read by staff at `GET /tenant-due/evidence`; a probe's receipts are kept there too. It ran behind
+ * `TENANT_DUE_INDEX_NOTES=on` in production from 2026-12-09, and the switch was removed after the
+ * wait. Unbound (a local run, a test), nothing notes, no nudge runs and the handoff checks do as
+ * before. Those checks stay as the reserve either way.
  */
-function boundTenantDueIndex(env: Env): TenantDueIndexDo | undefined {
+function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
   const ns = env.TENANT_DUE_INDEX;
   return ns ? (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo) : undefined;
-}
-
-/** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
-function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
-  if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
-  return env.TENANT_DUE_INDEX.get(env.TENANT_DUE_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
 }
 
 /**
@@ -4469,7 +4476,7 @@ async function recordTenantDueEvidence(index: TenantDueIndexDo, entry: TenantDue
 }
 
 /**
- * K-69's nudge (#3540, `tenant-due-nudge.ts`), under `TENANT_DUE_INDEX_NOTES`: ask each tenant the
+ * K-69's nudge (#3540, `tenant-due-nudge.ts`), wherever the index is bound: ask each tenant the
  * index selects as overdue past the hour (its default bound), oldest first and at most 500 a pass, to
  * re-check itself. Run at the head of the pass, so the handoff checks after it, the reserve, rescue only
  * what the nudge did not reach, and their coverage line names those. A re-check that fails is counted
@@ -4501,7 +4508,7 @@ async function nudgeTenantDueWork(env: Env): Promise<void> {
  * The pass's handoff check for one site: `ensure` each tenant's items, a failure reported and the
  * rest handed over all the same. Returns how many tenants failed.
  *
- * With `TENANT_DUE_INDEX_NOTES` on it is also K-69's coverage reading (#3540,
+ * Where the index is bound it is also K-69's coverage reading (#3540,
  * `tenant-due-coverage.ts`): the index is read for these tenants BEFORE the handoff (each `ensure`
  * notes its object as it leaves), and one line says, of the tenants this check rescued (a lost alarm,
  * an overdue row), how many the index held and would have had the nudge find, and names those it did
@@ -4582,7 +4589,7 @@ export function noteFirstSelected(setting: string | undefined, tenant: string): 
   return !!selected && (selected === 'all' || selected === tenant);
 }
 
-/** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
+/** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
@@ -5366,6 +5373,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
     }
     const host = hostFor(this.env);
     const box = secretBoxFor(this.env);
+    const outsideReleases = outsideConnectorReleasesFor(this.env);
     return resolveInjectedCredential(
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
@@ -5373,6 +5381,13 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
           (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
+        // #2614: a call from an outside connector's release, admitted again on this use, nothing cached.
+        ...(outsideReleases
+          ? {
+              outsideRelease: async (provider: string, digest: string) =>
+                (await admitOutsideConnectorRelease({ admin: host.admin, actor: CREDENTIAL_RESOLVER_ACTOR, bytes: outsideReleases.bytes, provider, digest })).release.manifest,
+            }
+          : {}),
         ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
         now: () => new Date().toISOString(),
       },
@@ -5997,7 +6012,7 @@ export function pausedConnectionsOf(value: string | undefined): ReadonlySet<stri
 function connectorSweepOptionsFor(
   env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>, owner: ConnectorSweepOwner, path: 'alarm' | 'pass',
 ): ConnectorSweepOptions {
-  const index = boundTenantDueIndex(env);
+  const index = tenantDueIndexFor(env);
   const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(async () => {
     if (typeof owner === 'object' && e.kind === 'connector' && owner.connectionId === e.connectionId) {
       console.log('connector-sweep-pilot', { connectionId: e.connectionId, path, outcome: e.outcome });
@@ -6127,7 +6142,7 @@ export default {
     } catch (err) {
       console.error('route read model: reconcile failed', err);
     }
-    // K-69's nudge (#3540), under TENANT_DUE_INDEX_NOTES only: before the handoff checks below, which
+    // K-69's nudge (#3540), wherever the index is bound: before the handoff checks below, which
     // stay as the reserve and catch whatever it did not reach.
     await nudgeTenantDueWork(env);
     const host = hostFor(env);
@@ -6189,7 +6204,7 @@ export default {
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
       // when the phase reached no scope at all.
       const passStartedAt = new Date();
-      // K-69, step 4: the phases the scopes' own wakes own (`SCOPE_WAKE_PHASES`); the pass checks them.
+      // K-69, step 4: the phases the scopes' own wakes own (the intents, and `SCOPE_WAKE_PHASES`' lake); the pass checks them.
       const wakePhases = scopeWakeAnswerFor(env);
       const holdFrom = new Date(passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS).toISOString();
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
@@ -6705,7 +6720,7 @@ export default {
         // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
-          const index = boundTenantDueIndex(env);
+          const index = tenantDueIndexFor(env);
           // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
           // once an hour under `index` (the fallback). Without an index, the walk is the only check.
           const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);

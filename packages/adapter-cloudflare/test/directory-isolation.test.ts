@@ -70,9 +70,9 @@ const SHARED_SCOPES = [
   // #2993 part 3: scopes of a class that declares scope types (scope-types.test.ts) — the worker's own directory.
   'SCOPE_TYPES_SCOPE',
   'SET_CHECK_SCOPE',
-  // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-shadow.test.ts).
+  // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-mode.test.ts).
   'SHADOW_BROKER_SCOPE',
-  // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
+  // #3704: scopes whose version the test moves, handing off to that same broker (broker-mode.test.ts) — the worker's own directory.
   'SHADOW_WAKE_SCOPE',
   // #4361 row 6: scopes with the signal socket on (read-signals.test.ts) — the worker's own directory.
   'SIGNALS_SCOPE',

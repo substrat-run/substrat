@@ -4,7 +4,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, platformActorId } from '@substrat-run/contracts';
+import {
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SCOPE_FACET_MODULE,
+  platformActorId,
+} from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalBundle } from '../src/index.js';
 
@@ -36,7 +43,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const push = (app: typeof on, worker: string, facet = true) => {
+  const push = (app: typeof on, worker: string, facet = true, brokerFacet = false) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version: '0.1.0',
@@ -49,6 +56,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     }));
     fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
     if (facet) fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
+    if (brokerFacet) fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
     return app.request(`/verticals/desk-${ulid().toLowerCase()}/deploy`, { method: 'POST', headers: auth, body: fd });
   };
 
@@ -72,5 +80,27 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     const plain = await push(off, OLDER, false);
     expect(plain.status, await plain.clone().text()).toBe(201);
     expect(deployVertical.mock.calls.at(-1)![1].supplyScopeFacet).toBeUndefined();
+  });
+
+  // #3466 (scope-facets.md §8): a supervised broker. The worker registers the broker's supervisor for the
+  // platform's class (the delivery-broker key) and its adapter reads both facets' keys.
+  const SUPERVISED_BROKER =
+    `globalThis[Symbol.for("${PLATFORM_DELIVERY_BROKER_KEY}")]; globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; ` +
+    `globalThis[Symbol.for("${PLATFORM_BROKER_FACET_KEY}")]; export default { fetch() { return new Response("ok") } }`;
+
+  it('a supervised broker\'s facet is refused where the switch is off and without supervised scopes, and uploaded beside the platform broker where both hold', async () => {
+    const off_ = await push(off, SUPERVISED_BROKER, false, true);
+    expect(off_.status).toBe(422);
+    expect(await off_.text()).toMatch(/does not ship a supervised broker's facet: remove substrat\.entry\.broker/);
+    const alone = await push(on, SUPERVISED_BROKER, false, true);
+    expect(alone.status).toBe(422);
+    expect(await alone.text()).toMatch(/scopes are not served through the supervisor/);
+    const calls = deployVertical.mock.calls.length;
+    const taken = await push(on, SUPERVISED_BROKER, true, true);
+    expect(taken.status, await taken.clone().text()).toBe(201);
+    expect(deployVertical.mock.calls.length).toBe(calls + 1);
+    const [, uploaded] = deployVertical.mock.calls.at(-1)!;
+    expect(uploaded).toMatchObject({ supplyBroker: true, supplyScopeFacet: true, supplyBrokerFacet: true });
+    expect(uploaded.modules.find((m) => m.name === PLATFORM_BROKER_FACET_MODULE)?.contentType).toBe('text/plain');
   });
 });

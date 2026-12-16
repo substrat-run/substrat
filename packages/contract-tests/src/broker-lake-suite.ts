@@ -10,7 +10,8 @@
  * `shipping`; for any other it says `not-owned`. What must hold:
  *
  * - **the gate**: an event is owed the lake only when its scope handed it off live with the lake on.
- *   In shadow, or live without the lake, the platform is never asked and the event stays the drain's;
+ *   Off, or live without the lake, the event is not handed off (K-74), the platform is never asked,
+ *   and the event stays the drain's;
  * - **once, and sealed**: an event the broker owes reaches the lake once, its payload sealed under its
  *   subject's key, and the scope stamps it shipped, so the drain then ships nothing for it;
  * - **one owner**: an event the drain shipped first is found stamped, and the platform is never asked;
@@ -124,8 +125,8 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
       await fixture.cleanup();
     });
 
-    it('gate off: in shadow, or live without the lake, no event is owed the lake and the platform is never asked', async () => {
-      for (const [mode, lakeOn] of [['shadow', true], ['live', false]] as const) {
+    it('gate off: off, or live without the lake, no event is handed off and the platform is never asked', async () => {
+      for (const [mode, lakeOn] of [['off', true], ['live', false]] as const) {
         const { t, s } = await fresh();
         // Owned at the platform too: only what the handoff carried may decide.
         owned.add(t);
@@ -133,7 +134,7 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
         const id = await emit(t, s);
         await fixture.deliverDue(t);
         await fixture.deliverDue(t);
-        expect(await fixture.owed(t, id)).toEqual(['shadow']);
+        expect(await fixture.owed(t, id)).toEqual([]);
         expect(asked(t)).toEqual([]);
         expect(shippedTimes(id)).toBe(0);
         // The drain is the lake's path, as before A6.
@@ -142,11 +143,10 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
       }
     });
 
-    it('K-74: a scope told the relay hands its events off owing it beside live, and not in shadow', async () => {
+    it('K-74: a scope told the relay hands its events off owing it beside live', async () => {
       for (const [mode, lakeOn, stored] of [
         ['live', false, 'live+relay'],
         ['live', true, 'live+lake+relay'],
-        ['shadow', true, 'shadow'],
       ] as const) {
         const { t, s } = await fresh();
         await fixture.applyMode(t, s, mode, lakeOn, true);
@@ -163,7 +163,7 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
       owned.add(t);
       await fixture.applyMode(t, s, 'live', true);
       const id = await emit(t, s, 'only-sealed-in-the-lake');
-      expect(await fixture.owed(t, id)).toEqual(['lake', 'shadow']);
+      expect(await fixture.owed(t, id)).toEqual(['lake']);
       await fixture.deliverDue(t);
       await fixture.deliverDue(t);
 
@@ -202,7 +202,8 @@ export function brokerLakeContractSuite(adapterName: string, makeFixture: () => 
       expect(asked(t)).toEqual([handedOff]);
       expect(shippedTimes(handedOff)).toBe(0);
       const after = await emit(t, s);
-      expect(await fixture.owed(t, after)).toEqual(['shadow']);
+      // Live without the lake, the event is not handed off at all (K-74): the drain's alone.
+      expect(await fixture.owed(t, after)).toEqual([]);
       expect(await drain(t, s)).toBe(2);
       await fixture.deliverDue(t);
       expect([shippedTimes(handedOff), shippedTimes(after)]).toEqual([1, 1]);
