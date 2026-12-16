@@ -60,7 +60,7 @@ import {
   type WithheldEvent,
 } from '@substrat-run/contracts';
 import { screenRelayBody, screenRelayError } from './broker-relay-erasure.js';
-import { RELAY_SUBSCRIPTION } from './broker-shadow.js';
+import { RELAY_SUBSCRIPTION } from './broker-modes.js';
 import { migrateBrokerStore } from './broker-schema.js';
 import {
   BROKER_DELIVERED_RETENTION_MS,

@@ -438,8 +438,6 @@ export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
  * scopes, and loads its facet through the same Worker Loader.
  */
 export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
-/** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
-export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =

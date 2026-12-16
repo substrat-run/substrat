@@ -14,7 +14,6 @@
  * - the live receiver (A5) reads an intent's state from its scope and asks the control plane to drain
  *   it, as `definePlatformDeliveryBrokerDO`'s does from the script's env;
  * - the lake receiver (A6) reads an event's state and asks the control plane to ship it;
- * - the staff comparison reads each scope's witness;
  * - the telemetry dataset and the two lake streams, the counts' and the delivery events' (#3474,
  *   #3472): each one the supervisor's script binds, it names in the facet's env (`BROKER_CARRIED_KEY`),
  *   and the broker hands what it would have written to the handle. Points are held through the call
@@ -39,7 +38,6 @@ import {
   type DeliveryPolicyInput,
   type EventLakeState,
   type IntentState,
-  type WitnessReader,
 } from '@substrat-run/kernel';
 import { brokerClass, type DeliveryBrokerDOClass, type DeliveryBrokerOptions } from './delivery-broker-do.js';
 import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv, type BrokerPlatformHandle as Handle } from './broker-facet-seam.js';
@@ -107,8 +105,8 @@ export function handleTelemetrySink(env: BrokerFacetEnv): BrokerTelemetrySink & 
 }
 
 /**
- * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s recorder, live
- * receiver, lake receiver and witness, each reaching out through the supervisor. The overrides are a
+ * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s live receiver and
+ * lake receiver, each reaching out through the supervisor. The overrides are a
  * fixture's levers (shorter waits, a policy that retries sooner); production passes none.
  */
 export function definePlatformDeliveryBrokerFacet(
@@ -122,7 +120,6 @@ export function definePlatformDeliveryBrokerFacet(
   } = {},
 ): DeliveryBrokerDOClass<BrokerFacetEnv> {
   return defineDeliveryBrokerFacet({
-    shadow: true,
     ...(overrides.timing ? { timing: overrides.timing } : {}),
     ...(overrides.random ? { random: overrides.random } : {}),
     ...(overrides.now ? { now: overrides.now } : {}),
@@ -148,8 +145,6 @@ export function definePlatformDeliveryBrokerFacet(
           ...(overrides.lakeSettleWaitsMs ? { settleWaitsMs: overrides.lakeSettleWaitsMs } : {}),
         }),
     },
-    witness: (env): WitnessReader => (scope, before, limit, since) =>
-      env.platform().witness(scope.scopeId, scope.start, before, limit, ...(since === undefined ? [] : [since])),
     relay: (env) => (brokerCarriedOf(env).has('relay') ? handleRelay(env) : null),
   });
 }

@@ -20,7 +20,6 @@ import {
   BROKER_DELIVERY_LAKE_BINDING,
   BROKER_LAKE_BINDING,
   BROKER_TELEMETRY_BINDING,
-  type DeliveryWitness,
   type IntentState,
 } from '@substrat-run/kernel';
 import { defineDeliveryBrokerSupervisorDO, type DeliveryBrokerSupervisorEnv } from '../../src/delivery-broker-supervisor-do.js';
@@ -149,10 +148,6 @@ export class FakeScopeDO extends DurableObject {
   async eventLakeState(_id: string): Promise<'absent'> {
     await this.#count();
     return 'absent';
-  }
-  async deliveryWitness(): Promise<DeliveryWitness[]> {
-    await this.#count();
-    return [];
   }
   /** An intent committed and pending in this scope. */
   async commit(id: string): Promise<void> {
