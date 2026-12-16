@@ -7,8 +7,8 @@
  *   node scripts/lake-seal-census.mjs --print-sql --since <ISO> --cutover <ISO> --until <ISO> [--tenant <id>]
  *       the census queries (EXPERIMENTAL shape predicate), their hashes, and an export skeleton
  *   node scripts/lake-seal-census.mjs --print-calibration-sql --tenant <id> --ids <id,id,…> --since <ISO> --until <ISO>
- *       the predicate's bucket for hand-picked ids (synthetic fixtures, or rows the one-event
- *       pilot check has judged), to set beside what `payloadShape` read for each
+ *       the predicate's bucket for hand-picked ids (synthetic fixtures, or rows whose shape was
+ *       judged by hand), to set beside what `payloadShape` read for each
  *   node scripts/lake-seal-census.mjs --export <file> [--json]
  *       the verdict on a filled-in export
  *
@@ -20,7 +20,7 @@
  * Exit 0: pass. 1: fail. 2: unproven (the output says why). 3: a usage error.
  */
 import { readFileSync } from 'node:fs';
-import { exitCodeOf } from './lake/pilot-judge.mjs';
+import { exitCodeOf } from './lake/seal-rules.mjs';
 import { CENSUS_FORMAT, SHAPE_PREDICATE, calibrationQuery, censusQueries, judgeCensus, sha256 } from './lake/seal-census.mjs';
 
 const argv = process.argv.slice(2);

@@ -252,7 +252,8 @@ listed them as deferred:
   sweeper in between. The hosted control plane's uploader binds
   `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
   alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
-  `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+  `SUBSTRAT_CADENCE_DUE=alarm` beside it, which the hosted uploader binds too (unset in a self-hosted
+  adapter's own configuration), a schedule with a fixed cadence runs
   from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
   platform-intent drain arms the scope's own wake too, and so can the lake drain (behind
   `SCOPE_WAKE_PHASES=events`, unset by default). The `*/15` pass still runs, as the check.

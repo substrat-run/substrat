@@ -343,7 +343,7 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
-    ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue', 'deliveryComparison'),
+    ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue'),
     revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
     connectorUploadAttachment: [{ ...both, connectionId: X, filename: 'a.txt', contentType: 'text/plain', body: new Uint8Array([1]) }],
     facetEvents: [S, { groupBy: { kind: 'type' } }],
