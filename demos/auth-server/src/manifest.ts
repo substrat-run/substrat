@@ -190,7 +190,8 @@ export const AUTH_SERVER_ENV: EnvVarSpec[] = [
  * (RFC 7591), so an installing app that `requires: ['oidc-issuer']` can be bound to an
  * instance of it — issuer resolved from the instance's hostname, client minted by dynamic
  * registration — instead of hand-copied OIDC_* env (#427). MIRRORED in `package.json`
- * `substrat.provides` (what `substrat push` carries); the drift test guards the pair.
+ * `substrat.offers` as `@substrat/oidc-issuer@1`, which `substrat push` folds into `provides`
+ * (D-89); the drift test guards the pair.
  */
 export const AUTH_SERVER_PROVIDES = ['oidc-issuer'];
 

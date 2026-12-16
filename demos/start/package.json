@@ -89,8 +89,8 @@
     "outbound": [
       "challenges.cloudflare.com"
     ],
-    "requires": [
-      "oidc-issuer"
+    "uses": [
+      "@substrat/oidc-issuer@1"
     ],
     "devServers": [
       {

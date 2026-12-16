@@ -9,8 +9,8 @@
     "name": "Auth Server",
     "permissions": "src/permissions.ts",
     "tenant": "substrat-9yjbbn",
-    "provides": [
-      "oidc-issuer"
+    "offers": [
+      "@substrat/oidc-issuer@1"
     ],
     "sendsEmail": true,
     "outbound": [
