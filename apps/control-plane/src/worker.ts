@@ -152,7 +152,6 @@ import {
   CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -1266,19 +1265,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
-   * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
-   * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
-   * none. `all`, or a comma list of tenant ids. The drain stays the real path.
+   * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
+   * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.
    */
-  DELIVERY_BROKER_SHADOW?: string;
-  /** Additional tenant IDs for production installs whose running version has the platform broker. */
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
-  /**
-   * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
-   * pairs; live implies shadow. Unset or `off` (the default): none.
-   */
-  DELIVERY_BROKER_LIVE?: string;
-  /** One exact registered issuer app. Its scheduled fallback uses the same serialized drain. */
   AUTH_SERVER_MAIL_BROKER_APP?: string;
   /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
   AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
@@ -1317,8 +1306,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EGRESS_GATE_SERVICE?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
-   * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
-   * is off. Production installs only, and only where the scope's drain object can ship the lake.
+   * `<tenant id>:<registry app slug>` pairs whose scope is live (`delivery-broker-switch.ts`); lake
+   * without live is off. Production installs only, and only where the scope's drain object can ship the lake.
    * Unset or `off` (the default): none, and the drain ships every event as before.
    */
   DELIVERY_BROKER_LAKE?: string;
@@ -1392,19 +1381,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * platform's one consent callback, which stores the tenant's connection.
    */
   ENVIRONMENT_OWN_CONNECT_CREDENTIAL?: string;
-  /**
-   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
-   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
-   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
-   */
-  CONNECT_LINK_SEND?: string;
-  /**
-   * #3374 (b), #3476 (the write-only door): `on` makes the platform's credential form take a pasted
-   * connection credential a vertical asked for by writing (`connect-credential`). Anything else, unset
-   * included, renders no form and stores nothing, and the drain refuses each such request with an
-   * event. The upsert relay a vertical calls up to is unchanged either way.
-   */
-  CONNECT_CREDENTIAL_FORM?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -1968,12 +1944,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PASS_RECORDS?: string;
   /**
-   * Process v1: `on` makes every pushed vertical's scopes check a process's entity on resume and bound
-   * a process that holds nothing by a deadline (`SUBSTRAT_PROCESS_RESUME`, bound at upload). Unset ⇒
-   * processes behave as v0. Takes effect for a script at its next upload or serve.
-   */
-  VERTICAL_PROCESS_RESUME?: string;
-  /**
    * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
    * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
    * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
@@ -2278,8 +2248,6 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
-    // Process v1: off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
@@ -3159,7 +3127,6 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
     senders: mailSendersFor(env),
   });
   return {
-    enabled: env.CONNECT_LINK_SEND === 'on',
     mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
     resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
     revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
@@ -5057,7 +5024,7 @@ export function drainKickOf(body: {
  * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
  * environment's scope in it.
  */
-export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LIVE_TENANTS'>, rec: Scope | null | undefined): DeliveryBrokerMode {
+export function deliveryModeForScope(env: Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP'>, rec: Scope | null | undefined): DeliveryBrokerMode {
   return deliveryOfScope(env, rec).mode;
 }
 
@@ -5073,9 +5040,6 @@ export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | '
 export function deliveryOfScope(
   env: Pick<
     Env,
-    | 'DELIVERY_BROKER_SHADOW'
-    | 'DELIVERY_BROKER_LIVE_TENANTS'
-    | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
@@ -5101,10 +5065,12 @@ export function deliveryOfScope(
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
   // G (#3473): only where the scope is live, which `drainRetiredFor` already requires of the tenant.
   const retired = switches.drainRetiredFor(rec.tenantId, rec.vertical) ? { drainRetired: true as const } : {};
+  // K-74: the issuer whose mail the broker carries is live in production where the control plane routes
+  // its mail to its broker; any other issuer scope hands nothing off.
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
-    return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+    return environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
       ? { mode, issuerMail: true, ...retired }
-      : { mode: 'shadow', ...named };
+      : { mode: 'off' };
   }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
@@ -5392,8 +5358,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
  * Use the same capability decision before telling a scope live, holding intents or handing off its lake.
  * G (#3473): a retired drain holds every intent for the broker, whatever its age, so it is kept only for
  * a scope proven to hand its intents to one: a live production install whose running version carries the
- * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
- * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
+ * platform's broker. A named environment and an issuer stay live and keep the time-based hold, which is
+ * their only way to delivery. A production install whose version is not proven, or whose read failed, is
+ * not live at all: its mode is `off`, so the drain runs its intents with no hold.
  */
 export async function effectiveDeliveryOfScope(
   env: Env,
@@ -5403,28 +5370,25 @@ export async function effectiveDeliveryOfScope(
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
-  // `all` judges a production install alone. A named environment and an issuer are as they were under it:
-  // the one's script is no version the registry can place, the other's mail is named by its own pair.
-  const install = selected.mode === 'live' && isPrimaryScope(rec);
+  // K-74: a production install is judged by its running version. A named environment and an issuer are
+  // asked nothing: the one's script is no version the registry can place, the other's mail is configured.
+  const install = selected.mode === 'live' && isPrimaryScope(rec) && !selected.issuerMail;
   const proof = switches.liveProofFor(rec.tenantId, rec.vertical, install);
   if (!proof && !selected.drainRetired) return selected;
 
-  // Only regular production installs qualify. Keep the prior selection for an issuer, named
-  // environment or an unknown or failed capability read. An issuer can also arrive here already
-  // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
+  // Only regular production installs are read. An issuer or a named environment keeps its selection
+  // without the drain's retirement; an install with no version read, or a failed one, is drain only.
   const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible
     ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
     : null;
-  // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
+  // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
-  const proven = verdict === 'leaves' || (verdict === 'withoutSweepHandOff' && proof !== 'leaves');
-  if (!proven) return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
-  // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
-  // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
-  if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
+  // The drain leaves a scope only where its version was recorded at push as one whose scopes hand a
+  // sweeper's report to the broker (#4281), the `leaves` verdict. Any other install is drain only.
+  if (verdict !== 'leaves') return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   return selected;
 }
 
@@ -5776,6 +5740,8 @@ async function drainOneScope(
         resolveVerticalForScope,
         // #3530 step 5: a named environment's queued call, through the router, only while switched on.
         ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+        // K-63: a queued call to an unbound people master is refused as the router refuses one.
+        ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
@@ -5821,12 +5787,11 @@ async function drainOneScope(
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
-      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      // mails it through its own sender, so the URL is never in the scope.
       [CONNECT_LINK_SEND_KIND]: oncePerIntent(claimIntentFor(env), connectLinkSendHandler(connectLinkSendDepsFor(env, host))),
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
-      // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
-      // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
-      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR, enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
+      // form below, never here: the drain leaves a fresh one alone and settles an expired one.
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -7479,15 +7444,14 @@ export default {
     // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
     // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
-    // event. The value is never logged, echoed, or written anywhere but the connection store. Off
-    // unless CONNECT_CREDENTIAL_FORM is on. The upsert relay above stays accepted until step 7.
+    // event. The value is never logged, echoed, or written anywhere but the connection store. The
+    // upsert relay above stays accepted until step 7.
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
       return {
         host,
         actor: CONNECTION_RELAY_ACTOR,
-        enabled: env.CONNECT_CREDENTIAL_FORM === 'on',
         // The drain's switch, read by the form too, so a named environment's request is refused at the
         // page whether or not the drain has reached it yet.
         ownReach: env.ENVIRONMENT_OWN_CONNECT_CREDENTIAL === 'on',

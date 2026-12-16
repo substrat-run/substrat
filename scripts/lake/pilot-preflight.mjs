@@ -163,11 +163,11 @@ export function judgePreflight({ tenantId, app, readiness, records, comparisons,
   if (!record) item('record', 'unread', 'checker', `the scope's directory record was not read: no servingRef or version`);
 
   if (row.mode === 'live') item('live', 'met', 'owner', `the broker is live for ${lit}`);
-  else item('live', 'owed', 'owner', `the broker is ${row.mode} for the scope: add ${lit} to DELIVERY_BROKER_LIVE`);
+  else item('live', 'owed', 'owner', `the broker is ${row.mode} for the scope: serve a version of the app that hands everything to the broker`);
 
   const intents = row.configured?.intents;
   if (intents?.path === 'broker') item('intents', 'met', 'owner', 'intents are configured to the broker');
-  else item('intents', 'owed', 'owner', `intents go to the ${intents?.path ?? 'unknown'} path${intents?.why ? ` (${intents.why})` : ''}${row.mode === 'live' ? '' : ', which the live switch above changes'}`);
+  else item('intents', 'owed', 'owner', `intents go to the ${intents?.path ?? 'unknown'} path${intents?.why ? ` (${intents.why})` : ''}${row.mode === 'live' ? '' : ', which a live scope changes'}`);
 
   if (row.platformBroker === true) item('platform-broker', 'met', 'owner', 'the serving version carries the platform broker');
   else if (row.platformBroker === 'unread') item('platform-broker', 'unread', 'checker', `the serving version's platformBroker was not read`);
@@ -219,7 +219,7 @@ export function lakeRemedy(why, lit) {
       return 'the switch is set, but this control-plane deployment cannot ship a scope\'s lake from its drain object: its deployment configuration, not the switch';
     case 'not-switched':
     case 'shadow-only':
-      return 'follows the live switch above';
+      return 'follows the scope being live, above';
     case 'pushed-before-broker':
     case 'no-platform-broker':
       return 'serve the app again after a release that supplies the platform broker';

@@ -46,18 +46,19 @@ describe('a self-host directory whose table predates the column its index names'
     }
   };
 
-  it('_substrat_connections without owner_scope_id or the live index: opens, gains both, keeps its row', async () => {
+  it('_substrat_connections without owner_scope_id, release_digest or the live index: opens, gains them, keeps its row', async () => {
     stage([
       'DROP INDEX _substrat_connections_live_account',
       'ALTER TABLE _substrat_connections DROP COLUMN owner_scope_id',
+      'ALTER TABLE _substrat_connections DROP COLUMN release_digest',
       `INSERT INTO _substrat_connections (id, tenant_id, vertical, provider, label, status, scopes, created_by, created_at)
        VALUES ('01JPRECOLUMNCONNAAAAAAAAAA', '01JPRECOLUMNTENANTAAAAAAAA', 'acme-crm', 'planima', 'planima', 'active', '[]', 'staff', '2026-01-01T00:00:00.000Z')`,
     ]);
     await new SqliteScopeHost({ dir }).close();
-    const seen = read('_substrat_connections', '_substrat_connections_live_account', 'SELECT id, owner_scope_id FROM _substrat_connections');
+    const seen = read('_substrat_connections', '_substrat_connections_live_account', 'SELECT id, owner_scope_id, release_digest FROM _substrat_connections');
     expect(seen.table).toMatch(/owner_scope_id/);
     expect(seen.index).toContain("COALESCE(owner_scope_id, '')");
-    expect(seen.rows).toEqual([{ id: '01JPRECOLUMNCONNAAAAAAAAAA', owner_scope_id: null }]);
+    expect(seen.rows).toEqual([{ id: '01JPRECOLUMNCONNAAAAAAAAAA', owner_scope_id: null, release_digest: null }]);
   });
 
   it('_substrat_sweep_runs without request_id or its dedupe index: opens, gains both, keeps its row', async () => {

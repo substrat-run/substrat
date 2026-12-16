@@ -90,9 +90,9 @@ pnpm add @substrat-run/adapter-cloudflare
 - **The delivery broker** — one Durable Object per (tenant, app, environment) that takes a scope's
   outgoing messages after commit and owns their delivery: retries, a pause per receiver, ordering
   per key and a dead letter kept 14 days. Production's is named `<tenant>/<app>`, as it was before
-  environments; a named environment given connections of its own has a broker of its own. It runs behind two per-tenant switches, both off by default
-  (`DELIVERY_BROKER_SHADOW` beside the drain, `DELIVERY_BROKER_LIVE` as the path for intents), so
-  the control plane's drain is still what delivers today. The pure host runs the same contract.
+  environments; a named environment given connections of its own has a broker of its own. A
+  production install hands its intents to its broker once its running version is recorded as handing
+  everything to it; any other install keeps the control plane's drain. The pure host runs the same contract.
 - **The directory's split objects** — a registry object and one directory object per tenant
   (K-68), created beside `ControlPlaneDO` and kept as a copy of it by a trigger-captured
   dual-write, a backfill and a comparison, each behind its own switch (`DIRECTORY_MIRROR`,
