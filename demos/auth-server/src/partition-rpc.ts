@@ -1,5 +1,5 @@
 import type { DBAdapter, DBAdapterInstance } from 'better-auth';
-import type { ClaimedBucket } from './partition-claims.js';
+import type { ClaimAnswer, ClaimedBucket } from './partition-claims.js';
 import type { Partition, PartitionLayout } from './partitioned-adapter.js';
 import { partitionOf, type Claim, type QueryMethod } from './partition-route.js';
 import { partitionedPeople, type People } from './people.js';
@@ -16,7 +16,7 @@ import type { PersonOpName } from './person-ops.js';
 export interface PartitionRpc {
   query(method: QueryMethod, args: Record<string, unknown>): Promise<unknown>;
   claimFind(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
-  claimPut(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean>;
+  claimPut(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<ClaimAnswer>;
   claimRelease(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void>;
   /** One of the issuer's own person operations (`src/person-ops.ts`), over this partition's rows. */
   personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown>;
