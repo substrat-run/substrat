@@ -198,7 +198,16 @@ export type EmittedContractMembers = z.infer<typeof emittedContractMembers>;
 export const emittedContractOffer = z
   .object({
     operations: z
-      .record(memberName, z.object({ operation: z.string().min(1), input: contractSchema, output: contractSchema }))
+      .record(
+        memberName,
+        z.object({
+          operation: z.string().min(1),
+          input: contractSchema,
+          output: contractSchema,
+          // D-89 (row 14 step 3-3): the output fields withheld from a use without personal data.
+          personal: z.array(z.string().min(1)).optional(),
+        }),
+      )
       .optional(),
     events: z.record(memberName, z.object({ type: z.string().min(1), payload: contractSchema })).optional(),
     entities: z.record(memberName, offeredEntity).optional(),

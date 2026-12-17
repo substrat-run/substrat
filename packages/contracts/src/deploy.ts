@@ -2232,6 +2232,10 @@ export const permissionRegistryOffer = z.object({
   operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
   events: z.array(eventType).min(1).optional(),
+  // D-89 (row 14 step 3-3): per operation, the output fields withheld from a use without personal
+  // data. Omitted when none, so an offer that withholds nothing keeps its digest; unmarking a field
+  // is a widening, so it moves the digest and a promote asks.
+  personal: z.array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1) })).min(1).optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
@@ -2997,14 +3001,22 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  */
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; events: Set<string>; declaredBy: Set<string> }>();
+  const rows = new Map<
+    string,
+    { operations: Set<string>; permissions: Set<string>; events: Set<string>; personal: Map<string, Set<string>>; declaredBy: Set<string> }
+  >();
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const o of m.manifest.offers ?? []) {
-      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), declaredBy: new Set() };
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), personal: new Map(), declaredBy: new Set() };
       for (const op of o.operations) row.operations.add(op);
       for (const p of o.permissions) row.permissions.add(p);
       for (const type of o.events ?? []) row.events.add(type);
+      for (const p of o.personal ?? []) {
+        const fields = row.personal.get(p.operation) ?? new Set<string>();
+        for (const f of p.fields) fields.add(f);
+        row.personal.set(p.operation, fields);
+      }
       row.declaredBy.add(m.manifest.id);
       rows.set(o.contract, row);
     }
@@ -3016,6 +3028,13 @@ function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | '
       operations: [...r.operations].sort(cmp),
       permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
       ...(r.events.size ? { events: [...r.events].sort(cmp) } : {}),
+      ...(r.personal.size
+        ? {
+            personal: [...r.personal.entries()]
+              .sort(([a], [b]) => cmp(a, b))
+              .map(([operation, fields]) => ({ operation, fields: [...fields].sort(cmp) })),
+          }
+        : {}),
       declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
     }));
 }

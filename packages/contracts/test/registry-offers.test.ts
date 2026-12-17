@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { buildPermissionRegistry, pushedPermissionRegistry, type PermissionsInput } from '../src/deploy.js';
+import { offerSpec } from '../src/peer.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
 type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[] };
@@ -57,7 +58,7 @@ describe('the promote diff itemises an offer', () => {
   it('reads a new offer, a gained operation or a gained key as a widening and the reverse as a narrowing, itemised so not named again', () => {
     const d = diffRegistries(narrow, wide);
     expect(d.offerChanges).toEqual([
-      { contract: '@todo/lists@1', addedOperations: ['items/add'], removedOperations: [], addedEvents: [], removedEvents: [], added: ['lists:write'], removed: [], isNew: false, isGone: false },
+      { contract: '@todo/lists@1', addedWithheld: [], removedWithheld: [], addedOperations: ['items/add'], removedOperations: [], addedEvents: [], removedEvents: [], added: ['lists:write'], removed: [], isNew: false, isGone: false },
     ]);
     expect(registryDirection(d)).toBe('adds');
     expect(registryDirection(diffRegistries(wide, narrow))).toBe('removes');
@@ -86,6 +87,28 @@ describe('the promote diff itemises an offer', () => {
     expect(offerNote(narrowed.offerChanges[0]!)).toContain('no longer receives lists.updated');
     expect(offerNote(diffRegistries(reg(), before).offerChanges[0]!)).toContain('receives lists.created');
     expect(offerNote(diffRegistries(before, reg()).offerChanges[0]!)).toContain('no longer receives lists.created');
+  });
+
+  // D-89 (row 14 step 3-3): a field no longer withheld reaches a use without personal data (a widening).
+  it('carries the withheld fields into the pushed registry, and reads a field no longer withheld as a widening', () => {
+    const offer = { contract: '@todo/lists@1', operations: ['lists/read', 'lists/get'], permissions: ['lists:read'] };
+    const build = (personal: { operation: string; fields: string[] }[]) => pushedPermissionRegistry.parse(buildPermissionRegistry(surface([
+      { id: '@fixture/lists', offers: [{ ...offer, personal }] },
+      { id: '@fixture/items', offers: [{ ...offer, personal: [{ operation: 'lists/read', fields: ['owner'] }] }] },
+    ] as never)));
+    const before = build([{ operation: 'lists/read', fields: ['email'] }, { operation: 'lists/get', fields: ['email'] }]);
+    const after = build([{ operation: 'lists/read', fields: ['email'] }]);
+    expect(before.offers?.[0]?.personal).toEqual([
+      { operation: 'lists/get', fields: ['email'] },
+      { operation: 'lists/read', fields: ['email', 'owner'] },
+    ]);
+    const widened = diffRegistries(before, after);
+    expect(widened.offerChanges[0]).toMatchObject({ addedWithheld: [], removedWithheld: ['lists/get.email'] });
+    expect(registryDirection(widened)).toBe('adds');
+    expect(registryDirection(diffRegistries(after, before))).toBe('removes');
+    expect(offerNote(widened.offerChanges[0]!)).toContain('now receives lists/get.email without receiving personal data');
+    expect(unitemisedRegistryChanges(before, after, widened)).toEqual([]);
+    expect(offerSpec.safeParse({ ...offer, personal: [{ operation: 'lists/gone', fields: ['email'] }] }).success).toBe(false);
   });
 
   it('is no itemised change when only the declaring module moved, and names the field instead', () => {
