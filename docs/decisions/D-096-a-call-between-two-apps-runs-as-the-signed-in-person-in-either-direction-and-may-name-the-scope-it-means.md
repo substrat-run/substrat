@@ -15,6 +15,14 @@ tracking: ["#3161", "#3436"]
 > What is built is in [target-architecture.md](../target-architecture.md) §3, and only there.
 >
 > **Ratified 2026-12-11 by the owner, with the recommended answer to each question below.**
+>
+> **Owner's answer, 2026-12-17.** The path for a call made as the person never reads the control plane's
+> `ControlPlaneDO` directly. It reads the edge read model of
+> [K-72](./K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md) with a short
+> in-memory cache, at most 60 seconds, and 10 seconds was chosen. A rebind therefore takes effect after KV's
+> propagation plus that cache, which is accepted because bindings change very rarely. A KV miss must not
+> fall back to a synchronous directory read. Built in
+> [#4727](https://github.com/substrat-run/substrat/pull/4727).
 
 **An app calls another as itself, or as the person signed in to it.** The dependency says which, per
 contract, and as itself is the default (D-89). Both work the same way whichever app is the plugin and

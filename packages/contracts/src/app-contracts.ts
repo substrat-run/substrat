@@ -215,12 +215,14 @@ export const emittedContractOffer = z
 export type EmittedContractOffer = z.infer<typeof emittedContractOffer>;
 
 /**
- * A use as `model.json` carries it: the members it relies on, and (D-89 Q3) whom it acts as and
- * whether personal data reaches it, each written only when it is not the default.
+ * A use as `model.json` carries it: the members it relies on, (D-89 Q3) whom it acts as and whether
+ * personal data reaches it, and (D-89, owner decision 2026-12-17) whether it is optional, each written
+ * only when it is not the default.
  */
 export const emittedContractUse = emittedContractMembers.extend({
   as: z.literal('person').optional(),
   personalData: z.literal(true).optional(),
+  optional: z.literal(true).optional(),
 });
 export type EmittedContractUse = z.infer<typeof emittedContractUse>;
 
@@ -250,10 +252,17 @@ export interface EmittedAppContracts {
   readonly plugin?: true;
 }
 
-/** The refusal that spans fields: a plugin uses at least one contract (§4), or it has no host. */
+/**
+ * The refusals that span fields: a plugin uses at least one contract (§4), or it has no host; and none of
+ * its uses is optional, since its host is the one install every use binds to (D-89, 2026-12-17).
+ */
 export function pluginWithoutUse(model: { readonly plugin?: true; readonly uses?: Readonly<Record<string, unknown>> }): string | null {
-  return model.plugin && Object.keys(model.uses ?? {}).length === 0
-    ? 'a plugin uses at least one contract: its host is the app its uses bind to (app-contracts §4)'
+  if (!model.plugin) return null;
+  const uses = Object.entries(model.uses ?? {});
+  if (uses.length === 0) return 'a plugin uses at least one contract: its host is the app its uses bind to (app-contracts §4)';
+  const optional = uses.filter(([, u]) => (u as { optional?: unknown } | null)?.optional === true).map(([c]) => c);
+  return optional.length > 0
+    ? `a plugin's use is never optional: its host is the one install every use binds to (${optional.sort().join(', ')})`
     : null;
 }
 
