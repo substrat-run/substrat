@@ -42,7 +42,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'transitionScope', 'transitionScopeOrRefusal', 'archiveScopeFamilyOrRefusal', 'childScopeIds', 'defineRole',
   'defineRoleOrRefusal', 'listRoles', 'getRole', 'writeTenantTuple', 'assignTenantRole',
   'writeOrgTenantTuple', 'writeTenantSystemGrant', 'readHostname', 'resolveVerticalInstance',
-  'resolvePeerInstance', 'peerBinding', 'peerBindings', 'contractBindingsTo', 'contractBindingTargets', 'homeScopeOf', 'listEnvironments',
+  'resolvePeerInstance', 'peerBinding', 'peerBindings', 'contractBindingsTo', 'contractBindingTargets', 'fleetEntitlements', 'homeScopeOf', 'listEnvironments',
   'defineEnvironmentAndAudit', 'removeEnvironmentAndAudit', 'setEnvironmentServingAndAudit',
   'claimEnvironmentServe', 'releaseEnvironmentServe', 'setEnvironmentEffectsAndAudit', 'setEnvironmentPeerRecordingAndAudit', 'setEnvironmentConnectorRecordingAndAudit', 'setEnvironmentPeerPairAndAudit', 'setEnvironmentSettingAndAudit', 'setEnvironmentSecretAndAudit', 'environmentSecrets', 'connectionReach', 'recordedConnector',
   'setPeerBinding', 'peerCallTarget', 'relaySubscribers', 'readRoute', 'readRegionRoute', 'demoteCanonical', 'upsertHostname',

@@ -12,6 +12,7 @@
 import {
   isPrimaryScope,
   contractsToInstalls,
+  entitlementsOfTenants,
   provisionReconcileTarget,
   reconcileProgressOf,
   runningVersionOf,
@@ -33,8 +34,9 @@ import {
 } from '@substrat-run/contracts';
 import { PLATFORM_SWEEP_ACTOR, RECONCILE_ON_WAKE_ACTOR } from './provision-reconcile-intent.js';
 
-/** What both readings read of the directory. `contractBindingTargets` is absent from a fake that predates it. */
-type InstallsAdmin = Pick<HostAdmin, 'listScopes' | 'verticalServing'> & Partial<Pick<HostAdmin, 'contractBindingTargets'>>;
+/** What both readings read of the directory. The two fleet reads are absent from a fake that predates them. */
+type InstallsAdmin = Pick<HostAdmin, 'listScopes' | 'verticalServing'> &
+  Partial<Pick<HostAdmin, 'contractBindingTargets' | 'fleetEntitlements'>>;
 
 export async function readReconcileProgress(
   admin: InstallsAdmin,
@@ -43,22 +45,25 @@ export async function readReconcileProgress(
   now: () => Date = () => new Date(),
 ): Promise<ReconcileProgressReading> {
   const asOf = instant.parse(now().toISOString());
-  const { scopes, servingVersionId, serving, contractsTo } = await readInstalls(admin, actor, vertical);
-  return reconcileProgressReading.parse(reconcileProgressOf(vertical, servingVersionId, scopes, serving, contractsTo, asOf));
+  const { scopes, servingVersionId, serving, contractsTo, entitlementsOf } = await readInstalls(admin, actor, vertical);
+  return reconcileProgressReading.parse(
+    reconcileProgressOf(vertical, servingVersionId, scopes, serving, contractsTo, entitlementsOf, asOf),
+  );
 }
 
 /** The vertical's active scopes and what it serves: the one read both readings count from. */
 async function readInstalls(admin: InstallsAdmin, actor: PlatformActorId, vertical: string) {
-  const [scopes, state, contractsTo] = await Promise.all([
+  const [scopes, state, contractsTo, entitlementsOf] = await Promise.all([
     admin.listScopes(actor, { vertical, status: 'active' }),
     admin.verticalServing(actor, vertical),
     contractsToInstalls(admin, actor),
+    entitlementsOfTenants(admin, actor),
   ]);
   // K-65 (#3539 part 2): an install on an earlier major is reconciled against what its script runs.
   const serving: ServingPointer | null = state
     ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
     : null;
-  return { scopes, servingVersionId: state?.versionId ?? null, serving, contractsTo };
+  return { scopes, servingVersionId: state?.versionId ?? null, serving, contractsTo, entitlementsOf };
 }
 
 /** One admin-log page of receipts, and how many pages' worth of rows one parity reading reads at most, across its tenants. */
@@ -133,8 +138,8 @@ export async function readReconcileParity(
   const asOf = instant.parse(now().toISOString());
   const since = instant.parse(query.since);
   const until = query.until === undefined ? null : instant.parse(query.until);
-  const { scopes, servingVersionId, serving, contractsTo } = await readInstalls(admin, actor, vertical);
-  const progress = reconcileProgressOf(vertical, servingVersionId, scopes, serving, contractsTo, asOf);
+  const { scopes, servingVersionId, serving, contractsTo, entitlementsOf } = await readInstalls(admin, actor, vertical);
+  const progress = reconcileProgressOf(vertical, servingVersionId, scopes, serving, contractsTo, entitlementsOf, asOf);
   const installs = new Map<string, Scope>(scopes.filter((s) => s.vertical === vertical && s.status === 'active' && isPrimaryScope(s)).map((s) => [s.id, s]));
 
   // Keep the latest receipt (first met, newest first) and all paths seen for each install and version.
@@ -234,7 +239,12 @@ export async function readReconcileParity(
     if (running === null) continue;
     const r = rowOf(running);
     r.installs += 1;
-    const behind = provisionReconcileTarget(s, serving, contractsTo && (contractsTo.get(s.id) ?? []));
+    const behind = provisionReconcileTarget(
+      s,
+      serving,
+      contractsTo && (contractsTo.get(s.id) ?? []),
+      entitlementsOf && (entitlementsOf.get(s.tenantId) ?? []),
+    );
     if (behind === null) {
       r.settled += 1;
       r.settledBy[receiptsByVersion.get(running)?.get(s.id)?.latest ?? 'before'] += 1;

@@ -32,7 +32,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
   const asStaff = { [DEV_ACTOR_HEADER]: staff };
   const T = tenantId.parse(ulid());
   const SLUG = 'parity';
-  const DONE = { retirementsFinished: true, boundShapes: [] };
+  const DONE = { retirementsFinished: true, boundShapes: [], entitlements: [] };
 
   let dir: string;
   let host: SqliteScopeHost;
