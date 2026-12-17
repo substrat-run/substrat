@@ -21,7 +21,7 @@
  * an install with no receipt, one whose receipt left something open, and one the warm-up woke that
  * did not ask. Same rule, same reach, same receipt.
  */
-import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
+import { isPrimaryScope, provisionReconcileTarget, runningVersionOf, seatedContractsOf, seatedEntitlementsOf, type HostAdmin, type ReconcileOutcome, type ServingPointer } from '@substrat-run/kernel';
 import { platformActorId, verticalSlug, type PlatformActorId, type ProvisionReconcileResult, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
@@ -49,7 +49,7 @@ export const PLATFORM_SWEEP_ACTOR: PlatformActorId = platformActorId.parse('01JZ
 export const RECONCILE_ALARM_ACTOR: PlatformActorId = platformActorId.parse('01JZ00000000000000000000RA');
 
 export interface InstallReconcileDeps {
-  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned' | 'contractBindingsTo'>;
+  admin: Pick<HostAdmin, 'getScopeRecord' | 'verticalServing' | 'markScopeProvisioned' | 'contractBindingsTo' | 'listEntitlements'>;
   /** Who reads the directory and writes the receipt, so its admin-log row names the path. */
   actor: PlatformActorId;
   /**
@@ -114,7 +114,8 @@ async function judgeInstall(
     ? { ref: state.ref, versionId: state.versionId, ...(state.earlier ? { earlier: state.earlier } : {}) }
     : null;
   const contracts = seatedContractsOf(await deps.admin.contractBindingsTo(deps.actor, tenantId, scopeId));
-  const due = provisionReconcileTarget(rec, serving, contracts);
+  const entitlements = seatedEntitlementsOf(await deps.admin.listEntitlements(deps.actor, tenantId));
+  const due = provisionReconcileTarget(rec, serving, contracts, entitlements);
   return due ? { due: due.target } : { settled: { outcome: 'up-to-date', versionId: runningVersionOf(rec, serving) } };
 }
 
