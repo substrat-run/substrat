@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -2980,6 +2980,48 @@ export class VerticalClient {
       throw new ControlPlaneError(502, `app answered scope-object-id without an object id for scope ${scopeId}`);
     }
     return ids;
+  }
+
+  /**
+   * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
+   * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
+   * shape is a wire disagreement and throws too, so no wrong state is counted.
+   */
+  async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
+    return this.facetMoveAnswer('facet-move state', facetMoveState, await this.getInternal<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`));
+  }
+
+  /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
+  async requestFacetMove(scopeId: ScopeId): Promise<FacetMoveRequested> {
+    return this.facetMoveAnswer('facet-move', facetMoveRequested, await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move'));
+  }
+
+  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet-move withdraw',
+      facetMoveWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw'),
+    );
+  }
+
+  /**
+   * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
+   * tombstoned and the route moved back. Bounded by `deadlineMs`; a call that times out may have rolled
+   * the scope back, which the state read says.
+   */
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs?: number): Promise<FacetRolledBack> {
+    return this.facetMoveAnswer(
+      'facet rollback',
+      facetRolledBack,
+      await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  private facetMoveAnswer<T>(verb: string, schema: z.ZodType<T>, answer: unknown): T {
+    const parsed = schema.safeParse(answer);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape`);
+    return parsed.data;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */

@@ -178,6 +178,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   type EventEffectsInput,
@@ -2476,6 +2477,8 @@ interface ScopeStubRpc {
   requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  /** Track B: withdraw a move registered on the scope and not yet run. */
+  withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -13463,6 +13466,11 @@ export class CloudflareScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         await this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
       },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        await this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+      },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = brokerDeadLetterAudit.parse(entry);
@@ -14720,6 +14728,11 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Where one scope's move stands: the class serving it, and a move still owed. */
   async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
     return this.objectFormStub(scopeId).facetMoveState();
+  }
+
+  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
+  async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+    return this.objectFormStub(scopeId).withdrawFacetMove();
   }
 
   /** The shared coordinator has only a placeholder ScopeDO for a scope served by another deployment.

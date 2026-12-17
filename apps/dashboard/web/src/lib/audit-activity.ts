@@ -25,7 +25,7 @@ const PAST: Record<string, string> = {
   request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', resume: 'resumed', revoke: 'revoked', rewind: 'rewound',
   send: 'sent', select: 'selected', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
   unassign: 'unassigned', unbind: 'unbound', unlink: 'unlinked', unsuspend: 'unsuspended', update: 'updated', upload: 'uploaded',
-  walk: 'walked',
+  walk: 'walked', withdraw: 'withdrew',
 };
 
 /**

@@ -463,6 +463,25 @@ describe('an existing scope moved into a facet (Track B, scope-facets.md §6)', 
     expect(await offHost.requestFacetMoveLocal(off)).toEqual({ refused: 'switched-off' });
   });
 
+  it('runs no move withdrawn before its wake, and refuses a withdrawal while a move holds the scope', async () => {
+    const { t, s } = await existingScope();
+    const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
+    const registered: FacetMoveRegistration = { scopeId: s, requestedAt: new Date().toISOString(), attempts: 0 };
+    // Written with no alarm, so no wake runs it before the withdrawal.
+    await runInDurableObject(stub, (_i, state) => state.storage.put(FACET_MOVE_KEY, registered));
+    const claim = await objectStub(s).claimScopeTransition('held-by-a-move', 'supervised');
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ refused: 'in-flight' });
+    await objectStub(s).releaseScopeTransition('held-by-a-move');
+    expect(claim).toMatchObject({ claimed: true });
+
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: true, class: 'object' });
+    expect(await routed.withdrawFacetMoveLocal(s)).toEqual({ withdrawn: false, class: 'object' });
+    await runInDurableObject(stub, (_i, state) => state.storage.setAlarm(Date.now()));
+    await runDurableObjectAlarm(stub);
+    expect(await routed.facetMoveStateLocal(s)).toEqual({ class: 'object', registration: null });
+    expect(await count(routed, t, s)).toBe(2);
+  });
+
   it('waits out a failed move\'s backoff when another use of the shared alarm wakes the scope first', async () => {
     const { t, s } = await existingScope();
     const stub = e.OBJECT_SCOPE.get(e.OBJECT_SCOPE.idFromName(s));
