@@ -697,7 +697,9 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * own that no window prunes, written in the same unit as its admin row.
  *
  * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
- * wire's down channel counts, the audited-change feed) are not listed: the directory keeps those rows.
+ * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
+ * the directory keeps those rows. Nor are the one-time backfills that built a table from the admin log
+ * when the table was created (the membership fences, the system and peer switch records).
  */
 export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [
   { reader: 'reapedWorkspaceOf (scope-build.ts)', decides: 'whether a reaped scope was ever admitted to the studio (admitStudioBuilder), so its workspace goes with it' },
@@ -706,6 +708,7 @@ export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: strin
   { reader: 'wireConfirmation (wire-readiness.ts)', decides: 'the last applied confirming fleet walk (walkWireAuth)' },
   { reader: 'the pass receipts (reconcile-progress.ts)', decides: "the switch or receipt before a scope's pass receipt" },
   { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
+  { reader: "lastSwitchedOffBy (both adapters' scope status read)", decides: "who switched a module's system or peer authority off, and why" },
 ];
 
 /**
