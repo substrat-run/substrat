@@ -444,7 +444,8 @@ export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
  * {@link PLATFORM_ROUTES_FACET_MODULE}, which the platform's own routes module loads through the scope
  * facet's Worker Loader, an isolate per (release, tenant, app), for each request the router asserted.
  * The handles the routes facet holds are that module's entrypoints, {@link PLATFORM_ROUTES_LIVE_ENTRYPOINT}
- * and {@link PLATFORM_ROUTES_DOOR_ENTRYPOINT}, their props pinning the asserted tenant; what they answer
+ * and {@link PLATFORM_ROUTES_DOOR_ENTRYPOINT}, their props pinning the asserted tenant (and its way out,
+ * {@link PLATFORM_ROUTES_EGRESS_ENTRYPOINT}, when the egress gate is switched on); what they answer
  * is what the app's entry registers under {@link PLATFORM_ROUTES_DOOR_KEY}. The platform's module
  * publishes the door hooks' way into the same isolate under {@link PLATFORM_ROUTES_HOOKS_KEY}.
  */
@@ -457,6 +458,12 @@ export const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
 export const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
 /** The door handle's entrypoint, RPC. */
 export const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
+/**
+ * The routes' way out, a fetcher: the routes facet's `globalOutbound` when the deployment points its
+ * facets at the egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound). Its props pin the
+ * asserted tenant, which it writes into every call as the claimed tenant, over whatever the routes wrote.
+ */
+export const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
 /**
  * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
  * off everywhere: a plane that does not list it refuses such a bundle.
