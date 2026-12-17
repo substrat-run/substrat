@@ -10,11 +10,15 @@
  *     WebSocket across RPC, so a live handle in a loaded isolate is a fetcher;
  *   - a write in the scope reaches the reader, and the reader's `ping` reaches the supervisor;
  *   - the loaded isolate is loaded once, and a second socket through it works as the first;
+ *   - the handle opens only the asserted tenant's scopes, whatever tenant the routes name;
  *   - the loaded routes have no network and no binding but the handle.
+ *
+ * The routes are the app's facet (`fixture/routes-facet.ts`), bundled as a release would carry them,
+ * asking through `liveReadsThrough`; the handle is `defineRoutesLiveDoor` (`src/routes-facet.ts`).
  */
 import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PROBLEM_CONTENT_TYPE, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from '../src/host.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
@@ -60,8 +64,9 @@ async function openThrough(route: string, t: TenantId, s: ScopeId) {
 
 describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d A)", () => {
   // The handle as a fetcher: the only way a socket crosses into the loaded isolate and back.
-  for (const route of ['/api/live-fetch']) {
-    it(`opens, pushes, answers and closes through ${route}, and a second socket through the same isolate`, async () => {
+  {
+    const route = '/api/live';
+    it('opens, pushes, answers and closes through the handle, and a second socket through the same isolate', async () => {
       const { t, s } = await freshScope();
       const first = await openThrough(route, t, s);
 
@@ -90,10 +95,30 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     });
   }
 
+  it("opens only the asserted tenant's scopes, whatever tenant the routes name", async () => {
+    const mine = await freshScope();
+    const theirs = await freshScope();
+    const ask = (named: TenantId, s: ScopeId) =>
+      SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/live?tenant=${named}&scope=${s}&principal=${owner}`, {
+        headers: { upgrade: 'websocket', connection: 'Upgrade', [ASSERTED_TENANT_HEADER]: mine.t },
+      });
+    // The other tenant's scope, named with its tenant: the handle asks the host as the asserted tenant.
+    const refused = await ask(theirs.t, theirs.s);
+    expect(refused.webSocket).toBeNull();
+    expect(refused.status).toBe(404);
+    expect(refused.headers.get('content-type')).toBe(PROBLEM_CONTENT_TYPE);
+    expect(await refused.json()).toMatchObject({ code: 'not_found', detail: expect.stringMatching(/unknown scope for tenant/) });
+    // Its own scope, with the other tenant named beside it: the name is not sent, and the pin wins.
+    const own = await ask(theirs.t, mine.s);
+    expect(own.status).toBe(101);
+    own.webSocket!.accept();
+    own.webSocket!.close(1000, 'reader left');
+  });
+
   it('does not carry a socket across an RPC method, so the live handle has to be a fetcher', async () => {
     const { t, s } = await freshScope();
     await expect(
-      SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/live?scope=${s}&principal=${owner}`, {
+      SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/live-rpc?scope=${s}&principal=${owner}`, {
         headers: { upgrade: 'websocket', connection: 'Upgrade', [ASSERTED_TENANT_HEADER]: t },
       }),
     ).rejects.toThrow(/Could not serialize object of type "WebSocket"/);
@@ -104,6 +129,6 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/reach`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
     const body = (await response.json()) as { reached: string; envKeys: string[] };
     expect(body.reached).toMatch(/not permitted to access the internet/);
-    expect(body.envKeys).toEqual(['LIVE']);
+    expect(body.envKeys).toEqual(['SUBSTRAT_LIVE']);
   });
 });

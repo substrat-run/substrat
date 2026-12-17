@@ -53,6 +53,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
+  /** 25d A: the app's routes facet (`routes-facet.ts`, bundled), as text. */
+  ROUTES_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
   TYPED_OBJECT_SCOPE: DurableObjectNamespace;
   /** #4361 row 9: the fixture app supervised with signals for reads on (`SignalsScopeDO`). */

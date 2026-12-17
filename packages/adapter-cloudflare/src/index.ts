@@ -130,6 +130,19 @@ export {
   type FacetEgressEnv,
   type FacetEgressProps,
 } from './facet-egress.js';
+// 25d, alternative A (scope-facets.md §9): the platform's side of an app's routes in a loaded isolate.
+// Nothing calls it yet. The routes side (`liveReadsThrough`) is the `./routes-facet` subpath.
+export {
+  defineRoutesLiveDoor,
+  RoutesLiveDoorEntrypoint,
+  loadRoutesFacet,
+  routesFacetId,
+  ROUTES_FACET_LIVE_BINDING,
+  type RoutesFacetCode,
+  type RoutesFacetPin,
+  type RoutesLiveProps,
+} from './routes-facet.js';
+export { liveReadsThrough, ROUTES_LIVE_ASK_HEADER, routesLiveAsk, type RoutesLiveAsk, type RoutesLiveHandle } from './routes-live.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
