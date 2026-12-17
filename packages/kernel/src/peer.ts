@@ -768,12 +768,13 @@ export function admitPeer(
   operation: string | null,
   offers?: OfferDeclarations,
 ): CheckSubject {
+  // #4631: an install no `peers` entry names is read under the name its binding recorded. A person
+  // question too, so a switch pulled under that name holds for it.
+  caller = peerCallerOnScope(db, peers, caller);
   // D-96 (#3436): a dependent asking the install whose call it serves who a person is. Admitted to
   // the person contract's operations this app offers and nothing else, by no declaration and no
   // marker: the platform vouched for the pairing on this one call. The kill switch still holds.
   if (caller.asks === 'person') return admitPersonQuestion(db, caller, operation, offers);
-  // #4631: an install no `peers` entry names is read under the name its binding recorded.
-  caller = peerCallerOnScope(db, peers, caller);
   const declared = peers.get(caller.vertical);
   // App-contracts step 5: an install a tenant bound here for a contract this app still offers is
   // admitted too, to that contract's operations. A marker for a contract no longer offered admits
@@ -986,11 +987,12 @@ export function peerCallerAt(peers: PeerDeclarations, caller: VerticalCaller): V
  * The caller's own spelling is asked first, then the bare one after its first `/`. A marker names
  * the install (`scope:<id>`), which is one install of one tenant, so another tenant's
  * `<other>/<slug>` finds no marker under `<slug>` for its own install; when the caller carries the
- * platform's `tenantSlug`, the prefix must be it as well. A person question (D-96) is left as it is.
+ * platform's `tenantSlug`, the prefix must be it as well. A person question (D-96) is renamed the
+ * same way and stays one, so the switch recorded under the marker's name refuses it as well.
  */
 export function peerCallerOnScope(db: SwitchSql, peers: PeerDeclarations, caller: VerticalCaller): VerticalCaller {
   const named = peerCallerAt(peers, caller);
-  if (caller.asks === 'person' || peers.has(named.vertical)) return named;
+  if (peers.has(named.vertical)) return named;
   const slash = caller.vertical.indexOf('/');
   if (slash < 0 || (caller.tenantSlug != null && caller.vertical.slice(0, slash) !== caller.tenantSlug)) return named;
   const bare = caller.vertical.slice(slash + 1);
