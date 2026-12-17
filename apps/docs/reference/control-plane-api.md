@@ -384,7 +384,11 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   nothing; a held row is changed on the peers panel (`PUT …/peer-bindings`). Answers
   `{ "outcome": "no-uses" }`, or `bound` with each binding, its admin-log write (`null` where
   the row was already current) and whether the offering install was `seated` now or is
-  `pending` for the sweep. The tenant's own credential only. Staff backfill the rows of
+  `pending` for the sweep. The body may also carry `hostUses`, `[{ scopeId, contract }]`: the
+  other installs' optional uses the tenant's install review (`GET /tenants/:t/install-review`,
+  its `hostUses`) showed this install alone fitting. Each still so is bound as that install's
+  row, audited and removable on its peers panel; one that no longer is answered `left`; the
+  answer's `hostUses` gives each line's outcome. The tenant's own credential only. Staff backfill the rows of
   installs made before this route with `POST /contract-bindings/backfill`, a dry run by default.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
