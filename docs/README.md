@@ -175,6 +175,7 @@ How the platform works **today** — present tense. A document here may not open
 | [dashboard-teams.md](architecture/dashboard-teams.md) | `built` | One login, many teams; team = tenant. |
 | [dashboard.md](architecture/dashboard.md) | `built` | The tenant-facing self-service surface. apps/dashboard. |
 | [dependency-policy.md](architecture/dependency-policy.md) | `built` | Peer vs direct dependencies, and the declared-deps gate. |
+| [directory-lake-archive.md](architecture/directory-lake-archive.md) | `building` | The admin log's whole archive in the lake, sealed per owner; how a directory proves the archive holds every admin row; and the runbook for switching it on, which is a person's step. |
 | [directory-object-export.md](architecture/directory-object-export.md) | `building` | Where a directory object's export goes, one set of destinations per jurisdiction, and the runbook for giving a jurisdiction its own. |
 | [error-model.md](architecture/error-model.md) | `built` | One error model — RFC 9457 problem+json, a closed code taxonomy, typed throws that survive the RPC hop. |
 | [generated-entry.md](architecture/generated-entry.md) | `building` | An app's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
