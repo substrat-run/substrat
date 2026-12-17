@@ -696,6 +696,12 @@ vocabulary in the model). A's parts:
   the version's declared operations as data, and the door's sign-in all come from that build. The app's
   code travels as Text modules: the scope facet and the broker facet as now, plus a **routes facet**
   holding its routes and door modules, which the CLI packs as it packs the scope facet.
+- **The script's host** is built from the version's declarations as data: manifests, migrations,
+  permissions, jobs, schedules and operation schemas, read from what the push stored. Today the
+  generated entry registers the app's `MODULES` with `CloudflareScopeHost` in the script. The script
+  host never runs those handlers for a supervised scope, since the facet does, but registration takes
+  them. The same holds for the entry's `WORLD`, its `envSpec` and the operation schemas that
+  `mountOperations` parses with. Step one needs a registration the host accepts without code.
 - **The isolate.** The dispatcher verifies the router's assertion and loads the routes facet through
   the Worker Loader with the id (release, tenant, app). `globalOutbound` is the egress gate, and the env
   holds only the handles below.
