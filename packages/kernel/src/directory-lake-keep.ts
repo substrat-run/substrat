@@ -223,6 +223,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
   backfillDirectoryLake: after('dataset', 'after', 'next', 'done'),
   pruneDirectoryLake: after('dataset', 'pruned', 'before'),
+  shredAdminArchive: after('owner', 'keyDestroyed', 'tombstoned'),
   restoreDirectory: after('capturedAt', 'tables', 'paged', 'stagedPages'),
   // Erasure and access (K-37): the subject's id is the pseudonymous key the witness exists to keep.
   // Never the case reference staff typed.
@@ -411,9 +412,13 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   scopeDatabaseSize: FILTER,
   scopeMigrationBookmarks: FILTER,
   scopeStoreSizes: FILTER,
+  // K-70: counts only (owners, rows); the lake keeps the receipt's method, actor and count.
+  sealAdminArchive: FILTER,
   sealSubjectPayloads: FILTER,
   // #3464: its params are verdicts; the lake keeps the receipt's method, actor and count alone.
   secretBoxCanaryPreflight: FILTER,
+  // K-70: the owner (`tenant:<id>` or `platform`) is a pseudonymous id, kept as `shredSubject` keeps its subject.
+  shredAdminArchive: ['owner'],
   shredSubject: FILTER,
   storeDriverApprovals: FILTER,
   storeDriverDeclarations: FILTER,

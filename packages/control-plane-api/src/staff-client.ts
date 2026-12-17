@@ -93,8 +93,18 @@ import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
 import type { InstallReview } from './install-review.js';
-import type { PlatformRuntime } from './platform-runtime.js';
+import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import { ControlPlaneTransport } from '@substrat-run/control-plane-client';
+
+/** A backup whose stores a job is still moving (D-69): the 202 response. */
+export interface ScopeCopying {
+  status: 'copying';
+  capturedAt: string;
+  pages: number;
+  storesMoved: number;
+  stores: number;
+  startedAt: string;
+}
 
 /**
  * The staff surface of the control-plane API as one typed client — what the console
@@ -326,7 +336,7 @@ export interface IssuesQuery {
   limit?: number;
 }
 
-export type { ConnectorCallsBucket, PlatformRuntime };
+export type { ConnectorCallsBucket, PlatformRetention, PlatformRuntime };
 /** One Durable Object namespace as Cloudflare describes it. */
 export type DoNamespace = DoNamespaceRecord;
 
@@ -427,6 +437,8 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // null on a control plane with no runtime configured (self-host): the views then show
   // the same identifiers, unlinked.
   platformRuntime = (): Promise<PlatformRuntime | null> => this.call('/platform/runtime');
+  // How long an archived scope and a stored backup are kept. Null: this plane did not say.
+  platformRetention = (): Promise<PlatformRetention | null> => this.call('/platform/retention');
   // The Durable Object namespaces one script defines, scope-class first — the ids the
   // dashboard addresses a namespace by. 501s when the control plane has no lookup
   // configured, which callers treat as "link to the list instead".
@@ -653,9 +665,13 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   /** The copies held for a scope, newest first — readable after the reap (the tombstone survives). */
   listScopeBackups = (t: TenantId, s: ScopeId): Promise<ScopeBackup[]> =>
     this.call(`/tenants/${t}/scopes/${s}/backups`);
-  /** Take a copy without reaping — a pre-migration checkpoint, or an export to keep. */
-  backupScope = (t: TenantId, s: ScopeId): Promise<ScopeBackup> => this.post(`/tenants/${t}/scopes/${s}/backups`);
-
+  /**
+   * Take a copy without reaping. A 201 is the backup; a 202 (`status: 'copying'`) is one whose scope
+   * stores a job is still copying (D-69). Ask for that one again with its `capturedAt`: a call without
+   * it, once the job is done, takes a new backup.
+   */
+  backupScope = (t: TenantId, s: ScopeId, capturedAt?: string): Promise<ScopeBackup | ScopeCopying> =>
+    this.post(`/tenants/${t}/scopes/${s}/backups`, capturedAt === undefined ? undefined : { capturedAt });
   // The PLATFORM's own copies (#40) — the directory, not a tenant's scope. Read and
   // take-now only: `POST /directory/restore` is deliberately NOT on this client. A
   // one-click replace-the-whole-directory control is well past what a type-to-confirm

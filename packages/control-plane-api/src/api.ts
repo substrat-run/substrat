@@ -424,6 +424,7 @@ import {
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
+  pushedOfferProblems,
   pushedUseProblems,
   pushedPermissionRegistry,
   delegationsOf,
@@ -546,7 +547,7 @@ import {
   scriptFamiliesOfScopes,
   type QueryReader,
 } from './tenant-request-query.js';
-import type { PlatformRuntime } from './platform-runtime.js';
+import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import type { DirectoryCopyByReference } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
 import type {
@@ -1517,6 +1518,8 @@ export interface ControlPlaneApiOptions {
    * exactly the self-host / pure-adapter shape (no provider console to point at).
    */
   platformRuntime?: PlatformRuntime;
+  /** The retention windows the host's sweep runs with. Absent: `GET /platform/retention` answers `null`. */
+  platformRetention?: PlatformRetention;
   /**
    * Resolves a script's Durable Object namespaces to the ids the provider's dashboard
    * addresses them by (`do-namespaces.ts`) — what turns "your DO is named `<scopeId>`,
@@ -14070,6 +14073,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #3161: the digest-covered copy of the delegations says what the modules declare.
         const delegationProblems = pushedDelegationProblems(checked.data.modules, registry.data);
         if (delegationProblems.length > 0) return refuseManifest({ path: ['registry', 'delegations'], message: delegationProblems.join('; ') });
+        // D-89 (row 14 step 3-2): and the copy of the offers says what the modules offer.
+        const offerProblems = pushedOfferProblems(checked.data.modules, registry.data);
+        if (offerProblems.length > 0) return refuseManifest({ path: ['registry', 'offers'], message: offerProblems.join('; ') });
       }
       const useProblems = pushedUseProblems(checked.data);
       if (useProblems.length > 0) return refuseManifest({ path: ['registry', 'uses'], message: useProblems.join('; ') });
@@ -16348,6 +16354,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (landingProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.connections: ${landingProblems.join('; ')}`);
     const delegationProblems = pushedDelegationProblems(manifest.modules, manifest.registry);
     if (delegationProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.delegations: ${delegationProblems.join('; ')}`);
+    const offerProblems = pushedOfferProblems(manifest.modules, manifest.registry);
+    if (offerProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.offers: ${offerProblems.join('; ')}`);
     const useProblems = pushedUseProblems(manifest);
     if (useProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.uses: ${useProblems.join('; ')}`);
     // #2430: an owner grant is a person's, so it holds no key the registry reserves.
@@ -17014,6 +17022,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // unconfigured runtime is the ordinary self-host shape, and the console degrades to
   // plain identifiers rather than treating it as a failure. No credential crosses here.
   app.get('/platform/runtime', (c) => c.json(options.platformRuntime ?? null));
+  // The two windows a delete is judged by. `null` when the host did not say, which a surface must
+  // tell from "no window set": one is unknown, the other is kept until somebody erases it.
+  app.get('/platform/retention', (c) => c.json(options.platformRetention ?? null));
 
   // Which Durable Object namespaces one script defines — the id the dashboard addresses a
   // namespace by, which nothing else in the platform record carries. Narrowed to the asked-
