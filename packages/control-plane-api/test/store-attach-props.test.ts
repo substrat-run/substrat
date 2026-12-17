@@ -15,13 +15,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { ulid } from '@substrat-run/kernel';
+import { supersedeMajor, ulid } from '@substrat-run/kernel';
 import { platformActorId, SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT, scopeId, tenantId, tenantStoreBindingName, type TenantId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import {
   createWfpBindingsPatcher,
   createWfpUploader,
   DEV_ACTOR_HEADER,
+  majorServingRefFor,
   stableDeploymentRefFor,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
@@ -43,10 +44,20 @@ describe('a store attach keeps the doors an upload gave a script', () => {
   let settingsWrites: string[];
   const patcher = createWfpBindingsPatcher({ accountId: 'acct', namespace: 'ns', apiToken: 'tok' });
   const owner = '01JZ00000000000000000000OW';
+  /** Every script's deployment: provision and reconcile answer, and a move between majors (K-65) finds an empty scope. */
   const fakeVertical = {
     provisionInstance: async (input: { tenantId: string }) => ({ tenantId: input.tenantId }),
     reconcileInstance: async (input: { tenantId: string; scopeId?: string }) => ({ tenantId: input.tenantId, scopeId: input.scopeId, owner }),
     listScopeTables: async () => [{ name: '_substrat_roles', rowCount: 4, system: true }],
+    exportScopeStamped: async () => ({ tables: [], loadStamp: null, revision: null }),
+    exportScope: async () => [],
+    databaseSize: async () => 1024,
+    restoreScope: async () => ({ tables: 0 }),
+    snapshotScope: async () => ({ tables: 0 }),
+    loadMarker: async () => 'unfenced',
+    wipeCarriedCopy: async () => 'unfenced',
+    keptCopy: async () => null,
+    deleteScope: async () => undefined,
   } as unknown as VerticalClient;
 
   beforeEach(() => {
@@ -99,6 +110,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
         ];
       },
       resolveVertical: async () => fakeVertical,
+      resolveVerticalRef: async () => fakeVertical,
       patchScriptBindings: patcher,
     });
   const manifest = (version: string, stores: boolean) => ({
@@ -111,15 +123,19 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
     registry: { permissions: [], roles: [], entityGrants: [] },
   });
-  /** A version pushed and served: the app's slug and the serving script. */
-  const served = async (app: ReturnType<typeof appOf>, pin: string, version: string, stores: boolean) => {
+  /** A version pushed, not served. */
+  const pushed = async (app: ReturnType<typeof appOf>, pin: string, version: string, stores: boolean) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify(await heldManifest(manifest(version, stores))));
     fd.set('tenant', pin);
     fd.set('worker.js', new Blob(['export default {}'], { type: 'application/javascript+module' }), 'worker.js');
-    const pushed = await app.request('/verticals/notes/deploy', { method: 'POST', headers: auth, body: fd });
-    expect(pushed.status, await pushed.clone().text()).toBe(201);
-    const v = (await pushed.json()) as { id: string; verticalSlug: string };
+    const res = await app.request('/verticals/notes/deploy', { method: 'POST', headers: auth, body: fd });
+    expect(res.status, await res.clone().text()).toBe(201);
+    return (await res.json()) as { id: string; verticalSlug: string };
+  };
+  /** A version pushed and served: the app's slug and the serving script. */
+  const served = async (app: ReturnType<typeof appOf>, pin: string, version: string, stores: boolean) => {
+    const v = await pushed(app, pin, version, stores);
     const res = await app.request(`/verticals/${encodeURIComponent(v.verticalSlug)}/channels/prod/promote`, {
       method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId: v.id }),
     });
@@ -185,6 +201,43 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     const repair = await app.request(`/tenants/${repaired}/scopes/${r}/provision`, { method: 'POST', headers: auth });
     expect(repair.status, await repair.clone().text()).toBe(200);
     await attachedByUpload(stem, repaired, slug, before);
+  });
+
+  it('a move onto the newest major attaches the store to that major\'s script the same way (K-65)', async () => {
+    const app = appOf();
+    await tenant('major-co');
+    const mover = await tenant('mover-co');
+    // A listed app: major 1 served from its stem, then major 2, which first declares a store, from a script of its own.
+    const v1 = await pushed(app, 'major-co', '1.0.0', false);
+    const v2 = await pushed(app, 'major-co', '2.0.0', true);
+    const slug = v1.verticalSlug;
+    const stem = stableDeploymentRefFor(slug);
+    const m2 = majorServingRefFor(slug, 2);
+    await host.admin.setVerticalListed(staff, slug, true);
+    await host.admin.setVerticalServing(staff, slug, { ref: stem, versionId: v1.id, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: mover, scopeId: s, vertical: slug } as never);
+    await host.admin.activateScope(staff, mover, s);
+    await host.admin.bindScopeVersion(staff, mover, s, v1.id);
+    expect((await host.admin.getScopeRecord(staff, mover, s))?.servingRef).toBe(stem);
+    const before = await host.admin.verticalServing(staff, slug);
+    await host.admin.setVerticalServing(
+      staff, slug, { ref: m2, versionId: v2.id, doClasses: ['ScopeDO'], migrationTag: 'v1' },
+      { ref: before!.ref, versionId: before!.versionId, doClasses: before!.doClasses, migrationTag: before!.migrationTag },
+      { supersede: supersedeMajor(1, new Date().toISOString(), '2099-01-01T00:00:00.000Z') },
+    );
+    // Major 2's script as its upload left it: the drain door naming the app.
+    scripts.set(m2, [
+      { type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' },
+      { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: slug } },
+    ]);
+    const uploadsBefore = uploads.length;
+    // The move attaches the tenant's stores to the new script before the scope runs on it.
+    const moved = await app.request(`/tenants/${mover}/scopes/${s}/adopt-major`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ major: 2 }),
+    });
+    expect(moved.status, await moved.clone().text()).toBe(200);
+    await attachedByUpload(m2, mover, slug, uploadsBefore);
   });
 
   it('the drain, which has no upload to fall back to, fails the sibling provision and writes nothing', async () => {
