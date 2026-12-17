@@ -46,25 +46,30 @@ today any removal raises it, staff's and one that took nothing included. At a sc
 mount, the same holds for every door that takes a scope role away, in the same task as the write: the
 executor's removal, `HostAdmin.unassignRole` at the scope node, `revokeScopeRolesBounded`,
 `changeScopeRoleBounded` for the role it takes, and so the dashboard's leaving and team deletion, which
-reach one of them. Otherwise an add still retrying, or held, when such a removal lands would be written
+reach one of them. Each raises it to a position minted in that task (the id of the row it records
+there), never to a time. Otherwise an add still retrying, or held, when such a removal lands would be written
 after it, and the access would come back.
 
-**Removal wins by order alone.** The request and the fence share the scope's clock and its outbox
-order, so a removal emitted after the add was requested refuses it, and the five-minute skew the
-tenant level keeps for two unordered clocks (`MEMBERSHIP_REMOVAL_SKEW_MS`) is not applied. Someone
-removed and invited again a minute later joins.
+**Removal wins by position, never by time.** The fence holds a position in the scope's own event
+order: the id of the scope event the removal wrote. The scope mints those ids floored at its highest
+one, so they only grow, across restarts of the object and steps of its wall clock alike (#1335). An
+add is refused when the person's fence is at a later position than its own request event, and lands
+when the fence is earlier. Two ids are never equal, so there is no tie, and no clock is compared, so
+the five-minute skew the tenant level keeps for two unordered clocks (`MEMBERSHIP_REMOVAL_SKEW_MS`)
+has nothing to absorb here and is not applied. Someone removed and invited again a minute later
+joins.
 
 **While a switch keeps the old store as the rollback target, the old store copies the scope's
 decision and never re-decides it.** A host moving to a scope-level mount behind a switch (the
 dashboard's phase 2b) also writes the local directory, so that switching off finds it current. That
 second write is a copy of state, not a replay of the request: once a scope-level add or removal
 commits, the same delivery copies the person's scope roles into the directory, stamped with the
-scope's per-person sequence, and the directory applies a copy only when it is newer than the one it
-holds. It asks no bound and applies no fence or skew, since the scope has decided, so a re-invite
+person's position, the id of the latest scope event that changed their roles, and the directory
+applies a copy only when its position is later than the one it holds. It asks no bound and applies no fence or skew, since the scope has decided, so a re-invite
 within five minutes of a removal is kept on switch-off, and a stale copy arriving after a newer one
 changes nothing. Every door that takes a scope role there records the same copy request in its own
 task. **A delivery is journaled as delivered only once its copy has landed**; until then the executor
-retries it, the scope half being idempotent and the fence it raised carrying the removal's own time,
+retries it, the scope half being idempotent and the fence it raised being the removal's own event id,
 so a retry raises the same fence. What switching off then guarantees: the directory decides as the
 scope last decided for every person, once no scope-level delivery is pending or dead-lettered. The
 switch-off step reads that list first and does not proceed while it holds anything, and a
@@ -119,7 +124,7 @@ them. This record adds the first and reuses the second.
   the delivery's own scope, and reads and raises a removal fence held in that scope's store, beside its
   tuples. The fence is a new spine table in the scope, so the pull request that adds it is a migration
   checkpoint. For a host still writing its old store, the directory gains a copy write that applies a
-  person's scope roles only when their sequence is newer, asking no bound and applying no fence.
+  person's scope roles only when their position is later, asking no bound and applying no fence.
 - Both hosts: a scope-level add and removal each run as one task of the scope's object; every door
   that takes a scope role at a scope with a scope-level mount raises the person's fence in its task; a scope-level
   mount on a scope whose roles the tenant projects is refused at registration.
@@ -131,13 +136,15 @@ them. This record adds the first and reuses the second.
   refused; an add requested after the removal lands, at once, with no skew (Q1); a removal outside the
   seam (each door above, and one that took nothing) wins over a pending add; a removal whose copy
   failed stays pending, and once its retry lands, switching off leaves the person without the role; a
-  re-invite within five minutes of a removal is kept on switch-off; a stale copy after a newer one
+  re-invite within five minutes of a removal is kept on switch-off; a removal made after the object
+  restarted with its clock behind still refuses an add requested before it, and an add requested in
+  the same millisecond after a removal lands; a stale copy after a newer one
   changes nothing; and a scope-level mount on a projected scope is refused.
 
 ## Questions for the owner
 
 | | Question | Recommended |
 |---|---|---|
-| Q1 | Does a removal at scope level drop the five-minute skew, so someone removed can be invited back at once? | Yes: one store, one order, so the skew protects nothing there |
+| Q1 | Does a removal at scope level drop the five-minute skew, so someone removed can be invited back at once? | Yes: the fence and the request are positions in one scope's event order, which only grows, so no clock is compared and the skew protects nothing there |
 | Q2 | Where are a scope-level write's admin rows kept: in the scope, beside the role, or in the tenant's directory, as the tenant level keeps them? | In the scope, beside the role, written in the same task, with the same `actor`, `onBehalfOf` and `causedBy` |
 | Q3 | Which scopes may mount it? | Only a scope whose roles its own host declares, which is the dashboard's today. Another host opts in by declaring its roles its own |
