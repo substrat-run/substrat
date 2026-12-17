@@ -1233,6 +1233,12 @@ export {
   type StoreDriverGoodRolloutRecord,
 } from './store-driver-deploy-record.js';
 export {
+  WIRE_WALK_PASSES_DDL,
+  WIRE_WALK_PASSES_READ_MAX,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
+} from './wire-walk-passes-record.js';
+export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   type StudioAdmissionRecord,

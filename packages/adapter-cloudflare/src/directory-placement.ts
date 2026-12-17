@@ -174,6 +174,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   vertical_wire_auth: { to: 'registry', rfc: 'G' },
   // K-70: the down channel the newest applied fleet walk gave, the fleet's one record (as the walk is).
   _substrat_wire_down_channel: { to: 'registry', rfc: 'G' },
+  // K-70: the fleet walk's passes, platform-wide as the walk is.
+  wire_walk_passes: { to: 'registry', rfc: 'G' },
   _substrat_connect_links: { to: 'tenant', rfc: 'D' },
   _substrat_impersonations: { to: 'tenant', rfc: 'D' },
   _substrat_system_switches: { to: 'tenant', rfc: 'D' },

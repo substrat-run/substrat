@@ -534,6 +534,9 @@ export const INDEX_VALUE_EXPORTS = [
   'WIRE_NONCE_FULL',
   'WIRE_NONCE_PURGE_BATCH',
   'WIRE_NONCE_TABLE_NAMES',
+  // K-70: the fleet walk's passes, a record both adapters' directories carry.
+  'WIRE_WALK_PASSES_DDL',
+  'WIRE_WALK_PASSES_READ_MAX',
   'WITHHELD_SECRET',
   'WRITE_REVISION_KEY',
   'WatermarkPruned',
@@ -1369,6 +1372,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readUndrainedOutbox',
   // K-70: the wire down channel's own record, as both adapters read it.
   'readWireDownChannel',
+  'readWireWalkPasses',
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',

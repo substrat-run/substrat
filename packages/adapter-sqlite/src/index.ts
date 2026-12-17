@@ -577,6 +577,8 @@ import {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
   readStoreDriverAttestation,
   readStoreDriverGoodRollout,
   adminRecordCatchUpsOf,
@@ -3712,6 +3714,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${SCOPE_STUDIO_ADMISSIONS_DDL}
       -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
       ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+      -- K-70: the fleet walk's passes the last confirming walk is judged from.
+      ${WIRE_WALK_PASSES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -14231,6 +14235,11 @@ export class SqliteScopeHost implements ScopeHost {
         const record = readStoreDriverGoodRollout(switchSqlOf(this.directory), driver, seq);
         this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
         return record;
+      },
+      wireWalkPasses: async (actor, limit) => {
+        const rows = readWireWalkPasses(switchSqlOf(this.directory), limit);
+        this.recordAccess(actor, 'wireWalkPasses', { tenantId: null }, { limit }, rows.length);
+        return rows;
       },
       studioAdmission: async (actor, tenantId, scopeId) => {
         const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);

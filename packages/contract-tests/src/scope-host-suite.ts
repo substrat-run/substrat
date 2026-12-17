@@ -12775,6 +12775,20 @@ export function scopeHostContractSuite(
         expect((await host.admin.wireDownChannel!(staff))?.downChannel).toBeNull();
       });
 
+      it('keeps the passes of the newest walk in their own record, from its start, without its dry runs (K-70)', async () => {
+        const pass = (apply: boolean, from: string | null, next: string | null) => ({
+          apply, confirm: true, startedAt: '2026-12-17T10:00:00.000Z', from, next, walked: 0, updated: [], held: [], released: [], skipped: [], failed: [],
+        });
+        await host.admin.recordWireWalk!(staff, pass(true, null, 'acme/crm|'));
+        await host.admin.recordWireWalk!(staff, pass(false, 'acme/crm|', null));
+        await host.admin.recordWireWalk!(staff, pass(true, 'acme/crm|', null));
+        const rows = await host.admin.auditLog(staff, { action: 'walkWireAuth', order: 'desc', limit: 3 });
+        expect(await host.admin.wireWalkPasses!(staff, 10)).toEqual([
+          { adminId: rows[0]!.id, after: rows[0]!.after, at: rows[0]!.at },
+          { adminId: rows[2]!.id, after: rows[2]!.after, at: rows[2]!.at },
+        ]);
+      });
+
       it('restores the owners and the records together, from one dump', async () => {
         const [first, second] = [tenantId.parse(ulid()), tenantId.parse(ulid())];
         await host.admin.createTenant(staff, { id: first, slug: `wire-rst-${first.slice(-6).toLowerCase()}`, name: 'Wire Restore' });

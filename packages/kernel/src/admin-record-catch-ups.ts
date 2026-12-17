@@ -16,12 +16,15 @@ import {
   STORE_DRIVER_ROLLOUT_ACTIONS,
 } from './store-driver-deploy-record.js';
 import { STUDIO_ADMISSION_ACTION, STUDIO_ADMISSION_CATCH_UP } from './studio-admission-record.js';
+import { WIRE_WALK_ACTION, WIRE_WALK_PASSES_CATCH_UP, WIRE_WALK_PASSES_TRIM } from './wire-walk-passes-record.js';
 
 const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(Object.entries(OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS).map(([action, stmt]) => [action, [stmt]])),
   [STUDIO_ADMISSION_ACTION]: [STUDIO_ADMISSION_CATCH_UP],
   [STORE_DRIVER_ATTESTATION_ACTION]: [STORE_DRIVER_ATTESTATION_CATCH_UP],
   ...Object.fromEntries(STORE_DRIVER_ROLLOUT_ACTIONS.map((action) => [action, [STORE_DRIVER_GOOD_ROLLOUT_CATCH_UP]])),
+  // In this order: the trim reads what the catch-up added.
+  [WIRE_WALK_ACTION]: [WIRE_WALK_PASSES_CATCH_UP, WIRE_WALK_PASSES_TRIM],
 };
 
 /** The catch-ups a row of `action` is followed by, in its unit; none for an action no record follows. */

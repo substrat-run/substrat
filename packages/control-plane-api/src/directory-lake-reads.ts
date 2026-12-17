@@ -700,7 +700,8 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * (`wireDownChannel`, `_substrat_wire_down_channel`), and an outside connector release's upload and
  * approval (`outsideConnectorReleases`, `outside_connector_releases`), and whether a reaped scope was
  * ever let into the studio (`studioAdmission`, `scope_studio_admissions`), and a store driver's deploy
- * attestation and good rollout (`storeDriverAttestation`, `storeDriverGoodRollout`).
+ * attestation and good rollout (`storeDriverAttestation`, `storeDriverGoodRollout`), and the fleet walk's
+ * passes the last confirming walk is judged from (`wireWalkPasses`, `wire_walk_passes`).
  *
  * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
  * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
@@ -708,7 +709,6 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * when the table was created (the membership fences, the system and peer switch records).
  */
 export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [
-  { reader: 'wireConfirmation (wire-readiness.ts)', decides: 'the last applied confirming fleet walk (walkWireAuth)' },
   { reader: 'the pass receipts (reconcile-progress.ts)', decides: "the switch or receipt before a scope's pass receipt" },
   { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
   { reader: "lastSwitchedOffBy (both adapters' scope status read)", decides: "who switched a module's system or peer authority off, and why" },

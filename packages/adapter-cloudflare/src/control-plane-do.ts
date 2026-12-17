@@ -109,6 +109,9 @@ import {
   readStudioAdmission,
   type StudioAdmissionRecord,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
   readStoreDriverAttestation,
   readStoreDriverGoodRollout,
   type StoreDriverAttestationRecord,
@@ -1771,6 +1774,8 @@ const DIRECTORY_DDL = `
   ${SCOPE_STUDIO_ADMISSIONS_DDL}
   -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
   ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+  -- K-70: the fleet walk's passes the last confirming walk is judged from.
+  ${WIRE_WALK_PASSES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -9809,6 +9814,11 @@ export class ControlPlaneDO extends DurableObject {
   /** The row a store driver's rollout ended good on, from its own record (K-70). */
   storeDriverGoodRollout(driver: string, seq: number): StoreDriverGoodRolloutRecord | null {
     return readStoreDriverGoodRollout(this.kernelSql, driver, seq);
+  }
+
+  /** The fleet walk's kept passes, newest first, from their own record (K-70). */
+  wireWalkPasses(limit: number): WireWalkPassRecord[] {
+    return readWireWalkPasses(this.kernelSql, limit);
   }
 
   /** A scope's newest studio admission, from its own record (K-70). */
