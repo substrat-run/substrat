@@ -539,6 +539,7 @@ import {
   openAccessSummary,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
@@ -16843,13 +16844,15 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // K-70: the directory's outbox to the lake (`directory-lake.ts`). Each change and its admin row
       // commit together; reads record their access row first, as every staff read does.
-      setDirectoryLakeCapture: async (actor, datasets) => {
+      setDirectoryLakeCapture: async (actor, datasets, options) => {
         let result!: DirectoryLakeCaptureResult;
         this.directoryWriteAndAudit(() => {
-          result = setDirectoryLakeCapture(redactionSqlOf(this.directory), datasets, new Date().toISOString());
-          return result.enabled.length > 0 || result.disabled.length > 0;
-        }, () => this.recordAdmin(actor, 'setDirectoryLakeCapture', { tenantId: null }, null,
-          { enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset) }));
+          result = setDirectoryLakeCapture(redactionSqlOf(this.directory), datasets, new Date().toISOString(), options);
+          return result.enabled.length > 0 || result.disabled.length > 0 || result.archive !== undefined;
+        }, () => this.recordAdmin(actor, 'setDirectoryLakeCapture', { tenantId: null }, null, {
+          enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset),
+          ...(result.archive ? { archive: result.archive } : {}),
+        }));
         return result;
       },
       directoryLakeCapture: async (actor) => {
@@ -16889,9 +16892,10 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'drainDirectoryOutbox', { tenantId: null }, null, { acked, upToSeq, ref, ...(keep.length > 0 ? { kept: keep.length } : {}) }));
         return acked;
       },
-      directoryLakeBackfill: async (actor, dataset, after, limit) => {
-        const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit);
-        this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+      directoryLakeBackfill: async (actor, dataset, after, limit, options) => {
+        const page = readDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, after, limit, options);
+        this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null },
+          { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
       directoryLakeCensus: async (actor, dataset, before, after, limit) => {
@@ -16905,6 +16909,14 @@ export class SqliteScopeHost implements ScopeHost {
           result = advanceDirectoryLakeBackfill(redactionSqlOf(this.directory), dataset, page, new Date().toISOString());
           return result.changed;
         }, () => this.recordAdmin(actor, 'backfillDirectoryLake', { tenantId: null }, null, { dataset, ...page }));
+        return result.state;
+      },
+      advanceDirectoryLakeArchiveBackfill: async (actor, page) => {
+        let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;
+        this.directoryWriteAndAudit(() => {
+          result = advanceDirectoryLakeArchiveBackfill(redactionSqlOf(this.directory), page, new Date().toISOString());
+          return result.changed;
+        }, () => this.recordAdmin(actor, 'backfillAdminArchive', { tenantId: null }, null, { ...page }));
         return result.state;
       },
       pruneDirectoryLakeWindow: async (actor, dataset, before, limit) => {
