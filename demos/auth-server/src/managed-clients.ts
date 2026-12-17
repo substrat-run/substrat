@@ -13,7 +13,7 @@ import {
 import type { SqlExec } from './introspect.js';
 import { PreviewClientRefusal, type RegisterClientFn } from './preview-clients.js';
 import { syncClientRedirects } from './client-redirects.js';
-import { registerPlace } from './places.js';
+import { dropMembers, registerPlace, type DropMembers } from './places.js';
 
 /**
  * A MANAGED tenant's sign-in client at this issuer (#3202, D-72, #3261) — the issuer's half of
@@ -181,11 +181,18 @@ export async function ensureManagedClient(
   input: ManagedClientEnsure,
   transaction: <T>(fn: () => T) => T,
   nowMs: number,
+  drop?: DropMembers,
 ): Promise<EnsuredManagedClient> {
   const fresh = await register(registration(input));
   const listed = (client: EnsuredManagedClient): EnsuredManagedClient => {
     if (input.place !== undefined) {
-      registerPlace(sql, input.appTenantId, { appScopeId: input.appScopeId, clientId: client.clientId, hostname: input.hostname, name: input.place }, nowMs);
+      registerPlace(
+        sql,
+        input.appTenantId,
+        { appScopeId: input.appScopeId, clientId: client.clientId, hostname: input.hostname, name: input.place },
+        nowMs,
+        drop,
+      );
     }
     return client;
   };
@@ -226,14 +233,14 @@ export function managedClientTarget(sql: SqlExec, input: ManagedClientRemove): s
  * is the case for an app registered before this protocol, whose client the platform never
  * recorded and so does not delete. Repeating it changes nothing.
  */
-export function removeManagedClient(sql: SqlExec, input: ManagedClientRemove, nowMs: number): RemovedManagedClient {
+export function removeManagedClient(sql: SqlExec, input: ManagedClientRemove, nowMs: number, drop?: DropMembers): RemovedManagedClient {
   // First, so a call pairing the scope with another tenant is refused before anything is written.
   const clientId = managedClientTarget(sql, input);
   const place = sql
     .exec('SELECT 1 AS hit FROM place_app WHERE app_scope_id = ? AND tenant_id = ?', input.appScopeId, input.appTenantId)
     .toArray();
   if (place.length) {
-    sql.exec('DELETE FROM place_member WHERE app_scope_id = ?', input.appScopeId);
+    (drop ?? ((appScopeId: string) => dropMembers(sql, appScopeId)))(input.appScopeId);
     sql.exec('DELETE FROM place_app WHERE app_scope_id = ? AND tenant_id = ?', input.appScopeId, input.appTenantId);
   }
   // Takes the platform's URIs off whichever client the record names, and drops the record.
