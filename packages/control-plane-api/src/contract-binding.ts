@@ -21,7 +21,10 @@
  * (`contractOperationFits`, `contractEventFits`).
  *
  * - **An app** binds each use on its own: a use no live install fits is refused, naming the contract.
- *   An app may use a plugin's offer (§4: a host calls its plugin).
+ *   An app may use a plugin's offer (§4: a host calls its plugin). An OPTIONAL use (D-89, owner
+ *   decision 2026-12-17) is never refused: it binds where exactly one live install fits or one is
+ *   chosen, and is otherwise left unbound, the app running without it until one is chosen on the
+ *   peers panel. A plugin's use is never optional (`pluginWithoutUse`).
  * - **A plugin** (`plugin: true`) has one host: one install, not of a plugin, that fits EVERY use.
  *   With none, the refusal says why: a use nothing fits, a use only a plugin's install fits (D-84: a
  *   plugin does not depend on another plugin), or uses that installs of different apps fit and no
@@ -68,6 +71,8 @@ export interface UseCandidate {
 
 export interface PlannedUse {
   readonly contract: string;
+  /** The app runs without it: no fitting install refuses nothing, and several leave it unbound. Absent when required. */
+  readonly optional?: true;
   /** Every live install offering the contract, fitting or not, in scope id order. */
   readonly candidates: readonly UseCandidate[];
 }
@@ -120,12 +125,12 @@ function planAmong(declared: EmittedAppContracts, installs: readonly OfferingIns
       const candidates = sorted
         .filter((i) => i.offers[contract])
         .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: useMisfits(use, i.offers[contract]!) }));
-      return { contract, candidates };
+      return { contract, ...(use.optional === true && !plugin ? { optional: true as const } : {}), candidates };
     });
   const fitting = (u: PlannedUse) => u.candidates.filter((c) => c.misfits.length === 0);
 
   const refusals: ContractBindingRefusal[] = uses
-    .filter((u) => fitting(u).length === 0)
+    .filter((u) => !u.optional && fitting(u).length === 0)
     .map((u) => ({ code: 'contract_not_offered', contract: u.contract }));
   if (!plugin) return { plugin, uses, hosts: [], refusals };
 
@@ -356,6 +361,7 @@ export function refusalText(r: ContractBindingRefusal): string {
  * - a choice that is not a fitting candidate (a plugin's host, or a use's install), or a use the app
  *   does not declare;
  * - several fitting candidates and no choice: the admin picks, never the platform;
+ *   for an optional use, the use is left unbound instead, as one that no install fits is;
  * - an APP whose uses would bind to two installs of one app. Its binding is the peer binding, one row
  *   per (caller install, app), so it can hold one install of each app; the uses must agree on it.
  *
@@ -391,6 +397,7 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
     if (chosen !== undefined && !pick) {
       return { refused: { code: 'choice_invalid', message: `${chosen} does not offer ${use.contract} with a shape that fits its use` } };
     }
+    if (!pick && use.optional) continue;
     if (!pick) {
       return {
         refused: {

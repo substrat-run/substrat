@@ -3210,6 +3210,12 @@ export interface ContractUseDeclaration extends Omit<ContractMembersDeclaration,
    * person's data. `false`, the default, has them withheld. Rendered beside `as`.
    */
   readonly personalData?: boolean;
+  /**
+   * D-89 (owner decision 2026-12-17): the app runs without an install offering this contract. An install
+   * is not refused for it: it binds where exactly one live install fits, and is otherwise left unbound
+   * until one is chosen on the peers panel. A plugin's use is never optional.
+   */
+  readonly optional?: true;
 }
 
 /**
@@ -3286,6 +3292,7 @@ export function appContractsOf<O extends Readonly<Record<string, object>>>(
     ...writtenMembers(c, m, 'uses'),
     ...(m.as === 'person' ? { as: 'person' as const } : {}),
     ...(m.personalData === true ? { personalData: true as const } : {}),
+    ...(m.optional === true ? { optional: true as const } : {}),
   }));
   return {
     ...(contracts ? { contracts } : {}),

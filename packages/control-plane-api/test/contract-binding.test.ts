@@ -169,6 +169,18 @@ describe('contractBindingTargets — the rows an install writes, from its plan a
     expect(bound([todoA, todoC, store])).toMatchObject({ refused: { code: 'choice_required' } });
   });
 
+  // D-89 (owner decision 2026-12-17): the app runs without an optional use, so nothing about it refuses an install.
+  it("leaves an optional use unbound where nothing fits or several do, binds it where one does or one is chosen, and never reads a plugin's as optional", () => {
+    const optional = (extra: EmittedAppContracts['uses'] = {}): EmittedAppContracts => ({ uses: { [LISTS]: { ...use({ id: 'string' }), optional: true }, ...extra } });
+    expect(contractBindingPlan(optional(), [], null)).toMatchObject({ refusals: [], uses: [{ contract: LISTS, optional: true, candidates: [] }] });
+    expect(targets(optional(), [])).toEqual({ bind: [] });
+    expect(targets(optional(), [crm, todoA])).toEqual({ bind: [] });
+    expect(targets(optional(), [crm])).toEqual({ bind: [{ app: 'crm', targetScopeId: 's-crm', contracts: [LISTS] }] });
+    expect(targets(optional(), [crm, todoA], { uses: { [LISTS]: 's-todo-a' } })).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-a', contracts: [LISTS] }] });
+    expect(targets(optional({ [PERSON]: use({ id: 'string' }) }), [crm])).toMatchObject({ refused: { code: 'contract_not_offered', message: expect.stringContaining(PERSON) } });
+    expect(contractBindingPlan({ plugin: true, ...optional() }, [], null).refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
+  });
+
   it.each([
     ['what the plan refuses', { uses: { [PERSON]: use({ id: 'string' }) } }, [crm], undefined, 'contract_not_offered'],
     ['a plugin with two hosts and no choice', pluginUses, [todoA, todoC], undefined, 'choice_required'],

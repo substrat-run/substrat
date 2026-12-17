@@ -91,6 +91,14 @@ describe('appContractsOf — the declaration, rendered into model.json (app-cont
     expect(required(uses!['@todo/lists@1']!.operations!.page!.output)).toEqual(['id']);
   });
 
+  // D-89 (owner decision 2026-12-17): an app may run without a contract it uses.
+  it('writes a use optional only when it is, and the parse a push applies keeps it', () => {
+    const { uses } = appContractsOf(todoOps, { uses: { '@todo/lists@1': { ...notesUse, optional: true }, '@todo/other@1': notesUse } });
+    expect(uses!['@todo/lists@1']).toMatchObject({ optional: true });
+    expect(uses!['@todo/other@1']).not.toHaveProperty('optional');
+    expect(emittedModel.parse(JSON.parse(JSON.stringify(emitModel({}, { appContracts: { uses } })))).uses).toEqual(uses);
+  });
+
   it('leaves a model that declares no contract unchanged', () => {
     expect(appContractsOf(todoOps, {})).toEqual({});
     expect(Object.keys(emitModel({}, { appContracts: {} }))).toEqual(['entities']);
@@ -108,6 +116,7 @@ describe('appContractsOf — the declaration, rendered into model.json (app-cont
       /uses @todo\/lists@1 made.payload is outside the comparable subset at meta/,
     ],
     ['a plugin that uses nothing', { plugin: true, offers: { '@notes/notes@1': { operations: { make: 'todo/make' } } } }, /a plugin uses at least one contract/],
+    ['a plugin with an optional use', { plugin: true, uses: { '@todo/lists@1': { ...notesUse, optional: true } } }, /a plugin's use is never optional: .*\(@todo\/lists@1\)/],
   ] as const)('refuses %s', (_, declared, message) => {
     expect(() => appContractsOf(todoOps, declared)).toThrow(message);
   });
@@ -126,6 +135,7 @@ describe('emittedModel — what substrat push and the deploy parse refuse in a m
     ],
     ['an offered operation that names none', { offers: { '@todo/lists@1': { operations: { r: resolve } } } }, /"r","operation"\],"message":"Invalid input: expected string/],
     ['a plugin that uses nothing', { plugin: true }, /a plugin uses at least one contract/],
+    ['a plugin with an optional use', { plugin: true, uses: { '@todo/lists@1': { operations: { resolve }, optional: true } } }, /a plugin's use is never optional/],
     ['a plugin marker that is not true', { plugin: false, uses: { '@todo/lists@1': { operations: { resolve } } } }, /"path":\["plugin"\],"message":"Invalid input: expected true"/],
   ])('refuses %s', (_, fields, message) => {
     const r = emittedModel.safeParse({ entities: {}, ...fields });

@@ -673,14 +673,20 @@ function classifyAppContracts(push: Push, b: Record<string, unknown>, h: Record<
   });
   keyed(recordOf(b.uses), recordOf(h.uses), {
     removed: (name) => push('minor', `uses.${name}`, 'contract no longer used'),
-    added: (name) => push('major', `uses.${name}`, 'contract used — an install made before has no binding for it'),
+    // D-89 (2026-12-17): an optional use asks nothing of an install made before, which runs without it.
+    added: (name, hu) =>
+      recordOf(hu).optional === true
+        ? push('minor', `uses.${name}`, 'contract used, optionally — an install made before runs without it until one is bound')
+        : push('major', `uses.${name}`, 'contract used — an install made before has no binding for it'),
     both: (name, bu, hu) => {
       // D-89 Q3: whom the use acts as, and whether personal data reaches it, are not what it relies
       // on: a move of either is a permission change, flagged where PERMISSIONS.md is classified.
-      const { as: bAs, personalData: bPd, ...bMembers } = recordOf(bu);
-      const { as: hAs, personalData: hPd, ...hMembers } = recordOf(hu);
+      const { as: bAs, personalData: bPd, optional: bOpt, ...bMembers } = recordOf(bu);
+      const { as: hAs, personalData: hPd, optional: hOpt, ...hMembers } = recordOf(hu);
       if (canon(bMembers, false) !== canon(hMembers, false)) push('major', `uses.${name}`, 'what the use relies on changed — a bound install is judged against it again');
       if (bAs !== hAs || bPd !== hPd) push('minor', `uses.${name}`, 'whom the use acts as, or whether personal data reaches it, changed');
+      if (bOpt === true && hOpt !== true) push('major', `uses.${name}`, 'the use is no longer optional — an install left without it has no binding for it');
+      if (bOpt !== true && hOpt === true) push('minor', `uses.${name}`, 'the use became optional');
     },
   });
   if (b.plugin !== h.plugin) push('major', 'plugin', h.plugin ? 'now a plugin: installed under a host it binds to' : 'no longer a plugin');
