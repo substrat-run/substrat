@@ -51,7 +51,7 @@ describe('routeQuery', () => {
     ['a model nobody placed', { method: 'findOne', model: 'organization', where: [eq('id')] }, 'unroutable'],
     ['a user by name', { method: 'findOne', model: 'user', where: [eq('name')] }, 'unroutable'],
     ['a write keyed by an OR', { method: 'update', model: 'user', where: [eq('id'), { ...eq('email'), connector: 'OR' }] }, 'unroutable'],
-    ['a guarded counter on a verification, by its id', { method: 'incrementOne', model: 'verification', where: [eq('id', '00ab_Verification0')] }, 'partition', { from: 'carried', field: 'id' }],
+    ['a guarded counter on a verification, by its id', { method: 'incrementOne', model: 'verification', where: [eq('id', `00ab_${'Verification0'.padEnd(32, '0')}`)] }, 'partition', { from: 'carried', field: 'id' }],
     [
       "a verification by Better Auth's reservation id, which carries no partition",
       { method: 'findOne', model: 'verification', where: [eq('id', 'xZ3-reservation_id')] },
@@ -71,11 +71,24 @@ describe('routeQuery', () => {
 
 describe('ids and tokens carrying a bucket', () => {
   it('round-trips a bucket, and reads none off an id Better Auth minted itself', () => {
-    const id = carryingBucket(0xbeef, 'Abc123');
-    expect(id).toBe('beef_Abc123');
+    const random = 'Abc123'.padEnd(32, '0');
+    const id = carryingBucket(0xbeef, random);
+    expect(id).toBe(`beef_${random}`);
     expect(carriedBucket(id)).toBe(0xbeef);
     expect(carriedBucket('k3JQ9mZpX2vT7wLr4nB8cY1dF6gH0sAe')).toBeUndefined();
-    expect(() => carryingBucket(1 << 16, 'a')).toThrow(RangeError);
+    expect(() => carryingBucket(1 << 16, random)).toThrow(RangeError);
+    expect(() => carryingBucket(0xbeef, 'Abc123')).toThrow(RangeError);
+  });
+
+  it("reads no bucket off Better Auth's reservation id, even one that starts like a carried id", () => {
+    // 43 characters of base64url: four lowercase hex digits and `_`, then alphanumerics only.
+    const reservation = 'beef_' + 'Q7mZpX2vT7wLr4nB8cY1dF6gH0sAek3JQ9mZpX'.slice(0, 38);
+    expect(reservation).toHaveLength(43);
+    expect(carriedBucket(reservation)).toBeUndefined();
+    expect(routeQuery({ method: 'findOne', model: 'verification', where: [{ field: 'id', value: reservation }] })).toMatchObject({
+      to: 'claim',
+      claim: 'reservation',
+    });
   });
 });
 
