@@ -19,7 +19,7 @@
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
 import { principalId, REQUEST_ID_HEADER, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
-import { dispatchToRoutesFacet, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 import { requestIdOf } from './invocation-log.js';
 
@@ -69,7 +69,7 @@ export interface RoutesFacetDispatchDeps<E extends object> {
 /**
  * The app's routes, in the routes facet. Mount it where the generated entry mounts `mountRoutes`:
  * behind the door's own routes, ahead of the declared operations and the catch-alls. A control plane's
- * call (`/internal/*`) is never handed to it. What it hands the facet, and how an unmatched answer's
+ * call (`/internal/*`) and a path of the door's (contracts' `ROUTES_DOOR_PATHS`) are never handed to it. What it hands the facet, and how an unmatched answer's
  * body comes back, is contracts' `dispatchToRoutesFacet`, which the platform's own routes module runs
  * too.
  *
@@ -79,7 +79,7 @@ export interface RoutesFacetDispatchDeps<E extends object> {
  */
 export function routesFacetDispatch<E extends object>(deps: RoutesFacetDispatchDeps<E>): MiddlewareHandler<{ Bindings: E }> {
   return async (c, next) => {
-    if (isPlatformPath(c.req.url)) return next();
+    if (isPlatformPath(c.req.url) || isDoorPath(c.req.url)) return next();
     const node = deps.nodeFor(c.req.raw, c.env);
     // The id this script's log line carries, for the facet's refusals to name, where no router sent one.
     const requestId = requestIdOf(c);

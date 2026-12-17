@@ -87,9 +87,10 @@ const {
 const ROUTES_COMPATIBILITY = '__SUBSTRAT_ROUTES_COMPATIBILITY__';
 /**
  * It imports nothing but `cloudflare:workers`, contracts' zero-import dispatcher and the routed-node
- * check the entry already carries (9 164 bytes when written); this refuses one that grew a dependency.
+ * check the entry already carries (9 164 bytes when written, 10 643 once it handed the door's paths on
+ * and carried the platform's records to a rebuilt request); this refuses one that grew a dependency.
  */
-const ROUTES_CEILING_BYTES = 10_000;
+const ROUTES_CEILING_BYTES = 11_000;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /**

@@ -270,6 +270,10 @@ function routesFacetWorker(
  * The app's entry registers its handle classes here (`defineRoutesLiveDoor`, `defineRoutesDoor`), for the
  * platform's routes module to forward its own entrypoints to (`PLATFORM_ROUTES_LIVE_ENTRYPOINT`,
  * `PLATFORM_ROUTES_DOOR_ENTRYPOINT`), whose props the platform pins. Call it once, at module scope.
+ *
+ * A temporary bridge (scope-facets.md §9): the door is built by the app's entry, in the script, so the
+ * platform reaches it through this `Symbol.for` key. It goes when the script's host is built from the
+ * version's declarations and the platform builds the door itself.
  */
 export function registerRoutesDoor(handles: { readonly live: typeof RoutesLiveDoorEntrypoint; readonly door: typeof RoutesDoorEntrypoint }): void {
   Object.defineProperty(globalThis, Symbol.for(PLATFORM_ROUTES_DOOR_KEY), { value: { live: handles.live, door: handles.door }, configurable: true });

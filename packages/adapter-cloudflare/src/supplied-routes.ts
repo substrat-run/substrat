@@ -3,7 +3,8 @@
  * uploader puts in front of the app's entry for a release carrying a routes facet
  * (`substrat-routes-facet.txt`), the way it supplies the sweeper and the broker.
  *
- * For each request but the control plane's (`/internal/*`) it reads the routed node from the router's
+ * For each request but the control plane's (`/internal/*`) and the door's (contracts' `ROUTES_DOOR_PATHS`,
+ * which the generated entry mounts ahead of the app's routes) it reads the routed node from the router's
  * assertion, checked by the platform entry's own `readRoutedNode` before any of the app's code runs,
  * and hands the request to the app's routes facet for that tenant: loaded through the scope facet's
  * Worker Loader under (release, tenant, app), with no network and no binding but the two handles,
@@ -15,6 +16,8 @@
  * what the app's entry registers (`registerRoutesDoor`): the adapter's handle classes, constructed here
  * over the same context and env and forwarded to, as the supplied broker forwards to the broker the
  * entry registered. An entry that registers none has its routes refused, never handed another door.
+ * That registration, a `Symbol.for` key the app's entry writes, is a temporary bridge: it stands until
+ * the script's host is built from the version's declarations and the platform builds the door itself.
  * The door hooks reach the same isolate through the loader this module publishes
  * (`routesFacetHooksFrom`).
  *
@@ -23,7 +26,7 @@
  * control-plane-api's `platform-entry.test.ts` holds them equal.
  */
 import { env as ambientEnv, exports as ambientExports, WorkerEntrypoint } from 'cloudflare:workers';
-import { dispatchToRoutesFacet, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 
 const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
 const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
@@ -156,7 +159,7 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
   return {
     ...app,
     async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
-      if (isPlatformPath(request.url)) return onward(request, env, ctx);
+      if (isPlatformPath(request.url) || isDoorPath(request.url)) return onward(request, env, ctx);
       let node: { tenantId: string; scopeId: string } | null;
       try {
         node = routedNode(request.headers, env);
