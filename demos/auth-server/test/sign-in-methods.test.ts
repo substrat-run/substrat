@@ -7,8 +7,7 @@ import { schema } from '../src/auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { buildAuth, type Auth } from '../src/auth.js';
 import { createAdminApi } from '../src/admin-api.js';
-import type { People } from '../src/people.js';
-import { runPersonOp } from '../src/person-ops.js';
+import { localPeople, type People } from '../src/people.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { SessionSubject } from '../src/do-contract.js';
 import { publicProvidersFrom, readProviders } from '../src/providers.js';
@@ -414,11 +413,11 @@ describe("an administrator's unlink of another person's sign-in method", () => {
     linkUpstream(memberId, 'acct-google', 'google', 'google-subject-42');
     const admin = await signInAs(ADMIN);
     const credential = (await methodsFor(memberId, admin)).find((m) => m.provider === 'credential')!;
-    const hop = <T>(fn: () => T): Promise<T> => new Promise((resolve) => setTimeout(() => resolve(fn()), 0));
+    // The issuer's own SQLite, with each person operation a macrotask away, as an RPC is.
+    const local = localPeople(sql);
     const people: People = {
-      ofUser: (_userId, op, ...args) => hop(() => runPersonOp(sql, op, args) as never),
-      ofEmail: (_email, op, ...args) => hop(() => runPersonOp(sql, op, args) as never),
-      release: async () => undefined,
+      ...local,
+      ofUser: (userId, op, ...args) => new Promise((resolve) => setTimeout(() => resolve(local.ofUser(userId, op, ...args)), 0)),
     };
     const racing = createAdminApi({ ...deps, people });
     const remove = (accountId: string) =>
