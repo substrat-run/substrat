@@ -30,7 +30,7 @@ import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
 import { clientIdOrConsole, ensureConsoleClient } from './console-client.js';
 import { clientSignIn, clientSignInRoute, clientStraightThrough, readSignInPolicy } from './sign-in-policy.js';
 import { readSignInLog, signInLoggerFor, type SignInLogQuery } from './sign-in-log.js';
-import { PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
+import { PARTITION_PRUNE_KINDS, PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
 import { optionalTwilioFrom } from './twilio.js';
 import { ACCOUNT_LINKING, ALLOW_SIGNUP, MACHINE_SCOPES, accountLinkingMode, deliveredConfig, isTruthy, machineScopesOf, putDeliveredConfig, supabaseBridgeFrom } from './settings.js';
 import { databaseConnectionSettings } from './database-connection.js';
@@ -124,7 +124,7 @@ import type {
 import { log, noteVersion } from './log.js';
 import { PAGE_PATH_HEADER, pageTemplateFor } from './page-template-data.js';
 import { indexHtml } from './assets.js';
-import { findClaim, putClaim, releaseClaim, type ClaimedBucket } from './partition-claims.js';
+import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimedBucket } from './partition-claims.js';
 import type { PartitionRpc } from './partition-rpc.js';
 import type { Claim, QueryMethod } from './partition-route.js';
 import { PARTITION_STATEMENTS } from './partition-schema.js';
@@ -1278,9 +1278,19 @@ export type { AuthServerStub, SessionSubject, InstanceMeta } from './do-contract
  * same plugin list the issuer's schema is emitted from (`scripts/gen-schema.mts`), so that a
  * plugin's fields map here exactly as they do there.
  *
+ * **What expires is deleted** (K-71): a write arms this object's alarm, so a partition in use
+ * prunes at least every `PRUNE_DEFAULTS.intervalMs`, and the alarm deletes the sessions, tokens,
+ * verifications and token claims a day past their expiry, in the bounded batches the issuer
+ * object's prune uses (`src/expiry-prune.ts`), then re-arms for the next row due, or not at all
+ * when nothing here will expire. Unlike the issuer object's, this prune has no switch: a
+ * partitioned issuer is itself the switch, and K-71 asks every partition to prune.
+ *
  * Nothing addresses a partition yet: the issuer still keeps everyone in its own object. Running
  * an issuer on its partitions is a later step, behind a switch.
  */
+
+/** The queries that can leave a row that expires, and so arm the prune. */
+const PARTITION_WRITES: ReadonlySet<QueryMethod> = new Set<QueryMethod>(['create', 'update', 'updateMany', 'incrementOne']);
 
 const PARTITION_METHODS: ReadonlySet<string> = new Set<QueryMethod>([
   'create',
@@ -1304,6 +1314,8 @@ const PARTITION_NO_MAIL = {
 
 export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   #adapter: DBAdapter | undefined;
+  /** When the alarm is set for, as last read or set here: `undefined` until read. */
+  #alarmAt: number | null | undefined;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -1336,7 +1348,48 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   async query(method: QueryMethod, args: Record<string, unknown>): Promise<unknown> {
     if (!PARTITION_METHODS.has(method)) throw new Error(`a partition answers no '${String(method)}'`);
     const adapter = this.adapter() as unknown as Record<QueryMethod, (a: Record<string, unknown>) => Promise<unknown>>;
-    return adapter[method](args);
+    const result = await adapter[method](args);
+    if (PARTITION_WRITES.has(method)) await this.armPrune(Date.now());
+    return result;
+  }
+
+  /** Make sure a partition in use prunes within `intervalMs`: a comparison in memory once read. */
+  private async armPrune(now: number): Promise<void> {
+    const by = now + PRUNE_DEFAULTS.intervalMs;
+    if (this.#alarmAt != null && this.#alarmAt <= by) return;
+    if (this.#alarmAt === undefined) {
+      this.#alarmAt = await this.ctx.storage.getAlarm();
+      if (this.#alarmAt !== null && this.#alarmAt <= by) return;
+    }
+    await this.ctx.storage.setAlarm(by);
+    this.#alarmAt = by;
+  }
+
+  /** The prune: bounded batches of what is a grace past its expiry, then re-armed for what is next. */
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const graceMs = PRUNE_DEFAULTS.graceHours * 3_600_000;
+    const sql = this.ctx.storage.sql;
+    let next: number | null;
+    try {
+      const rows = pruneExpired(sql, now, { mode: 'on', graceMs, kinds: PARTITION_PRUNE_KINDS });
+      const claims = pruneExpiredClaims(sql, now - graceMs, PRUNE_DEFAULTS.batch, PRUNE_DEFAULTS.maxBatches);
+      const more = rows.more || claims.more;
+      log.info('partition: expired rows pruned', { counts: rows.counts, claims: claims.deleted, more });
+      next = nextPruneAlarm(sql, now, graceMs, more, PARTITION_PRUNE_KINDS);
+      const claimDue = more ? null : nextClaimExpiry(sql, now - graceMs);
+      if (claimDue !== null) {
+        const at = Math.max(claimDue + graceMs, now + PRUNE_DEFAULTS.minGapMs);
+        next = next === null ? at : Math.min(next, at);
+      }
+    } catch (error) {
+      // Not rethrown: the runtime would retry at once and again. The next interval retries it.
+      log.error('partition: expired-row prune failed', { error });
+      next = now + PRUNE_DEFAULTS.intervalMs;
+    }
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+    this.#alarmAt = next;
   }
 
   async claimFind(kind: Claim, value: string): Promise<ClaimedBucket | undefined> {
@@ -1344,7 +1397,9 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   }
 
   async claimPut(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean> {
-    return putClaim(this.ctx.storage.sql, kind, value, bucket, expiresAt);
+    const claimed = putClaim(this.ctx.storage.sql, kind, value, bucket, expiresAt);
+    if (expiresAt !== undefined) await this.armPrune(Date.now());
+    return claimed;
   }
 
   async claimRelease(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void> {
