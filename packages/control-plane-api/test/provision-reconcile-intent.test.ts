@@ -61,7 +61,7 @@ function world(over: Partial<Scope> = {}, reach: (target: string) => Promise<'un
     servingRef: 'acme-live',
     provisionedVersionId: 'v1',
     retirementsFinishedVersionId: 'v1',
-    boundShapes: { versionId: 'v1', types: [] },
+    boundShapes: { versionId: 'v1', types: [], entitlements: [] },
     ...over,
   } as unknown as Scope;
   const deps: InstallReconcileDeps = {
@@ -69,13 +69,16 @@ function world(over: Partial<Scope> = {}, reach: (target: string) => Promise<'un
     admin: {
       getScopeRecord: async () => (calls.push('read'), rec),
       contractBindingsTo: async () => bindings,
+      listEntitlements: async () => [],
       verticalServing: async () => ({ ref: 'acme-live', versionId: 'v4', doClasses: [], migrationTag: 't' }),
       markScopeProvisioned: async (_a, _t, _s, version, outcome) => {
         calls.push(`mark ${version} ${JSON.stringify(outcome)}`);
         Object.assign(rec, {
           provisionedVersionId: version,
           retirementsFinishedVersionId: outcome?.retirementsFinished ? version : null,
-          boundShapes: outcome?.boundShapes ? { versionId: version, types: outcome.boundShapes, ...(outcome.contracts ? { contracts: outcome.contracts } : {}) } : null,
+          boundShapes: outcome?.boundShapes
+            ? { versionId: version, types: outcome.boundShapes, entitlements: outcome.entitlements, ...(outcome.contracts ? { contracts: outcome.contracts } : {}) }
+            : null,
         });
       },
     },
@@ -94,7 +97,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
   });
 
   it('runs nothing for an install already reconciled, a copy, a 501 (no receipt), or with the switch off', async () => {
-    const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [] } });
+    const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [], entitlements: [] } });
     await expect(current.handler()(ctx, ask())).resolves.toEqual({ status: 'done', result: { outcome: 'up-to-date', versionId: 'v4' } });
     expect(current.calls).toEqual(['read']);
 
@@ -132,7 +135,7 @@ describe('the provision-reconcile intent handler (K-69)', () => {
   });
 
   it.each(['broker-kick', 'drain'] as const)('journals the %s path on an up-to-date install', async (deliveryPath) => {
-    const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [] } });
+    const current = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [], entitlements: [] } });
     const intent = { ...ask(), payload: { wokeOn: 'v4', deliveryPath: 'invented-by-caller' } };
     const settled: unknown[] = [];
     const report = await drainScopePlatformRequests(
@@ -151,7 +154,10 @@ describe('the provision-reconcile intent handler (K-69)', () => {
 
 describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', () => {
   it('asks again while the reconcile leaves something open, and is done once nothing is owed', async () => {
-    const answers: ReconcileOutcome[] = [{ retirementsFinished: false, boundShapes: [] }, { retirementsFinished: true, boundShapes: [] }];
+    const answers: ReconcileOutcome[] = [
+      { retirementsFinished: false, boundShapes: [], entitlements: [] },
+      { retirementsFinished: true, boundShapes: [], entitlements: [] },
+    ];
     const open = world({}, async () => answers.shift()!);
     await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('retry');
     await expect(runOwnedReconcile(open.deps, T, S)).resolves.toBe('done');
@@ -161,8 +167,8 @@ describe('an install reconciled from its tenant alarm (K-69, RECONCILE_OWNER)', 
   });
 
   it('a contract binding the install has not delivered makes it due, and once delivered it is settled', async () => {
-    const bound = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [] } } as never, async () => ({
-      retirementsFinished: true, boundShapes: [], contracts: seatedContractsOf(bound.bindings),
+    const bound = world({ provisionedVersionId: 'v4', retirementsFinishedVersionId: 'v4', boundShapes: { versionId: 'v4', types: [], entitlements: [] } } as never, async () => ({
+      retirementsFinished: true, boundShapes: [], entitlements: [], contracts: seatedContractsOf(bound.bindings),
     }));
     await expect(runOwnedReconcile(bound.deps, T, S)).resolves.toBe('done');
     expect(bound.calls).toEqual(['read']);
