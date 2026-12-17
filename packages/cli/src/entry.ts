@@ -530,8 +530,9 @@ export async function emitEntry(
     );
   }
 
-  // `offers:` as the option is written, never the word: an older emitter's prose says "offers" too.
-  if (offered && !/\boffers"?:/.test(content)) {
+  // The door option as it is written, an unquoted key opening its line: an older emitter's prose says
+  // "offers" too, and a supervised entry's declared-app JSON carries the modules' `"offers":`.
+  if (offered && !/^\s*offers:/m.test(content)) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the offers ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an install bound to an offer read for the person it acts for.`,
     );
