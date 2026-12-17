@@ -101,9 +101,10 @@ again starts a new walk from row 0.
 ## The admin log's window
 
 Once the archive is whole, the directory may keep only a window of the admin log, the rest being in
-the lake: its projection for every reader, and its whole row sealed for whoever holds the key. **No
-window is chosen.** `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset in every environment, and with it unset
-nothing of the admin log is pruned, whatever else is switched on.
+the lake: its projection for every reader, and its whole row sealed for whoever holds the key. The owner
+decided on 2026-12-17: the window is required configuration, unset keeps every row, and it is **35 days**
+once a person switches it on. `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset in every environment, and with
+it unset nothing of the admin log is pruned, whatever else is switched on.
 
 The prune takes the admin log only when every one of these holds, and the pass logs the first that
 does not (`prunableDirectoryDatasets`):
@@ -131,8 +132,7 @@ fields #3481 drops. The whole row is in the sealed archive, and no staff read op
 They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
 and only after the archive runbook above has ended there.
 
-1. **The owner chooses the length**, and the reason is recorded where the decision is (K-70's record,
-   or its issue).
+1. **The length is 35 days** (the owner, 2026-12-17). A different length is the owner's decision again.
 2. **Census, with that length.** `GET /api/directory-lake/census?dataset=admin_log&before=<now − days>`,
    walked from `after=0` until `done`. Every page must have `missing: []`, and `verdict.refused` must be
    null. Missing keys mean the lake does not hold rows the prune would delete: stop and find out why.

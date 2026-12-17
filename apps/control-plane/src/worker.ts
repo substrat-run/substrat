@@ -1267,7 +1267,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
    * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
-   * Its length is the owner's choice. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). Runbook:
    * docs/architecture/directory-lake-archive.md.
