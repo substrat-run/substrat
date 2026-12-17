@@ -733,13 +733,15 @@ export function renderEntry(config: EntryConfig): string {
   line('  }),');
   line(');');
   line();
+  line('door.mount(app);');
+  line();
   if (routesFacet) {
-    line('// The app\'s own routes, in their facet and asked first, as the platform\'s routes module asks them deployed.');
+    // Behind the door, as `mountRoutes` is: the door's own paths are never the routes' (#4743 review).
+    line('// The app\'s own routes, in their facet: behind the door, ahead of the declared operations. Deployed,');
+    line('// the platform\'s routes module has asked them already, before this script\'s code ran.');
     line('app.use(\'*\', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));');
     line();
   }
-  line('door.mount(app);');
-  line();
   line('app.onError((err, c) => problemResponse(c, err));');
   if (config.routes !== undefined && !routesFacet) {
     line('// The app\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');

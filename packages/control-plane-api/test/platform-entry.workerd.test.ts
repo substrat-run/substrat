@@ -1,7 +1,7 @@
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   EGRESS_GATE_BINDING,
   EGRESS_GATE_ENTRYPOINT,
@@ -748,7 +748,9 @@ export default {
       const target = routesScopeTarget({ invoke: async (operation) => ({ ok: true, value: 'invoked ' + operation }) });
       return Response.json(await hooks(url.searchParams.get('tenant')).me(target, { principal: 'p1' }));
     }
-    return Response.json({ app: url.pathname, body: await request.text(), router: request.headers.has('x-substrat-router') });
+    // The stamp the platform entry started, which the app's own log would otherwise start again.
+    const stamp = globalThis[Symbol.for('substrat.invocation-stamp')]?.get(request)?.invocationId ?? null;
+    return Response.json({ app: url.pathname, body: await request.text(), router: request.headers.has('x-substrat-router'), stamp });
   },
 };`;
   /** The app's routes, packed: one route, one that claims the control plane's path, the hooks entrypoint. */
@@ -759,6 +761,8 @@ export class RoutesHooks extends WorkerEntrypoint {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    // Routes that claim the door's paths, as a parameterised '/api/:thing' would.
+    if (url.pathname.startsWith('/api/auth/') || url.pathname === '/api/me') return new Response('the routes answered');
     if (url.pathname === '/api/r' || url.pathname.startsWith('/internal/')) {
       return Response.json({
         node: JSON.parse(request.headers.get('x-substrat-routes-node')),
@@ -809,9 +813,13 @@ export default {
       bindings: { ROUTER_SECRET: SECRET, SUBSTRAT_VERSION_ID: 'v1', SUBSTRAT_VERTICAL: 'widgets' },
       workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
       outboundService: () => new Response('reached'),
+      handleRuntimeStdio(stdout) {
+        stdout.on('data', (chunk: Buffer) => lines.push(...chunk.toString().split('\n')));
+      },
     });
     runtimes.push(mf);
   });
+  const lines: string[] = [];
 
   it('hands a routed request to the app\'s routes with the node the router asserted, a door pinned to its tenant, and no network', async () => {
     const res = await mf.dispatchFetch('https://acme.example/api/r', { headers: routed });
@@ -828,8 +836,13 @@ export default {
   });
 
   it('hands the app\'s entry a request no route matched, with its body, and the ones it never gives the routes', async () => {
+    lines.length = 0;
     const unmatched = await mf.dispatchFetch('https://acme.example/api/platform', { method: 'POST', body: 'hello', headers: routed });
-    expect(await unmatched.json()).toEqual({ app: '/api/platform', body: 'hello', router: true });
+    // The request rebuilt to carry its body back is still the one the platform stamped: one line, its id.
+    const answer = (await unmatched.json()) as { stamp: string | null };
+    expect(answer).toEqual({ app: '/api/platform', body: 'hello', router: true, stamp: expect.any(String) });
+    await vi.waitFor(() => expect(linesOf(lines, 'invocation').filter((l) => l['path'] === '/api/platform')).toHaveLength(1));
+    expect(linesOf(lines, 'invocation').find((l) => l['path'] === '/api/platform')).toMatchObject({ invocationId: answer.stamp });
     // The control plane's path is never the routes', though they claim it.
     const internal = await mf.dispatchFetch('https://acme.example/internal/scope-work', { headers: routed });
     expect(await internal.json()).toMatchObject({ app: '/internal/scope-work' });
@@ -837,6 +850,13 @@ export default {
     expect(await (await mf.dispatchFetch('https://acme.example/api/r')).json()).toMatchObject({ app: '/api/r' });
     const forged = await mf.dispatchFetch('https://acme.example/api/r', { headers: { ...routed, 'x-substrat-router': 'not-the-secret' } });
     expect(await forged.json()).toMatchObject({ app: '/api/r' });
+  });
+
+  it('hands the door\'s own paths to the app\'s entry, whatever route of the app\'s matches them', async () => {
+    for (const path of ['/api/auth/callback?code=c1', '/api/me']) {
+      const res = await mf.dispatchFetch(`https://acme.example${path}`, { headers: routed });
+      expect(await res.json(), path).toMatchObject({ app: path.split('?')[0] });
+    }
   });
 
   it('reaches the app\'s door hooks in the same routes isolate, which invoke back through the scope they are handed', async () => {
