@@ -314,6 +314,7 @@ export {
   type ContractBindingDecision,
   type ContractBindingPlan,
   type ContractBindingRefusal,
+  type StandingBinding,
   type ContractBindingTarget,
   type InstallChoice,
   type PeopleChoice,
