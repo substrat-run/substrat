@@ -241,6 +241,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: '(not named; #3403’s per-data-set capture switch)',
     ambiguous: 'Added by #3403. Goes with the outbox it switches: assumed one switch per object, set per object.',
   },
+  _substrat_admin_archive_keys: {
+    to: 'both',
+    rfc: '(not named; K-70’s admin archive, one key per owner)',
+    ambiguous:
+      'Added by K-70’s admin archive. A key is minted where an admin row is sealed, which is where it is shipped: ' +
+      'assumed each object keeps the keys of the rows it ships, a tenant’s in its object and the platform’s in the ' +
+      'registry. Under the split a shred must reach every object holding the owner’s key.',
+  },
 };
 
 const placedIn = (object: DirectoryObjectKind) => (table: string): boolean => {

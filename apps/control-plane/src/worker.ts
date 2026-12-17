@@ -1263,6 +1263,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_LAKE_PRUNE?: string;
   /**
+   * K-70: `on` ships each admin row with its whole copy sealed under its owner's archive key, beside
+   * the projection (`sealAdminArchive` in the kernel), so the lake holds a whole archive an erasure
+   * reaches. Off by default, and any value but `on` is off: the projection alone ships, as before. On,
+   * a batch the host cannot seal (no key in its box) ships nothing and stays queued.
+   */
+  DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
+  /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
    * Unset or `off` (the default) mirrors nothing; `all`, or a comma list of directory tables.
@@ -3691,6 +3698,16 @@ function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
   return allowed;
 }
 
+/** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
+function directoryLakeAdminArchiveOf(env: Env): boolean {
+  const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
+  if (value === 'on') return true;
+  if (value !== undefined && value !== '' && value !== 'off') {
+    console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
+  }
+  return false;
+}
+
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
 function directoryLakeReadsOf(env: Env): DirectoryLakeReadsSetting {
   try {
@@ -3719,6 +3736,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
     ...(dl.refused ? { refused: dl.refused } : {}),
     ...(dl.ref ? { ref: dl.ref } : {}),
     ...(pruned ? { pruned } : {}),
+    ...(dl.archive ? { archive: dl.archive } : {}),
   };
 }
 
@@ -6425,6 +6443,7 @@ export default {
                 sink: createPipelinesDirectoryLakeSink(env.DIRECTORY_LAKE_STREAM),
                 capture: directoryLakeCaptureOf(env),
                 prune: directoryLakePruneOf(env),
+                archiveAdminLog: directoryLakeAdminArchiveOf(env),
               },
             }
           : {}),
