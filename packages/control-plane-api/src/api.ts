@@ -21732,17 +21732,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * sent; a class the record leaves out fails the upload and changes nothing. Only the wire record
    * moves: nothing about the version, its scopes or its serving is written.
    */
-  const rewrapVersionScript = async (
+  /**
+   * A version's own script, uploaded again onto itself, in place, from the modules and manifest its push
+   * stored, as that push uploaded it: the re-wrap's step (with `own`, values minted for that script alone)
+   * and the repair's (`/version-scripts/reupload`, without: the shared values, as its push gave them).
+   * Nothing about the version, its scopes or the serving moves. `expectedRef`, when given, is the script
+   * the caller found: a version whose own script is another is refused rather than uploaded.
+   */
+  const uploadVersionScriptAgain = async (
     admin: HostAdmin,
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    own: NonNullable<VerticalBundle['ownLegacyValues']>,
+    own?: NonNullable<VerticalBundle['ownLegacyValues']>,
+    expectedRef?: string,
   ): Promise<void> => {
-    if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not re-wrap scripts');
+    if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not upload version scripts again');
     const version = await admin.getVersion(actor, versionId, slug);
     if (!version?.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no script of its own`);
     const ref = version.deploymentRef;
+    if (expectedRef !== undefined && ref !== expectedRef) throw new ControlPlaneError(409, `version ${versionId}'s own script is ${ref}, not ${expectedRef}`);
     const manifestJson = await admin.versionManifest(actor, slug, versionId);
     if (!manifestJson) throw new ControlPlaneError(502, `version ${versionId} retained no manifest — pushed pre-#286; push it again`);
     const manifest = storedDeployManifest.parse(JSON.parse(manifestJson));
@@ -21788,7 +21797,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         versionId,
         ...(manifest.platformSweeper ? { supplySweeper: true } : {}),
         ...(supplyBroker ? { supplyBroker: true } : {}),
-        ...(manifest.calls ? { calls: manifest.calls } : {}),
+        // What a request the broker relays may target, read as its push read it (declared and depended on).
+        ...relayCallsOf(manifest),
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
@@ -21803,7 +21813,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
               },
             }
           : {}),
-        ownLegacyValues: own,
+        ...(own ? { ownLegacyValues: own } : {}),
       },
       {
         priorDoClasses: deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses),
@@ -21855,7 +21865,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       try {
         const own = { router: mintDeploymentCredential(), platform: mintDeploymentCredential() };
-        if (target.versionScript) await rewrapVersionScript(admin, actor, slug, target.versionId, own);
+        if (target.versionScript) await uploadVersionScriptAgain(admin, actor, slug, target.versionId, own);
         else {
           await serveVersionInPlace(admin, actor, slug, target.versionId, {
             ...(target.earlierMajor !== undefined ? { earlierMajor: target.earlierMajor } : {}),
@@ -21871,6 +21881,58 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     console.log(JSON.stringify({ substrat: 'version-rewrap', vertical: slug, apply, scripts: scripts.map((s) => [s.deploymentRef, s.action]) }));
     return c.json({ apply, precondition: REWRAP_PRECONDITION, scripts });
+  });
+
+  // Row 9 (17 Dec): a person's repair of a version's own script whose bindings a settings write took apart
+  // (the fleet walk before #4792 sent the service bindings an upload gives with props back without them,
+  // and the drain door then refused every drain ask from the script). Each of the app's live version
+  // scripts, or those the body names, is uploaded again onto itself, in place, from what its push stored,
+  // exactly as that push uploaded it: the same version, the shared values, nothing minted, no scope moved.
+  // A dry run unless the body says `apply: true`. A name that is not one of the app's live version scripts
+  // is refused before anything is uploaded. Each upload writes its `recordWireAuth` row in the admin log
+  // under the person who asked, as every upload's record is written.
+  app.post('/verticals/:slug/version-scripts/reupload', async (c) => {
+    const actor = await byAPerson(c, { write: 'a version script re-upload', person: 'a version script is uploaded again by a person' });
+    const admin = c.var.admin;
+    if (!options.deployVertical || !options.fetchVerticalModules) {
+      throw new ControlPlaneError(501, 'this control plane does not upload version scripts again');
+    }
+    const slug = c.req.param('slug');
+    const { apply = false, scripts: named } = await readJsonBody(
+      c,
+      z.object({ apply: z.boolean().optional(), scripts: z.array(z.string().min(1).max(255)).min(1).max(WIRE_WALK_LIMIT_MAX).optional() }).strict(),
+    );
+    const app = await verticalOf(admin, actor, slug);
+    if (!app) throw new ControlPlaneError(404, `unknown app '${slug}'`);
+    const serving = await admin.verticalServing(actor, slug);
+    const live = await liveVersionScripts(admin, actor, slug, serving ?? null);
+    const byRef = new Map(live.map((s) => [s.deploymentRef, s]));
+    const refused = (named ?? []).filter((ref) => !byRef.has(ref));
+    if (refused.length > 0) {
+      throw new ControlPlaneError(
+        422,
+        `not a live version script of '${slug}': ${refused.join(', ')}; only a version's own script a live scope runs on is uploaded again here (a serving script is served again instead)`,
+      );
+    }
+    const targets = named ? [...new Set(named)].map((ref) => byRef.get(ref)!) : live;
+    const scripts: { deploymentRef: string; versionId: string; action: 'would-reupload' | 'reuploaded' | 'failed'; reason?: string }[] = [];
+    for (const target of targets) {
+      const base = { deploymentRef: target.deploymentRef, versionId: target.versionId };
+      if (!apply) {
+        scripts.push({ ...base, action: 'would-reupload' });
+        continue;
+      }
+      try {
+        await uploadVersionScriptAgain(admin, actor, slug, target.versionId, undefined, target.deploymentRef);
+        scripts.push({ ...base, action: 'reuploaded' });
+      } catch (e) {
+        const reason = e instanceof Error ? e.message : 'the upload failed';
+        recordFailure({ actor, operation: 'deploy.reupload', stage: 'upload', vertical: slug, version: target.versionId, message: `${target.deploymentRef}: ${reason}` }, e);
+        scripts.push({ ...base, action: 'failed', reason });
+      }
+    }
+    console.log(JSON.stringify({ substrat: 'version-script-reupload', vertical: slug, apply, scripts: scripts.map((s) => [s.deploymentRef, s.action]) }));
+    return c.json({ apply, scripts });
   });
 
   // RFC wire-signing follow-on 4: one pass of the fleet walk, which brings every script's key lists,
