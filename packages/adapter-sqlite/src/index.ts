@@ -849,6 +849,8 @@ import {
   VERTICAL_SCOPE_STORES_DDL,
   forgetVerticalScopeStores,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
   assertWireAuthFilter,
   deploymentWireAuthOf,
   forgetVerticalWireAuth,
@@ -4115,6 +4117,8 @@ export class SqliteScopeHost implements ScopeHost {
       // #1184: the removal fence, for everyone removed before it existed — the same once-only
       // gate — stamped now, by the host clock (`membershipFencesBackfillSql` says why).
       if (fencesAreNew) this.directory.exec(membershipFencesBackfillSql(this.clock()));
+      // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
+      this.directory.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
     })();
     this.splitVersionMigrations();
   }
@@ -15240,7 +15244,16 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAdmin(actor, 'rebuildStoreDriver', { tenantId: null }, null, entry, this.clock());
       },
       recordWireWalk: async (actor, entry) => {
-        this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
+        // K-70: the row and the down channel's own record, in one transaction.
+        this.directory.transaction(() => {
+          this.recordAdmin(actor, 'walkWireAuth', { tenantId: null }, null, entry, this.clock());
+          this.directory.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+        })();
+      },
+      wireDownChannel: async (actor) => {
+        const record = readWireDownChannel(switchSqlOf(this.directory));
+        this.recordAccess(actor, 'wireDownChannel', { tenantId: null }, null, record ? 1 : 0);
+        return record;
       },
       recordOutsideConnectorRelease: async (actor, entry) => {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());

@@ -25,7 +25,55 @@ export const DEPLOYMENT_WIRE_AUTH_DDL = `
     recorded_at    TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS vertical_wire_auth_slug ON vertical_wire_auth (vertical_slug);
+  CREATE TABLE IF NOT EXISTS _substrat_wire_down_channel (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    down_channel TEXT CHECK (down_channel IS NULL OR down_channel IN ('dual', 'signed-only')),
+    admin_id     TEXT NOT NULL,
+    at           TEXT NOT NULL
+  );
 `;
+
+/**
+ * The down channel the newest applied fleet walk pass gave (RFC wire-signing follow-on 7), kept as a
+ * record of its own (K-70): what an upload and the next pass follow, so the flip a person's walk
+ * admitted stays admitted when the admin log keeps only a window. One row, from the newest applied
+ * `walkWireAuth` row: its `downChannel` (null for a pass that named none, which reads as `dual`), the
+ * row's id and its time. A dry run changes nothing.
+ *
+ * `WIRE_DOWN_CHANNEL_CATCH_UP_SQL` is the only writer. It takes the newest applied walk row and
+ * replaces the record only with a NEWER one (admin ids are ULIDs in write order), so it never moves
+ * the record back, whatever the admin log still holds. The adapters run it in the transaction that
+ * writes each walk row, on every construction, and after a restore. That covers a directory that
+ * predates the table, and a walk row written by code that predates it (a rollback).
+ */
+export const WIRE_DOWN_CHANNEL_CATCH_UP_SQL = `
+  INSERT INTO _substrat_wire_down_channel (id, down_channel, admin_id, at)
+  SELECT 1,
+         CASE json_extract(after, '$.downChannel') WHEN 'signed-only' THEN 'signed-only' WHEN 'dual' THEN 'dual' END,
+         id, at
+    FROM _substrat_admin_log
+   WHERE action = 'walkWireAuth' AND json_type(after, '$.apply') = 'true'
+   ORDER BY id DESC LIMIT 1
+  ON CONFLICT (id) DO UPDATE SET down_channel = excluded.down_channel, admin_id = excluded.admin_id, at = excluded.at
+   WHERE excluded.admin_id > _substrat_wire_down_channel.admin_id
+`;
+
+/** The record `WIRE_DOWN_CHANNEL_CATCH_UP_SQL` keeps. */
+export interface WireDownChannelRecord {
+  /** What the newest applied pass gave; null for one that named nothing, read as `dual`. */
+  readonly downChannel: 'dual' | 'signed-only' | null;
+  /** The `walkWireAuth` row it was taken from. */
+  readonly adminId: string;
+  readonly at: string;
+}
+
+/** The record, or null while no applied pass has been recorded. */
+export function readWireDownChannel(db: SwitchSql): WireDownChannelRecord | null {
+  const [r] = db.all('SELECT down_channel, admin_id, at FROM _substrat_wire_down_channel WHERE id = 1');
+  if (!r) return null;
+  const d = r['down_channel'];
+  return { downChannel: d === 'dual' || d === 'signed-only' ? d : null, adminId: String(r['admin_id']), at: String(r['at']) };
+}
 
 /**
  * Whose records a read may return: the verticals one tenant owns now (`verticals.owner_tenant`), or
