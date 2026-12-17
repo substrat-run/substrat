@@ -116,7 +116,7 @@ Code: behind a switch, off by default, the dashboard's host takes its role defin
 
 Steps: after phase 1's window, switch it on in the test environment and walk phase 1's matrix again; then production.
 
-Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off; the local rows are still written while it is on, so off decides exactly as before.
+Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
 ### Phase 2c — the GitHub connection moves into the dashboard scope
 

@@ -54,6 +54,23 @@ order, so a removal emitted after the add was requested refuses it, and the five
 tenant level keeps for two unordered clocks (`MEMBERSHIP_REMOVAL_SKEW_MS`) is not applied. Someone
 removed and invited again a minute later joins.
 
+**While a switch keeps the old store as the rollback target, the old store copies the scope's
+decision and never re-decides it.** A host moving to a scope-level mount behind a switch (the
+dashboard's phase 2b) also writes the local directory, so that switching off finds it current. That
+second write is a copy of state, not a replay of the request: once a scope-level add or removal
+commits, the same delivery copies the person's scope roles into the directory, stamped with the
+scope's per-person sequence, and the directory applies a copy only when it is newer than the one it
+holds. It asks no bound and applies no fence or skew, since the scope has decided, so a re-invite
+within five minutes of a removal is kept on switch-off, and a stale copy arriving after a newer one
+changes nothing. Every door that takes a scope role there records the same copy request in its own
+task. **A delivery is journaled as delivered only once its copy has landed**; until then the executor
+retries it, the scope half being idempotent and the fence it raised carrying the removal's own time,
+so a retry raises the same fence. What switching off then guarantees: the directory decides as the
+scope last decided for every person, once no scope-level delivery is pending or dead-lettered. The
+switch-off step reads that list first and does not proceed while it holds anything, and a
+dead-lettered copy is repaired before it does. The two stores are never one unit, which is the K-22
+hazard; this rule is what keeps it from undoing a removal.
+
 **The rest of the executor holds unchanged.** A refusal is terminal and journaled, a delivered event
 never reaches its handler again, every write is idempotent, the inviter and remover are the kernel's
 stamped actors, and one invitation admits one join. A role carrying a key reserved to a system
@@ -101,17 +118,21 @@ them. This record adds the first and reuses the second.
 - The kernel: `MembershipExecutorOptions.level` admits `'scope'`. The executor resolves the scope from
   the delivery's own scope, and reads and raises a removal fence held in that scope's store, beside its
   tuples. The fence is a new spine table in the scope, so the pull request that adds it is a migration
-  checkpoint.
+  checkpoint. For a host still writing its old store, the directory gains a copy write that applies a
+  person's scope roles only when their sequence is newer, asking no bound and applying no fence.
 - Both hosts: a scope-level add and removal each run as one task of the scope's object; every door
   that takes a scope role at a scope with a scope-level mount raises the person's fence in its task; a scope-level
   mount on a scope whose roles the tenant projects is refused at registration.
 - The dashboard: `registerDashboardMembership` mounts at scope level behind phase 2b's switch, which is
-  off by default. While it is on, each write is also made in the local directory, so switching it off
-  decides exactly as before. That pull request is a permission checkpoint.
+  off by default. While it is on, each decision is copied into the local directory under the rule
+  above, so switching it off decides as the scope last decided once no delivery is pending. That pull
+  request is a permission checkpoint.
 - A contract suite both adapters run: an add requested before a removal and delivered after it is
   refused; an add requested after the removal lands, at once, with no skew (Q1); a removal outside the
-  seam (each door above, and one that took nothing) wins over a pending add; and a scope-level mount
-  on a projected scope is refused.
+  seam (each door above, and one that took nothing) wins over a pending add; a removal whose copy
+  failed stays pending, and once its retry lands, switching off leaves the person without the role; a
+  re-invite within five minutes of a removal is kept on switch-off; a stale copy after a newer one
+  changes nothing; and a scope-level mount on a projected scope is refused.
 
 ## Questions for the owner
 
