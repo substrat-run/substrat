@@ -17,6 +17,7 @@ import {
   type RouteTarget,
 } from '@substrat-run/contracts';
 import {
+  peerCallKvKey,
   readModelPeerCallLookup,
   readModelPeerCallRead,
   PERSON_PEER_MEMORY_TTL_MS,
@@ -678,11 +679,17 @@ export function createPeerCallResolver(
     // D-96: only published routing facts can authorize a person call. Keep their short memory
     // lifetime separate from the regular peer cache, which can also contain directory answers.
     if (personCall === true) {
-      const answer = await readPerson?.(key).catch(() => undefined);
+      const missKey = `person-miss:${peerCallKvKey(key)}`;
+      const now = readModel?.now ?? Date.now;
+      const answer = readModel?.cache.get(missKey, now()) ? undefined : await readPerson?.(key).catch(() => undefined);
       if (!answer || answer.row === 'miss') {
-        if (answer?.row === 'miss' && readModel?.waitUntil) {
-          // Ask only after a genuine KV miss. The directory's reply never decides this request.
-          readModel.waitUntil(Promise.resolve().then(() => directory(true)(key)).catch(() => undefined));
+        if (answer?.row === 'miss' && readModel) {
+          // Recheck after the KV read so concurrent misses schedule at most one publication.
+          const at = now();
+          if (!readModel.cache.get(missKey, at)) {
+            readModel.cache.set(missKey, true, at + PERSON_PEER_MEMORY_TTL_MS);
+            readModel.waitUntil?.(Promise.resolve().then(() => directory(true)(key)).catch(() => undefined));
+          }
         }
         return { outcome: 'refused', code: 'unavailable', message: `no published peer route is available for a person's call to '${target}'` };
       }
@@ -690,7 +697,7 @@ export function createPeerCallResolver(
       try {
         (readModel?.observe ?? logPeerOnRead)({
           mode: 'on', key, source: answer.fromKv ? 'kv' : 'memory', outcome: decision.outcome,
-          at: new Date(readModel?.now?.() ?? Date.now()).toISOString(),
+          at: new Date(now()).toISOString(),
         });
       } catch {
         // Telemetry must never fail a call.

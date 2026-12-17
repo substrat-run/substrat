@@ -339,9 +339,42 @@ describe('the router’s peer entrypoint (#1706)', () => {
       completePublication();
     }
     await waitUntil.mock.calls[0]![0];
+    expect(await invoke.invoke(caller(), forPerson, undefined, { waitUntil })).toMatchObject({ ok: false, status: 503 });
+    vi.setSystemTime(testTime + 10_000);
     expect(await invoke.invoke(caller(), forPerson, undefined, { waitUntil })).toMatchObject({ ok: true });
     expect(await d.seen()[0]!.request!.json()).toHaveProperty('caller.personWrite', { oneOwner: true });
     expect(route).toHaveBeenCalledOnce();
+  });
+
+  it('remembers an unpublished person route and requests publication once per isolate cache window', async () => {
+    const cp = directory({ outcome: 'not-installed' });
+    const get = vi.fn(async () => null);
+    const waitUntil = vi.fn();
+    const d = dispatch();
+    const invoke = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ROUTES: { get } as never });
+    const call = () => invoke.invoke(caller(), request({ onBehalf: { token: 't' } }), undefined, { waitUntil });
+    const unavailable = { ok: false, status: 503, code: 'unavailable' };
+
+    for (const result of await Promise.all(Array.from({ length: 5 }, call))) {
+      expect(result).toMatchObject(unavailable);
+    }
+    expect(waitUntil).toHaveBeenCalledOnce();
+    await waitUntil.mock.calls[0]![0];
+    expect(cp.asked()).toHaveLength(1);
+
+    const coldReads = get.mock.calls.length;
+    vi.setSystemTime(testTime + 9_999);
+    expect(await call()).toMatchObject(unavailable);
+    expect(get).toHaveBeenCalledTimes(coldReads);
+    expect(waitUntil).toHaveBeenCalledOnce();
+
+    vi.setSystemTime(testTime + 10_000);
+    expect(await call()).toMatchObject(unavailable);
+    expect(get).toHaveBeenCalledTimes(coldReads + 1);
+    expect(waitUntil).toHaveBeenCalledTimes(2);
+    await waitUntil.mock.calls[1]![0];
+    expect(cp.asked()).toHaveLength(2);
+    expect(d.seen()).toEqual([]);
   });
 
   it('does not request publication on KV failure', async () => {
