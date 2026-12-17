@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-178 decisions · 96 plan · 82 kernel
+179 decisions · 97 plan · 82 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -188,4 +188,5 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* | #286, #3314 |
 | [K-80](decisions/K-080-a-person-s-peer-call-may-start-a-process-which-keeps-that-call-s-ceiling-and-calling-app-at-every-step.md) | 2026-12-11 | kernel | A person's peer call may start a process, which keeps that call's ceiling and calling app at every step <br>*amends K-77* | #3475 |
 | [K-81](decisions/K-081-a-queued-call-from-another-app-may-start-a-process-which-runs-each-step-as-that-app-and-stops-at-the-next-step-once-its-grant-is-revoked.md) | 2026-12-12 | kernel | A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked <br>*amends K-77* | #3475 |
+| [D-97](decisions/D-097-a-proof-on-the-deployed-edge-that-needs-a-migration-runs-in-test-with-a-migration-a-person-acknowledges.md) | 2026-12-17 | plan | A proof on the deployed edge that needs a migration runs in TEST, with a migration a person acknowledges | #3466 |
 | [K-82](decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md) | 2026-12-17 | kernel | A scope whose roles are its own effects membership in its own store, with the removal fence beside the role <br>*awaiting ratification* <br>*amends K-22* | #1343 |

@@ -22,6 +22,12 @@ tracking: []
 > **Amended 2026-12-11 by the owner ([#3374](https://github.com/substrat-run/substrat/issues/3374)); the decision stands.** Five of those exports stay, because a page waits for each one's answer and no written request replaces them: opening a checkout (`requestCheckout`), polling a connection now (`syncConnections`), listing the bindings (`listBindings`), listing the connect links (`listConnectLinks`), and reading the mail-in address (`mailInAddress`). They no longer take or send the shared credential: the platform accepts the caller the dispatch proves. The rest go.
 >
 > **Amended 2026-12-11 by the owner ([#3373](https://github.com/substrat-run/substrat/issues/3373)); the decision stands.** The condition on the counters is judged for each deployment on its own: no legacy acceptance, no disagreement, no fault and no refusal outside client noise, in the lines that deployment wrote at the version it runs, over a window that version has run for in full and no schedule of the app's is slower than. A deployment with any stays `dual`, by name, and holds no other. The paragraph below states it for a whole environment, where one app's fault held every app, and where test and production, which write to one log store, held each other. The other three conditions are unchanged, and an environment is `signed-only` once every live version is.
+>
+> **Owner's answer, 2026-12-17.** Production goes `signed-only` for the scripts that speak envelope version
+> 2, while apps that verify version 1 only stay `dual`. The fleet walk holds a version-1-only or unknown
+> script by itself ([#4760](https://github.com/substrat-run/substrat/pull/4760)).
+> Refusing version 1 altogether ([#4347](https://github.com/substrat-run/substrat/pull/4347)) waits until
+> those apps are rebuilt.
 
 **Every call the router or the control plane makes to a deployed vertical is to carry one Ed25519 envelope, and a deployed vertical is to hold public keys only.** The envelope is fifteen lines of UTF-8 joined by `\n`, with no trailing newline:
 
