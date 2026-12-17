@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { delegationGrants, scopeId, type ManifestDelegation } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import {
   delegationGrantsFor,
   delegationsConverged,
@@ -358,6 +359,15 @@ describe("the running version's declaration", () => {
     expect(await read(following)).toBeNull();
     expect(await read(loose)).toBeNull();
     expect(asked).toEqual(['notes@v1', 'notes@v2']);
+  });
+
+  it("throws on a failed channel read of an app that follows prod, so a pass revokes nothing; a vertical it cannot see runs none", async () => {
+    const app = row({ vertical_slug: 'notes' });
+    const reader = (listChannels: (slug: string, onError?: string) => Promise<unknown>) =>
+      runningVersionReader({ boundVersionId: async () => null, listChannels } as never)(app);
+    await expect(reader(async (_s, onError) => (onError === 'throw' ? Promise.reject(new ControlPlaneError(503, 'down')) : []))).rejects.toThrow('down');
+    await expect(reader(() => Promise.reject(new ControlPlaneError(404, 'not found')))).resolves.toBeNull();
+    await expect(reader(async () => [{ channel: 'preview', versionId: 'v1' }])).resolves.toBeNull();
   });
 
   it('asks which version an app runs once, for both of a pass\'s readers (D-89)', async () => {

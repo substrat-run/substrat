@@ -9,7 +9,7 @@ import {
   type ScopeId,
 } from '@substrat-run/contracts';
 import { samePeerVertical } from '@substrat-run/kernel';
-import type { TenantNarrowedControlPlane } from './authority.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from './authority.js';
 import { discoverTeamIssuers, issuerFor } from './mcp-resources.js';
 import type { DashboardAppRow } from './module.js';
 import { PLACES_RECONCILE_EVERY_MS, PlacesReconcileGate } from './places.js';
@@ -248,7 +248,15 @@ export function runningVersionReader(
         const slug = app.vertical_slug;
         let prod = prodOf.get(slug);
         if (!prod) {
-          prod = cp.listChannels(slug).then((chs) => chs.find((ch) => ch.channel === 'prod')?.versionId ?? null);
+          // A failed read throws into the pass's catch, which then delivers nothing: read as "no
+          // version", it would revoke what the app is granted. A vertical the team cannot see has none.
+          prod = cp.listChannels(slug, 'throw').then(
+            (chs) => chs.find((ch) => ch.channel === 'prod')?.versionId ?? null,
+            (e: unknown) => {
+              if (e instanceof ControlPlaneError && e.status === 404) return null;
+              throw e;
+            },
+          );
           prodOf.set(slug, prod);
         }
         return bound ?? (await prod);
