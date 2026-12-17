@@ -485,6 +485,8 @@ import {
   stampReleased,
   type ImportHandler,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
@@ -4650,7 +4652,11 @@ function scopeClass(
         }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-        return result;
+        // D-89 (row 14 step 3-3): a person's read through a bound app whose use takes no personal data.
+        const withheld = delegated?.via !== undefined
+          ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+          : null;
+        return withheld ? withoutPersonal(result, withheld) : result;
       };
       const rows = new Map<string, number>();
       let rowsNow: () => number = () => 0;
@@ -5392,6 +5398,13 @@ function scopeClass(
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
           admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
         }
+        // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
+        const withheldPersonal =
+          verticalCaller !== undefined
+            ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, verticalCaller, operation, { via: false })
+            : delegated?.via !== undefined
+              ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+              : null;
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.
         const minted: string[] = [];
@@ -5561,6 +5574,8 @@ function scopeClass(
             // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
             const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+            // Before it is recorded, so a replay to the same caller is the same answer.
+            if (withheldPersonal !== null) result = withoutPersonal(result, withheldPersonal);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);

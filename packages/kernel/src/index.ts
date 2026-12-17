@@ -1193,6 +1193,8 @@ export {
   admitImport,
   admitPeer,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundContractsOfApp,
   boundMarker,
   boundOfferedKeys,

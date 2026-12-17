@@ -1208,6 +1208,8 @@ export const INDEX_VALUE_EXPORTS = [
   'peopleMasterUnbound',
   // #3108: the principal a persona is seated as in a deployed preview, stable across pushes.
   'personaPrincipal',
+  // D-89 (row 14 step 3-3): the personal fields a bound call is answered without; both adapters strip them.
+  'personalWithheldFrom',
   // #3316: whether a statement split is the whole call — the scope-work meter splits a batch
   // to count each statement's rows only when it is, as `guardSpine` does.
   'piecesReproduce',
@@ -1703,6 +1705,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2554: a tenant-filed failure whose text only staff read, for every writer, the hosts' included.
   'withheldOpsFailure',
   'withheldStaffFailure',
+  'withoutPersonal',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.
   // #2365: a platform review upload witnesses the complete compressed source digest.
   'witnessedStream',

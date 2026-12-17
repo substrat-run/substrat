@@ -707,6 +707,8 @@ import {
   type ImportHandler,
   admitPeer,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
@@ -8581,6 +8583,13 @@ export class SqliteScopeHost implements ScopeHost {
               : authority.kind === 'vertical-peer'
                 ? admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), authority.caller, operation, this.offerDeclarations())
                 : authority;
+          // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
+          const withheldPersonal =
+            authority.kind === 'vertical-peer'
+              ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), authority.caller, operation, { via: false })
+              : delegation?.via
+                ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), delegation.via, operation, { via: true })
+                : null;
           // Fresh per operation: the context carries the K-34 authorization accumulator,
           // which must not leak across operations (invokes are serialized per scope).
           // #119: the keys the module's system principal holds only for its purge schedules are
@@ -8725,6 +8734,8 @@ export class SqliteScopeHost implements ScopeHost {
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
             const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
+            // Before it is recorded, so a replay to the same caller is the same answer.
+            if (withheldPersonal !== null) result = withoutPersonal(result, withheldPersonal) as O;
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
@@ -9002,7 +9013,11 @@ export class SqliteScopeHost implements ScopeHost {
         }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-        return structuredClone(result);
+        // D-89 (row 14 step 3-3): a person's read through a bound app whose use takes no personal data.
+        const withheld = delegation?.via
+          ? personalWithheldFrom(switchSqlOf(rt.db), this.peerDeclarations(), this.offerDeclarations(), delegation.via, operation, { via: true })
+          : null;
+        return structuredClone(withheld ? withoutPersonal(result, withheld) : result);
       };
 
       const rows = new Map<string, number>();

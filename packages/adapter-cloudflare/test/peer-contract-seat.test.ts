@@ -57,6 +57,18 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
     expect(await hostFor().peerCovers(t, s, notes.vertical, [READ])).toEqual([{ permission: READ, held: false }]);
   });
 
+  // D-89, option A: `peer/off-list` declares `reached` personal. A bound use without personal data
+  // gets the answer without it; the binding that names the use's personal data gets it whole.
+  it('answers a bound use without the offer\'s personal fields, unless its binding takes personal data', async () => {
+    const offList = () => hostFor().verticalInvokeLocal(notes, t, s, 'peer/off-list');
+    const binding = { callerScopeId: notes.scope, vertical: notes.vertical, contracts: [CONTRACT] };
+    await provision({ contractBindings: [binding] });
+    expect(await offList()).toEqual({});
+    await provision({ contractBindings: [{ ...binding, personal: [CONTRACT] }] });
+    expect(await offList()).toEqual({ reached: true });
+    await provision({ contractBindings: [] });
+  });
+
   // #4631: an install bound while a `peers` entry folded its pinned name to the bare slug keeps that
   // name once a version drops the entry. `peerMod` names neither spelling: the entry is the dropped one.
   it('admits an install under the name its markers carry, its switch still holds, and a reconcile keeps the name', async () => {

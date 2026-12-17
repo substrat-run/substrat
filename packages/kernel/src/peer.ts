@@ -127,12 +127,27 @@ export interface OfferDeclaration {
   readonly permissions: ReadonlySet<string>;
   /** The exported event types that are members of the contract: what a read may release to a bound install. */
   readonly events: ReadonlySet<string>;
+  /**
+   * D-89 (row 14 step 3-3): by operation, the output fields that are a person's data, which a bound
+   * install whose use takes no personal data is answered without (`personalWithheldFrom`). `paged`:
+   * the answer is a page, and the fields are each entry's.
+   */
+  readonly personal?: ReadonlyMap<string, PersonalFields>;
 }
 export type OfferDeclarations = ReadonlyMap<string, OfferDeclaration>;
 
+/** The fields of one answer that are a person's data, and whether they are each entry's of a page. */
+export interface PersonalFields {
+  readonly fields: ReadonlySet<string>;
+  readonly paged: boolean;
+}
+
 /** The union of every module's `offers`, keyed by contract name — `collectPeers`' twin. */
 export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[] }>): Map<string, OfferDeclaration> {
-  const out = new Map<string, { contract: string; operations: Set<string>; permissions: Set<string>; events: Set<string> }>();
+  const out = new Map<string, {
+    contract: string; operations: Set<string>; permissions: Set<string>; events: Set<string>;
+    personal: Map<string, { fields: Set<string>; paged: boolean }>;
+  }>();
   for (const manifest of manifests) {
     for (const offer of manifest.offers ?? []) {
       const entry = out.get(offer.contract) ?? {
@@ -140,10 +155,17 @@ export function collectOffers(manifests: Iterable<{ offers?: readonly OfferSpec[
         operations: new Set<string>(),
         permissions: new Set<string>(),
         events: new Set<string>(),
+        personal: new Map<string, { fields: Set<string>; paged: boolean }>(),
       };
       for (const op of offer.operations) entry.operations.add(op);
       for (const p of offer.permissions) entry.permissions.add(p);
       for (const e of offer.events ?? []) entry.events.add(e);
+      for (const p of offer.personal ?? []) {
+        const held = entry.personal.get(p.operation) ?? { fields: new Set<string>(), paged: false };
+        for (const f of p.fields) held.fields.add(f);
+        if (p.paged) held.paged = true;
+        entry.personal.set(p.operation, held);
+      }
       out.set(offer.contract, entry);
     }
   }
@@ -226,6 +248,74 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
       BOUND_RELATION_PREFIX,
     )
     .map((r) => String(r.contract));
+}
+
+/** D-89 (row 14 step 3-3): the contracts `caller` is bound to here with personal data (`bound-personal:`). */
+function boundPersonalContractsOf(db: SwitchSql, caller: VerticalCaller): Set<string> {
+  return new Set(
+    db
+      .all(
+        `SELECT substr(relation, ${BOUND_PERSONAL_PREFIX.length + 1}) AS contract FROM _substrat_tuples
+          WHERE subject = ? AND object = ? AND substr(relation, 1, ${BOUND_PERSONAL_PREFIX.length}) = ?
+            AND revoked_at IS NULL`,
+        peerSubjectRef(caller.vertical),
+        `scope:${caller.scope}`,
+        BOUND_PERSONAL_PREFIX,
+      )
+      .map((r) => String(r.contract)),
+  );
+}
+
+/**
+ * D-89 (row 14 step 3-3, option A): the personal fields this scope's answer to `operation` is given
+ * to `caller` without, or null when it is answered whole. Asked of a call the door admitted
+ * (`admitPeer`), on the same name: the caller's own call (`via: false`), or a person's call that
+ * arrived through it (`via: true`).
+ *
+ * A field is withheld when an offer of a contract the caller is bound here for names it personal for
+ * `operation`, and the caller's running use of no such contract takes personal data (no
+ * `bound-personal:` marker beside its bound one, `applyContractBindings`). A caller this app names
+ * in its `peers` for the operation (for a call through it, at all) is answered whole: that grant was
+ * reviewed by name, and a binding only adds to it. The platform's person contract names no personal
+ * field, so its questions are answered whole.
+ */
+export function personalWithheldFrom(
+  db: SwitchSql,
+  peers: PeerDeclarations,
+  offers: OfferDeclarations,
+  caller: VerticalCaller,
+  operation: string,
+  opts: { via: boolean },
+): PersonalFields | null {
+  if (offers.size === 0 || caller.asks === 'person') return null;
+  caller = peerCallerOnScope(db, peers, caller);
+  const declared = peers.get(caller.vertical);
+  if (declared && (opts.via || declared.operations.has(operation))) return null;
+  const naming = boundContractsOf(db, caller).flatMap((c) => {
+    const personal = offers.get(c)?.personal?.get(operation);
+    return personal ? [{ contract: c, personal }] : [];
+  });
+  if (naming.length === 0) return null;
+  const taking = boundPersonalContractsOf(db, caller);
+  if (naming.some((n) => taking.has(n.contract))) return null;
+  const fields = new Set<string>();
+  for (const n of naming) for (const f of n.personal.fields) fields.add(f);
+  return { fields, paged: naming.some((n) => n.personal.paged) };
+}
+
+/**
+ * `value` without `withheld`'s fields: an object's own, each row's of a list, or, for a page, each
+ * entry's. A value of no such shape holds no field to withhold, and is returned as it is.
+ */
+export function withoutPersonal(value: unknown, withheld: PersonalFields): unknown {
+  const strip = (row: unknown): unknown => {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return row;
+    return Object.fromEntries(Object.entries(row).filter(([k]) => !withheld.fields.has(k)));
+  };
+  if (Array.isArray(value)) return value.map(strip);
+  if (!withheld.paged) return strip(value);
+  if (value === null || typeof value !== 'object' || !Array.isArray((value as { entries?: unknown }).entries)) return value;
+  return { ...value, entries: (value as { entries: unknown[] }).entries.map(strip) };
 }
 
 /**
