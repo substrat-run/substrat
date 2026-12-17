@@ -251,7 +251,7 @@ describe('a partitioned issuer', () => {
     const address = 'unclaimed.after.all@partition.test';
     // A user id carrying a partition other than the one the address hashes to, and no user behind it.
     const elsewhere = ((await hashedBucket(address)) + 0x8000) & 0xffff;
-    const stale = carryingBucket(elsewhere, 'Stale0000000000000000000000000000');
+    const stale = carryingBucket(elsewhere, 'Stale'.padEnd(32, '0'));
     expect(await ctx.internalAdapter.updateUser(stale, { email: address })).toBeFalsy();
     expect(findClaim(sqlOver(await partitionDbOf(address)), 'email', address)).toBeUndefined();
     // So the address is anyone's to sign up with.
