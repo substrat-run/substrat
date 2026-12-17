@@ -1188,6 +1188,7 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,
   admitPeer,

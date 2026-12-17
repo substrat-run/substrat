@@ -1693,6 +1693,9 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
   'withCallRoles',
+  // D-89 (row 14 step 3-3): which bound contracts a caller's running use takes personal data for.
+  'withPersonalUses',
+  'withPersonalUsesOfTargets',
   'withRecorded',
   'withTransitions',
   'withheldKeysFor',

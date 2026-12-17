@@ -401,6 +401,24 @@ describe('the directory’s contract bindings converge a target scope’s marker
     ]);
   });
 
+  // D-89 (row 14 step 3-3): a contract the caller's running use takes personal data for.
+  it('marks a personal contract beside its marker, and tombstones that mark alone when the use stops taking it', () => {
+    const { db, sql } = fresh();
+    const binding = { callerScopeId: live, vertical: 'acme/notes', contracts: [CONTRACT, '@acme/other.thing@1'] };
+    const personal = () =>
+      db.prepare("SELECT relation, object, revoked_at FROM _substrat_tuples WHERE relation LIKE 'bound-personal:%'").all() as Record<string, unknown>[];
+    const apply = (b: typeof binding & { personal?: string[] }, at: string) =>
+      applyContractBindings(sql, { scopeId: S, bindings: [b], peers: new Map(), offers, at });
+    // The mark is no binding of its own: it counts as neither bound nor unbound.
+    expect(apply({ ...binding, personal: [CONTRACT] }, 't1')).toEqual({ bound: 2, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: null }]);
+    expect(apply(binding, 't2')).toEqual({ bound: 0, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: 't2' }]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM _substrat_tuples WHERE relation LIKE 'bound:%' AND revoked_at IS NULL").get()).toEqual({ n: 2 });
+    expect(apply({ ...binding, personal: [CONTRACT] }, 't3')).toEqual({ bound: 0, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: null }]);
+  });
+
   it('replaces the registered identity when an install changes name under the same declaration', () => {
     const { sql } = fresh();
     const declared = collectPeers([{ peers: [peerSpec.parse({ vertical: 'notes', operations: [], permissions: ['doc:read'] })] }]);
