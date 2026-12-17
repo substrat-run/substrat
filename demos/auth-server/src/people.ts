@@ -29,6 +29,31 @@ export interface People {
    * (an account's, by provider). One object keeps no claims, so there it is nothing.
    */
   release(kind: Claim, value: string, ownerId: string): Promise<void>;
+  /** `op` over every store that holds people: the issuer's own SQLite, or each partition. */
+  everywhere<K extends PersonOpName>(op: K, ...args: Rest<PersonOps[K]>): Promise<void>;
+}
+
+/**
+ * Remove clients and forget them where their people are (K-71), forgetting FIRST. `targets` are
+ * the clients `remove` is about to delete, read the way it reads them. A forget that throws (one
+ * partition of 256 reset or overloaded) then leaves the client and the record it is found by in
+ * place, so a retry finds it and does both steps again; deleting first would leave that
+ * partition's tokens unreachable for good. A client `remove` deletes that was not among `targets`
+ * (recorded while the forget awaited) is forgotten after, which is the only order left for it.
+ */
+export async function forgetThenRemove<T>(
+  people: People,
+  targets: readonly (string | null)[],
+  remove: () => T,
+  removedOf: (result: T) => readonly (string | null)[],
+): Promise<T> {
+  const forgotten = new Set(targets.filter((id): id is string => Boolean(id)));
+  for (const clientId of forgotten) await people.everywhere('forgetClient', clientId);
+  const result = remove();
+  for (const clientId of removedOf(result)) {
+    if (clientId && !forgotten.has(clientId)) await people.everywhere('forgetClient', clientId);
+  }
+  return result;
 }
 
 /** Everyone in the issuer's own SQLite. */
@@ -38,6 +63,9 @@ export function localPeople(sql: SqlExec): People {
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
     release: async () => undefined,
+    everywhere: async (op, ...args) => {
+      runPersonOp(sql, op, args);
+    },
   };
 }
 
@@ -66,6 +94,9 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
       const bucket = carriedBucket(ownerId);
       if (bucket === undefined) return;
       await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket);
+    },
+    async everywhere(op, ...args) {
+      await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)));
     },
   };
 }

@@ -240,7 +240,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -536,6 +536,7 @@ import {
   missingStoresForTenant,
   earlierMajorOfScope,
   tenantStoreBindings,
+  type ReuploadScriptFn,
   type MintedStore,
 } from './tenant-stores.js';
 import { mintPushToken, pushActorFor } from './push-token.js';
@@ -886,6 +887,12 @@ export interface ControlPlaneApiOptions {
    * set. Needs `lakeQuery`; without it, `off`.
    */
   directoryLakeReads?: DirectoryLakeReadsSetting;
+  /**
+   * K-70: the data sets the pass prunes to a window of their own, in days: the admin log's, once its
+   * prune is allowed (`prunableDirectoryDatasets`). The history reads and the census cut there too.
+   * The worker passes exactly what it gives the pass; absent, every data set keeps the default window.
+   */
+  directoryLakeWindows?: DirectoryLakeWindows;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -2392,6 +2399,29 @@ const listRolesQuery = z.object({
   source: z.string().optional(),
 });
 
+/**
+ * The version the serving record says `ref` runs: the newest major's when it is that script, else the earlier
+ * major served from it (K-65). Null when no record names the script.
+ */
+async function servedOn(admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<{ versionId: string; earlierMajor?: number } | null> {
+  const serving = await admin.verticalServing(actor, slug);
+  if (serving?.ref === ref) return { versionId: serving.versionId };
+  const major = (await admin.listVerticals(actor)).find((x) => x.slug === slug)?.earlierMajors?.find((m) => m.ref === ref);
+  return major ? { versionId: major.versionId, earlierMajor: major.major } : null;
+}
+
+/** Every tenant's store bindings for an app, from the ledger, in the shape an upload sends them (#301, #473). */
+async function ledgerStoreBindings(admin: HostAdmin, actor: PlatformActorId, slug: string) {
+  return [
+    ...tenantStoreBindings(await admin.listTenantStores(actor, { vertical: slug })),
+    ...blobStoreBindings(await admin.listBlobStores(actor, { vertical: slug })),
+  ].map((b) =>
+    b.type === 'd1'
+      ? { type: 'd1', name: b.name, id: b.id }
+      : { type: 'r2_bucket', name: b.name, bucket_name: b.bucketName },
+  );
+}
+
 const auditLogQuery = z.object({
   tenantId: tenantIdSchema.optional(),
   scopeId: scopeIdSchema.optional(),
@@ -2673,11 +2703,16 @@ export async function platformUsageInputsOf(
 export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage' | 'lakeQuery' | 'directoryLakeReads'>;
 
 /** K-70: what a history read across the directory's window takes from the API's options. */
-const directoryHistoryDepsOf = (options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>, admin: HostAdmin, actor: PlatformActorId) => ({
+const directoryHistoryDepsOf = (
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads' | 'directoryLakeWindows'>,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) => ({
   admin,
   actor,
   lake: options.lakeQuery,
   mode: options.directoryLakeReads ?? 'off',
+  ...(options.directoryLakeWindows ? { windows: options.directoryLakeWindows } : {}),
   nowMs: Date.now(),
   report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
 });
@@ -7069,7 +7104,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The tenant's stores are bound on the script that serves new installs; bind them there before
     // the scope runs on it, so it never runs without them. Idempotent, and nothing moves.
     if (options.patchScriptBindings) {
-      const stores = { host: c.var.host, actor, slug, tenantId, patchBindings: options.patchScriptBindings };
+      const stores = { host: c.var.host, actor, slug, tenantId, patchBindings: options.patchScriptBindings, reuploadScript: reuploadForStores(c.var.admin, actor, slug) };
       await collectTenantStoreHandles(stores);
       await collectBlobStoreHandles(stores);
     }
@@ -8842,6 +8877,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             slug: scope.vertical as string,
             tenantId,
             patchBindings: options.patchScriptBindings,
+            reuploadScript: reuploadForStores(c.var.admin, actor, scope.vertical as string),
             ...onMajor,
           }),
         )) ?? [])
@@ -8854,6 +8890,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           slug: scope.vertical as string,
           tenantId,
           patchBindings: options.patchScriptBindings,
+          reuploadScript: reuploadForStores(c.var.admin, actor, scope.vertical as string),
           ...onMajor,
         }),
       );
@@ -13432,7 +13469,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     try {
-      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+      return c.json(await censusDirectoryLake({
+        admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now(),
+        ...(options.directoryLakeWindows ? { windows: options.directoryLakeWindows } : {}),
+      }, parsed.data));
     } catch (err) {
       if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
@@ -13560,6 +13600,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       slug,
       tenantId: input.tenantId,
       patchBindings: options.patchScriptBindings,
+      reuploadScript: reuploadForStores(c.var.admin, c.get('actor'), slug),
     });
     // #473: per-tenant BLOB stores the vertical declared, minted + bound the same way.
     // No handle rides the provision callback (a blob store has no schema to migrate), so
@@ -13570,6 +13611,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       slug,
       tenantId: input.tenantId,
       patchBindings: options.patchScriptBindings,
+      reuploadScript: reuploadForStores(c.var.admin, c.get('actor'), slug),
     });
     // #1742: the recorded OFF positions ride the provision into the seat's own unit. Read
     // from the directory whether or not the row exists yet: a brand-new install has no
@@ -14950,7 +14992,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    opts: { earlierMajorEndsAt?: string; earlierMajor?: number; ownLegacyValues?: VerticalBundle['ownLegacyValues'] } = {},
+    opts: {
+      earlierMajorEndsAt?: string;
+      earlierMajor?: number;
+      ownLegacyValues?: VerticalBundle['ownLegacyValues'];
+      /**
+       * A re-serve of the version the record names for this script, which moves nothing: a store attach's
+       * fallback (`reuploadForStores`). Nothing orders its upload against a promote's upload to the same
+       * script, so it is held three ways. Refused (409, nothing uploaded) once the record names another
+       * version, or when it would add a class. It writes no record: there is nothing to change, and the
+       * record's compare-and-set does not compare the version, so a write could move it back over a serve
+       * recorded meanwhile. And after the upload it reads the record again: one naming another version
+       * now is served again, since the script may run this older code while the record names that one, and
+       * if that fails too the step fails loudly (500, `SERVE_SUPERSEDED_ON_SCRIPT`) naming the script.
+       */
+      whileServed?: true;
+      /** That repair itself, which does not repair again. */
+      repairing?: true;
+    } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
     const version = await admin.getVersion(actor, versionId, slug);
@@ -14982,6 +15041,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === opts.earlierMajor) ?? null;
     if (opts.earlierMajor !== undefined && !target) {
       throw new ControlPlaneError(409, `major ${opts.earlierMajor} of '${slug}' is not an earlier major still served`);
+    }
+    if (opts.whileServed) {
+      const runs = target ? target.versionId : serving?.versionId;
+      if (runs !== versionId) {
+        throw new ControlPlaneError(
+          409,
+          `${target ? `major ${target.major} of '${slug}'` : `'${slug}'`} is served at ${runs ? `version ${runs}` : 'no version'} now, not ${versionId}: nothing was uploaded; try again`,
+        );
+      }
     }
     const earlierBase = target
       ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
@@ -15016,23 +15084,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
+    if (opts.whileServed && (!prior || doClasses.some((cls) => !prior.doClasses.includes(cls)))) {
+      throw new ControlPlaneError(409, `serving version ${versionId} of '${slug}' again would add a Durable Object class to '${ref}': nothing was uploaded; promote it instead`);
+    }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
     // replaces the script's set, so deriving from the ledger (not from what the script
     // happened to carry) is what makes a re-deploy structurally unable to drop a
     // tenant's store. Platform-granted after the §4 sandbox check, like injectSecrets:
     // the builder never declared these and never named the ids.
-    const storeBindings = [
-      ...tenantStoreBindings(await admin.listTenantStores(actor, { vertical: slug })),
-      // #473: the per-tenant blob-store r2_bucket bindings, re-derived from the ledger on
-      // every serving upload for the same reason — an upload replaces the script's binding
-      // set, so a re-deploy must never drop a tenant's attachment bucket.
-      ...blobStoreBindings(await admin.listBlobStores(actor, { vertical: slug })),
-    ].map((b) =>
-      b.type === 'd1'
-        ? { type: 'd1', name: b.name, id: b.id }
-        : { type: 'r2_bucket', name: b.name, bucket_name: b.bucketName },
-    );
+    // #473: the per-tenant blob-store r2_bucket bindings too, re-derived from the ledger on every
+    // serving upload for the same reason — a re-deploy must never drop a tenant's attachment bucket.
+    const storeBindings = await ledgerStoreBindings(admin, actor, slug);
     // #2210: the store scripts first, so the vertical is never served before what it reaches.
     await ensureScopeStoresOf(admin, actor, 'serve', slug, manifest.scopeStores, async () => (await ownerOf(admin, actor, slug)) ?? null);
     const wire = await deployVerticalScript(
@@ -15118,6 +15181,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined,
     );
     await recordWireUpload(admin, actor, versionId, wire);
+    if (opts.whileServed) {
+      const now = await servedOn(admin, actor, slug, ref);
+      if (now?.versionId === versionId) return;
+      const loud = (detail: string): never => {
+        console.error(JSON.stringify({ message: SERVE_SUPERSEDED_ON_SCRIPT, vertical: slug, script: ref, uploaded: versionId, recorded: now?.versionId ?? null, detail }));
+        throw new ControlPlaneError(
+          500,
+          `the script '${ref}' of '${slug}' may run version ${versionId}, which its serving record no longer names ` +
+            `(${now ? `it names ${now.versionId}` : 'it names no version on that script'}): ${detail}; serve the recorded version again`,
+        );
+      };
+      if (!now || opts.repairing) return loud('a serve was recorded while this upload ran');
+      console.warn(JSON.stringify({ message: SERVE_MOVED_DURING_RESERVE, vertical: slug, script: ref, uploaded: versionId, recorded: now.versionId }));
+      try {
+        return await serveVersionInPlace(admin, actor, slug, now.versionId, {
+          whileServed: true,
+          repairing: true,
+          ...(now.earlierMajor !== undefined ? { earlierMajor: now.earlierMajor } : {}),
+          // Values of its own are given again by name, as the upload this repairs gave them.
+          ...(opts.ownLegacyValues ? { ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } } : {}),
+        });
+      } catch (e) {
+        if (e instanceof ControlPlaneError && e.status === 500) throw e;
+        return loud(`serving it again failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     const addedClasses = prior ? doClasses.some((cls) => !prior.doClasses.includes(cls)) : false;
     // #2577: `serving`'s class set and tag are what the upload's migration was diffed from, so the
     // record lands only while the row still holds them; a serve that moved only the ref and version
@@ -15645,6 +15734,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         slug,
         tenantIds,
         patchBindings: options.patchScriptBindings,
+        reuploadScript: reuploadForStores(c.var.admin, actor, slug),
         ...(earlierMajor !== undefined ? { earlierMajor } : {}),
       });
       if (minted.length) {
@@ -21819,6 +21909,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     versionId: string,
     own?: NonNullable<VerticalBundle['ownLegacyValues']>,
     expectedRef?: string,
+    /** A store attach's fallback (`reuploadForStores`): the ledger's store bindings ride along, as a serving upload's do. */
+    withStores = false,
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not upload version scripts again');
     const version = await admin.getVersion(actor, versionId, slug);
@@ -21861,6 +21953,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           manifest,
           drivers: options.storeDrivers,
           platformBindings: [
+            ...(withStores ? await ledgerStoreBindings(admin, actor, slug) : []),
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             ...scopeWorkBindings(slug, 'preview'),
             ...servedOutboundBindings(manifest, options.servedOutboundBinding),
@@ -21895,6 +21988,45 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     );
     await recordWireUpload(admin, actor, versionId, wire);
   };
+
+  /**
+   * Where a refused store attach falls back to (`tenant-stores.ts`, `attachStoreBindings`): the script
+   * the store was for, uploaded again from its stored modules as the upload that serves it did. The
+   * ledger's store bindings ride along (the new one with them) and every door keeps its props, which a
+   * settings write cannot (#4792). A serving script, the newest major's or an earlier one's, is served
+   * again running the version it runs, never another: refused once a promote or a release into that major
+   * has moved the record, and served again at what the record names when one lands during the upload
+   * (`serveVersionInPlace`'s `whileServed`); a version's own script is uploaded again as its push did, stores
+   * added. It mints only what any upload of the app mints: values of its own where the shared-credential
+   * withdrawal names the app, as its push and promote did. Where it does not, a script holding values of
+   * its own (a re-wrap) is refused instead, since the upload would give it the shared ones back (re-wrap
+   * it, or push its app again).
+   */
+  const reuploadForStores =
+    (admin: HostAdmin, actor: PlatformActorId, slug: string): ReuploadScriptFn =>
+    async (scriptRef) => {
+      if (!options.deployVertical || !options.fetchVerticalModules) {
+        throw new ControlPlaneError(501, `the store binding was not attached to '${scriptRef}': this control plane does not upload scripts again`);
+      }
+      const [stored] = admin.listWireAuth
+        ? await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: scriptRef, limit: 1 })
+        : [];
+      // Values of its own are given again where the withdrawal names the app: every upload of it mints them, as its
+      // push and promote did. Elsewhere this upload would carry the shared ones onto a script holding its own.
+      const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
+      if (stored?.record.perDeployment && !mintsOwn) throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': ${STORE_ATTACH_OWN_VALUES}`);
+      // A script that holds values of its own is given new ones by name, so an upload that could not hold
+      // them refuses (409, nothing uploaded) rather than carrying the shared ones onto it.
+      const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
+      const serving = await admin.verticalServing(actor, slug);
+      // A re-serve of what runs, held against a serve recorded meanwhile (`whileServed`).
+      if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId, { whileServed: true, ...(own ? { ownLegacyValues: own } : {}) });
+      const major = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.ref === scriptRef);
+      if (major) return serveVersionInPlace(admin, actor, slug, major.versionId, { earlierMajor: major.major, whileServed: true, ...(own ? { ownLegacyValues: own } : {}) });
+      const version = (await admin.listVersions(actor, slug)).find((v) => v.deploymentRef === scriptRef);
+      if (version) return uploadVersionScriptAgain(admin, actor, slug, version.id, own, scriptRef, true);
+      throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': it is no script of '${slug}' this plane uploads`);
+    };
 
   // #3374 decision (c), Q2 = A: the staff re-wrap (`version-rewrap.ts`). A person's act, and a dry run
   // unless the body says `apply: true`, which answers 501 while `versionRewrap` is off. Each of the
@@ -22227,6 +22359,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   return app;
 }
 
+/** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */
+const STORE_ATTACH_OWN_VALUES =
+  'it holds values of its own, and an upload that mints nothing would give it the shared ones back; re-wrap it, or push its app again';
+/** A re-serve that moves nothing (`whileServed`) found the record naming another version after its upload, and serves that one again. */
+const SERVE_MOVED_DURING_RESERVE = 'a serve was recorded while a store attach uploaded the script again; serving the recorded version again';
+/** A script may run a version its serving record no longer names: the re-serve's repair failed. A person serves the recorded one again. */
+const SERVE_SUPERSEDED_ON_SCRIPT = 'a script may run a version its serving record no longer names';
 /** Why the version script re-upload leaves a script alone: it holds values of its own, which it mints none of. */
 const VERSION_SCRIPT_OWN_VALUES =
   'it holds values of its own, and an upload that mints nothing would give it the shared ones back: not uploaded; re-wrap it, or push its app again';
