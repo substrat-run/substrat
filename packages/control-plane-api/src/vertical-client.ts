@@ -483,6 +483,15 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 export const AUDITED_CALL_DEADLINE_MS = 60_000;
 
 /**
+ * How long a rollback of a scope out of its facet may run (#3466, scope-facets.md §6). Its copy runs
+ * inline in the request and is as large as the scope's move in was, which a wake may have run for
+ * minutes, so `AUDITED_CALL_DEADLINE_MS` would cut every large rollback off part-way and leave the
+ * transition claimed until its lease lapsed. Sized to that lease (adapter-cloudflare's
+ * `SCOPE_TRANSITION_LEASE_MS`, 15 minutes), past which the scope's claim is no longer this call's.
+ */
+export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
+
+/**
  * How long one call of a paged copy may run (#2450): a page read, a page staged, a stage dropped.
  * A page is at most `SCOPE_DUMP_PAGE_MAX_BYTES`, seconds of work, so a call past this has stalled.
  * Answered 504, it ends the job step it held up as a transient fault: a cancel or forget, which
@@ -2985,15 +2994,27 @@ export class VerticalClient {
   /**
    * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
    * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
-   * shape is a wire disagreement and throws too, so no wrong state is counted.
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
+   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * changed the scope.
    */
   async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
-    return this.facetMoveAnswer('facet-move state', facetMoveState, await this.getInternal<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`));
+    return this.facetMoveAnswer(
+      'facet-move state',
+      facetMoveState,
+      await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
+    );
   }
 
   /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
   async requestFacetMove(scopeId: ScopeId): Promise<FacetMoveRequested> {
-    return this.facetMoveAnswer('facet-move', facetMoveRequested, await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move'));
+    return this.facetMoveAnswer(
+      'facet-move',
+      facetMoveRequested,
+      await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move', AUDITED_CALL_DEADLINE_MS),
+    );
   }
 
   /** Withdraw a move registered on one scope and not yet run. Idempotent. */
@@ -3001,16 +3022,16 @@ export class VerticalClient {
     return this.facetMoveAnswer(
       'facet-move withdraw',
       facetMoveWithdrawn,
-      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw'),
+      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw', AUDITED_CALL_DEADLINE_MS),
     );
   }
 
   /**
    * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
-   * tombstoned and the route moved back. Bounded by `deadlineMs`; a call that times out may have rolled
-   * the scope back, which the state read says.
+   * tombstoned and the route moved back. Bounded by `deadlineMs` (`FACET_ROLLBACK_DEADLINE_MS` unless
+   * named); a call that times out may have rolled the scope back, which the state read says.
    */
-  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs?: number): Promise<FacetRolledBack> {
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = FACET_ROLLBACK_DEADLINE_MS): Promise<FacetRolledBack> {
     return this.facetMoveAnswer(
       'facet rollback',
       facetRolledBack,
@@ -3337,6 +3358,18 @@ export class VerticalClient {
   /** A platform-authenticated GET to the vertical's `/internal/*` surface. */
   private async getInternal<T>(path: string): Promise<T> {
     return this.parseInternal<T>('introspection', path, await this.getInternalResponse(path));
+  }
+
+  /** `getInternal`, with the request and the reading of its answer bounded as one exchange. */
+  private async getInternalWithin<T>(path: string, verb: string, deadlineMs: number): Promise<T> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, deadlineMs, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${path}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret }, signal }),
+      );
+      if (!res.ok) throw await this.refusal(verb, res);
+      return this.parseInternal<T>(verb, path, res);
+    });
   }
 
   /** `getInternal`'s request, answering the response itself, for a caller that reads a header too. */

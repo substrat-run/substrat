@@ -1,11 +1,19 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import {
+  AUDITED_CALL_DEADLINE_MS,
+  ControlPlaneError,
+  createControlPlaneApi,
+  DEV_ACTOR_HEADER,
+  FACET_ROLLBACK_DEADLINE_MS,
+  UNSAFE_devPlatformActorAuth,
+  VerticalClient,
+} from '../src/index.js';
 
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
@@ -16,22 +24,36 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, t
 describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const staff = platformActorId.parse(ulid());
   const t = tenantId.parse(ulid());
+  const t2 = tenantId.parse(ulid());
   const named = scopeId.parse(ulid());
   const other = scopeId.parse(ulid());
+  const named2 = scopeId.parse(ulid());
+  const preview2 = scopeId.parse(ulid());
   const auth = { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' };
   const calls: string[] = [];
+  /** The deployment's registrations, by scope: the attempts each has had. */
+  const registered = new Map<string, number>();
+  /** The scopes a facet serves now. */
+  const moved = new Set<string>();
+  /** Scopes whose deployment cannot be resolved (a directory read that throws), and those whose deployment refuses. */
+  const unresolvable = new Set<string>();
+  const refusing = new Set<string>();
+  const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
   const deployment = {
     requestFacetMove: async (s: string) => {
       calls.push(`request ${s}`);
-      return { registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } };
+      if (refusing.has(s)) throw new ControlPlaneError(503, 'the scope could not arm its wake');
+      registered.set(s, 0);
+      return { registered: registration(s) };
     },
-    facetMoveState: async () => ({ class: 'object', registration: null }),
+    facetMoveState: async (s: string) => ({ class: moved.has(s) ? 'supervised' : 'object', registration: registered.has(s) ? registration(s) : null }),
     withdrawFacetMove: async (s: string) => {
       calls.push(`withdraw ${s}`);
-      return { withdrawn: true, class: 'object' };
+      return { withdrawn: registered.delete(s), class: 'object' };
     },
     rollbackScopeFromFacet: async (_t: string, s: string) => {
       calls.push(`rollback ${s}`);
+      moved.delete(s);
       return { class: 'object', attempt: 1, pages: 3, batches: 1 };
     },
   } as unknown as VerticalClient;
@@ -40,10 +62,13 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
   const post = (s: string, path: string) => app.request(`/tenants/${t}/scopes/${s}/${path}`, { method: 'POST', headers: auth });
-  const audited = async (s: string) =>
-    (await host.admin.auditLog(staff, { tenantId: t, scopeId: s }))
+  const audited = async (s: string, tenant = t) =>
+    (await host.admin.auditLog(staff, { tenantId: tenant, scopeId: s }))
       .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollBackScopeFacet'].includes(r.action))
       .map((r) => [r.action, r.after]);
+  /** The same rows as a set: two rows of one request share a timestamp, so their order is not asserted. */
+  const auditedSet = async (s: string, tenant = t) => (await audited(s, tenant)).map((r) => JSON.stringify(r)).sort();
+  const rowsOf = (...rows: unknown[]) => rows.map((r) => JSON.stringify(r)).sort();
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-scope-facet-move-'));
@@ -51,13 +76,23 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      resolveVertical: async () => deployment,
+      resolveVertical: async (_slug, _actor, on) => {
+        if (on && unresolvable.has(on.id)) throw new Error('the directory read failed');
+        return deployment;
+      },
       scopeFacetMoveApps: new Set(['acme/named']),
     });
     await host.admin.createTenant(staff, { id: t, slug: 'facet-co', name: 'Facet Co' });
-    for (const [s, vertical] of [[named, 'acme/named'], [other, 'acme/other']] as const) {
-      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
-      await host.admin.activateScope(staff, t, s);
+    await host.admin.createTenant(staff, { id: t2, slug: 'facet-two', name: 'Facet Two' });
+    const scopes = [
+      [t, named, 'acme/named', undefined],
+      [t, other, 'acme/other', undefined],
+      [t2, named2, 'acme/named', undefined],
+      [t2, preview2, 'acme/named', 'preview'],
+    ] as const;
+    for (const [tenant, s, vertical, kind] of scopes) {
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: s, vertical, ...(kind ? { kind } : {}) });
+      await host.admin.activateScope(staff, tenant, s);
     }
   });
   afterAll(async () => {
@@ -89,6 +124,110 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect((await post(other, 'facet-rollback')).status).toBe(409);
     expect((await post(other, 'facet-move/withdraw')).status).toBe(200);
     expect(calls).toEqual([`withdraw ${other}`]);
-    expect(await audited(other)).toEqual([['withdrawScopeFacetMove', { outcome: 'withdrawn', class: 'object' }]]);
+    // An `asked` row before the call, then the scope's answer.
+    expect(await auditedSet(other)).toEqual(rowsOf(['withdrawScopeFacetMove', { outcome: 'asked' }], ['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }]));
+  });
+
+  const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });
+  const progress = async (query: string) => (await app.request(`/facet-moves/progress?vertical=acme%2Fnamed&${query}`, { headers: auth })).json();
+
+  it("registers a wave over its tenants' primary scopes, reads it page by page, and pauses it by withdrawing", async () => {
+    calls.length = 0;
+    const asked = await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'request' });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toMatchObject({ action: 'request', counts: { registered: 2 } });
+    // The preview is not a scope a wave moves: it is never asked.
+    expect(calls.sort()).toEqual([`request ${named}`, `request ${named2}`].sort());
+    expect(await auditedSet(named2, t2)).toEqual(rowsOf(['requestScopeFacetMove', { outcome: 'asked' }], ['requestScopeFacetMove', { outcome: 'registered' }]));
+
+    registered.set(named2, 2); // a wake tried it twice
+    const first = await progress(`tenantId=${t}&tenantId=${t2}&limit=1`);
+    expect(first.scopes).toHaveLength(1);
+    const second = await progress(`tenantId=${t}&tenantId=${t2}&limit=1&cursor=${first.nextCursor}`);
+    expect([...first.scopes, ...second.scopes].map((s: { scopeId: string; standing: string }) => [s.scopeId, s.standing]).sort()).toEqual(
+      [[named, 'registered'], [named2, 'retrying']].sort(),
+    );
+    expect(second.nextCursor).toBeNull();
+
+    expect(await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'withdraw' })).json()).toMatchObject({ counts: { withdrawn: 2 } });
+    expect((await progress(`tenantId=${t}&tenantId=${t2}`)).counts).toEqual({ object: 2, registered: 0, retrying: 0, supervised: 0, unreachable: 0 });
+  });
+
+  it('rolls back only the moved scopes of a wave, and tells a still-registered move apart, auditing only the rollback', async () => {
+    calls.length = 0;
+    moved.add(named2);
+    registered.set(named, 0);
+    const before = (await audited(named)).length;
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'rollback' })).json();
+    expect(answer.counts).toEqual({ 'rolled-back': 1, 'move-registered': 1 });
+    expect(calls).toEqual([`rollback ${named2}`]);
+    expect(await audited(named2, t2)).toContainEqual(['rollBackScopeFacet', { outcome: 'rolled-back', class: 'object' }]);
+    expect(await audited(named)).toHaveLength(before);
+
+    registered.delete(named);
+    expect((await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'rollback' })).json()).scopes).toEqual([
+      { tenantId: t, scopeId: named, outcome: 'not-moved', class: 'object' },
+    ]);
+  });
+
+  it("keeps one scope's failure in its own entry, audits a failed call, and refuses a malformed wave with 400", async () => {
+    calls.length = 0;
+    registered.clear();
+    unresolvable.add(named);
+    refusing.add(named2);
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'request' })).json();
+    expect(answer.counts).toEqual({ failed: 1, 'failed-503': 1 });
+    // A failed call may have changed the scope, so it leaves a row; an unresolved deployment was never asked.
+    expect(await auditedSet(named2, t2)).toEqual(
+      expect.arrayContaining(rowsOf(['requestScopeFacetMove', { outcome: 'asked' }], ['requestScopeFacetMove', { outcome: 'failed-503' }])),
+    );
+    expect(calls).toEqual([`request ${named2}`]);
+    const page = await progress(`tenantId=${t}&tenantId=${t2}`);
+    expect(page.counts).toMatchObject({ unreachable: 1, object: 1 });
+    unresolvable.clear();
+    refusing.clear();
+
+    calls.length = 0;
+    const malformed = await app.request('/facet-moves', { method: 'POST', headers: auth, body: '{"vertical":' });
+    expect(malformed.status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it('refuses to register or roll back a wave of an app the selection does not name, asking nothing', async () => {
+    calls.length = 0;
+    for (const action of ['request', 'rollback']) expect((await wave({ vertical: 'acme/other', tenantIds: [t], action })).status).toBe(409);
+    expect(calls).toEqual([]);
+  });
+
+  it('bounds the short calls at the audited deadline and a rollback, which copies, at its own', async () => {
+    // A deployment that never answers: each exchange ends only when its signal aborts.
+    const aborted: string[] = [];
+    const client = new VerticalClient({
+      platformSecret: 'secret',
+      fetch: ((url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener('abort', () => {
+            aborted.push(new URL(url).pathname);
+            reject(init!.signal!.reason);
+          });
+        })) as unknown as typeof fetch,
+    });
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const read = client.facetMoveState(s).catch((e: unknown) => e);
+      const rollback = client.rollbackScopeFromFacet(t, s).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(AUDITED_CALL_DEADLINE_MS);
+      expect(await read).toMatchObject({ status: 504 });
+      expect(aborted).toEqual(['/internal/facet-move']);
+      await vi.advanceTimersByTimeAsync(FACET_ROLLBACK_DEADLINE_MS - AUDITED_CALL_DEADLINE_MS - 1);
+      expect(aborted).toEqual(['/internal/facet-move']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await rollback).toMatchObject({ status: 504 });
+      expect(aborted).toEqual(['/internal/facet-move', '/internal/facet-rollback']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

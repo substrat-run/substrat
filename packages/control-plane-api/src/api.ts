@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -2062,6 +2062,23 @@ const pageSlice = <T>(rows: T[], page: ListPageQuery, key: (row: T) => string): 
     entries,
     nextCursor: from + page.limit < rows.length ? key(entries[entries.length - 1]!) : null,
   };
+};
+
+/** How many scopes a wave of moves, or a page of its progress, asks at once. */
+const FACET_MOVE_WAVE_CONCURRENCY = 4;
+
+/** `fn` over `items`, at most `limit` at a time, answers in the items' order. */
+const mapConcurrent = async <T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> => {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
 };
 
 /** Repeatable query params arrive as `?status=active&status=suspended`. */
@@ -9365,12 +9382,65 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!vertical) return { refused: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope)) } as const;
     return { tenantId, scopeId, scope, vertical } as const;
   };
-  const facetMovesAllowed = (scope: Scope): boolean => {
+  const facetMovesAllowedFor = (vertical: string | null | undefined): boolean => {
     const apps = options.scopeFacetMoveApps;
-    return scope.vertical != null && (apps === 'all' || (apps?.has(scope.vertical) ?? false));
+    return vertical != null && (apps === 'all' || (apps?.has(vertical) ?? false));
   };
-  const facetMovesRefused = (c: Context<{ Variables: Vars }>, scope: Scope) =>
-    refuse(c, 'conflict', `app '${scope.vertical ?? '(none)'}' is not selected for scope moves into a facet (SCOPE_FACET_MOVE_APPS); nothing was asked`);
+  const facetMovesRefused = (c: Context<{ Variables: Vars }>, vertical: string | null | undefined) =>
+    refuse(c, 'conflict', `app '${vertical ?? '(none)'}' is not selected for scope moves into a facet (SCOPE_FACET_MOVE_APPS); nothing was asked`);
+
+  /**
+   * One scope asked to register, withdraw or roll back its move, written to the admin log around the
+   * call: an `asked` row first, whose failed write stops the call, so nothing changes with no row; then
+   * the scope's own outcome, or `failed`/`failed-<status>` when the call threw, since a refusal or a
+   * timeout does not prove nothing changed. A failed outcome write after an applied call keeps the
+   * applied answer (logged at error level, the `asked` row standing); after a failed call the call's
+   * own error is the answer. A non-`ControlPlaneError` is thrown.
+   */
+  type FacetMoveStep =
+    | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack }
+    | { ok: false; outcome: string; error: ControlPlaneError };
+  const facetMoveStep = async (
+    c: Context<{ Variables: Vars }>,
+    at: { tenantId: TenantId; scopeId: ScopeId; vertical: VerticalClient },
+    action: FacetMoveWaveInput['action'],
+  ): Promise<FacetMoveStep> => {
+    const record = (outcome: string, cls?: ScopeClassName) =>
+      c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, ...(cls ? { class: cls } : {}) });
+    const unwritten = (outcome: string) => (e: unknown) =>
+      console.error(
+        JSON.stringify({ substrat: 'facet-move-outcome-unrecorded', tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, error: e instanceof Error ? e.message : String(e) }),
+      );
+    await record('asked');
+    let answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack;
+    try {
+      answer =
+        action === 'request'
+          ? await at.vertical.requestFacetMove(at.scopeId)
+          : action === 'withdraw'
+            ? await at.vertical.withdrawFacetMove(at.scopeId)
+            : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
+    } catch (e) {
+      const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
+      await record(outcome).catch(unwritten(outcome));
+      if (e instanceof ControlPlaneError) return { ok: false, outcome, error: e };
+      throw e;
+    }
+    let outcome: string;
+    let cls: ScopeClassName | undefined;
+    if (action === 'request') {
+      outcome = 'registered' in answer ? 'registered' : (answer as { refused: string }).refused;
+    } else if (action === 'withdraw') {
+      const w = answer as FacetMoveWithdrawn;
+      outcome = 'refused' in w ? w.refused : w.withdrawn ? 'withdrawn' : 'not-registered';
+      cls = 'class' in w ? w.class : undefined;
+    } else {
+      outcome = 'rolled-back';
+      cls = 'object';
+    }
+    await record(outcome, cls).catch(unwritten(outcome));
+    return { ok: true, outcome, ...(cls ? { class: cls } : {}), answer };
+  };
 
   app.get('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
     const at = await facetMoveScope(c, 'reading a scope move');
@@ -9386,60 +9456,128 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
     const at = await facetMoveScope(c, 'moving a scope into a facet');
     if ('refused' in at) return at.refused;
-    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
-    let answer: FacetMoveRequested;
-    try {
-      answer = await at.vertical.requestFacetMove(at.scopeId);
-    } catch (e) {
-      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
-      throw e;
-    }
-    const outcome = 'registered' in answer ? 'registered' : answer.refused;
-    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'request', outcome });
-    if (!('registered' in answer)) return refuse(c, 'conflict', `the scope refused the move: ${answer.refused}; nothing was registered`, { reason: answer.refused });
-    return c.json(answer, 202);
+    if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
+    const step = await facetMoveStep(c, at, 'request');
+    if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome !== 'registered') return refuse(c, 'conflict', `the scope refused the move: ${step.outcome}; nothing was registered`, { reason: step.outcome });
+    return c.json(step.answer, 202);
   });
 
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-move/withdraw', async (c) => {
     const at = await facetMoveScope(c, 'withdrawing a scope move');
     if ('refused' in at) return at.refused;
-    let answer: FacetMoveWithdrawn;
-    try {
-      answer = await at.vertical.withdrawFacetMove(at.scopeId);
-    } catch (e) {
-      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
-      throw e;
+    const step = await facetMoveStep(c, at, 'withdraw');
+    if (!step.ok) return relayRefusal(c, step.error);
+    if (step.outcome === 'in-flight') {
+      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: step.outcome });
     }
-    const outcome = 'refused' in answer ? answer.refused : answer.withdrawn ? 'withdrawn' : 'not-registered';
-    await c.var.admin.recordFacetMove(c.get('actor'), {
-      tenantId: at.tenantId,
-      scopeId: at.scopeId,
-      action: 'withdraw',
-      outcome,
-      ...('class' in answer ? { class: answer.class } : {}),
-    });
-    if ('refused' in answer) {
-      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: answer.refused });
-    }
-    return c.json(answer);
+    return c.json(step.answer);
   });
 
   app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
     const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
     if ('refused' in at) return at.refused;
-    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
-    let answer: FacetRolledBack;
-    try {
-      answer = await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
-    } catch (e) {
-      // Written too: a rollback that failed may still have moved rows the next one meets.
-      const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
-      await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome });
-      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
-      throw e;
+    if (!facetMovesAllowedFor(at.scope.vertical)) return facetMovesRefused(c, at.scope.vertical);
+    const step = await facetMoveStep(c, at, 'rollback');
+    if (!step.ok) return relayRefusal(c, step.error);
+    return c.json(step.answer);
+  });
+
+  // Track B, row 27 (broker RFC §6.6): moves in waves. A wave is one app's primary scopes in the
+  // tenants it names, each asked the same thing through the step above, so every scope leaves its
+  // own admin-log row. Nothing records the wave itself: pausing it is withdrawing the same tenants'
+  // moves, and stopping it is withdrawing them and rolling back what already moved. A rollback wave
+  // reads each scope's class first and asks only the ones a facet serves. Progress is read a
+  // page of scopes at a time, each from its own deployment, never by a pass over every scope.
+  /** The app's primary, active scopes in the tenants named, oldest id first. */
+  const facetMoveWaveScopes = async (c: Context<{ Variables: Vars }>, vertical: string, tenantIds: readonly TenantId[]) => {
+    const found: Scope[] = [];
+    for (const tenantId of tenantIds) {
+      const scopes = await c.var.admin.listScopes(c.get('actor'), { tenantId, vertical, status: ['active'] });
+      found.push(...scopes.filter(isPrimaryScope));
     }
-    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome: 'rolled-back', class: 'object' });
-    return c.json(answer);
+    return found.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  };
+
+  app.post('/facet-moves', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) return refuse(c, 'forbidden', 'forbidden: a wave of scope moves is staff-only');
+    const input = await readJsonBody(c, facetMoveWaveInput);
+    if (input.action !== 'withdraw' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
+    const tenantIds = [...new Set(input.tenantIds)].map((t) => tenantIdSchema.parse(t));
+    const scopes = await facetMoveWaveScopes(c, input.vertical, tenantIds);
+    if (scopes.length > FACET_MOVE_WAVE_SCOPES_MAX) {
+      return refuse(
+        c,
+        'validation_failed',
+        `the wave names ${scopes.length} scopes of '${input.vertical}', over the ${FACET_MOVE_WAVE_SCOPES_MAX} one request asks; split it into waves of fewer tenants. Nothing was asked`,
+        { reason: 'wave_too_large' },
+      );
+    }
+    const answered = await mapConcurrent(scopes, FACET_MOVE_WAVE_CONCURRENCY, async (scope): Promise<FacetMoveWaveScope> => {
+      // One scope's failure stays in its own entry: a deployment that cannot be resolved is `failed`.
+      const vertical = await verticalForScope(c, scope).catch(() => 'failed' as const);
+      if (vertical === 'failed') return { tenantId: scope.tenantId, scopeId: scope.id, outcome: 'failed' };
+      if (!vertical) return { tenantId: scope.tenantId, scopeId: scope.id, outcome: 'unbound' };
+      if (input.action === 'rollback') {
+        // Only a moved scope is rolled back. One its object still serves is not asked, and leaves no
+        // admin-log row: a rollback row says rows may have moved. One that still holds a registration
+        // is told apart, since that move may yet run; withdraw it first.
+        const state = await vertical.facetMoveState(scope.id).catch((e: unknown) => ({
+          failed: e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed',
+        }));
+        if ('failed' in state) return { tenantId: scope.tenantId, scopeId: scope.id, outcome: state.failed };
+        if (state.class !== 'supervised') {
+          return { tenantId: scope.tenantId, scopeId: scope.id, outcome: state.registration ? 'move-registered' : 'not-moved', class: state.class };
+        }
+      }
+      const step = await facetMoveStep(c, { tenantId: scope.tenantId, scopeId: scope.id, vertical }, input.action).catch(
+        () => ({ ok: false, outcome: 'failed' }) as const,
+      );
+      return { tenantId: scope.tenantId, scopeId: scope.id, outcome: step.outcome, ...('class' in step && step.class ? { class: step.class } : {}) };
+    });
+    const counts: Record<string, number> = {};
+    for (const s of answered) counts[s.outcome] = (counts[s.outcome] ?? 0) + 1;
+    return c.json({ action: input.action, scopes: answered, counts } satisfies FacetMoveWaveAnswer);
+  });
+
+  app.get('/facet-moves/progress', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) return refuse(c, 'forbidden', 'forbidden: the progress of scope moves is staff-only');
+    const tenants = c.req.queries('tenantId');
+    const q = facetMoveProgressQuery.parse({
+      vertical: c.req.query('vertical'),
+      ...(tenants ? { tenantIds: tenants } : {}),
+      ...(c.req.query('cursor') ? { cursor: c.req.query('cursor') } : {}),
+      ...(c.req.query('limit') ? { limit: c.req.query('limit') } : {}),
+    });
+    let page: { entries: Scope[]; nextCursor: string | null };
+    if (q.tenantIds) {
+      const tenantIds = [...new Set(q.tenantIds)].map((t) => tenantIdSchema.parse(t));
+      page = pageSlice(await facetMoveWaveScopes(c, q.vertical, tenantIds), { limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) }, (s) => s.id);
+    } else {
+      // The directory's own page, then the previews and forks left out: a page may come back short.
+      const listed = await c.var.admin.listScopes(c.get('actor'), { vertical: q.vertical, status: ['active'], limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) });
+      const paged = pageOf(listed, q.limit, (s) => s.id);
+      page = { entries: paged.entries.filter(isPrimaryScope), nextCursor: paged.nextCursor };
+    }
+    const scopes = await mapConcurrent(page.entries, FACET_MOVE_WAVE_CONCURRENCY, async (scope): Promise<FacetMoveProgress['scopes'][number]> => {
+      const at = { tenantId: scope.tenantId, scopeId: scope.id };
+      const vertical = await verticalForScope(c, scope).catch(() => null);
+      if (!vertical) return { ...at, standing: 'unreachable' };
+      const state = await vertical.facetMoveState(scope.id).catch(() => null);
+      if (!state) return { ...at, standing: 'unreachable' };
+      if (state.class === 'supervised') return { ...at, standing: 'supervised' };
+      const reg = state.registration;
+      if (!reg) return { ...at, standing: 'object' };
+      return {
+        ...at,
+        standing: reg.attempts > 0 ? 'retrying' : 'registered',
+        attempts: reg.attempts,
+        ...(reg.lastError ? { lastError: reg.lastError } : {}),
+      };
+    });
+    const counts = Object.fromEntries(facetMoveStanding.options.map((k) => [k, 0])) as FacetMoveProgress['counts'];
+    for (const s of scopes) counts[s.standing] += 1;
+    return c.json({ counts, scopes, nextCursor: page.nextCursor } satisfies FacetMoveProgress);
   });
 
   // #3639 (D-83): the environment whose broker a view through `scope` reads: a named environment's,

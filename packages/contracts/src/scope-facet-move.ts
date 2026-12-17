@@ -64,3 +64,80 @@ export const facetRolledBack = z.object({
   batches: z.number().int().nonnegative(),
 });
 export type FacetRolledBack = z.infer<typeof facetRolledBack>;
+
+/** The most tenants one wave names, and the most scopes it acts on in one request. */
+export const FACET_MOVE_WAVE_TENANTS_MAX = 20;
+export const FACET_MOVE_WAVE_SCOPES_MAX = 100;
+/** The most scopes one progress page asks: each is a call to its deployment. */
+export const FACET_MOVE_PROGRESS_PAGE_MAX = 50;
+
+/**
+ * A wave (broker RFC §6.6: test tenants, a few customers, then waves): one app's primary scopes in the
+ * tenants it names, each asked the same thing. `request` registers a move on each; `withdraw` withdraws
+ * each move not yet run (a paused or stopped wave); `rollback` rolls each moved scope back, one at a
+ * time, while the request waits (an aborted wave). A wave is the selection itself: nothing records it,
+ * so a pause or an abort names the same tenants again.
+ */
+export const facetMoveWaveInput = z
+  .object({
+    vertical: z.string().min(1),
+    tenantIds: z.array(z.string().min(1)).min(1).max(FACET_MOVE_WAVE_TENANTS_MAX),
+    action: z.enum(['request', 'withdraw', 'rollback']),
+  })
+  .strict();
+export type FacetMoveWaveInput = z.infer<typeof facetMoveWaveInput>;
+
+/** What one scope of a wave answered: the outcome the admin log keeps, and the class serving it after. */
+export const facetMoveWaveScope = z.object({
+  tenantId: z.string(),
+  scopeId: z.string(),
+  outcome: z.string(),
+  class: scopeClass.optional(),
+});
+export type FacetMoveWaveScope = z.infer<typeof facetMoveWaveScope>;
+
+export const facetMoveWaveAnswer = z.object({
+  action: z.enum(['request', 'withdraw', 'rollback']),
+  scopes: z.array(facetMoveWaveScope),
+  /** How many scopes answered each outcome. */
+  counts: z.record(z.string(), z.number().int().nonnegative()),
+});
+export type FacetMoveWaveAnswer = z.infer<typeof facetMoveWaveAnswer>;
+
+/**
+ * Progress over one app's primary scopes, a page at a time (no walk over every tenant: the page is
+ * what is asked, on demand). Optionally narrowed to a wave's tenants. The query of a GET.
+ */
+export const facetMoveProgressQuery = z
+  .object({
+    vertical: z.string().min(1),
+    tenantIds: z.array(z.string().min(1)).min(1).max(FACET_MOVE_WAVE_TENANTS_MAX).optional(),
+    cursor: z.string().min(1).optional(),
+    limit: z.coerce.number().int().min(1).max(FACET_MOVE_PROGRESS_PAGE_MAX).default(FACET_MOVE_PROGRESS_PAGE_MAX),
+  })
+  .strict();
+export type FacetMoveProgressQuery = z.infer<typeof facetMoveProgressQuery>;
+
+/**
+ * Where a scope stands: `object` (nothing registered), `registered` (a move waits for the scope's wake),
+ * `retrying` (a wake tried and did not finish; it tries again after a backoff), `supervised` (a facet
+ * serves it), `unreachable` (its deployment did not answer, or answered that it cannot move scopes).
+ */
+export const facetMoveStanding = z.enum(['object', 'registered', 'retrying', 'supervised', 'unreachable']);
+export type FacetMoveStanding = z.infer<typeof facetMoveStanding>;
+
+export const facetMoveProgress = z.object({
+  counts: z.record(facetMoveStanding, z.number().int().nonnegative()),
+  scopes: z.array(
+    z.object({
+      tenantId: z.string(),
+      scopeId: z.string(),
+      standing: facetMoveStanding,
+      attempts: z.number().int().nonnegative().optional(),
+      lastError: z.string().optional(),
+    }),
+  ),
+  /** The cursor for the next page, null on the last. */
+  nextCursor: z.string().nullable(),
+});
+export type FacetMoveProgress = z.infer<typeof facetMoveProgress>;
