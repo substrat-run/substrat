@@ -5,6 +5,7 @@ import {
   type DirectoryLakeDataset,
   type DirectoryLakeDatasetSpec,
   type DirectoryLakePruneVerdict,
+  type DirectoryLakeWindows,
   type HostAdmin,
 } from '@substrat-run/kernel';
 import { DirectoryLakeMismatchError, lakeKeyLiteral } from './directory-lake-reads.js';
@@ -83,6 +84,8 @@ export interface DirectoryLakeCensusDeps {
   actor: PlatformActorId;
   lake: LakeQueryEngine | undefined;
   nowMs: number;
+  /** The data sets pruned to a window of their own, so the default cut is theirs (the admin log's, K-70). */
+  windows?: DirectoryLakeWindows;
 }
 
 export async function censusDirectoryLake(deps: DirectoryLakeCensusDeps, input: DirectoryLakeCensusInput): Promise<DirectoryLakeCensusResult> {
@@ -93,7 +96,7 @@ export async function censusDirectoryLake(deps: DirectoryLakeCensusDeps, input: 
   if (input.limit > DIRECTORY_LAKE_CENSUS_PAGE_MAX) {
     throw new DirectoryLakeCensusRefused('answer-full', `a census page checks at most ${DIRECTORY_LAKE_CENSUS_PAGE_MAX} keys`);
   }
-  const before = input.before ?? directoryLakeWindowStart(input.dataset, deps.nowMs);
+  const before = input.before ?? directoryLakeWindowStart(input.dataset, deps.nowMs, deps.windows?.[input.dataset]);
   const page = await admin.directoryLakeCensus(actor, input.dataset, before, input.after, input.limit);
   const result = { dataset: input.dataset, verdict: page.verdict, after: input.after, next: page.next, done: page.done };
   if (page.rows.length === 0) return { ...result, checked: 0, missing: [] };

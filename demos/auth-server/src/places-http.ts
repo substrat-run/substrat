@@ -1,6 +1,7 @@
 import { placeReport } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
-import { applyPlaceReport, authMethodOf, placesOf, registrationOfClient } from './places.js';
+import { localPeople, type People } from './people.js';
+import { applyReport, authMethodOf, placesWhere, registrationOfClient } from './places.js';
 
 /**
  * The HTTP half of a login's places (#1670): the read the account page makes and the report a
@@ -53,21 +54,30 @@ function privateJson(body: unknown, status = 200): Response {
  * `GET /api/account/places` — the signed-in login's own entries. The subject comes from the
  * session and from nothing else: this reads no query string and no body, so a request naming
  * someone else's `sub` is answered exactly as the same request without it.
+ *
+ * The entries are the person's rows, read where the person is (K-71); the apps they name are
+ * this issuer's registrations, read from `sql`.
  */
 export async function servePlaces(
   sql: SqlExec,
   session: (headers: Headers) => Promise<{ sub: string } | null>,
   headers: Headers,
+  people: People = localPeople(sql),
 ): Promise<Response> {
   const subject = await session(headers);
   if (!subject) return privateJson({ error: 'sign in to see your places' }, 401);
-  return privateJson({ places: placesOf(sql, subject.sub) });
+  return privateJson({ places: await placesWhere(people, sql, subject.sub) });
 }
 
 /**
  * `POST /api/places/report` — a vertical's report, held to the three checks in this file's
  * header. `transaction` is the DO's `storage.transactionSync` (or a plain call on node), so a
  * whole-set repair lands entirely or not at all.
+ *
+ * The entries are the people's rows (K-71). A report on one subject is applied where that person
+ * is. A whole-set repair is applied in every store that holds people, each keeping the subjects
+ * it issued for, which are its own people: on one object that is one transaction, on a
+ * partitioned issuer one per partition, and a repair repeated after a failure lands the same.
  */
 export async function serveReport(deps: {
   sql: SqlExec;
@@ -75,6 +85,7 @@ export async function serveReport(deps: {
   origin: string;
   body: unknown;
   transaction: <T>(fn: () => T) => T;
+  people?: People;
   log?: (line: string) => void;
 }): Promise<Response> {
   const parsed = placeReport.safeParse(deps.body);
@@ -90,7 +101,8 @@ export async function serveReport(deps: {
   if (registration.appScopeId !== report.scope_id) {
     return privateJson({ error: 'this client is registered for a different scope' }, 403);
   }
-  const outcome = deps.transaction(() => applyPlaceReport(deps.sql, registration.appScopeId, report.client_id, report));
+  const people = deps.people ?? localPeople(deps.sql, deps.transaction);
+  const outcome = await applyReport(people, registration.appScopeId, report);
   if (outcome.added || outcome.removed || outcome.dropped) {
     deps.log?.(`auth-server: places report ${JSON.stringify({ app: registration.appScopeId, op: report.op, ...outcome })}`);
   }

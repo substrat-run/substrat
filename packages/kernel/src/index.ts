@@ -2095,6 +2095,7 @@ export {
   type DirectoryLakeSink,
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
+  type DirectoryLakeWindows,
   type DirectoryOutboxReadOptions,
 } from './directory-lake.js';
 // K-70: the admin log's whole archive in the lake, sealed per owner (`DIRECTORY_LAKE_ADMIN_ARCHIVE`).

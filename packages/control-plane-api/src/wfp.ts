@@ -44,7 +44,9 @@ import {
   SCOPE_WORK_BINDING,
   SCOPE_WORK_VERTICAL_BINDING,
 } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
+import { propsUnread } from './wire-settings.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
 import type {
@@ -925,6 +927,24 @@ export type PatchScriptBindingsFn = (
   ensure: ScriptBindingSpec[],
 ) => Promise<void>;
 
+/** The line a refused store attach writes: a settings write would leave the script's doors naming no app. */
+export const STORE_ATTACH_PROPS_UNREAD =
+  'store attach refused: the script carries a door whose props its settings read does not show, and a write would leave it naming no app';
+
+/**
+ * A store attach the patcher did not write ({@link STORE_ATTACH_PROPS_UNREAD}). Nothing on the script
+ * changed. The store reaches it by uploading the script again, which re-derives every store binding
+ * from the ledger and gives the doors their props (`tenant-stores.ts`, `attachStoreBindings`).
+ */
+export class StoreAttachRefused extends ControlPlaneError {
+  constructor(
+    readonly script: string,
+    readonly bindings: readonly string[],
+  ) {
+    super(409, `the store binding was not attached to '${script}': writing its settings would leave ${bindings.join(', ')} naming no app; upload the script again`);
+  }
+}
+
 /** A `ScriptBindingSpec` → the Cloudflare binding object the settings endpoint wants. */
 function toCfBinding(b: ScriptBindingSpec): { type: string; name: string; [k: string]: unknown } {
   return b.type === 'd1'
@@ -964,6 +984,14 @@ export function createWfpBindingsPatcher(
     const have = new Set(current.map((b) => `${b.type}:${b.name}`));
     const missing = ensure.filter((b) => !have.has(`${b.type}:${b.name}`));
     if (missing.length === 0) return; // already attached — nothing to send
+    // The read never answers a service binding's `props`, so writing it back would leave each door
+    // the upload gave (the drain door among them) naming no app: every tenant of the script refused.
+    // Nothing is written; the caller attaches the store by uploading the script again instead.
+    const unread = propsUnread(current);
+    if (unread.length > 0) {
+      console.warn(JSON.stringify({ message: STORE_ATTACH_PROPS_UNREAD, script: scriptName, bindings: unread, stores: missing.map((b) => b.name) }));
+      throw new StoreAttachRefused(scriptName, unread);
+    }
 
     // Secrets cannot be read back, so they must not be resent (a valueless entry would
     // wipe them) — they are inherited via keep_bindings; everything else is resent as-is.
