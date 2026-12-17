@@ -12,6 +12,7 @@ import {
   type PermissionTupleRow,
   type ScopeTupleReader,
   type TenantDirectoryReader,
+  withoutTenantRoles,
 } from '@substrat-run/kernel';
 
 /**
@@ -43,6 +44,12 @@ export interface CheckerDeps {
    * exactly as it did.
    */
   clock?: Clock;
+  /**
+   * K-82: whether this host's scopes declare their roles their own. When it answers true, a
+   * person's tenant-node role tuples confer nothing in a check (`withoutTenantRoles`); the
+   * directory's own units read them unfiltered. Asked per read.
+   */
+  ownRoles?: () => boolean;
 }
 
 const TUPLE_COLUMNS = 'subject, relation, object, expires_at, revoked_at';
@@ -134,8 +141,13 @@ export function directoryTenantReader(
  * decide expiry rather than the wall clock.
  */
 export function createTupleChecker(deps: CheckerDeps): PermissionChecker {
+  const tenant = directoryTenantReader(deps);
   const reader: PermissionTupleReader = {
-    ...directoryTenantReader(deps),
+    ...tenant,
+    tenantTuples: (tenantId, subject, relationPrefix) => {
+      const rows = tenant.tenantTuples(tenantId, subject, relationPrefix);
+      return deps.ownRoles?.() ? withoutTenantRoles(rows) : rows;
+    },
     // No scope on the node, or no open database for it, means no scope-level tuples and
     // no entity walk — the entity tuples are in that database and nowhere else.
     scopeFor: (node: Node) => {

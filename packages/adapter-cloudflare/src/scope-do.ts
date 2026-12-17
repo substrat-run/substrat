@@ -149,6 +149,7 @@ import {
   topUpEntityGrantShapes,
   applyScopeMembershipIn,
   scopeMembershipStateIn,
+  withoutTenantRoles,
   EXECUTOR_OWED_LIMIT,
   type ExecutorOwed,
   applyScopeRoleChange,
@@ -15193,7 +15194,13 @@ function scopeClass(
         };
       };
       return {
-        tenantTuples: (tenantId, subject, relationPrefix) => pick().tenantTuples(tenantId, subject, relationPrefix),
+        // K-82: at a scope whose roles are its own, a person's tenant-node role confers nothing.
+        tenantTuples: (tenantId, subject, relationPrefix) => {
+          const rows = pick().tenantTuples(tenantId, subject, relationPrefix);
+          if (!this.ownsRoles()) return rows;
+          // A directory RPC answers a workerd RPC promise, which is not an `instanceof Promise`.
+          return Array.isArray(rows) ? withoutTenantRoles(rows) : Promise.resolve(rows).then(withoutTenantRoles);
+        },
         getRole: (tenantId, key) => pick().getRole(tenantId, key),
         listEntitlements: (tenantId) => pick().listEntitlements(tenantId),
       };

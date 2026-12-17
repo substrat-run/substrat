@@ -3242,6 +3242,8 @@ export class SqliteScopeHost implements ScopeHost {
           directory: this.directory,
           scopeDb: (scopeId) => this.scopesById.get(scopeId)?.db,
           getRole: (tenantId, key) => this.roles.get(`${tenantId}/${key}`),
+          // K-82: at a scope whose roles are its own, a tenant-node role confers nothing.
+          ownRoles: () => this.ownRoles,
           // #956: the evaluator judges `expires_at` against the host's clock, so a
           // scripted one can actually expire a grant. A caller-supplied `checker`
           // keeps its own time source — this only binds the built-in one.

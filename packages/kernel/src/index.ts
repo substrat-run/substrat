@@ -1049,6 +1049,7 @@ export {
   scopeMembershipFence,
   scopeMembershipStateIn,
   scopeRoleTupleOf,
+  withoutTenantRoles,
 } from './scope-membership.js';
 export type {
   ScopeAdminRow,

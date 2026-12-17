@@ -67,7 +67,8 @@ export function scopeMembershipContractSuite(
       await host.admin.defineRole(staff, t, { key: 'tech', permissions: [PERM_READ], source: 'vertical' });
       await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'perm-vertical' });
       await host.admin.activateScope(staff, t, s);
-      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'admin', node: { tenantId: t, scopeId: null } });
+      // K-82: at a scope whose roles are its own only a scope-node role counts there.
+      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'admin', node: { tenantId: t, scopeId: ownRoles ? s : null } });
     });
     afterAll(async () => {
       await w.fixture?.cleanup();
@@ -112,6 +113,23 @@ export function scopeMembershipContractSuite(
       // Positions from the scope's own floored mint: strictly increasing, in the order written.
       expect(ids).toEqual([...ids].sort());
       expect(new Set(ids).size).toBe(ids.length);
+    });
+  });
+
+  describe(`a scope whose roles are its own reads no tenant-node role (K-82): ${adapterName}`, () => {
+    const { w } = world(true);
+    const holds = async (who: PrincipalId, permission = PERM_USE) =>
+      ((await (await w.host.getScope(who, w.t, w.s)).invoke('perm/probe', { permission })) as { allowed: boolean }).allowed;
+
+    it('confers nothing through a role held at the tenant node, and keeps every other tenant-level grant', async () => {
+      const { host, t, s, alice } = w;
+      const erin = principalId.parse(ulid());
+      await host.admin.assignRole(staff, { principalId: erin, roleKey: 'admin', node: { tenantId: t, scopeId: null } });
+      expect(await holds(erin)).toBe(false);
+      await host.admin.grant(staff, { principalId: erin, permission: PERM_READ, node: { tenantId: t, scopeId: null }, grantedBy: alice });
+      expect(await holds(erin, PERM_READ)).toBe(true);
+      await host.admin.assignRole(staff, { principalId: erin, roleKey: 'admin', node: { tenantId: t, scopeId: s } });
+      expect(await holds(erin)).toBe(true);
     });
   });
 
@@ -179,7 +197,7 @@ export function scopeMembershipContractSuite(
       t: tenantId.parse(ulid()),
       s: scopeId.parse(ulid()),
       org: orgId.parse(ulid()),
-      alice: principalId.parse(ulid()), // lead, tenant-wide: may confer and take either role
+      alice: principalId.parse(ulid()), // lead at the scope: may confer and take either role
       /** Fail this many adds' scope units outright: the transient failure a retry absorbs. */
       failNextAdds: 0,
       /** Commit this many removals' scope units, then fail them: a retry must find its own record. */
@@ -229,7 +247,7 @@ export function scopeMembershipContractSuite(
       await host.admin.activateScope(staff, t, s);
       await host.admin.defineRole(staff, t, { key: 'lead', permissions: [INVITEFIX_A, INVITEFIX_B], source: 'vertical' });
       await host.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
-      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'lead', node: { tenantId: t, scopeId: null } });
+      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'lead', node: { tenantId: t, scopeId: w.s } });
     });
     afterAll(async () => {
       await w.fixture?.cleanup();
@@ -335,8 +353,8 @@ export function scopeMembershipContractSuite(
 
   /**
    * K-82's rollback copy, delivered: a scope-level mount with `copy` sends every recorded write to
-   * the tenant node, journaled as delivered only once it lands. A second scope of the tenant, where
-   * the person holds no scope role, shows what the directory holds.
+   * the tenant node, journaled as delivered only once it lands. The copy's admin rows show what the
+   * directory holds.
    */
   describe(`the rollback copy a scope-level mount sends (K-82): ${adapterName}`, () => {
     const w = {
@@ -344,7 +362,6 @@ export function scopeMembershipContractSuite(
       host: undefined as unknown as ScopeHost,
       t: tenantId.parse(ulid()),
       s: scopeId.parse(ulid()),
-      other: scopeId.parse(ulid()),
       org: orgId.parse(ulid()),
       alice: principalId.parse(ulid()),
       /** Fail this many copies outright: the transient failure a retry absorbs. */
@@ -387,13 +404,11 @@ export function scopeMembershipContractSuite(
       const { host, t } = w;
       await host.admin.createTenant(staff, { id: t, slug: `scope-copy-${t.toLowerCase()}`, name: 'Scope copy' });
       await host.admin.grantEntitlement(staff, t, 'invitefix');
-      for (const scope of [w.s, w.other]) {
-        await host.provisionScope(staff, { tenantId: t, scopeId: scope, vertical: 'invitefix-vertical' });
-        await host.admin.activateScope(staff, t, scope);
-      }
+      await host.provisionScope(staff, { tenantId: t, scopeId: w.s, vertical: 'invitefix-vertical' });
+      await host.admin.activateScope(staff, t, w.s);
       await host.admin.defineRole(staff, t, { key: 'lead', permissions: [INVITEFIX_A, INVITEFIX_B], source: 'vertical' });
       await host.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
-      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'lead', node: { tenantId: t, scopeId: null } });
+      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'lead', node: { tenantId: t, scopeId: w.s } });
     });
     afterAll(async () => {
       await w.fixture?.cleanup();
@@ -404,9 +419,13 @@ export function scopeMembershipContractSuite(
       await (await w.host.getScope(w.alice, w.t, w.s)).invoke('invitefix/send', inv);
       await (await w.host.getScope(who, w.t, w.s)).invoke('invitefix/accept', inv);
     };
-    /** What the directory holds for `who`: the tenant node, read where `who` holds no scope role. */
-    const directoryHolds = async (who: PrincipalId) =>
-      ((await (await w.host.getScope(who, w.t, w.other)).invoke('invitefix/probe', { permission: INVITEFIX_A })) as { allowed: boolean }).allowed;
+    /** The roles the directory last copied for `who` at the tenant node, read off its admin rows. */
+    const directoryHolds = async (who: PrincipalId) => {
+      const rows = (await w.host.admin.auditLog(staff, { action: ['copyScopeMembership'] })).filter(
+        (r) => r.tenantId === w.t && (r.after as { principal: string }).principal === who,
+      );
+      return ((rows.at(-1)?.after as { roles: string[] } | undefined)?.roles ?? []).includes('member');
+    };
     const settle = async () => {
       await new Promise((r) => setTimeout(r, 10));
       await w.host.drainDue(w.t, w.s);

@@ -1759,6 +1759,7 @@ export const INDEX_VALUE_EXPORTS = [
   'withheldOpsFailure',
   'withheldStaffFailure',
   'withoutPersonal',
+  'withoutTenantRoles',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.
   // #2365: a platform review upload witnesses the complete compressed source digest.
   'witnessedStream',
