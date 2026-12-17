@@ -955,7 +955,29 @@ assertion are refused as the entry refuses them. No app declares it yet. The doo
 imported by the entry for its data, so it is evaluated in the script, as the provision module and the
 operations are.
 
+**The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
+its facets at the platform's egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound as
+`SUBSTRAT_EGRESS_GATE`: the switch a supervisor reads for its scope facet, off in every environment).
+Then the routes facet's `globalOutbound` is the platform routes module's own exit (`SubstratRoutesEgress`),
+whose props pin the asserted tenant. It writes that tenant into every call as the claimed tenant, over
+whatever the routes wrote, and hands the call to the gate; with no gate bound it sends nothing. The routes'
+env holds neither the gate nor the switch, so on a call the routes make the exit is the only writer of the
+claim.
+
+Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`), with the gate as
+the platform packages it (`PLATFORM_EGRESS_GATE_SOURCE`) in a worker of its own, bound with the props an
+upload gives it: two tenants' routes run in an isolate each, so state one tenant's request leaves is not
+seen by the other's; the routes' env and the ambient `env` they can import hold the two handles alone; a
+door call naming another tenant answers as the asserted one; a call out reaches the gate and never the
+script's own network, and the gate's line names the asserted tenant, claimed, where the routes wrote
+another; an undeclared host and an address are refused at the gate with nothing sent. With the switch off
+the routes have no network at all (the section above). Through a real scope, another tenant's scope is
+`404` whatever tenant the routes name (`scope-facets/routes-isolate.test.ts`).
+
+What this does not yet show: that no code the app wrote runs in the script. The app's own entry, its door
+module and its operations are still evaluated there, and code there can reach the gate's binding and name
+any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
+claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
+
 Still to build: the script's host from the version's declarations, so the app's code is no longer
-evaluated in the script; the egress gate as the routes' way out; then a workerd proof that a route
-reaches no other tenant's scope through them, that the network is closed and that only the exit writes
-the tenant claim, and after it TEST.
+evaluated in the script, and the gate trusting the claim once it is; then TEST.

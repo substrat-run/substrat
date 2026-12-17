@@ -82,15 +82,17 @@ const {
   PLATFORM_ROUTES_FACET_MODULE: ROUTES_FACET_MODULE,
   PLATFORM_ROUTES_LIVE_ENTRYPOINT: ROUTES_LIVE,
   PLATFORM_ROUTES_DOOR_ENTRYPOINT: ROUTES_DOOR,
+  PLATFORM_ROUTES_EGRESS_ENTRYPOINT: ROUTES_EGRESS,
 } = await import('../packages/contracts/dist/manifest.js');
 /** The identifier the uploader replaces with the release's `{ date, flags }`, which its routes run under. */
 const ROUTES_COMPATIBILITY = '__SUBSTRAT_ROUTES_COMPATIBILITY__';
 /**
  * It imports nothing but `cloudflare:workers`, contracts' zero-import dispatcher and the routed-node
  * check the entry already carries (9 164 bytes when written, 10 643 once it handed the door's paths on
- * and carried the platform's records to a rebuilt request); this refuses one that grew a dependency.
+ * and carried the platform's records to a rebuilt request, 12 071 once it carried the routes' exit
+ * to the egress gate); this refuses one that grew a dependency.
  */
-const ROUTES_CEILING_BYTES = 11_000;
+const ROUTES_CEILING_BYTES = 12_500;
 /** #3476 M3: the egress gate, packaged for no upload yet. */
 const EGRESS_GATE_SOURCE = 'packages/adapter-cloudflare/src/egress-gate.ts';
 /**
@@ -267,7 +269,8 @@ if (![PASS_BOX_CLASS, PASS_DOOR, PASS_EGRESS].every((name) => passBox.includes(n
 /**
  * 25d A: the platform's routes module. It stands where the platform entry imports the app's entry
  * (`${PLACEHOLDER}` names the app's entry here, and the routes module in the entry), re-exports every
- * export of the app's but the default, which it wraps, and exports the two handles whose props it pins.
+ * export of the app's but the default, which it wraps, and exports the two handles whose props it pins
+ * and the routes' exit to the egress gate.
  */
 const routes = await bundle(
   [
@@ -276,7 +279,7 @@ const routes = await bundle(
     `import code from './${ROUTES_FACET_MODULE}';`,
     `import * as vertical from '${PLACEHOLDER}';`,
     `export * from '${PLACEHOLDER}';`,
-    `export { ${ROUTES_LIVE}, ${ROUTES_DOOR} } from './${ROUTES_SOURCE}';`,
+    `export { ${ROUTES_LIVE}, ${ROUTES_DOOR}, ${ROUTES_EGRESS} } from './${ROUTES_SOURCE}';`,
     `export default suppliedRoutes({`,
     `  app: vertical.default,`,
     `  code,`,
