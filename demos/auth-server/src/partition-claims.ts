@@ -16,7 +16,11 @@ import { normalizedKey, type Claim } from './partition-route.js';
  *   refuses a duplicate itself.
  * - `scim-user-name` is unique in the same way: the `userName` a SCIM master provisioned a person
  *   under, which `scim_user.user_name UNIQUE` holds only within one partition.
- * - `provider-account` and `oauth-token` are pointers, overwritten by the newest row. A token's
+ * - A BankID's `provider-account` claim (`bankid:<personal number>`) is unique in the same way: a
+ *   personal number belongs to one person, and `account (provider_id, account_id) UNIQUE` holds
+ *   only within one partition, so two people placed in different partitions could otherwise both
+ *   link it, and a failed write could give back the other's.
+ * - Every other `provider-account`, and `oauth-token`, is a pointer, overwritten by the newest row. A token's
  *   claim carries the token's expiry and is pruned with it; a stale pointer only ever leads to a
  *   partition that answers "no such row".
  * - `reservation` points at a verification row Better Auth's `reserveVerificationValue` wrote
@@ -35,6 +39,7 @@ export function claimKey(kind: Claim, value: string): string {
 
 /** The claims refused when another bucket holds them; the others are pointers, written over. */
 const UNIQUE: ReadonlySet<Claim> = new Set(['email', 'scim-user-name']);
+const isUnique = (kind: Claim, value: string): boolean => UNIQUE.has(kind) || (kind === 'provider-account' && value.startsWith('bankid:'));
 
 /** Where `value` is, or `undefined` when nothing claims it. */
 export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBucket | undefined {
@@ -52,7 +57,7 @@ export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBuck
 export type ClaimAnswer = 'taken' | 'held' | false;
 
 /**
- * Claim `value` for `bucket`. A unique claim (`email`, `scim-user-name`) already held for another bucket is refused
+ * Claim `value` for `bucket`. A unique claim (`email`, `scim-user-name`, a BankID's) already held for another bucket is refused
  * (`false`); held for the same bucket it is kept (`'held'`). A pointer is written over. One
  * synchronous call, so the answer is the claim's state at the write, not a separate read's.
  */
@@ -64,7 +69,7 @@ export function putClaim(
   expiresAt?: number,
 ): ClaimAnswer {
   const key = claimKey(kind, value);
-  if (!UNIQUE.has(kind)) {
+  if (!isUnique(kind, value)) {
     const before = findClaim(sql, kind, value);
     sql.exec(
       'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, ?)',
