@@ -39,15 +39,14 @@
 import {
   BROKER_RELAY_PATH,
   relayEnvelope,
-  scopeDumpObject,
   scopeId as scopeIdOf,
   type RelayEnvelope,
   type SignedPlatformProof,
   type SignedRelayProof,
   type VerticalCaller,
-  z,
 } from '@substrat-run/contracts';
 import { recordedOffFromWire, samePeerVertical, type SwitchCarryWire } from '@substrat-run/kernel';
+import { signedTablesOf } from './signed-dump.js';
 import {
   decodeWireEnvelope,
   verifyWireEnvelope,
@@ -366,7 +365,12 @@ export interface PlatformCallServes {
 }
 
 export type SupervisorPlatformVerdict =
-  | { readonly ok: true; readonly tenantId: string }
+  | {
+      readonly ok: true;
+      readonly tenantId: string;
+      /** The arguments to run the method with: a restore's dump is the signed body's, read once here. */
+      readonly args: readonly unknown[];
+    }
   | {
       readonly ok: false;
       /** `route`: the signed target does not reach the method; `call`: the arguments are not the signed body's. */
@@ -384,26 +388,24 @@ function canonical(value: unknown): string | undefined {
 }
 const same = (a: unknown, b: unknown) => canonical(a) === canonical(b);
 
-/** A dump's tables as the door hands them on: its schema keeps these fields of each, and no others. */
-const doorTables = z.array(
-  z.object({ name: z.string(), ddl: z.string(), columns: z.array(z.string()), rows: z.array(z.array(z.unknown())), objects: z.array(scopeDumpObject).optional() }),
-);
-
 /** The load options the restore door builds from its body (`loadLocal`), and no others. */
 const DOOR_LOAD_KEYS = new Set(['switchOff', 'sourceScopeId', 'exact', 'loadStamp', 'markCopy', 'provisionedFor', 'expect', 'fence']);
 
-/** A restore's arguments against its signed body: the tables, the scope, and the load options the door derives. */
-function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): boolean {
-  if (args.length !== (judged ? 4 : 3) || args[1] !== scopeId) return false;
-  const tables = doorTables.safeParse(args[0]);
-  const signed = doorTables.safeParse(body.tables);
-  if (!tables.success || !signed.success || !same(tables.data, signed.data)) return false;
+/**
+ * A restore's arguments against its signed body: the scope and the load options the door derives, and
+ * the dump left out (`null`), since the body is its one copy. Answers the arguments with the body's
+ * dump in its place, or null to refuse; a call that carries a dump of its own is refused.
+ */
+function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scopeId: string, judged: boolean): readonly unknown[] | null {
+  if (args.length !== (judged ? 4 : 3) || args[0] !== null || args[1] !== scopeId) return null;
+  const tables = signedTablesOf(body);
+  if (!tables) return null;
   const load = args[2];
-  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return false;
+  if (load === null || typeof load !== 'object' || !Object.keys(load).every((k) => DOOR_LOAD_KEYS.has(k))) return null;
   const { switchOff, ...rest } = load as Record<string, unknown>;
   const { at: _at, ...carried } = (switchOff ?? {}) as Record<string, unknown>;
   const expected = recordedOffFromWire(body as SwitchCarryWire);
-  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return false;
+  if (switchOff === undefined ? expected !== undefined : !same(carried, expected)) return null;
   if (
     !same(rest, {
       sourceScopeId: body.sourceScopeId,
@@ -415,10 +417,11 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
       fence: body.fence,
     })
   ) {
-    return false;
+    return null;
   }
   // The role repair is the app's own roles (its code), judged by the scope; only its tenant is the call's.
-  return !judged || (args[3] as { tenantId?: unknown } | null)?.tenantId === body.tenantId;
+  if (judged && (args[3] as { tenantId?: unknown } | null)?.tenantId !== body.tenantId) return null;
+  return [tables, ...args.slice(1)];
 }
 
 /**
@@ -426,22 +429,23 @@ function sameLoad(args: readonly unknown[], body: Record<string, unknown>, scope
  * control plane's word on its body, and the app's code in the same isolate could otherwise spend it
  * first on arguments of its own (another subject, bookmark or dump).
  */
-function signedArguments(method: string, args: readonly unknown[], body: Record<string, unknown>, scopeId: string): boolean {
+function signedArguments(method: string, args: readonly unknown[], body: Record<string, unknown>, scopeId: string): readonly unknown[] | null {
+  const held = (ok: boolean) => (ok ? args : null);
   switch (method) {
     case 'exportDump':
     case 'exportDumpStamped':
     case 'destroyStorage':
-      return args.length === 0;
+      return held(args.length === 0);
     case 'redactSubject':
-      return args.length === 1 && typeof body.subjectId === 'string' && args[0] === body.subjectId;
+      return held(args.length === 1 && typeof body.subjectId === 'string' && args[0] === body.subjectId);
     case 'rewindToBookmark': {
       const opts = args[1] as { force?: unknown } | undefined;
-      return (
+      return held(
         args.length <= 2 &&
         typeof body.bookmark === 'string' &&
         args[0] === body.bookmark &&
         (opts === undefined || (typeof opts === 'object' && opts !== null && Object.keys(opts).every((k) => k === 'force'))) &&
-        (opts?.force ?? false) === (body.force ?? false)
+        (opts?.force ?? false) === (body.force ?? false),
       );
     }
     case 'importDumpChecked':
@@ -449,7 +453,7 @@ function signedArguments(method: string, args: readonly unknown[], body: Record<
     case 'importDumpJudged':
       return sameLoad(args, body, scopeId, true);
     default:
-      return false;
+      return null;
   }
 }
 
@@ -522,7 +526,8 @@ export async function admitSignedPlatform(input: {
   }
   if (body.tenantId !== undefined && body.tenantId !== lines.tenantId) return refuse('call');
   if (body.scopeId !== undefined && body.scopeId !== serves.scopeId) return refuse('call');
-  if (!signedArguments(input.method, input.args, body, serves.scopeId)) return refuse('call');
+  const args = signedArguments(input.method, input.args, body, serves.scopeId);
+  if (args === null) return refuse('call');
   let wire: WireRefusalReason | undefined;
   const verdict = await verifyWireEnvelope({
     headers: { get: (name) => (name === WIRE_ENVELOPE_HEADER ? proof.envelope! : name === WIRE_SIGNATURE_HEADER ? proof.signature! : null) },
@@ -546,5 +551,5 @@ export async function admitSignedPlatform(input: {
     },
   });
   if (!verdict.ok) return refuse('unverified', wire);
-  return { ok: true, tenantId: lines.tenantId };
+  return { ok: true, tenantId: lines.tenantId, args };
 }

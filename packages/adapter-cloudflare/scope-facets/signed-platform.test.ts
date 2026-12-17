@@ -22,7 +22,8 @@ import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
 import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
-import { OWNER_ROLE_KEY } from './fixture/module.js';
+import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
+import { CloudflareScopeHost } from '../src/host.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
 
@@ -137,11 +138,33 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(FINALLY);
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
-    // A restore of other tables than the signed dump; the signed dump is then loaded.
+    // A restore's dump travels once, in the signed body: a call that carries a dump of its own (the
+    // app's code asking the supervisor itself) is refused; the host's, which leaves it out, loads the signed one.
     const tables = await host.withPlatformProof(await signed(t, s, exportCall(s))).exportScopeLocal(s);
     const restore = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables }));
-    await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables.slice(1), { tenantId: t })).rejects.toThrow(FINALLY);
+    const supervisor = e.SIGNED_RELAY_SCOPE.get(e.SIGNED_RELAY_SCOPE.idFromName(s)) as unknown as {
+      serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<unknown>;
+    };
+    await expect(() => supervisor.serveSigned('importDumpChecked', [tables.slice(1), s, { provisionedFor: t }], null, restore)).rejects.toThrow(FINALLY);
     expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+  });
+
+  it("reads a held restore's dump back from the proof's body where nothing verifies it", async () => {
+    // A supervisor with the switch off, and an app running both classes whose object form serves the
+    // scope: the stub leaves the dump out whenever it carries a proof, so each reads it from the body.
+    const switchedOff = platformHost(e.PLATFORM_SCOPE);
+    const bothClasses = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, supervisedScope: e.SCOPE, permissions });
+    for (const m of MODULES) bothClasses.registerModule(m);
+    for (const [h, roles] of [[switchedOff, PLATFORM_ROLES], [bothClasses, ROLES]] as const) {
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      await h.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles, ownerRoleKey: OWNER_ROLE_KEY });
+      await (await h.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'first' });
+      const tables = await h.exportScopeLocal(s);
+      const restore = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables }));
+      expect((await h.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+      expect(await (await h.getScope(owner, t, s)).invoke('facets/count', {})).toBe(1);
+    }
   });
 
   it("wipes a declared store only once the supervisor admitted the delete, and holds a call with no envelope", async () => {

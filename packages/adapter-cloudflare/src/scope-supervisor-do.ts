@@ -108,6 +108,7 @@ import {
   supervisorPlatformKeys,
   supervisorRouterKeys,
 } from './supervisor-identity.js';
+import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
@@ -1050,8 +1051,12 @@ export function defineScopeSupervisorDO(
     async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
-      if (PLATFORM_HELD_SCOPE_METHODS.has(method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
-        await this.#signedPlatform(method, args, platformProof);
+      if (PLATFORM_HELD_SCOPE_METHODS.has(method)) {
+        // A held restore's dump travels once, in the proof's body (`SIGNED_DUMP_METHODS`): read back after
+        // the proof is verified, or, with the switch off, as the arguments were trusted before.
+        args = supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)
+          ? [...(await this.#signedPlatform(method, args, platformProof))]
+          : argsWithSignedTables(method, args, platformProof);
       }
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
       // runs beside another, has cleared it too. Nothing writes it again after this.
@@ -1228,7 +1233,7 @@ export function defineScopeSupervisorDO(
      * run with arguments other than its signed body's, is refused finally. A proof is admitted once:
      * its nonce is spent here.
      */
-    async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<void> {
+    async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<readonly unknown[]> {
       const scopeId = this.ctx.id.name;
       if (!scopeId) throw new Error("scope supervisor: a control plane's call refused: this object has no scope name");
       const now = () => Math.floor(Date.now() / 1000);
@@ -1243,7 +1248,7 @@ export function defineScopeSupervisorDO(
         nowSeconds: now(),
         clockSeconds: now,
       });
-      if (verdict.ok) return;
+      if (verdict.ok) return verdict.args;
       if (verdict.reason === 'missing' || verdict.reason === 'version') {
         throw new Error(
           `scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,

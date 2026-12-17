@@ -544,16 +544,21 @@ call, which a cache would have to bound without letting a route outlive a move.
   the method and the target (`SignedPlatformProof`) to the host (`withPlatformProof`), which makes a
   held method through `serveSigned` on whichever class serves the scope, never under a moved hint, so
   a proof reaches a supervisor once. A call with no envelope is held too, and refused there. The
-  platform entry hands a `call`'s envelope and signature on as it verified them, in every gate state,
-  so the door has them however the call was admitted. The supervisor verifies it
+  platform entry hands the control plane's `call` envelope and signature on as it verified them, in
+  every gate state, so the door has them however the call was admitted; a router's call carries none
+  past it. The supervisor verifies it
   before the facet is called (`admitSignedPlatform`), with the platform's keys
   (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
   `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
   can be a fresh scope's first call) and its own scope, at a target whose path reaches the method, so
   a signed export cannot be spent on a delete, with the request line and body the signed ones, and
   with the arguments the body asks for: the subject of a redaction, the bookmark and `force` of a
-  rewind, and a restore's tables (as the door's schema keeps them), scope and load options, every
-  option the door derives from the body and no other. The app's code shares the isolate with the door,
+  rewind, and a restore's scope and load options, every option the door derives from the body and no
+  other. A restore's dump travels once, in the body: the stub leaves it out of the arguments whenever
+  it carries a proof, the supervisor refuses a call that carries one of its own and loads the body's
+  (as the door's schema keeps it), so the call stays under the 32 MiB a Durable Object RPC message
+  holds wherever one copy does. The object form, and a supervisor with the switch off, read it from the
+  body without verifying it, which trusts the body as far as the arguments were trusted before. The app's code shares the isolate with the door,
   so without that it could spend a proof it saw first on arguments of its own. A platform call names
   no app; the audience, which is the deployment's own, binds it to this one. Every refusal is made
   before the nonce is spent, in the supervisor's storage. A delete through a door view destroys the

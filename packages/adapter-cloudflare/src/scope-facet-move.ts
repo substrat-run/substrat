@@ -57,6 +57,7 @@ import { unwrapReply, type DoReply } from './do-reply.js';
 import type { PurgeAlarmState } from './scope-do.js';
 import { SCOPE_RPC } from './scope-facets.js';
 import { PLATFORM_HELD_SCOPE_METHODS } from './supervisor-identity.js';
+import { withoutSignedTables } from './signed-dump.js';
 import type { ScopeWakeState } from './scope-wake.js';
 
 /** Which class serves a scope in an app that runs both. */
@@ -170,7 +171,8 @@ type AnyRpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
  * a method a supervisor holds to it (`PLATFORM_HELD_SCOPE_METHODS`) is then made through `serveSigned`
  * on whichever class serves the scope, which hands the supervisor the proof and the object form
  * nothing more than `serveCall` would, never under a moved hint, so the proof is sent to a
- * supervisor once. Every other method is made as without it.
+ * supervisor once. A held restore's dump is left out of the arguments, since the proof's body carries
+ * it (`withoutSignedTables`). Every other method is made as without it.
  */
 export function servingScopeStub<T extends object>(
   scopes: DurableObjectNamespace,
@@ -193,7 +195,9 @@ export function servingScopeStub<T extends object>(
         get(_target, method) {
           if (typeof method !== 'string' || method === 'then') return undefined;
           return async (...args: unknown[]) =>
-            signed(method) ? served((await object.serveSigned!(method, args, null, platformProof)) as ServedCall, method) : object[method]!(...args);
+            signed(method)
+              ? served((await object.serveSigned!(method, withoutSignedTables(method, args, platformProof), null, platformProof)) as ServedCall, method)
+              : object[method]!(...args);
         },
       },
     ) as T;
@@ -214,14 +218,16 @@ export function servingScopeStub<T extends object>(
       if ('served' in answer) return answer.served;
       hints.delete(scopeId);
     }
-    const answer = (await object.serveCall!(method, args)) as ServedCall;
+    // A held restore's dump travels in the proof's body alone, to whichever class serves the scope.
+    const sent = signed(method) ? withoutSignedTables(method, args, platformProof) : args;
+    const answer = (signed(method) ? await object.serveSigned!(method, sent, null, platformProof) : await object.serveCall!(method, args)) as ServedCall;
     if ('served' in answer) return answer.served;
     if (answer.under !== undefined) {
       if (hints.size >= MOVED_HINTS_MAX) hints.clear();
       movedHints.set(supervised, hints.set(scopeId, answer.under));
     }
     // The record decides, also in the moment a rollback has sealed the facet and not yet moved the route.
-    if (signed(method)) return served((await supervisor().serveSigned!(method, args, null, platformProof)) as ServedCall, method);
+    if (signed(method)) return served((await supervisor().serveSigned!(method, sent, null, platformProof)) as ServedCall, method);
     return supervisor()[method]!(...args);
   };
   return new Proxy(

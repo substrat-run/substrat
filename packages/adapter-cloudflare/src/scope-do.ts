@@ -444,6 +444,7 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
+import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_MOVE_KEY,
   SCOPE_CLASS_KEY,
@@ -13333,9 +13334,12 @@ function scopeClass(
      * the control plane's calls to one; an object is not Track B's), so it serves the call as
      * `serveCall` does.
      */
-    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, _proof: unknown): Promise<ServedCall> {
+    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
       this.assertObjectForm('serveSigned');
-      return this.serveCall(method, args);
+      // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
+      // only where this object serves the call, so a moved scope's answer costs no parse.
+      if ((await this.scopeClassHere()) === 'supervised') return this.serveCall(method, args);
+      return this.serveCall(method, argsWithSignedTables(method, args, proof));
     }
 
     /**
