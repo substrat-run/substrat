@@ -26,7 +26,7 @@ async function signedIn(replies: Array<'pending' | 'approved'>) {
     { key: 'TWILIO_ACCOUNT_SID', value: `AC${'a'.repeat(32)}` },
     { key: 'TWILIO_AUTH_TOKEN', value: 'test-auth-token' },
     { key: 'TWILIO_VERIFY_SERVICE_SID', value: service },
-  ]));
+  ], ulid()));
   await runInDurableObject(stub, async (_instance, state) => { state.storage.sql.exec('UPDATE user SET email_verified = 1'); });
   const post = (path: string, body: unknown, cookie = '') => stub.fetch(new Request(`https://auth-server.test/api/auth${path}`, {
     method: 'POST', headers: { origin: 'https://auth-server.test', 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
@@ -83,7 +83,7 @@ describe('a person imported with a bcrypt hash, in the deployed Durable Object',
     await runInDurableObject(stub, async (instance) => (instance as unknown as import('../../src/auth-do.js').AuthServerDO).provisionInstance({ tenantId: ulid(), scopeId: scope, slug: 'acme-auth', name: 'Acme Auth' }, [
       { key: 'ADMIN_EMAIL', value: 'admin@example.test' },
       { key: 'ADMIN_PASSWORD', value: 'admin-test-password' },
-    ]));
+    ], ulid()));
     const post = (path: string, body: unknown, cookie = '') => stub.fetch(new Request(`https://auth-server.test${path}`, {
       method: 'POST', headers: { origin: 'https://auth-server.test', 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
     }));
@@ -111,7 +111,7 @@ describe('the Auth0 Management API subset, in the deployed Durable Object (#3107
       { key: 'ADMIN_EMAIL', value: 'admin@example.test' },
       { key: 'ADMIN_PASSWORD', value: 'admin-test-password' },
       { key: 'MACHINE_SCOPES', value: 'read:users' },
-    ]));
+    ], ulid()));
     const json = (path: string, body: unknown, cookie = '') => stub.fetch(new Request(`https://auth-server.test${path}`, {
       method: 'POST', headers: { origin: 'https://auth-server.test', 'content-type': 'application/json', cookie }, body: JSON.stringify(body),
     }));
@@ -148,7 +148,7 @@ describe('the SCIM server, in the deployed Durable Object (#2941)', () => {
       { key: 'ADMIN_EMAIL', value: 'admin@example.test' },
       { key: 'ADMIN_PASSWORD', value: 'admin-test-password' },
       { key: 'MACHINE_SCOPES', value: 'users:provision' },
-    ]));
+    ], ulid()));
     const send = (path: string, body: unknown, headers: Record<string, string>, method = 'POST') => stub.fetch(new Request(`https://auth-server.test${path}`, {
       method, headers: { origin: 'https://auth-server.test', 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
     }));
