@@ -39,6 +39,8 @@ describe('routeQuery', () => {
     ["Better Auth's expired-verification sweep is each partition's own", { method: 'deleteMany', model: 'verification', where: [{ field: 'expiresAt', value: new Date(), operator: 'lt' }] }, 'own-sweep'],
     ['the admin user list asks every partition', { method: 'findMany', model: 'user' }, 'fan-out'],
     ['the admin user count asks every partition', { method: 'count', model: 'user' }, 'fan-out'],
+    ["a deleted client's consents, in every partition", { method: 'deleteMany', model: 'oauthConsent', where: [eq('clientId')] }, 'fan-out'],
+    ["a client's consents narrowed past the client, which nothing routes", { method: 'deleteMany', model: 'oauthConsent', where: [eq('clientId'), eq('scopes')] }, 'unroutable'],
     ['a model nobody placed', { method: 'findOne', model: 'organization', where: [eq('id')] }, 'unroutable'],
     ['a user by name', { method: 'findOne', model: 'user', where: [eq('name')] }, 'unroutable'],
     ['a write keyed by an OR', { method: 'update', model: 'user', where: [eq('id'), { ...eq('email'), connector: 'OR' }] }, 'unroutable'],

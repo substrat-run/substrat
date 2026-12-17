@@ -1,5 +1,5 @@
 import { PARTITION_CLAIM_STATEMENTS, SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { PERSON_MODELS } from './partition-route.js';
+import { MAY_BELONG_TO_NOBODY, PERSON_MODELS } from './partition-route.js';
 
 /**
  * The DDL of each object of a partitioned shared issuer (K-71), cut from the one issuer's
@@ -8,7 +8,8 @@ import { PERSON_MODELS } from './partition-route.js';
  * - A **partition** holds a person's tables (the person models of `src/partition-route.ts`) and
  *   the claims (`PARTITION_CLAIM_STATEMENTS`).
  * - The **configuration object** holds everything else: clients, resources, keys, client
- *   assertions and the issuer's own tables.
+ *   assertions and the issuer's own tables. It also keeps the OAuth token tables, for a token
+ *   that belongs to no person (a `client_credentials` grant's), which the router sends there.
  *
  * A foreign key into the other object is left out, since no SQLite can hold one across two
  * objects: a consent or token names its client, which is configuration, and a client may name
@@ -49,7 +50,12 @@ export const PARTITION_STATEMENTS: readonly string[] = [
   ...PARTITION_CLAIM_STATEMENTS,
 ];
 
+/** The person tables the configuration object keeps as well, for rows that belong to nobody. */
+const NOBODY_TABLES: ReadonlySet<string> = new Set([...MAY_BELONG_TO_NOBODY].map(tableOf));
+
+const inConfig = (table: string): boolean => !PERSON_TABLES.has(table) || NOBODY_TABLES.has(table);
+
 /** What the configuration object is created from. */
-export const CONFIG_STATEMENTS: readonly string[] = SCHEMA_STATEMENTS.filter((s) => !PERSON_TABLES.has(tableOfStatement(s))).map(
-  (s) => withoutReferences(s, (table) => PERSON_TABLES.has(table)),
+export const CONFIG_STATEMENTS: readonly string[] = SCHEMA_STATEMENTS.filter((s) => inConfig(tableOfStatement(s))).map((s) =>
+  withoutReferences(s, (table) => !inConfig(table)),
 );
