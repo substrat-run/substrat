@@ -20,10 +20,11 @@
  *
  * ## Where it is called
  *
- * Nowhere in a push or a local run yet: no upload carries it, and `substrat serve` binds the broker
- * as before. Todo's broker-facet workerd suite loads its broker from this function's output, so the
- * module that suite holds to a handoff delivered across a facet reload is the one a later upload
- * would carry (`docs/architecture/scope-facets.md` §8).
+ * A local run binds it as the var (`substrat serve`, `localConfigFor`). A push carries it as a Text
+ * module (`buildRelease`, `PLATFORM_BROKER_FACET_MODULE`) to a plane that says it ships one, and the
+ * platform entry publishes the text where `brokerFacetCodeFrom` reads it. Todo's broker-facet workerd
+ * suite loads its broker from this function's output, so the module that suite holds to a handoff
+ * delivered across a facet reload is the one an upload carries (`docs/architecture/scope-facets.md` §8).
  */
 import { existsSync } from 'node:fs';
 import { builtinModules } from 'node:module';

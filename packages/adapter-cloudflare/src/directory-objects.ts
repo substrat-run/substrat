@@ -271,7 +271,7 @@ abstract class DirectoryObjectBase extends DurableObject {
    */
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
-    if (this.exportConfig && this.exportsHere()) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
+    if (this.exportConfig && this.exportsHere(this.exportConfig)) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
     if (this.summaryConfig && this.projectsHere()) {
       armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
       // One alarm for both jobs: the earlier due time wins over the one the export just set.
@@ -280,14 +280,17 @@ abstract class DirectoryObjectBase extends DurableObject {
     return result;
   }
 
-  /** Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, so it is read once. */
+  /**
+   * Once bound, whether this object exports (`exportsFrom`); its jurisdiction never changes, and neither
+   * does the deployment's configuration within an isolate, so it is read once.
+   */
   private exportsFromHere: boolean | null = null;
-  private exportsHere(): boolean {
+  private exportsHere(config: DirectoryObjectExportConfig): boolean {
     if (this.exportsFromHere !== null) return this.exportsFromHere;
     const id = this.exportIdentity();
     // An unbound tenant object answers false without caching: the write that binds it decides.
     if (id.kind === 'tenant' && id.tenantId === null) return false;
-    return (this.exportsFromHere = exportsFrom(id));
+    return (this.exportsFromHere = exportsFrom(id, config));
   }
 
   /** K-68: once bound, whether this tenant object projects its summary into the registry (`projectsFrom`). */
@@ -541,13 +544,14 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     super(ctx, env, 'tenant');
   }
 
-  /** D-78: where this object's exports are read from, or null where no bucket is bound. */
-  private readonly exportReader: ExportReader | null = directoryObjectExportReaderOf(this.env);
+  /** D-78: where this object's exports are read from (its jurisdiction's bucket), or null where none is bound. */
+  private readonly exportReader = (jurisdiction: Jurisdiction): ExportReader | null => directoryObjectExportReaderOf(this.env, jurisdiction);
 
   /** D-78: this tenant's exports in the account, newest first. Reads only. */
   async exports(owner: string, jurisdiction: Jurisdiction, tenantId: string): Promise<string[]> {
     this.assertOwner(owner, jurisdiction, false);
-    return this.exportReader ? listTenantExports(this.exportReader, tenantId, jurisdiction) : [];
+    const reader = this.exportReader(jurisdiction);
+    return reader ? listTenantExports(reader, tenantId, jurisdiction) : [];
   }
 
   /**
@@ -559,8 +563,9 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
     owner: string, jurisdiction: Jurisdiction, tenantId: string, input: DirectoryObjectRestoreInput & { owedAbove: number; erased: readonly ErasedSubject[] },
   ): Promise<DirectoryObjectRestored> {
     this.assertOwner(owner, jurisdiction, false);
-    if (!this.exportReader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound`);
-    const body = await readTenantExport(this.exportReader, tenantId, jurisdiction, input.key);
+    const reader = this.exportReader(jurisdiction);
+    if (!reader) throw new Error(`${DIRECTORY_OBJECT_RESTORE_REFUSED}no bucket with exports is bound${jurisdiction === 'global' ? '' : ` for jurisdiction ${jurisdiction}`}`);
+    const body = await readTenantExport(reader, tenantId, jurisdiction, input.key);
     const undo = await currentBookmark(this.ctx.storage);
     const loaded = this.tx(() => {
       this.assertOwner(owner, jurisdiction, true);

@@ -1,0 +1,74 @@
+/**
+ * D-89 (row 14 step 3-3): which of a binding's contracts its caller uses with personal data.
+ *
+ * An offered operation's personal fields are withheld from a bound caller whose use does not take
+ * personal data. Whether it does is the caller's own declaration, reviewed in its permission diff and
+ * carried on its registry (`registry.uses`, only the uses wider than the default). The directory's
+ * binding rows name the contracts alone, and its per-tenant object holds no versions, so the main
+ * directory reads each caller's RUNNING manifest here, after either store has listed the bindings, the
+ * way the event relay reads a bound install's uses: the version its script serves, an earlier major's
+ * or a named environment's included.
+ */
+import { permissionRegistryUse, z } from '@substrat-run/contracts';
+import { ENVIRONMENT_SCRIPT_JOIN_SQL } from './app-environments.js';
+import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
+import type { SwitchSql } from './system-switch.js';
+import { SCRIPT_SERVING_VERSION_SQL } from './release-within-major.js';
+
+const registryUses = z.array(permissionRegistryUse);
+
+/**
+ * The contracts each of `callerScopeIds` runs a use of with personal data, by scope. A manifest that
+ * does not parse, or a uses list that does not, names none: the fields stay withheld.
+ */
+export function personalUsesIn(sql: SwitchSql, callerScopeIds: readonly string[]): ReadonlyMap<string, ReadonlySet<string>> {
+  const out = new Map<string, Set<string>>();
+  if (callerScopeIds.length === 0) return out;
+  const rows = sql.all(
+    `SELECT r.scope_id, CASE WHEN json_valid(r.manifest) THEN json_extract(r.manifest, '$.registry.uses') END AS uses_json
+       FROM (SELECT s.scope_id,
+                    CASE WHEN s.serving_ref IS NOT NULL AND ae.serving_ref IS NULL
+                         THEN sv.manifest_json ELSE vv.manifest_json END AS manifest
+               FROM scopes s
+               LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+               LEFT JOIN verticals vr ON vr.slug = s.vertical
+               LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+               ${ENVIRONMENT_SCRIPT_JOIN_SQL}
+              WHERE s.scope_id IN (SELECT value FROM json_each(?))) r`,
+    JSON.stringify([...new Set(callerScopeIds)]),
+  ) as { scope_id: string; uses_json: string | null }[];
+  for (const row of rows) {
+    if (!row.uses_json) continue;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(row.uses_json);
+    } catch {
+      continue;
+    }
+    const uses = registryUses.safeParse(raw);
+    if (!uses.success) continue;
+    const contracts = new Set(uses.data.filter((u) => u.personalData).map((u) => u.contract));
+    if (contracts.size > 0) out.set(row.scope_id, contracts);
+  }
+  return out;
+}
+
+/** `bindings`, each naming the contracts its caller's running version uses with personal data. */
+export function withPersonalUses(sql: SwitchSql, bindings: readonly ContractBindingTo[]): ContractBindingTo[] {
+  const personal = personalUsesIn(sql, bindings.map((b) => b.callerScopeId));
+  return bindings.map((b) => {
+    const named = b.contracts.filter((c) => personal.get(b.callerScopeId)?.has(c));
+    return named.length > 0 ? { ...b, personal: named } : b;
+  });
+}
+
+/** The same for every install's list, from one read. */
+export function withPersonalUsesOfTargets(sql: SwitchSql, targets: readonly ContractBindingsOfTarget[]): ContractBindingsOfTarget[] {
+  const all = withPersonalUses(sql, targets.flatMap((t) => t.bindings));
+  let at = 0;
+  return targets.map((t) => {
+    const bindings = all.slice(at, at + t.bindings.length);
+    at += t.bindings.length;
+    return { targetScopeId: t.targetScopeId, bindings };
+  });
+}

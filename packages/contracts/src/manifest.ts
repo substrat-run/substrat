@@ -441,8 +441,55 @@ export const PLATFORM_SCOPE_FACET_KEY = 'substrat.scope-facet';
  * such a bundle, and `substrat push` refuses a supervised entry before it uploads anything.
  */
 export const PLATFORM_FEATURE_SCOPE_FACET = 'scope-facet';
-/** A5: the door a deployment answers its tenant's shadow comparison at, for the control plane's staff read. */
-export const DELIVERY_COMPARISON_PATH = '/internal/delivery-comparison';
+/**
+ * Track B (#3466, scope-facets.md §8): the names a supervised delivery broker's facet takes in an
+ * upload. A release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged
+ * broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the app pins) as a Text module
+ * under {@link PLATFORM_BROKER_FACET_MODULE}, and registers the broker's supervisor under
+ * {@link PLATFORM_DELIVERY_BROKER_KEY}, so the class the platform supplies ({@link PLATFORM_BROKER_CLASS})
+ * forwards to the supervisor rather than to a broker object. The platform entry publishes the text under
+ * {@link PLATFORM_BROKER_FACET_KEY}, where adapter-cloudflare's `brokerFacetCodeFrom` reads it.
+ */
+export const PLATFORM_BROKER_FACET_MODULE = 'substrat-broker-facet.txt';
+/** The `Symbol.for` key the platform entry publishes a supervised broker's facet text under. */
+export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_BROKER_FACET_MODULE} (#3466). Listed behind the
+ * same switch as {@link PLATFORM_FEATURE_SCOPE_FACET}: a supervised broker runs only beside supervised
+ * scopes, and loads its facet through the same Worker Loader.
+ */
+export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
+/**
+ * 25d, alternative A (scope-facets.md §9): the names an app's routes facet takes in an upload. A release
+ * whose scopes are supervised may carry its routes and door modules as a Text module under
+ * {@link PLATFORM_ROUTES_FACET_MODULE}, which the platform's own routes module loads through the scope
+ * facet's Worker Loader, an isolate per (release, tenant, app), for each request the router asserted.
+ * The handles the routes facet holds are that module's entrypoints, {@link PLATFORM_ROUTES_LIVE_ENTRYPOINT}
+ * and {@link PLATFORM_ROUTES_DOOR_ENTRYPOINT}, their props pinning the asserted tenant (and its way out,
+ * {@link PLATFORM_ROUTES_EGRESS_ENTRYPOINT}, when the egress gate is switched on); what they answer
+ * is what the app's entry registers under {@link PLATFORM_ROUTES_DOOR_KEY}. The platform's module
+ * publishes the door hooks' way into the same isolate under {@link PLATFORM_ROUTES_HOOKS_KEY}.
+ */
+export const PLATFORM_ROUTES_FACET_MODULE = 'substrat-routes-facet.txt';
+/** The `Symbol.for` key the app's entry registers the platform's side of the routes handles under. */
+export const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
+/** The `Symbol.for` key the platform's routes module publishes its loader of the app's door hooks under. */
+export const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+/** The live-read handle's entrypoint, a fetcher: a WebSocket does not cross RPC. */
+export const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
+/** The door handle's entrypoint, RPC. */
+export const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
+/**
+ * The routes' way out, a fetcher: the routes facet's `globalOutbound` when the deployment points its
+ * facets at the egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound). Its props pin the
+ * asserted tenant, which it writes into every call as the claimed tenant, over whatever the routes wrote.
+ */
+export const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
+ * off everywhere: a plane that does not list it refuses such a bundle.
+ */
+export const PLATFORM_FEATURE_ROUTES_FACET = 'routes-facet';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =
@@ -502,6 +549,13 @@ export const envVarSpec = z.object({
   path: ['previewCarry'],
 });
 export type EnvVarSpec = z.infer<typeof envVarSpec>;
+
+/** The built-in issuer predates capability declarations. A private name alone carries no contract. */
+export function usesInstallerSetup(slug: string, provides?: readonly string[], envSpec?: readonly { key: string }[]): boolean {
+  return slug === 'auth-server' || (slug.endsWith('/auth-server') && !!provides?.includes('oidc-issuer') &&
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].every((key) => envSpec?.some((field) => field.key === key)));
+}
+
 
 /**
  * A named capability a vertical **provides** or **requires** (e.g. `oidc-issuer`), wired

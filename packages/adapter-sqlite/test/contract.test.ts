@@ -18,6 +18,8 @@ import {
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
   findingsContractSuite,
+  supportGrantContractSuite,
+  supportGrantExpirySuite,
   directoryCrossingContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
@@ -1441,6 +1443,33 @@ grantExpiryContractSuite('adapter-sqlite', async () => {
   };
 });
 
+supportGrantContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-support-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-92 Q3: a support grant ends against the HOST's clock. SQLite only, for the reason above.
+supportGrantExpirySuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-support-expiry-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    clock,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
 // #1234: a facet bucket's `lastSeen` is the LATEST event in it. Mounted here and not
 // on the Cloudflare adapter for the same reason as the suite above: the DO stamps
 // `occurred_at` from a clock no host option reaches, and without control of time MIN
@@ -1681,11 +1710,9 @@ platformContractSuite('adapter-sqlite', async () => {
 // addresses, and runs each step as the starter, re-checked before the step.
 processContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-process-'));
-  // Process v1's resume checks on, as the workerd suite's `SUBSTRAT_PROCESS_RESUME` has them.
   const host = new SqliteScopeHost({
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
-    processResume: true,
   });
   return {
     host,

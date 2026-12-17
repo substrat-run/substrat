@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { problemForStatus, PROBLEM_CONTENT_TYPE } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, problemForStatus, PROBLEM_CONTENT_TYPE } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -763,15 +763,18 @@ describe('the router’s prefix, as the vertical sees it', () => {
     }
   });
 
-  it('an envelope alone admitting a call: only the credential and the listed parent id, and nothing else it did not sign', async () => {
+  it('an envelope alone admitting a call: the credential, the listed parent id and the envelope as verified, nothing else', async () => {
     const g = gated();
-    const headers = new Headers({ ...unsigned, ...(await callEnvelope(QUERY, '{}')) });
+    const signed = await callEnvelope(QUERY, '{}');
+    const headers = new Headers({ ...unsigned, ...signed });
     headers.append('x-substrat-tenant', TENANT);
     const res = await g.fetch(new Request(QUERY, { method: 'POST', headers, body: '{}' }), envOf('dual'));
     expect(res.status).toBe(200);
     // The parent id is listed as carrying no authority on a call (RFC §5); the field-coverage
-    // value here is not a ULID, and the rest are not listed.
-    expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER]);
+    // value here is not a ULID, and the rest are not listed. The envelope and its signature go on
+    // as sent, for a scope's supervisor to verify again (#3466).
+    expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', 'x-substrat-wire-envelope', 'x-substrat-wire-signature', PLATFORM_SECRET_HEADER].sort());
+    for (const [name, value] of new Headers(signed)) expect(g.seen[0]!.headers.get(name)).toBe(value);
   });
 
   it('a peer invocation the router signs is handed the vertical it names, and no other; a call that names none gets none', async () => {
@@ -846,6 +849,7 @@ describe('the router’s prefix, as the vertical sees it', () => {
       const headers = new Headers({ ...envelope, 'X-Substrat-Parent-Request-Id': PARENT, 'x-substrat-field-coverage': COVERAGE });
       expect((await g.fetch(new Request(INVOKE, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(200);
       expect(g.seen[0]!.headers.get('x-substrat-parent-request-id')).toBe(PARENT);
+      // A router's call carries no envelope on: only the control plane's is verified again (#3466).
       expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
 
       const twin = gated(stored);
@@ -1353,6 +1357,58 @@ describe('both envelope versions (K-66)', () => {
     await g.fetch(invoke(forged, true), envOf('dual'));
     expect(g.seen).toHaveLength(2);
     for (const seen of g.seen) expect(wireVerifiedCallerOf(seen)).toBeNull();
+  });
+});
+
+/**
+ * #4732: the platform's queued mark rides the target its call envelope signs, so a signed-only entry,
+ * which strips every inbound `x-substrat-*` header, hands it on as proven. Only a platform-issued call
+ * whose signed target carries the mark exactly once gets it; a header alone grants nothing.
+ */
+describe('a queued call’s mark, bound in the target the envelope signs (#4732)', () => {
+  const INVOKE = 'https://vertical/internal/vertical-invoke';
+  const MARKED = `${INVOKE}?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`;
+  const body = '{"operation":"x"}';
+  const stored = { nonceCache: () => ({ claim: () => true }) };
+  const ids = { tenantId: TENANT, scopeId: SCOPE };
+  const spoofed = { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED };
+  const call = (url: string, headers: Record<string, string>) => new Request(url, { method: 'POST', headers, body });
+
+  it('signed-only: a platform call signed with the mark is handed on marked, on its envelope alone', async () => {
+    const g = gated(stored);
+    const res = await g.fetch(call(MARKED, await callEnvelope(MARKED, body, ids)), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.wire()).toEqual([expect.objectContaining({ outcome: 'signed-accepted' })]);
+    expect(g.seen[0]!.headers.get(PEER_CALL_QUEUED_HEADER)).toBe(PEER_CALL_QUEUED);
+  });
+
+  it.each([
+    ['signed without the mark, the header sent beside it', INVOKE, INVOKE, spoofed],
+    ['the mark twice', `${MARKED}&${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`, undefined, {}],
+    ['another value', `${INVOKE}?${PEER_CALL_QUEUED_QUERY}=yes`, undefined, spoofed],
+  ] as const)('signed-only, %s: served, and nothing marks it', async (_name, url, signedFor, extra) => {
+    const g = gated(stored);
+    const res = await g.fetch(call(url, { ...(await callEnvelope(signedFor ?? url, body, ids)), ...extra }), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.seen[0]!.headers.has(PEER_CALL_QUEUED_HEADER)).toBe(false);
+  });
+
+  it('the mark added after signing is a different target, refused before the vertical sees it', async () => {
+    const g = gated(stored);
+    const res = await g.fetch(call(MARKED, await callEnvelope(INVOKE, body, ids)), envOf('signed-only'));
+    expect(res.status).toBe(401);
+    expect(g.seen).toHaveLength(0);
+  });
+
+  it('a call the router signs with the mark is served unmarked: the mark is the platform’s alone', async () => {
+    const g = gated(stored);
+    const envelope = await sign(router, {
+      v: 2, iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url: MARKED, vertical: VERTICAL, ...ids,
+      callerApp: 'acme/notes', callerScope: '01JZ0000000000000000SCP003', actor: 'app',
+    });
+    const res = await g.fetch(call(MARKED, { ...envelope, ...spoofed }), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.seen[0]!.headers.has(PEER_CALL_QUEUED_HEADER)).toBe(false);
   });
 });
 

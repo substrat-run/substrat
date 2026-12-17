@@ -58,6 +58,8 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordStoreDriverReleaseAndAudit', 'beginStoreDriverRolloutAndAudit', 'finishStoreDriverRolloutAndAudit',
   'importDumpAndAudit', 'commitStagedRestoreAndAudit', 'registerIdentityPoolAndAudit',
   'insertConnectionAndAudit', 'updateConnectionSecretAndAudit', 'revokeConnectionAndAudit',
+  'selectConnectorReleaseAndAudit', 'revokeOutsideReleaseUnlessSelected',
+  'beginOutsideConnectorStart', 'endOutsideConnectorStart', 'settleOutsideConnectorDelivery', 'outsideConnectorStartsPending',
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',
@@ -93,7 +95,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordLifecycleReceipt', 'recordLifecycleFailure', 'recordOpsFailure', 'settleUnrecordedOutcome',
   'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'listSweepRuns',
   'pruneTelemetry', 'pruneFindings', 'listFindings', 'setFindingStatus', 'createFindingRule',
-  'revokeFindingRule', 'listFindingRules', 'listIssues', 'setIssueStatus', 'recordModelUsage',
+  'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
   'listTenantModelUsageMeter',
 ] as const;

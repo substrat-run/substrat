@@ -291,11 +291,29 @@ export {
   type TransitionTally,
 } from './transition-notes.js';
 export {
+  appDeclarations,
+  appDeclarationsOf,
+  APP_DECLARATIONS_FORMAT,
+  declaredApp,
+  declaredModuleRegistration,
+  moduleDeclaration,
+  moduleDeclarationOf,
+  MODULE_DECLARATION_FORMAT,
+  type AppDeclarations,
+  type DeclaredApp,
+  type JobFacts,
+  type ModuleDeclaration,
+  type ProvisionData,
+} from './module-declaration.js';
+export {
   assertBoundOperations,
+  boundOperationFactsOf,
   checkHeldOperationsOf,
+  declaredOperations,
   operationsFor,
   sharedReadChecksOf,
   undeclaredOperations,
+  type BoundOperationFacts,
   type BoundOperations,
   type HandlerMap,
 } from './module-operations.js';
@@ -809,6 +827,16 @@ export {
   type FindingChange,
   type FindingObservation,
 } from './findings.js';
+export {
+  SUPPORT_GRANTS_DDL,
+  SUPPORT_GRANT_LIVE_MAX,
+  assertSupportGrantWindow,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
+} from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
@@ -865,6 +893,8 @@ export {
   HANDOFF_RETRY_MS,
   handoffQueries,
   messagesOf,
+  NEWEST_EVENT_SQL,
+  pastUnowedEvents,
   retryAfter,
   runDeliveryPass,
   senderDeliveryOf,
@@ -898,7 +928,12 @@ export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
 // #3691: the event contract, built at run time too, for the reference a vertical's `/api/docs` serves.
-export { declaredPayloadsOf, deliveryContractOf } from './delivery-contract.js';
+export {
+  declaredPayloadsOf,
+  deliveryContractOf,
+  type ModulePayloads,
+  type StatedPayload,
+} from './delivery-contract.js';
 export type { ContractManifest, DeclaredPayloads } from './delivery-contract.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.
 export {
@@ -912,16 +947,12 @@ export {
   traceIdOf,
 } from './broker-telemetry.js';
 export type { BrokerOutcome, BrokerPoint, BrokerStateReport, BrokerStep, BrokerTelemetrySink } from './broker-telemetry.js';
-// #3471 (A5): the broker in shadow beside the drain, the comparison, and the live switch.
+// #3471 (A5), K-74: the modes a scope hands off under, and the live receiver.
 export {
-  COMPARISON_PER_SCOPE,
-  COMPARISON_SAMPLE,
-  COMPARISON_SCOPES,
-  compareDeliveries,
-  compareKind,
-  comparisonSince,
   DELIVERY_HANDOFF_ENV,
   DELIVERY_MODES,
+  deliveryModeOf,
+  eventsOwed,
   intentStateOf,
   intentStateQuery,
   isDeliveryMode,
@@ -929,29 +960,15 @@ export {
   LIVE_SETTLE_WAITS_MS,
   liveIntentReceiver,
   receiversFor,
-  SHADOW_GRACE_MS,
-  SHADOW_RECEIVER,
-  SHADOW_RETENTION_MS,
-  ShadowRecorder,
-  witnessesOf,
-  witnessQueries,
-} from './broker-shadow.js';
+  ShadowLeftovers,
+} from './broker-modes.js';
 export type {
-  ComparisonFilter,
-  DeliveryComparison,
   DeliveryMode,
-  DeliveryWitness,
   DriveAnswer,
   HandOffOptions,
   IntentState,
-  KindComparison,
-  LatencyStats,
   LiveIntentReceiverDeps,
-  ShadowRecord,
-  ShadowScope,
-  UnreadScope,
-  WitnessReader,
-} from './broker-shadow.js';
+} from './broker-modes.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export {
   eventLakeStateOf,
@@ -1194,6 +1211,17 @@ export {
   type StoreDriverState,
 } from './store-driver-releases.js';
 export type { SplitManifest } from './version-migrations.js';
+export {
+  OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_HOLD_SWEEP,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
+} from './outside-connector-hold.js';
+export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,
   admitPeer,
@@ -1493,8 +1521,6 @@ export {
   PROCESS_NEEDS_ACTION_NOTE,
   PROCESS_NOT_COMPENSATED_NOTE,
   PROCESS_NO_STARTER_NOTE,
-  PROCESS_RESUME_BINDING,
-  PROCESS_RESUME_ON,
   PROCESS_STARTER_REFUSED_NOTE,
   PROCESS_STEP_ABANDONED_NOTE,
   PROCESS_UNDO_NOT_APPLIED_NOTE,

@@ -153,7 +153,15 @@ describe('applyWireSettings', () => {
       onWrite: (next) => next.filter((b) => b.name !== 'STORE_T1').map((b) => (b.name === WIRE_STATE_VAR ? { ...b, text: 'surprise-value' } : b)),
     });
     const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
-    expect(out).toEqual({ outcome: 'verify', bindings: ['STORE_T1', WIRE_STATE_VAR].sort() });
+    expect(out).toEqual({
+      outcome: 'verify',
+      bindings: ['STORE_T1', WIRE_STATE_VAR].sort(),
+      // The types say which is a binding gone and which is the same binding with another value.
+      types: [
+        { name: 'STORE_T1', expected: ['d1'], read: [] },
+        { name: WIRE_STATE_VAR, expected: ['plain_text'], read: ['plain_text'] },
+      ].sort((a, b) => a.name.localeCompare(b.name)),
+    });
     expect(JSON.stringify(out)).not.toMatch(/surprise-value|d1-id|digest-1|r1,r2/);
   });
 
@@ -183,11 +191,53 @@ describe('applyWireSettings', () => {
     expect((await applyWireSettings(older.api, SCRIPT, wanted, { apply: true, identity: { ...ID, versionId: 'V1' } })).outcome).toBe('updated');
   });
 
+  it('a read that lags the write is read again on the endpoint’s schedule: `updated` once it holds the write, `verify` if it never does', async () => {
+    /** An endpoint whose first `stale` reads after the write answer what it held before (a write that landed). */
+    const lagging = (stale: number, rereadAfterWriteMs?: readonly number[]): WireSettingsApi => {
+      const fake = fakeApi(others());
+      let before: readonly ScriptBinding[] | null = null;
+      let lagged = 0;
+      return {
+        read: async (script) => (before !== null && lagged < stale ? ((lagged += 1), before) : fake.api.read(script)),
+        write: async (script, body) => {
+          before = await fake.api.read(script);
+          await fake.api.write(script, body);
+        },
+        ...(rereadAfterWriteMs ? { rereadAfterWriteMs } : {}),
+      };
+    };
+    expect(await applyWireSettings(lagging(2, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'updated' });
+    expect(await applyWireSettings(lagging(4, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // Without a schedule the first read after decides, as before.
+    expect(await applyWireSettings(lagging(1), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // The hosted endpoint's own schedule.
+    expect(createWfpWireSettingsApi({ accountId: 'a', namespace: 'n', apiToken: 't' }).rereadAfterWriteMs).toEqual([1_000, 2_000, 4_000]);
+  });
+
   it('a secret dropped by the write is a verify failure too, named, its value nowhere', async () => {
     const fake = fakeApi(others(), { onWrite: (next) => next.filter((b) => b.type !== 'secret_text') });
     const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
-    expect(out).toEqual({ outcome: 'verify', bindings: ['PLATFORM_HELD'] });
+    expect(out).toEqual({ outcome: 'verify', bindings: ['PLATFORM_HELD'], types: [{ name: 'PLATFORM_HELD', expected: ['secret_text'], read: [] }] });
     expect(JSON.stringify(out)).not.toContain(SECRET_VALUE);
+  });
+});
+
+describe('applyWireSettings: a setting it owns held as a secret', () => {
+  // Written as plain text, it would replace the secret, and the read after could never be compared with it.
+  const asSecret = (): ScriptBinding[] => [...others(), { type: 'secret_text', name: WIRE_STATE_VAR, text: SECRET_VALUE }];
+
+  it('is `secret-held`, named, dry or applied, and nothing is written', async () => {
+    for (const apply of [false, true]) {
+      const fake = fakeApi(asSecret());
+      const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity: ID });
+      expect(out).toEqual({ outcome: 'secret-held', bindings: [WIRE_STATE_VAR] });
+      expect(JSON.stringify(out)).not.toContain(SECRET_VALUE);
+      expect(fake.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    }
+    // Stored as one between the two reads: caught before the write.
+    const between = fakeApi(others(), { beforeRead: (n, state) => (n === 2 ? asSecret() : state) });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'secret-held', bindings: [WIRE_STATE_VAR] });
+    expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
   });
 });
 

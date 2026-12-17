@@ -271,6 +271,12 @@ export const adminAction = z.enum([
   'createFindingRule',
   'revokeFindingRule',
   'resolveStaleFinding',
+  // D-92 Q3 — a tenant's admin gave one app's developer a time-bound read of the tenant's traces,
+  // or ended it early; and each read the developer made under it. Every row names the granting
+  // tenant and the app, so the tenant's own log says who read what, and when. Ids only, no content.
+  'giveSupportGrant',
+  'revokeSupportGrant',
+  'readUnderSupportGrant',
   // #1150 — an installed vertical's member invited, moved between roles or removed from the
   // dashboard. The change happens in the vertical's own deployment, bounded there by the person
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
@@ -297,6 +303,9 @@ export const adminAction = z.enum([
   'uploadOutsideConnectorRelease',
   'approveOutsideConnectorRelease',
   'revokeOutsideConnectorRelease',
+  // #2614 (outside-connectors.md §3, Q2) — a connection chose the release it runs, or moved between
+  // two approved ones. Before names the digest it held, after the one it holds and that one's approval.
+  'selectOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -304,6 +313,12 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
+  // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
+  // answered and the class serving it after. No data: the move copies within the app's deployment.
+  'requestScopeFacetMove',
+  'withdrawScopeFacetMove',
+  'rollBackScopeFacet',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -417,6 +432,22 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+/**
+ * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
+ * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
+ * the refusal it named); `class` is the class serving the scope after, where the answer said.
+ */
+export const facetMoveAudit = z
+  .object({
+    tenantId,
+    scopeId,
+    action: z.enum(['request', 'withdraw', 'rollback']),
+    outcome: z.string().min(1).max(64),
+    class: z.enum(['object', 'supervised']).optional(),
+  })
+  .strict();
+export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
 
 export const orphanSweepAudit = z
   .object({
@@ -1074,7 +1105,7 @@ export const ACCESS_LOG_METHODS = [
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',

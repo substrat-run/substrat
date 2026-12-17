@@ -3,9 +3,17 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURES_HEADER, PLATFORM_SCOPE_FACET_MODULE, SUPERVISED_SCOPE_CLASS } from '@substrat-run/contracts';
+import {
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURES_HEADER,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_SCOPE_FACET_MODULE,
+  SUPERVISED_SCOPE_CLASS,
+} from '@substrat-run/contracts';
 import { built, pushJsUrl, vertical } from './push-harness.js';
-import { assertPlaneShipsScopeFacets, withSupervisedScopeClass } from '../src/push.js';
+import { assertPlaneShipsBrokerFacet, assertPlaneShipsScopeFacets, withSupervisedScopeClass } from '../src/push.js';
 
 /**
  * Track B (#3466): a supervised entry's scope code rides the release as a Text module, packaged from
@@ -27,17 +35,24 @@ const EMITTER = `export function renderScopeFacet({ provision }) {
   return "import { defineScopeFacet } from '@substrat-run/adapter-cloudflare';\\n" +
     "import { permissions } from " + JSON.stringify(provision) + ";\\n" +
     "export const ScopeFacet = defineScopeFacet(permissions.modules, {}, { permissions });\\n";
+}
+export function renderRoutesFacet({ routes }) {
+  return "import { mountRoutes } from " + JSON.stringify(routes) + ";\\n" +
+    "export const RoutesHooks = 'routes of model-emit 9.9.9-pinned';\\nexport default { fetch: mountRoutes };\\n";
 }\n`;
-const ADAPTER = `export function defineScopeFacet() { return class { static pinned = 'adapter-cloudflare 7.7.7-pinned'; }; }\n`;
+const ADAPTER =
+  `export function defineScopeFacet() { return class { static pinned = 'adapter-cloudflare 7.7.7-pinned'; }; }\n` +
+  `export function definePlatformDeliveryBrokerFacet() { return class { static pinned = 'broker of adapter-cloudflare 7.7.7-pinned'; }; }\n`;
 
 /** The harness's vertical, its provision module a `.ts` file as the facet's packaging requires. */
-function deskVertical(scopes?: 'supervised' | 'new-supervised'): string {
+function deskVertical(scopes?: 'supervised' | 'new-supervised', broker = false, routesFacet = false): string {
   const dir = vertical([{ id: 'helpdesk' }]);
   const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
   write(dir, 'perms.ts', readFileSync(join(dir, 'perms.mjs'), 'utf8'));
   pkg.substrat.permissions = 'perms.ts';
   pkg.substrat.slug = 'helpdesk';
-  if (scopes) pkg.substrat.entry = { scopes };
+  if (scopes) pkg.substrat.entry = { scopes, ...(broker ? { broker: 'supervised' } : {}), ...(routesFacet ? { routes: 'routes.ts', routesFacet: true } : {}) };
+  if (routesFacet) write(dir, 'routes.ts', "export const mountRoutes = () => 'route of the helpdesk';\n");
   write(dir, 'package.json', JSON.stringify(pkg));
   pin(dir, '@substrat-run/model-emit', '9.9.9-pinned', EMITTER);
   pin(dir, '@substrat-run/adapter-cloudflare', '7.7.7-pinned', ADAPTER);
@@ -80,10 +95,37 @@ describe.runIf(built)('a supervised entry\'s release carries its scope facet (#3
     const bytes = new TextEncoder().encode(modules.map((p) => p.text).join(''));
     expect(await sha256(bytes)).toMatch(new RegExp(`^${r.out!.manifest.digests.manifest}`));
 
+    expect(r.out!.parts.map((p) => p.name)).not.toContain(PLATFORM_BROKER_FACET_MODULE);
+
     const plain = release(deskVertical());
     expect(plain.status, plain.stderr).toBe(0);
     expect(plain.out!.parts.map((p) => p.name)).not.toContain(PLATFORM_SCOPE_FACET_MODULE);
     expect(plain.out!.manifest.doClasses).toEqual(['ScopeDO']);
+  });
+
+  it('and a supervised broker\'s facet as a second Text module from the same pins, inside the digest, with no class of its own', async () => {
+    const r = release(deskVertical('supervised', true));
+    expect(r.status, r.stderr).toBe(0);
+    const broker = r.out!.parts.find((p) => p.name === PLATFORM_BROKER_FACET_MODULE);
+    expect(broker?.type).toBe('text/plain');
+    expect(broker?.text).toContain('broker of adapter-cloudflare 7.7.7-pinned');
+    expect(broker?.text).toMatch(/\bBrokerFacet\b/);
+    const modules = r.out!.parts.filter((p) => p.name !== 'manifest');
+    expect(await sha256(new TextEncoder().encode(modules.map((p) => p.text).join('')))).toMatch(new RegExp(`^${r.out!.manifest.digests.manifest}`));
+    // The platform supplies the broker's class and binding; the release declares none.
+    expect(r.out!.manifest.doClasses).toEqual(['ScopeDO']);
+  });
+
+  it('and an app\'s routes facet as a Text module from the same pins, inside the digest (25d A)', async () => {
+    const r = release(deskVertical('supervised', false, true));
+    expect(r.status, r.stderr).toBe(0);
+    const routes = r.out!.parts.find((p) => p.name === PLATFORM_ROUTES_FACET_MODULE);
+    expect(routes?.type).toBe('text/plain');
+    expect(routes?.text).toContain('routes of model-emit 9.9.9-pinned');
+    expect(routes?.text).toContain('route of the helpdesk');
+    const modules = r.out!.parts.filter((p) => p.name !== 'manifest');
+    expect(await sha256(new TextEncoder().encode(modules.map((p) => p.text).join('')))).toMatch(new RegExp(`^${r.out!.manifest.digests.manifest}`));
+    expect(release(deskVertical('supervised')).out!.parts.map((p) => p.name)).not.toContain(PLATFORM_ROUTES_FACET_MODULE);
   });
 
   it('and, where only new scopes are supervised, the second scope class and its binding beside the app\'s own', () => {
@@ -120,5 +162,14 @@ describe('a push asks the plane whether it ships the facet (#3466)', () => {
     await expect(assertPlaneShipsScopeFacets(opts)).rejects.toThrow(/does not say it ships/);
     plane(`scope-sweeper, ${PLATFORM_FEATURE_SCOPE_FACET}`);
     await expect(assertPlaneShipsScopeFacets(opts)).resolves.toBeUndefined();
+  });
+
+  it('and, for a supervised broker, whether it ships the broker\'s facet: a plane listing only the scope\'s refuses', async () => {
+    plane(`scope-sweeper, ${PLATFORM_FEATURE_SCOPE_FACET}`);
+    await expect(assertPlaneShipsBrokerFacet(opts)).rejects.toThrow(
+      new RegExp(`does not say it ships a supervised broker's facet \\(no '${PLATFORM_FEATURE_BROKER_FACET}'[^]*Remove substrat\\.entry\\.broker`),
+    );
+    plane(`${PLATFORM_FEATURE_SCOPE_FACET},${PLATFORM_FEATURE_BROKER_FACET}`);
+    await expect(assertPlaneShipsBrokerFacet(opts)).resolves.toBeUndefined();
   });
 });

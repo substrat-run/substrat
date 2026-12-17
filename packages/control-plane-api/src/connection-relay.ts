@@ -13,6 +13,7 @@ import {
   type Scope,
   type ScopeId,
   type TenantId,
+  type OutsideConnectorManifest,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
 
@@ -124,6 +125,17 @@ export type ConnectionCandidatePreparer = (provider: string) => ConnectionCandid
  * whatever the caller asks for. Its `fields` say whether the connector needs a credential at all: one
  * whose every field is optional may be connected with an empty secret (#3855).
  */
+/**
+ * #2614 (outside-connectors.md §3): the release an outside provider's connection is held to, as the
+ * control plane admits it: the one `digest` names (the release a connection already runs), or the
+ * provider's current release for a new one. `undefined` when `provider` is no outside connector's;
+ * `refused` when it is one and has no admitted release to run.
+ */
+export type OutsideConnectorReleaseOf = (
+  provider: string,
+  digest?: string,
+) => Promise<undefined | { refused: string } | { digest: string; approvalId: string; manifest: Pick<OutsideConnectorManifest, 'grants' | 'credentialFields'> }>;
+
 export type VerticalConnectorDeclarationOf = (
   provider: string,
   context: { tenantId: TenantId; vertical: string },
@@ -204,6 +216,8 @@ export async function relayConnectionUpsert(
     accountFromProbe?: ConnectionAccountFromProbe;
     /** Required for a dotted provider: a host without it refuses one. */
     declarationOf?: VerticalConnectorDeclarationOf;
+    /** #2614: the outside connectors' releases. Absent, a provider is never read as one. */
+    outsideRelease?: OutsideConnectorReleaseOf;
     /**
      * #2732: what an `owner: 'scope'` upsert is held to; a host without them refuses one. `proven`
      * is whether the call's caller was established as the scope it names. `scopeOwnable` says a
@@ -248,8 +262,10 @@ export async function relayConnectionUpsert(
   // declaration makes every field optional — a connector that needs no credential, connected with
   // its fields left empty. That is judged below, against the declaration; any other provider is
   // refused here, before touching the host, as it always was.
+  // #2614: a door that reads outside releases asks the provider's release first, since one that
+  // declares no credential field is connected with none. Judged below, after the release answers.
   const emptySecret = Object.keys(input.secret).length === 0;
-  if (emptySecret && !isVerticalConnectorProvider(input.provider)) {
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !options.outsideRelease) {
     throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
@@ -414,6 +430,43 @@ export async function relayConnectionUpsert(
     }
   }
 
+  // #2614 (RFC §3): an outside provider's connection runs one approved release, and its fields and
+  // standing grants are that release's manifest's, never the caller's. A rotation is held to the release
+  // the connection already runs; a new connection to the provider's current one. Refused before any write.
+  let outside: { digest: string; approvalId: string } | undefined;
+  if (!isVerticalConnectorProvider(input.provider) && options.outsideRelease) {
+    const heldDigest = live.length === 1 ? (live[0]!.releaseDigest ?? undefined) : undefined;
+    const release = await options.outsideRelease(input.provider, heldDigest);
+    if (release && 'refused' in release) throw new ConnectionRelayError(release.refused, 409);
+    if (release) {
+      const declared = new Set(release.manifest.credentialFields.map((f) => f.name));
+      const undeclared = Object.keys(input.secret).filter((k) => !declared.has(k));
+      if (undeclared.length > 0) {
+        throw new ConnectionRelayError(
+          `release ${release.digest} of '${input.provider}' declares no credential field ${undeclared.map((k) => `'${k}'`).join(', ')}; it asks for ${[...declared].map((k) => `'${k}'`).join(', ') || 'none'}`,
+          400,
+        );
+      }
+      // A manifest's fields carry no optional marker, so each is one the release needs: a credential
+      // short of one would be stored and pinned, and every call fail in the relay (no candidate probe
+      // asks it at connect).
+      const missing = [...declared].filter((k) => !(k in input.secret));
+      if (missing.length > 0) {
+        throw new ConnectionRelayError(
+          `release ${release.digest} of '${input.provider}' needs the credential field ${missing.map((k) => `'${k}'`).join(', ')}`,
+          400,
+        );
+      }
+      grants = release.manifest.grants;
+      outside = { digest: release.digest, approvalId: release.approvalId };
+    }
+  }
+  // The empty secret deferred above: connected only to a release that asks for no field (one that
+  // asks for any was refused for the missing field just now), refused for any other provider as before.
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !outside) {
+    throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
+  }
+
   // #2100: the platform's half of the credential, made here — before the probe, so what is
   // probed is exactly what is stored.
   let secret = input.secret;
@@ -487,6 +540,16 @@ export async function relayConnectionUpsert(
       node: { tenantId: input.tenantId, scopeId: input.scopeId },
       grantedBy: actor,
     });
+  }
+
+  // #2614: a new outside connection runs the release it was held to above (RFC Q2), chosen once and
+  // moved only explicitly. A rotation keeps the one it runs. One that runs none yet takes it now.
+  if (outside && (created || live[0]?.releaseDigest == null)) {
+    if (!host.admin.selectOutsideConnectorRelease) {
+      throw new ConnectionRelayError('this deployment cannot keep a connection on a chosen release', 503);
+    }
+    const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
+    if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
   }
 
   // The pre-flight was a real, successful call with this exact credential — moments before

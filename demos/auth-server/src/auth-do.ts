@@ -1,3 +1,4 @@
+import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -55,14 +56,13 @@ import {
   handOffJournal,
   handoffDue,
   journalMarks,
-  journalWitness,
   type HandoffStorage,
   type IssuerBroker,
   type IssuerDeliveryMode,
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { brokerName, intentStateOf, type DeliveryWitness, type HandoffMarks, type IntentState } from '@substrat-run/kernel';
+import { brokerName, intentStateOf, type IntentState } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -154,7 +154,7 @@ export interface AuthServerDoEnv {
   PUBLIC_ORIGIN?: string;
   /** Bootstrap admin address — when set with ADMIN_PASSWORD, seeded as `admin` on first init. */
   ADMIN_EMAIL?: string;
-  /** Bootstrap admin password (a secret). Seeds the first admin deterministically, no setup race. */
+  /** Standalone administrator secret. */
   ADMIN_PASSWORD?: string;
   TWILIO_ACCOUNT_SID?: string;
   TWILIO_AUTH_TOKEN?: string;
@@ -162,6 +162,7 @@ export interface AuthServerDoEnv {
   /** Injected into every dispatch script by the WfP uploader (#303, hosted mode). The issuer
    *  object presents neither to anybody (#3374): its mail is an intent, and platform sign-in's
    *  self-heal is asked from the worker. `CONTROL_PLANE_URL` only says the feature exists here. */
+  ROUTER_SECRET?: string;
   PLATFORM_SECRET?: string;
   CONTROL_PLANE_URL?: string;
   /** A Cloudflare mTLS-certificate binding (`mtls_certificates` in wrangler.jsonc) holding the
@@ -214,38 +215,40 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         this.authSecret = btoa(String.fromCharCode(...bytes));
         ctx.storage.sql.exec("INSERT INTO config (key, value) VALUES ('auth_secret', ?)", this.authSecret);
       }
-      await this.seedEnvAdmin();
+      // Earlier versions stored delivered bootstrap credentials alongside ordinary settings.
+      ctx.storage.sql.exec("DELETE FROM config WHERE key = 'cfg:ADMIN_PASSWORD'");
+      // Only a standalone operator's own bindings can seed on wake. Hosted setup requires
+      // a fresh installer delivery, including on upgrade from older stored settings.
+      if (!this.env.ROUTER_SECRET && !this.env.PLATFORM_SECRET && !this.env.CONTROL_PLANE_URL && !this.instanceMeta()) {
+        try {
+          await this.seedAdmin(this.env.ADMIN_EMAIL, this.env.ADMIN_PASSWORD);
+        } catch {
+          log.error('Standalone administrator setup failed. Check the email and 8–128 character password.');
+        }
+      }
     });
   }
 
-  /**
-   * Deterministic bootstrap: if `ADMIN_EMAIL` + `ADMIN_PASSWORD` are configured (worker
-   * secrets, which a DO reads off `this.env` like any binding) and the issuer has no users
-   * yet, create that admin on first init. This removes the "first user to sign in wins" race
-   * of the setup screen — the operator owns the credentials up front. Runs once (guarded on a
-   * zero-user store), never overwrites an existing admin, and never crashes the DO on failure.
-   * When these are unset, the setup screen remains the fallback.
-   */
-  private async seedEnvAdmin(): Promise<void> {
-    const cfg = this.effectiveCfg();
-    const email = cfg.ADMIN_EMAIL?.trim();
-    const password = cfg.ADMIN_PASSWORD;
-    if (!email || !password) return;
-    const count = ([...this.ctx.storage.sql.exec('SELECT count(*) AS n FROM user')][0] as { n: number }).n;
-    if (count > 0) return;
-    if (password.length < 8) {
-      log.warn('ADMIN_PASSWORD is shorter than 8 characters — skipping env admin seed');
-      return;
+  private async seedAdmin(address?: string, password?: string, pending?: Record<string, string>): Promise<void> {
+    const email = address?.trim();
+    if (!email || !password || !this.needsSetup()) return;
+    if (password.length < 8 || password.length > 128) {
+      throw new Error('Admin password must be at least 8 and at most 128 characters.');
     }
     try {
-      // Password hashing is origin-independent, so the boot-time baseURL fallback is fine.
-      // Sign-up forced on: seeding the FIRST administrator is not self-service registration,
-      // and an issuer with `ALLOW_SIGNUP` off would otherwise have no way to create anybody.
-      const auth = this.auth(cfg.PUBLIC_ORIGIN ?? 'http://localhost', { allowSignup: true });
+      const auth = this.auth(pending?.PUBLIC_ORIGIN ?? this.effectiveCfg().PUBLIC_ORIGIN ?? 'http://localhost', {
+        allowSignup: true,
+        ...(pending ? { pending } : {}),
+      });
       const created = await auth.api.signUpEmail({ body: { email, password, name: 'Administrator' } });
-      this.ctx.storage.sql.exec("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ?", created.user.id);
-    } catch (e) {
-      log.error('env admin seed failed', { error: e });
+      this.ctx.storage.transactionSync(() => {
+        const sql = this.ctx.storage.sql;
+        const updated = sql.exec("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ? RETURNING id", created.user.id);
+        if (![...updated].length) throw new Error('Choose an unused administrator address.');
+        sql.exec("INSERT OR IGNORE INTO config (key, value) VALUES ('admin_initialized', '1')");
+      });
+    } catch {
+      throw new Error('Could not create the administrator. Check the email and password and save again.');
     }
   }
 
@@ -253,8 +256,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    *  request's own origin unless PUBLIC_ORIGIN pins it — per-hostname derivation keeps
    *  discovery self-consistent on every hostname bound to this scope (OIDC requires the
    *  advertised `issuer` to match the URL discovery was fetched from). */
-  private auth(origin: string, overrides?: { allowSignup?: boolean }, transport: EmailTransport = this.transport()) {
-    const cfg = this.effectiveCfg();
+  private auth(origin: string, overrides?: { allowSignup?: boolean; pending?: Record<string, string> }, transport: EmailTransport = this.transport()) {
+    const cfg = this.effectiveCfg(overrides?.pending);
     const providers = readProviders(this.ctx.storage.sql);
     const baseURL = cfg.PUBLIC_ORIGIN ?? origin;
     const db = drizzle(this.ctx.storage, { schema });
@@ -444,9 +447,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: the delivery mode the platform told this issuer, kept in storage KV. Going on starts the
-   * comparison window at the journal's newest row; while on, a handoff runs now, so the window's
-   * start and anything a lost handoff left reach the broker without waiting for the next mail.
+   * #3695: the delivery mode the platform told this issuer, kept in storage KV. Going live fences at
+   * the journal's newest row; while live, a handoff runs now, so anything a lost handoff left
+   * reaches the broker without waiting for the next mail.
    */
   private async learnDeliveryMode(broker: { mode: ToldDeliveryMode; environment?: string; issuerMail?: true }): Promise<string | undefined> {
     const storage = this.handoffStorage();
@@ -482,15 +485,6 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (this.ownsScope(tenantId, scopeId) !== true) return 'absent';
     const rows = this.ctx.storage.sql.exec('SELECT status FROM platform_request WHERE id = ? AND kind = ?', id, SEND_EMAIL_KIND).toArray();
     return intentStateOf(rows);
-  }
-
-  /**
-   * #3695: the drain's half of the shadow comparison, which the app's broker asks this issuer for
-   * (`worker.ts`): the journal's rows past `after`, and when the drain settled each. Ids and times.
-   */
-  async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
-    if (!this.instanceMeta()) return [];
-    return journalWitness(this.ctx.storage.sql, after, before, limit, since);
   }
 
   /** #3695: the mode and the handoff's state, in this object's storage KV; the retry armed on its alarm. */
@@ -536,16 +530,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: while the mode is on, store a retry before anything else, so a handoff lost with the
+   * #3695: while the mode is live, store a retry before anything else, so a handoff lost with the
    * object still runs from the alarm, and start one now in the background, unless a failed one's
    * back-off is still running (`armedHandoff`). Never fails its caller.
    */
   private async armHandoff(): Promise<void> {
     const storage = this.handoffStorage();
     const mode = await storage.getMode();
-    if (!mode) return;
+    if (mode?.liveAfter === undefined) return;
     const state = await storage.getState();
-    const { due, runNow } = armedHandoff(state, mode, Date.now());
+    const { due, runNow } = armedHandoff(state, Date.now());
     if (state?.due !== due) await storage.putState({ ...state, due });
     await this.armAlarmBy(due);
     if (!runNow) return;
@@ -589,12 +583,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * the control plane's reconciliation sweep re-runs provisioning, and a retry must
    * converge, not duplicate.
    */
-  async provisionInstance(meta: InstanceMeta, config?: ConfigEntry[]): Promise<void> {
+  async provisionInstance(meta: InstanceMeta, config?: ConfigEntry[], installer?: string): Promise<void> {
+    if (installer && !this.instanceMeta()) {
+      this.ctx.storage.sql.exec("INSERT OR IGNORE INTO config (key, value) VALUES ('installer', ?)", installer);
+    }
     this.ctx.storage.sql.exec(
       "INSERT OR REPLACE INTO config (key, value) VALUES ('instance', ?)",
       JSON.stringify(meta),
     );
-    if (config?.length) await this.setInstanceConfig(config);
+    if (config?.length) {
+      // A repeated provision acknowledges the install without repeating setup.
+      await this.setInstanceConfig(this.needsSetup() ? config : config.filter((e) => e.key !== 'ADMIN_PASSWORD'), installer);
+    }
   }
 
   /**
@@ -765,9 +765,32 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * deploy keeps using `wrangler` vars/secrets. Key-by-key upserts (never a replace), so
    * partial deliveries compose. Seeding the bootstrap admin re-runs afterward: config
    * delivering `ADMIN_EMAIL`/`ADMIN_PASSWORD` is exactly how a hosted instance gets its
-   * deterministic first admin (the seed itself stays guarded on a zero-user store).
+   * deterministic first admin (the seed itself stays guarded on a single-use completion marker).
    */
-  async setInstanceConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
+  async setInstanceConfig(entries: ConfigEntry[], installer?: string): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
+    if (!entries.some((entry) => entry.key === 'ADMIN_PASSWORD')) return this.applyConfig(entries);
+    // Keep authorization, the settings write and Better Auth's asynchronous work under
+    // one input gate. Return refusals across the gate so a bad request cannot reset the DO.
+    const result = await this.ctx.blockConcurrencyWhile(async () => {
+      const row = [...this.ctx.storage.sql.exec("SELECT value FROM config WHERE key = 'installer'")][0];
+      // Older installs rely on the dashboard's original created_by check.
+      if (!installer || !this.instanceMeta() || (row && !secretMatches(installer, String(row.value)))) {
+        return 'Installer confirmation required.';
+      }
+      if (!this.needsSetup()) return 'Administrator setup is already complete.';
+      try {
+        const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
+        await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
+        return this.applyConfig(entries);
+      } catch {
+        return 'Could not create the administrator. Check the email and password and save again.';
+      }
+    });
+    if (typeof result === 'string') throw new Error(result);
+    return result;
+  }
+
+  private applyConfig(entries: ConfigEntry[]) {
     // `substrat:resources:<scope>` is not config but the platform's registration of a
     // vertical's MCP endpoint (#1619, `resources.ts`). It becomes rows in `oauth_resource`,
     // which is the registry the plugin reads, and is NOT also kept as a `cfg:` row: one
@@ -805,7 +828,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // unless it is wrapped, so a statement that fails halfway through a multi-host
     // un-registration would leave part of the set removed, and a deleted app has no later
     // reconcile to finish the job. `transactionSync` rolls every write back on a throw.
-    // It is synchronous, which is why the admin seed below, which awaits, stays outside it.
+    // It is synchronous, which is why the admin seed, which awaits, stays outside it.
     const now = Date.now();
     const synced = this.ctx.storage.transactionSync(() => {
       const results = resources.map((delivery) => ({
@@ -822,7 +845,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }));
       const socialRelayResults = socialRelay.map((delivery) => syncSocialRelay(this.ctx.storage.sql, delivery));
       const redirectResults = redirects.map((delivery) => syncClientRedirects(this.ctx.storage.sql, delivery, now));
-      if (config.length) putDeliveredConfig(this.ctx.storage.sql, config);
+      putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
     for (const sync of synced.redirectResults) {
@@ -849,7 +872,6 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         log.info('social relay providers synced', { sync });
       }
     }
-    await this.seedEnvAdmin();
     return { socialRelayRefused: synced.socialRelayResults.find((sync) => sync.refused)?.refused ?? null };
   }
 
@@ -860,9 +882,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * the shared `resolveScopedEnvSpec` (contracts); this method only supplies the
    * delivered map from THIS DO's own `cfg:` storage.
    */
-  private effectiveCfg(): Record<string, string | undefined> {
+  private effectiveCfg(pending?: Record<string, string>): Record<string, string | undefined> {
     const delivered = deliveredConfig(this.ctx.storage.sql, AUTH_SERVER_ENV);
-    return resolveScopedEnvSpec(AUTH_SERVER_ENV, this.env as Record<string, unknown>, delivered).values;
+    return resolveScopedEnvSpec(AUTH_SERVER_ENV, this.env as Record<string, unknown>, { ...delivered, ...pending }).values;
   }
 
   /** When this object's alarm is set for, as last read or set here: `undefined` until read. */
@@ -1029,22 +1051,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers });
   }
 
-  /** Is the issuer un-bootstrapped (no users yet)? The worker shows "create the first admin". */
+  /** Older issuers have no completion marker. Ordinary accounts do not occupy the admin seat. */
   private needsSetup(): boolean {
-    const row = [...this.ctx.storage.sql.exec('SELECT count(*) AS n FROM user')][0] as { n: number };
-    return row.n === 0;
+    const sql = this.ctx.storage.sql;
+    return ![...sql.exec("SELECT 1 FROM config WHERE key = 'admin_initialized'")].length &&
+      ![...sql.exec("SELECT 1 FROM user WHERE role = 'admin' LIMIT 1")].length;
   }
 
-  /**
-   * What the SPA needs BEFORE anyone is signed in: whether to show "create the first admin",
-   * and whether to offer a sign-up link. Both are pre-auth by nature — the sign-up screen has
-   * to be reachable by someone who has no account — so this is the one unauthenticated read,
-   * and it says nothing a visitor could not learn by posting to the endpoints themselves.
-   */
   async issuerState(): Promise<IssuerState> {
+    const needsSetup = this.needsSetup();
     return {
-      needsSetup: this.needsSetup(),
-      signupEnabled: isTruthy(this.effectiveCfg()[ALLOW_SIGNUP]),
+      needsSetup,
+      signupEnabled: !needsSetup && isTruthy(this.effectiveCfg()[ALLOW_SIGNUP]),
       providers: this.offeredProviders(),
     };
   }
@@ -1058,25 +1076,6 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   private offeredProviders(): { id: string; label: string }[] {
     const bankid = publicBankIdFrom(readBankIdConfig(this.ctx.storage.sql), this.bankidTransportKind());
     return [...publicProvidersFrom(readProviders(this.ctx.storage.sql)), ...(bankid ? [bankid] : [])];
-  }
-
-  /**
-   * Bootstrap the first administrator — the only account creation that needs no existing
-   * admin. Allowed ONLY while the issuer has zero users (fail-closed against a second call
-   * racing in). Creates the account through Better Auth, then promotes it to the `admin`
-   * role and marks the address verified, so the operator can sign straight into the
-   * dashboard. Returns the new user id.
-   */
-  async setupFirstAdmin(origin: string, creds: { email: string; password: string; name: string }): Promise<{ id: string }> {
-    if (!this.needsSetup()) throw new Error('the auth server is already set up');
-    // Same reason as `seedEnvAdmin`: bootstrapping an administrator is not sign-up.
-    const auth = this.auth(origin, { allowSignup: true });
-    const created = await auth.api.signUpEmail({
-      body: { email: creds.email, password: creds.password, name: creds.name },
-    });
-    const id = created.user.id;
-    this.ctx.storage.sql.exec("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ?", id);
-    return { id };
   }
 
   /**
@@ -1094,7 +1093,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const transport = this.transport();
     const response = await this.serve(request, transport);
     if (!(transport instanceof IntentEmailTransport) || !transport.written) return response;
-    // #3695: in shadow, the new row is handed to the app's broker too: metadata only, never the mail.
+    // #3695: live, the new row is handed to the app's broker: metadata only, never the mail.
     await this.armHandoff().catch((error: unknown) => log.error('delivery handoff: arming failed', { error }));
     // #3374: this request wrote mail for the platform to send. The response asks the router for a
     // drain of this scope now (`PLATFORM_REQUEST_HEADER`, as a kernel scope's response does); the
@@ -1110,7 +1109,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // Never in the way of the request it rides on: a failed arm is retried by the next one.
     await this.armPrune(Date.now()).catch((error: unknown) => log.error('expired-row prune: arming failed', { error }));
     const url = new URL(request.url);
-    const auth = this.auth(url.origin, undefined, transport);
+    const auth = this.auth(url.origin, this.needsSetup() ? { allowSignup: false } : undefined, transport);
     const session = (headers: Headers): Promise<SessionSubject | null> =>
       auth.api.getSession({ headers }).then((s) => {
         const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;
