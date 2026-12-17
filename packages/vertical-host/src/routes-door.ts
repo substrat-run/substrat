@@ -381,7 +381,7 @@ export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
 interface BridgeableDoorOptions {
   readonly me?: unknown;
   readonly inviteLinks?: object;
-  readonly ownerClaim?: { readonly onClaimed?: unknown };
+  readonly ownerClaim?: { readonly noun?: string; readonly onClaimed?: unknown };
   readonly invites?: object;
 }
 
