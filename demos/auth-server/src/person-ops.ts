@@ -49,12 +49,82 @@ export function managementUser(sql: SqlExec, where: 'id' | 'email', value: strin
   return { row, identities, activity: readActivity(sql, row.id) };
 }
 
+/**
+ * Whether an `account` row is actually a way in — as a PREDICATE over the hash, never the hash.
+ * The answer the screen and the unlink guard both need is "is there a password", and selecting
+ * the column to work it out would put a bcrypt hash in a variable one careless `c.json(row)`
+ * away from the wire.
+ *
+ * Only a `credential` row can be false today: an upstream row exists because somebody completed
+ * a round trip with that provider. Deliberately NOT narrowed further to the providers this
+ * issuer currently offers — disabling a provider leaves its `account` rows alone on purpose
+ * (see the provider delete in `admin-api.ts`), and re-enabling it restores those sign-ins, so treating a
+ * disabled provider's row as "not a way in" would turn a reversible state into a permitted,
+ * irreversible unlink.
+ */
+const METHOD_IS_USABLE = "(provider_id <> 'credential' OR (password IS NOT NULL AND password <> ''))";
+
+export interface SignInMethodRow {
+  id: string;
+  provider_id: string;
+  account_id: string;
+  created_at: number | null;
+  usable: number;
+}
+
+/**
+ * One person's `account` rows, in the shape both the read and the unlink need. One reader, so
+ * the screen's idea of "this cannot be removed" and the server's refusal cannot drift apart.
+ */
+function readSignInMethods(sql: SqlExec, userId: string): SignInMethodRow[] {
+  return sql
+    .exec(
+      `SELECT id, provider_id, account_id, created_at, ${METHOD_IS_USABLE} AS usable
+         FROM account WHERE user_id = ? ORDER BY created_at ASC`,
+      userId,
+    )
+    .toArray() as unknown as SignInMethodRow[];
+}
+
+/** Whether the person exists, and their sign-in methods: the admin screen's read and its unlink guard. */
+export function signInMethods(sql: SqlExec, userId: string): { exists: boolean; rows: SignInMethodRow[] } {
+  const exists = sql.exec('SELECT 1 FROM user WHERE id = ?', userId).toArray().length > 0;
+  return { exists, rows: exists ? readSignInMethods(sql, userId) : [] };
+}
+
+/** Delete one of the person's sign-in methods, answering what it was (or nothing, if not theirs). */
+export function removeSignInMethod(sql: SqlExec, userId: string, accountId: string): { provider_id: string; account_id: string } | undefined {
+  return sql
+    .exec('DELETE FROM account WHERE id = ? AND user_id = ? RETURNING provider_id, account_id', accountId, userId)
+    .toArray()[0] as { provider_id: string; account_id: string } | undefined;
+}
+
+/** What a token exchange needs to know of its subject: their address and whether they are banned. */
+export function userAddress(
+  sql: SqlExec,
+  userId: string,
+): { email: string; email_verified: number; banned: number | null; ban_expires: number | null } | undefined {
+  return sql.exec('SELECT email, email_verified, banned, ban_expires FROM user WHERE id = ?', userId).toArray()[0] as
+    | { email: string; email_verified: number; banned: number | null; ban_expires: number | null }
+    | undefined;
+}
+
+/** The person's picture, for the page template's user. */
+export function userImage(sql: SqlExec, userId: string): string | null {
+  const row = sql.exec('SELECT image FROM user WHERE id = ?', userId).toArray()[0] as { image: string | null } | undefined;
+  return row?.image ?? null;
+}
+
 export const PERSON_OPS = {
   recordLogin,
   recordClientToken,
   readActivity,
   clientActivityRows,
   managementUser,
+  signInMethods,
+  removeSignInMethod,
+  userAddress,
+  userImage,
 } as const;
 
 export type PersonOps = typeof PERSON_OPS;

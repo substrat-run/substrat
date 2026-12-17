@@ -1009,6 +1009,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const answer = await exchangeToken(
       {
         sql: this.ctx.storage.sql,
+        people: this.people(),
         issuer,
         // #3360: the person exchange, off unless this issuer's setting says `on`.
         personExchange: this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
@@ -1205,6 +1206,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         await pageTemplateFor(
           {
             sql: this.ctx.storage.sql,
+            people: this.people(),
             cfg,
             secret: async () => (await auth.$context).secret,
             user: async () => {
@@ -1246,6 +1248,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         '/__admin',
         createAdminApi({
           sql: this.ctx.storage.sql,
+          people: this.people(),
           session,
           effectiveCfg: () => this.effectiveCfg(),
           auth: () => auth.api as never,

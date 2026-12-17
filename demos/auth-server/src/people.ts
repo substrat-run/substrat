@@ -1,6 +1,6 @@
 import type { SqlExec } from './introspect.js';
 import type { PartitionClaims } from './partition-claims.js';
-import { carriedBucket, hashedBucket, partitionOf } from './partition-route.js';
+import { carriedBucket, hashedBucket, partitionOf, type Claim } from './partition-route.js';
 import { runPersonOp, type PersonOpName, type PersonOps } from './person-ops.js';
 
 /**
@@ -24,6 +24,11 @@ export interface People {
   ofUser<K extends PersonOpName>(userId: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
   /** `op` over the store holding the person this address is claimed for. */
   ofEmail<K extends PersonOpName>(email: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
+  /**
+   * Give back the claim a row of `ownerId` held, once the issuer's own code has deleted the row
+   * (an account's, by provider). One object keeps no claims, so there it is nothing.
+   */
+  release(kind: Claim, value: string, ownerId: string): Promise<void>;
 }
 
 /** Everyone in the issuer's own SQLite. */
@@ -32,6 +37,7 @@ export function localPeople(sql: SqlExec): People {
   return {
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
+    release: async () => undefined,
   };
 }
 
@@ -55,6 +61,11 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
       const bucket = await inBucket(await hashedBucket(email)).claims.find('email', email);
       if (bucket === undefined || bucket === null) return undefined;
       return (await inBucket(bucket).run(op, args)) as never;
+    },
+    async release(kind, value, ownerId) {
+      const bucket = carriedBucket(ownerId);
+      if (bucket === undefined) return;
+      await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket);
     },
   };
 }

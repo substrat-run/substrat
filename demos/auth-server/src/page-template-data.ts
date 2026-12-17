@@ -1,3 +1,4 @@
+import { localPeople, type People } from './people.js';
 import { verifyOAuthQueryParams } from '@better-auth/oauth-provider';
 import type { SqlExec } from './introspect.js';
 import { ISSUER_THEME, clientBranding } from './branding.js';
@@ -31,6 +32,8 @@ export interface PageRequest {
 
 export interface PageTemplateDeps {
   sql: SqlExec;
+  /** Where a person's rows are (K-71); the issuer's own SQLite when absent. */
+  people?: People;
   cfg: Record<string, string | undefined>;
   /** The secret the authorize request is signed with (Better Auth's). */
   secret(): Promise<string>;
@@ -114,7 +117,7 @@ export async function pageTemplateFor(deps: PageTemplateDeps, request: PageReque
     allowed: theme.languages,
   });
 
-  const picture = user ? userPicture(deps.sql, user.id) : null;
+  const picture = user ? ((await (deps.people ?? localPeople(deps.sql)).ofUser(user.id, 'userImage', user.id)) ?? null) : null;
   const variables = pageVariables({
     screen,
     locale,
@@ -171,7 +174,3 @@ function clientRow(sql: SqlExec, clientId: string): { clientId: string; name: st
   return { clientId: row.client_id, name: row.name, icon: row.icon, metadata };
 }
 
-function userPicture(sql: SqlExec, userId: string): string | null {
-  const row = sql.exec('SELECT image FROM user WHERE id = ?', userId).toArray()[0] as { image: string | null } | undefined;
-  return row?.image ?? null;
-}

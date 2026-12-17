@@ -7,7 +7,7 @@ import { schema } from '../src/auth-schema.generated.js';
 import { buildAuth, type Auth } from '../src/auth.js';
 import type { SqlExec } from '../src/introspect.js';
 import { managementApiApp } from '../src/management-api.js';
-import { claimsOver } from '../src/partition-claims.js';
+import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { hashedBucket, partitionOf } from '../src/partition-route.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
@@ -130,5 +130,35 @@ describe("a partitioned issuer's own person rows", () => {
   it('answers 404 for an id that carries no partition, and nothing for an address nobody holds', async () => {
     expect((await management('/users/Abcdefghijklmnopqrstuvwxyz012345')).status).toBe(404);
     expect(await (await management('/users-by-email?email=nobody%40people.test')).json()).toEqual([]);
+  });
+
+  it('reads and removes a sign-in method where the person is, giving back its provider claim', async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    const ctx = await auth.$context;
+    // A federated sign-in, placed and claimed by the partitioned adapter as Better Auth writes it.
+    await ctx.adapter.create({
+      model: 'account',
+      data: { userId: id, providerId: 'github', accountId: '42', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const claimHome = await homeOf('github:42');
+    expect(findClaim(sqlOver(claimHome), 'provider-account', 'github:42')).toBeDefined();
+
+    const found = await people.ofUser(id, 'signInMethods', id);
+    expect(found?.exists).toBe(true);
+    expect(found?.rows.map((r) => [r.provider_id, r.usable])).toEqual(expect.arrayContaining([['credential', 1], ['github', 1]]));
+    const githubRow = found!.rows.find((r) => r.provider_id === 'github')!;
+    expect(await people.ofUser(id, 'removeSignInMethod', id, githubRow.id)).toEqual({ provider_id: 'github', account_id: '42' });
+    await people.release('provider-account', 'github:42', id);
+    expect(findClaim(sqlOver(claimHome), 'provider-account', 'github:42')).toBeUndefined();
+    expect(await people.ofUser('Abcdefghijklmnopqrstuvwxyz012345', 'signInMethods', 'Abcdefghijklmnopqrstuvwxyz012345')).toBeUndefined();
+  });
+
+  it("reads a token exchange's subject and a page's picture where the person is", async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    home.prepare("UPDATE user SET image = 'https://people.test/ada.png' WHERE id = ?").run(id);
+    expect(await people.ofUser(id, 'userAddress', id)).toMatchObject({ email: PERSON.email, banned: 0 });
+    expect(await people.ofUser(id, 'userImage', id)).toBe('https://people.test/ada.png');
   });
 });
