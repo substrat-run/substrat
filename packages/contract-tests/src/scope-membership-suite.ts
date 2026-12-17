@@ -114,6 +114,32 @@ export function scopeMembershipContractSuite(
       expect(ids).toEqual([...ids].sort());
       expect(new Set(ids).size).toBe(ids.length);
     });
+
+    it("keeps an attributed view's person and cause on every bounded door's admin row (K-82 Q2)", async () => {
+      const { host, t, s, alice } = w;
+      const erin = principalId.parse(ulid());
+      const onBehalfOf = { principal: alice, tenantId: t };
+      const causedBy = ulid();
+      const view = host.attributed!(onBehalfOf, { causedBy });
+      expect((await view.assignScopeRoleBounded(t, s, alice, erin, 'tech')).covered).toBe(true);
+      await view.changeScopeRoleBounded(t, s, alice, erin, 'tech', 'admin');
+      expect((await view.revokeScopeRolesBounded(t, s, alice, erin)).revoked).toEqual(['admin']);
+
+      const table = (await host.admin.exportScope(staff, t, s)).tables.find((x) => x.name === '_substrat_scope_admin_log')!;
+      const col = (row: readonly unknown[], name: string) => row[table.columns.indexOf(name)];
+      const rows = table.rows.filter((r) => col(r, 'principal') === erin);
+      expect(rows.map((r) => [col(r, 'action'), col(r, 'role_key')])).toEqual([
+        ['role.granted', 'tech'],
+        ['role.granted', 'admin'],
+        ['role.revoked', 'tech'],
+        ['role.revoked', 'admin'],
+      ]);
+      for (const r of rows) {
+        expect(col(r, 'actor')).toBe(alice);
+        expect(JSON.parse(col(r, 'on_behalf_of') as string)).toEqual(onBehalfOf);
+        expect(col(r, 'caused_by')).toBe(causedBy);
+      }
+    });
   });
 
   describe(`a scope whose roles are its own reads no tenant-node role (K-82): ${adapterName}`, () => {

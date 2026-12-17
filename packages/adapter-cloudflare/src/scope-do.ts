@@ -8996,6 +8996,8 @@ function scopeClass(
       caller: PrincipalId,
       assignee: PrincipalId,
       roleKey: string,
+      /** K-82: who writes, with the calling view's attribution; absent, the door and the caller alone. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | null | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -9006,7 +9008,7 @@ function scopeClass(
           this.inRoleUnit(() => {
             applyScopeRoleChange(this.switchSql(), scopeId, assignee, { revoke: [], grant: roleKey }, new Date().toISOString());
             this.recordMembershipHere(tenantId, scopeId, {
-              door: 'assignScopeRoleBounded', actor: caller, principal: assignee, granted: [roleKey], revoked: [], take: false,
+              ...(writer ?? { door: 'assignScopeRoleBounded', actor: caller }), principal: assignee, granted: [roleKey], revoked: [], take: false,
             });
           });
         }
@@ -9026,6 +9028,8 @@ function scopeClass(
      */
     async changeScopeRoleBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -9037,7 +9041,7 @@ function scopeClass(
           (run) => this.revision.transactionSync(run),
           // K-82: the role it takes raises the fence, in the same transaction as the move.
           (change) => this.recordMembershipHere(tenantId, scopeId, {
-            door: 'changeScopeRoleBounded', actor: caller, principal, granted: change.granted, revoked: change.revoked, take: change.revoked.length > 0,
+            ...(writer ?? { door: 'changeScopeRoleBounded', actor: caller }), principal, granted: change.granted, revoked: change.revoked, take: change.revoked.length > 0,
           }),
         );
       });
@@ -9178,6 +9182,8 @@ function scopeClass(
     /** The kernel's `revokeScopeRoles` in one serialized scope task (#1150). */
     async revokeScopeRolesBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<{ coverage: Coverage; revoked: string[] }> {
       await this.ensureMigrations();
       return this.queue.enqueue(() =>
@@ -9186,7 +9192,7 @@ function scopeClass(
           (run) => this.revision.transactionSync(run),
           // K-82: recorded, and the fence raised, even when the person held nothing here.
           (change) => this.recordMembershipHere(tenantId, scopeId, {
-            door: 'revokeScopeRolesBounded', actor: caller, principal, granted: [], revoked: change.revoked, take: true,
+            ...(writer ?? { door: 'revokeScopeRolesBounded', actor: caller }), principal, granted: [], revoked: change.revoked, take: true,
           }),
         ),
       );
