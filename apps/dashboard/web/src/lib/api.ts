@@ -35,10 +35,11 @@ export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>
 export type PeopleMasterChoices = Awaited<ReturnType<DashboardClient['peopleMasterChoices']>>;
 /** App-contracts guard 2: what a new install would bind its contract uses to, for the form to ask. */
 export type ContractChoices = Awaited<ReturnType<DashboardClient['contractChoices']>>;
-/** The form's answer: a plugin's host, or the install each use binds to. */
+/** The form's answer: a plugin's host, or the install each use binds to, and the other installs' optional uses it showed (D-89). */
 export interface ContractChoice {
   host?: string;
   uses?: Record<string, string>;
+  hostUses?: { scopeId: string; contract: string }[];
 }
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
