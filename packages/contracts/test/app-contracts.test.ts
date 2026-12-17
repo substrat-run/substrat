@@ -197,6 +197,29 @@ describe('an entity other apps keep copies of (K-75)', () => {
     expect(() => emitModel({}, { exports: exported.slice(1), appContracts: offer() })).toThrow(/whose events crm.created this app does not export/);
   });
 
+  // D-89 (row 14 step 3-3): an offered operation's personal fields, which a use without personal data
+  // is answered without: the entity's own, found, and the rest named on the offer.
+  it("withholds the fields the entity an offered operation is about declares personal, and those the offer names", () => {
+    const withPage = { ...ops, 'crm/page': { input: z.object({}), output: fields, permission: 'account:read', paged: { over: { entity: 'account', sortable: ['name'] } } } };
+    const offered = (personal?: Record<string, string[]>, contract = name) =>
+      appContractsOf(withPage, { offers: { [contract]: { operations: { call: 'crm/call', page: 'crm/page', list: 'crm/list-plain' }, ...(personal ? { personal } : {}) } } }, entities);
+    const members = offered({ list: ['name'] }).offers![name]!.operations!;
+    expect([members.call!.personal, members.page!.personal, members.list!.personal]).toEqual([['phone'], ['phone'], ['name']]);
+    expect(offersDeclaredBy(withPage, offered()).offers[0]!.personal).toEqual([
+      { operation: 'crm/call', fields: ['phone'] },
+      { operation: 'crm/page', fields: ['phone'], paged: true },
+    ]);
+    expect(() => offered({ list: ['phone'] })).toThrow(/names personal field\(s\) phone, which its output does not carry/);
+    expect(() => offered({ gone: ['name'] })).toThrow(/personal fields of gone, which it serves by no operation/);
+    // A column the entity names in snake_case is found under the output's camelCase spelling.
+    const contacts = { 'crm/contacts': { input: z.object({}), output: z.object({ id: z.string(), displayName: z.string() }), permission: 'account:read', paged: { over: { entity: 'contact', sortable: ['id'] } } } };
+    const contact = { table: 'crm_contacts', fields: z.object({ id: z.string(), display_name: z.string() }), erasable: ['display_name'] };
+    expect(appContractsOf(contacts, { offers: { [name]: { operations: { contacts: 'crm/contacts' } } } }, { contact }).offers![name]!.operations!.contacts!.personal).toEqual(['displayName']);
+    // The platform's people contract withholds nothing (K-63).
+    expect(offered(undefined, 'identity.person@1').offers!['@substrat/identity.person@1']!.operations!.call!.personal).toBeUndefined();
+    expect(() => offered({ list: ['name'] }, 'identity.person@1')).toThrow(/the people contract withholds nothing/);
+  });
+
   it.each([
     ['neither merge nor erasure', { handles: {} }, ['handles', 'handles']],
     ['no merge', { handles: { erasure: true } }, ['handles']],

@@ -332,13 +332,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // D-96, as the CLI reads it (`packages/cli/src/entry.ts`): an app that owns its people takes a call
   // made for one of them from an app its modules delegate to on the `peer` channel. The door asks that
   // app which client it is, which is a peer call.
-  const delegated = people !== undefined
+  const onPeer = people !== undefined
     ? []
-    : (provision.MODULES as { manifest?: { delegations?: { actor: string; permissions: unknown; channels?: string[] }[] } }[])
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; permissions: unknown; channels?: string[] }[] } }[])
         .flatMap((m) => m.manifest?.delegations ?? [])
-        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'))
-        .map((d) => d.actor);
-  const unasked = delegated.find((actor) => !calls.includes(actor));
+        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'));
+  // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
+  // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
+  const delegated = onPeer.length > 0;
+  const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     cannot(`${rel}: ${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call`);
   }
@@ -423,7 +425,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
-      ...(delegated.length > 0 ? { delegations: true } : {}),
+      ...(delegated ? { delegations: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),

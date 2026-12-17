@@ -20,12 +20,14 @@ const OWN = 'own';
 export interface DelegationSource {
   manifest: {
     id: string;
-    delegations?: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
+    /** `actor` names an app; `contract` (D-89, row 14) a contract this vertical offers, instead. */
+    delegations?: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
   };
 }
 
 export interface DelegationOffence {
   module: string;
+  /** The app the delegation names, or the contract it names instead. */
   actor: string;
   key: string;
   /** `undeclared`: no module declares the key. `reserved`: a module declares it `holder: 'system'`. */
@@ -41,9 +43,10 @@ export function delegationOffences(
   const out: DelegationOffence[] = [];
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
+      const actor = d.actor ?? d.contract ?? '';
       for (const key of d.permissions === OWN ? [] : d.permissions) {
-        if (!declared.has(key)) out.push({ module: m.manifest.id, actor: d.actor, key, reason: 'undeclared' });
-        else if (reserved.has(key)) out.push({ module: m.manifest.id, actor: d.actor, key, reason: 'reserved' });
+        if (!declared.has(key)) out.push({ module: m.manifest.id, actor, key, reason: 'undeclared' });
+        else if (reserved.has(key)) out.push({ module: m.manifest.id, actor, key, reason: 'reserved' });
       }
     }
   }

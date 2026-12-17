@@ -317,7 +317,7 @@ export default function App() {
     case 'reset':
       return <ResetPassword token={phase.token} theme={theme} onDone={() => { window.history.replaceState({}, '', '/'); run(); }} />;
     case 'setup':
-      return <Setup onDone={doneSigningIn} />;
+      return <Setup />;
     case 'signin':
       return (
         <SignIn

@@ -93,7 +93,8 @@ export interface LocalVerticalClient {
  */
 export type LocalDelegatedAnswer =
   /** `roles` (D-96): the target's roles the person holds for this one call, seated nowhere. */
-  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[] }
+  /** `bound` (D-89, row 14): keys delegated through a contract, which the scope host counts only for a bound install. */
+  | { admitted: true; principal: PrincipalId; scope: string[]; actor: string; readOnly?: true; roles?: string[]; bound?: { contract: string; keys: string[] }[] }
   | { admitted: false; reason: string };
 
 /** Per target vertical: what the platform layer in front of its scopes answers (#3161). */
@@ -287,6 +288,7 @@ export function createLocalVerticalBroker(
                 via: { vertical: caller.vertical, scope: caller.scopeId },
                 ...(answer.readOnly ? { readOnly: true as const } : {}),
                 ...(answer.roles !== undefined && answer.roles.length > 0 ? { roles: answer.roles } : {}),
+                ...(answer.bound !== undefined && answer.bound.length > 0 ? { bound: answer.bound } : {}),
               },
             });
             return stub.invoke<O, unknown>(operation, input, invokeOptions);

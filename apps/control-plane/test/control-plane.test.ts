@@ -9,7 +9,7 @@ import { resolveWhoami } from '../src/builder-auth.js';
 import { d1StaffRoster, listStaff } from '../src/staff-roster.js';
 import { brokerRetirementCensus } from '../src/delivery-broker-census.js';
 import worker, { delegateLakeToDrainObject, lakeDrainOf, deliveryModeForScope, deliveryOfScope, drainKickOf, effectiveDeliveryOfScope, kickCrossVertical, platformStoreClients, sameDeploymentScope, scopeWokeAtFor } from '../src/worker.js';
-import { SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
+import { SCOPE_WAKE_KICK, SCOPE_WOKE_AT_KEY } from '../src/scope-wake.js';
 import { brokerHoldFrom, deliveryBrokerSwitchesOf, lakeHoldOf } from '../src/delivery-broker-switch.js';
 
 /**
@@ -30,7 +30,7 @@ import { brokerHoldFrom, deliveryBrokerSwitchesOf, lakeHoldOf } from '../src/del
 const ACTOR = ulid();
 /**
  * K-69: every kick is answered who owns each phase. The drain object is bound here, so the intents are
- * the scope's; the lake stays the pass's with `SCOPE_WAKE_PHASES` unset.
+ * the scope's; the lake is the pass's in code (`LAKE_DRAIN_OWNER`).
  */
 const INTENTS_TO_SCOPE = { platformRequests: 'scope', events: 'pass', broker: 'off' };
 const authed = {
@@ -599,6 +599,30 @@ describe('router kick — /internal/drain-scope', () => {
       const spy = spyNamespace();
       expect(await (await kickRoute({ PLATFORM_DRAIN_KICK: spy.ns }, intentsKick(ulid()))).json()).toMatchObject({ drain: 'not-on-record' });
       expect(spy.asked).toEqual([]);
+    });
+
+    it("K-69: a scope's own wake asking for its lake is answered `pass` and ships nothing, whatever SCOPE_WAKE_PHASES says", async () => {
+      const asks: (readonly string[] | undefined)[] = [];
+      const ns = {
+        idFromName: (name: string) => ({ name }),
+        get: () => ({ kick: async (_t: string, _s: string, wants?: readonly string[]) => (asks.push(wants), 'ran') }),
+      };
+      // The lake wired as production wires it, and the value its runbook planned: no longer read.
+      const over = {
+        PLATFORM_DRAIN_KICK: ns, SUBSTRAT_OUTBOX_STREAM: { send: async () => {} }, DISPATCH: {},
+        SCOPE_WAKE_PHASES: 'platform-requests,events',
+      };
+      const wake = async (platformRequests: boolean) => {
+        const res = await kickRoute(over, { tenantId: t, scopeId: producers[0]!, platformRequests, exports: false, events: true, source: 'scope' });
+        return (await res.json()) as { wake: unknown; lake?: unknown };
+      };
+      const both = await wake(true);
+      expect(both.wake).toEqual(INTENTS_TO_SCOPE);
+      const lakeOnly = await wake(false);
+      expect(lakeOnly.wake).toEqual(INTENTS_TO_SCOPE);
+      expect(lakeOnly.lake).toBeUndefined();
+      // The intents reach the drain object; the lake never does.
+      expect(asks).toEqual([['intents', SCOPE_WAKE_KICK]]);
     });
 
     it("#3461: a scope's own wake asking for its intents is remembered past the coalescer's cleanup; a router kick is not", async () => {

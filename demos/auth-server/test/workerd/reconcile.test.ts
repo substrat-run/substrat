@@ -13,9 +13,10 @@
  * issuer's SQLite, table by table and row by row, after one provision and after a second
  * provision plus two reconciles (the drain's retry, then the sweep on two promotes).
  */
+import { AuthServerDO } from '../../src/auth-do.js';
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId, tenantId } from '@substrat-run/contracts';
+import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 
@@ -62,6 +63,7 @@ const install = (scope: string) => ({
   tenantId: t,
   scopeId: scope,
   owner,
+  installerSetup: { scopeId: scope, principal: owner, expiresAt: Date.now() + 60_000 },
   slug: 'acme-auth',
   name: 'Acme Auth',
   // Delivered WITH provisioning, so the first provision seeds an administrator and the dump
@@ -143,6 +145,56 @@ describe('auth-server /internal/reconcile refuses what it cannot vouch for (#166
     expect((await platform('/internal/reconcile', { scopeId: scope })).status).toBe(400);
     expect((await platform('/internal/reconcile', { tenantId: t, scopeId: 'not-a-ulid' })).status).toBe(400);
   });
+});
+
+it('exports an issuer with KV and an alarm and restores a working account into fresh storage', async () => {
+  const scope = scopeId.parse(ulid());
+  const input = install(scope);
+  expect((await platform('/internal/provision', input)).status).toBe(201);
+  await runInDurableObject(stubOf(scope), async (_, { storage }) => {
+    await storage.put('delivery-handoff', { marks: {} });
+    await storage.setAlarm(Date.now() + 3_600_000);
+    const names = [...storage.sql.exec("SELECT name FROM sqlite_master WHERE name GLOB '_cf_*'")].map((r) => r.name);
+    expect(names).toEqual(expect.arrayContaining(['_cf_KV', '_cf_METADATA']));
+  });
+
+  const read = (path: string) => SELF.fetch(`https://auth-server.test/internal/${path}?scopeId=${scope}`, {
+    headers: { 'x-substrat-platform': env.PLATFORM_SECRET },
+  });
+  const result = await read('export');
+  expect(result.status).toBe(200);
+  const tables = await result.json<ScopeDumpTable[]>();
+  const original = await dumpOf(scope);
+  expect(tables.map((t) => t.name)).toEqual(Object.keys(original));
+  expect(tables.find((t) => t.name === 'account')?.objects?.some((o) => o.name === 'account_provider_id_account_id_unique')).toBe(true);
+  const listed = await read('tables');
+  expect(listed.status).toBe(200);
+  expect((await listed.json<{ name: string }[]>()).some((t) => t.name.startsWith('_cf_'))).toBe(false);
+
+  // Replay only this test's own dump. The issuer has no public or internal restore route.
+  const target = scopeId.parse(ulid());
+  await runInDurableObject(stubOf(target), async (_, { storage }) => {
+    await storage.deleteAll();
+    storage.transactionSync(() => {
+      const sql = storage.sql;
+      sql.exec('PRAGMA defer_foreign_keys = ON');
+      for (const t of tables) sql.exec(t.ddl);
+      for (const t of tables) {
+        const insert = `INSERT INTO "${t.name}" VALUES (${t.columns.map(() => '?').join(', ')})`;
+        for (const row of t.rows) sql.exec(insert, ...row);
+      }
+      for (const t of tables) for (const object of t.objects ?? []) sql.exec(object.ddl);
+    });
+  });
+  // Compare without printing credential rows on a mismatch. Wake again to read the restored signing secret.
+  expect(JSON.stringify(await dumpOf(target)) === JSON.stringify(original)).toBe(true);
+  await runInDurableObject(stubOf(target), (_, state) => state.abort('wake restored issuer')).catch(() => undefined);
+  const signedIn = await SELF.fetch('https://auth.acme.test/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-substrat-tenant': t, 'x-substrat-scope': target, 'x-substrat-router': env.ROUTER_SECRET },
+    body: JSON.stringify({ email: input.config.ADMIN_EMAIL, password: input.config.ADMIN_PASSWORD }),
+  });
+  expect(signedIn.status).toBe(200);
 });
 
 describe('the rest of /internal/* is still an honest 501 (#1660)', () => {
@@ -1435,5 +1487,90 @@ describe("an app's client follows the hostnames the platform delivers (#2904)", 
 
     expect((await deliver(['desk.acme.test'])).status).toBe(200);
     expect(await authorize()).not.toContain('/login?');
+  });
+});
+
+describe('installer setup', () => {
+  it('keeps standalone setup state available when the password needs correction', async () => {
+    await runInDurableObject(stubOf(ulid()), async (_instance, state) => {
+      const standalone = new AuthServerDO(state, { ADMIN_EMAIL: install(ulid()).config.ADMIN_EMAIL, ADMIN_PASSWORD: 'short' });
+      await state.blockConcurrencyWhile(async () => {});
+      expect(await standalone.issuerState()).toMatchObject({ needsSetup: true, signupEnabled: false });
+    });
+  });
+
+  it('requires the installing account and a current delivery for this scope', async () => {
+    const scope = ulid();
+    const { config, installerSetup, ...meta } = install(scope);
+    expect((await platform('/api/setup', {}, { 'x-substrat-platform': '' })).status).toBe(403);
+    for (const proof of [undefined, { ...installerSetup, principal: ulid() }, { ...installerSetup, scopeId: ulid() },
+      { ...installerSetup, expiresAt: Date.now() - 1 }]) {
+      expect((await platform('/internal/provision', { ...meta, config, installerSetup: proof })).status).toBe(403);
+    }
+    expect((await platform('/internal/provision', install(scope), { 'x-substrat-platform': 'invalid' })).status).toBe(403);
+    const short = await platform('/internal/provision', { ...install(scope), config: { ...config, ADMIN_PASSWORD: 'short' } });
+    expect(short.status).toBe(400);
+    expect(await short.text()).toContain('at least 8');
+    expect((await dumpOf(scope))['user']).toHaveLength(0);
+  });
+
+  it('accepts a fresh installer save on a previous installation with only ordinary accounts', async () => {
+    const scope = ulid();
+    const { config, installerSetup, ...meta } = install(scope);
+    expect((await platform('/internal/provision', meta)).status).toBe(201);
+    await runInDurableObject(stubOf(scope), async (_, state) => {
+      state.storage.sql.exec("INSERT INTO user (id,name,email,email_verified,created_at,updated_at,role) VALUES (?, ?, ?, 1, 1, 1, 'user')",
+        ulid(), 'Member', 'member@acme.test');
+    });
+    const entries = Object.entries(config).map(([key, value]) => ({ key, value }));
+    expect((await platform('/internal/configure', { scopeId: scope, entries })).status).toBe(403);
+    const refused = await platform('/internal/configure', {
+      scopeId: scope, installerSetup,
+      entries: [
+        { key: 'ADMIN_EMAIL', value: 'member@acme.test' },
+        { key: 'ADMIN_PASSWORD', value: config.ADMIN_PASSWORD },
+        { key: 'ALLOW_SIGNUP', value: 'true' },
+      ],
+    });
+    expect(refused.ok).toBe(false);
+    expect((await platform('/internal/configure', { scopeId: scope, entries, installerSetup })).status).toBe(200);
+    expect((await dumpOf(scope))['config']!.some((row) => row.includes('cfg:ALLOW_SIGNUP'))).toBe(false);
+    expect((await dumpOf(scope))['user']!.map((row) => JSON.parse(row).role).sort()).toEqual(['admin', 'user']);
+  });
+
+  it('confirms the provision result and accepts the authenticated owner after a change of installer', async () => {
+    const scope = ulid();
+    const { config, ...meta } = install(scope);
+    const pending = await platform('/internal/provision', meta);
+    expect(await pending.json()).toMatchObject({ result: { administratorReady: false } });
+    const recovery = await platform('/internal/configure', {
+      scopeId: scope,
+      installerSetup: { ...meta.installerSetup, predecessor: owner, principal: ulid() },
+      entries: Object.entries(config).map(([key, value]) => ({ key, value })),
+    });
+    expect(await recovery.json()).toMatchObject({ administratorReady: true });
+    const confirmed = await platform('/internal/provision', meta);
+    expect(await confirmed.json()).toMatchObject({ result: { administratorReady: true } });
+  });
+
+  it('serializes late settings and preserves the first credential on replay', async () => {
+    const scope = ulid();
+    const { config, ...meta } = install(scope);
+    expect((await platform('/internal/provision', meta)).status).toBe(201);
+    const deliver = (password: string, principal = owner) => platform('/internal/configure', {
+      scopeId: scope, installerSetup: { ...meta.installerSetup, principal },
+      entries: [{ key: 'ADMIN_EMAIL', value: config.ADMIN_EMAIL }, { key: 'ADMIN_PASSWORD', value: password }],
+    });
+    expect((await deliver(config.ADMIN_PASSWORD, ulid())).ok).toBe(false);
+    const results = await Promise.all([deliver(config.ADMIN_PASSWORD), deliver('other-password')]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    const first = await dumpOf(scope);
+    expect(first['user']).toHaveLength(1);
+    expect(JSON.parse(first['user']![0]!).role).toBe('admin');
+    expect(first['account']).toHaveLength(1);
+    expect((await deliver('another-password')).ok).toBe(false);
+    const again = await dumpOf(scope);
+    expect(again['user']).toEqual(first['user']);
+    expect(again['account']).toEqual(first['account']);
   });
 });
