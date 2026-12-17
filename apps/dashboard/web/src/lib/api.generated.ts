@@ -785,7 +785,7 @@ export interface DashboardClient {
    *
    * `GET /install/contracts` — `dashboard/contract-choices`
    */
-  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null }>;
+  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; optional?: boolean; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null }>;
 
   /**
    * Create an archive fork of this app's data, with optional expiry
