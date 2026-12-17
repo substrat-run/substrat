@@ -79,7 +79,7 @@ import { SIGN_IN_LOG_RETENTION, countSignInsByWindow, readSignInLog, signInLogCu
 import { importBody, importUsers, wallClock } from './user-import.js';
 import { platformOwnerOf } from './resources.js';
 import { log, servedVersion } from './log.js';
-import { adminEraseUser } from './user-erasure.js';
+import { adminErasePerson, adminEraseUser } from './user-erasure.js';
 import { isPausedClient } from './managed-clients.js';
 
 /**
@@ -1207,7 +1207,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * the right revocation — `userinfo` authenticates a bearer token against its own row, so a
    * token outliving its client would keep reading user data.
    */
-  app.delete('/clients/:clientId', (c) => {
+  app.delete('/clients/:clientId', async (c) => {
     const clientId = c.req.param('clientId');
     if (!readClientRow(deps.sql, clientId)) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
     /**
@@ -1221,6 +1221,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         message: `'${CONSOLE_CLIENT_ID}' is the ${CONSOLE_CLIENT_NAME.toLowerCase()}, not a registered application — disable it instead, which restores this issuer's plain sign-in screen`,
       });
     }
+    // What its people hold of it first, wherever each is (K-71), so a forget that throws leaves
+    // the client here and a retry reaches it again (`forgetThenRemove`); on one object this is
+    // the delete below, done early.
+    await people.everywhere('forgetClient', clientId);
     for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent']) {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
@@ -1335,7 +1339,11 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.delete('/users/:userId', async (c) => {
     const actor = (await deps.session(c.req.raw.headers))!;
     const userId = c.req.param('userId');
-    const outcome = deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub));
+    // One transaction on an issuer that is one object; where its people are in partitions, the
+    // same steps where each row is (`erasePerson`).
+    const outcome = people.inOneObject
+      ? deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub))
+      : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub);
     if ('refused' in outcome) throw new HTTPException(outcome.status, { message: outcome.refused });
     log.info('user deleted', { userId, by: actor.sub });
     return c.json({ deleted: userId });
