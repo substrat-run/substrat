@@ -393,6 +393,7 @@ import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
   DirectoryLakeArchiveState,
+  DirectoryLakeArchivePage,
   DirectoryLakeBackfillReadOptions,
   DirectoryLakeCaptureOptions,
   DirectoryLakeCaptureResult,
@@ -1698,7 +1699,7 @@ export interface ControlPlaneStub {
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
-  advanceDirectoryLakeArchiveBackfill(page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
+  advanceDirectoryLakeArchiveBackfill(page: DirectoryLakeArchivePage, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
   /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */

@@ -71,20 +71,32 @@ row's Missing list.
 sealed, into the lake. It deletes nothing from the directory, and every step can be stopped and
 resumed. Run it in TEST first and read the result before PROD.
 
+**Every command names its environment.** The script's defaults are PROD's, so a command written
+without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
+
+| Environment | `<env>` |
+|---|---|
+| TEST | `--file secrets/platform.test.env --cp https://console-test.substrat.net` |
+| PROD | `--file secrets/platform.prod.env --cp https://console.substrat.net` |
+
 1. **Preconditions.** The control plane binds the directory lake stream, and `admin_log` captures (it
-   is in the capture default). Its own capture backfill has finished: a dry run of
-   `node scripts/directory-lake-backfill.mjs --dataset admin_log` reports it as backfilled.
+   is in the capture default). Its own capture backfill has finished:
+   `node scripts/directory-lake-backfill.mjs <env> --dataset admin_log` prints `(backfilled at …)` on
+   the `admin_log` line. `(not backfilled)` or `(not capturing)` means stop here. The census says the
+   same: `GET /api/directory-lake/census?dataset=admin_log` answers a non-null `verdict.backfilledAt`.
 2. **Switch it on.** Set `DIRECTORY_LAKE_ADMIN_ARCHIVE=on` on the control plane through a reviewed
    change and deploy. The next pass records the archive (a `setDirectoryLakeCapture` admin row with
    `archive: enabled`) and ships every admin row from then on with its sealed copy.
    - If the pass logs a refusal to seal, the host's `SecretBox` has no key: the admin rows stay queued,
      nothing ships. Switch it off again and fix the box first.
-3. **Dry run of the walk.** `node scripts/directory-lake-backfill.mjs --archive`. It reports how many
-   admin rows the walk would ship and the span of their times. A `409` saying the archive is off means
-   step 2's pass has not run yet.
-4. **The walk.** `node scripts/directory-lake-backfill.mjs --archive --apply`. It resumes where the
-   directory says the last page ended, so an interrupted run is finished by running it again. Each page
-   leaves a `backfillAdminArchive` admin row.
+3. **Dry run of the walk.** `node scripts/directory-lake-backfill.mjs <env> --archive`. It reports how
+   many admin rows the walk would ship and the span of their times. A `409` saying the archive is off
+   means step 2's pass has not run yet.
+4. **The walk.** `node scripts/directory-lake-backfill.mjs <env> --archive --apply`. It resumes where
+   the directory says the last page ended, so an interrupted run is finished by running it again. Each
+   page leaves a `backfillAdminArchive` admin row, naming the archive record it was read against. A
+   page read before the archive went off and on again is refused rather than recorded against the new
+   record, whose walk starts over.
 5. **Check.** `GET /api/directory-lake/census?dataset=admin_log` (staff). Its `verdict.archivedAt` is set
    and `verdict.refused` is no longer `not-archived`.
 6. **Open one row.** Before relying on the archive, open one sealed row from the lake with the

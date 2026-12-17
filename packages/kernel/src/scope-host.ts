@@ -290,6 +290,7 @@ import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
   DirectoryLakeArchiveState,
+  DirectoryLakeArchivePage,
   DirectoryLakeBackfillReadOptions,
   DirectoryLakeCaptureOptions,
   DirectoryLakeCaptureResult,
@@ -5965,11 +5966,12 @@ export interface HostAdmin {
   /**
    * K-70: `advanceDirectoryLakeBackfill` for the admin archive's own backfill: one page of whole admin
    * rows, sealed and shipped (`advanceDirectoryLakeArchiveBackfill`). Refused while the archive is off.
-   * One `backfillAdminArchive` admin row per recorded page, in the same transaction.
+   * One `backfillAdminArchive` admin row per recorded page, in the same transaction. Refused for a page
+   * read against another archive record than the one now held (`page.archive`, the page's own).
    */
   advanceDirectoryLakeArchiveBackfill?(
     actor: PlatformActorId,
-    page: { after: number; next: number | null; done: boolean },
+    page: DirectoryLakeArchivePage,
   ): Promise<DirectoryLakeArchiveState>;
 
   /**

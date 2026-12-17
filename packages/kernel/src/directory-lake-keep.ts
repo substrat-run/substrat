@@ -222,7 +222,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing', 'archive'),
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
   backfillDirectoryLake: after('dataset', 'after', 'next', 'done'),
-  backfillAdminArchive: after('after', 'next', 'done'),
+  backfillAdminArchive: after('after', 'next', 'done', 'archive.since', 'archive.until'),
   pruneDirectoryLake: after('dataset', 'pruned', 'before'),
   shredAdminArchive: after('owner', 'keyDestroyed', 'tombstoned'),
   restoreDirectory: after('capturedAt', 'tables', 'paged', 'stagedPages'),

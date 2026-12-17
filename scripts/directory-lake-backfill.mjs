@@ -11,8 +11,9 @@
  *   node scripts/directory-lake-backfill.mjs --dataset ops_failures,sweep_runs --apply   # ship two
  *   node scripts/directory-lake-backfill.mjs --archive             # dry run of the admin archive's walk
  *
- * A DRY RUN BY DEFAULT: it walks each data set and prints how many rows a real run would ship
- * and the span of their times; it ships and records nothing. `--apply` ships. A real run needs the
+ * A DRY RUN BY DEFAULT: it walks each data set and prints how many rows a real run would ship,
+ * the span of their times, and whether its walk has already ended (`backfilled at …`); it ships and
+ * records nothing. `--apply` ships. A real run needs the
  * data set to be capturing (the control plane's DIRECTORY_LAKE_CAPTURE_DEFAULT, or its
  * DIRECTORY_LAKE_CAPTURE override, applied by its next pass) and refuses otherwise, because rows
  * written after the walk passed would reach the lake only through the outbox. A data set outside
@@ -29,6 +30,9 @@
  * owner's archive key, under the archive's own mark. Refused, dry run included, until the archive is
  * on and a pass has recorded it. It moves nothing out of the directory; the runbook is
  * docs/architecture/directory-lake-archive.md.
+ *
+ * PROD BY DEFAULT: `--file` and `--cp` name another environment, both or neither
+ * (`--file secrets/platform.test.env --cp https://console-test.substrat.net` for TEST).
  *
  * Credentials from the secrets file, never argv: `SERVICE_TOKEN`. The route is staff/service
  * only (on neither the builder nor the tenant-credential allowlist).
@@ -141,7 +145,9 @@ for (const dataset of only ?? DATASETS) {
   }
   total += rows;
   const span = rows > 0 ? `  ${from} … ${to}` : '';
-  console.log(`  ${apply ? '✓' : '·'} ${dataset}  ${rows} row(s)${span}${out.capturing ? '' : '  (not capturing)'}`);
+  // A dry run says whether the walk it would resume already ended, which the runbook's preconditions read.
+  const walked = apply || !out.capturing ? '' : probe.backfilledAt ? `  (backfilled at ${probe.backfilledAt})` : '  (not backfilled)';
+  console.log(`  ${apply ? '✓' : '·'} ${dataset}  ${rows} row(s)${span}${out.capturing ? '' : '  (not capturing)'}${walked}`);
 }
 console.log(apply ? `\n${total} row(s) shipped.` : `\n${total} row(s) would be shipped. Run with --apply to ship.`);
 if (notCapturing.length > 0) {

@@ -98,6 +98,11 @@ export async function backfillDirectoryLake(
   const page = archive
     ? await admin.directoryLakeBackfill(actor, input.dataset, input.after, input.limit, { archive: true })
     : await admin.directoryLakeBackfill(actor, input.dataset, input.after, input.limit);
+  // A directory on the code before the archive ignores the option and names no record; its page
+  // could not be recorded against one, so it is not shipped either.
+  if (archive && !page.archive) {
+    throw new DirectoryLakeBackfillRefused('unsupported', 'this directory does not name the admin archive record its page was read against');
+  }
   const answer: DirectoryLakeBackfillAnswer = {
     dataset: input.dataset,
     dryRun: input.dryRun,
@@ -132,7 +137,7 @@ export async function backfillDirectoryLake(
     answer.ref = ref;
   }
   const state = archive
-    ? await admin.advanceDirectoryLakeArchiveBackfill!(actor, { after: input.after, next: page.next, done: page.done })
+    ? await admin.advanceDirectoryLakeArchiveBackfill!(actor, { after: input.after, next: page.next, done: page.done, archive: page.archive! })
     : await admin.advanceDirectoryLakeBackfill(actor, input.dataset, { after: input.after, next: page.next, done: page.done });
   answer.resumeAfter = state.backfillAfter;
   answer.backfilledAt = state.backfilledAt;
