@@ -4,6 +4,7 @@ import { SCHEDULE_STATE_KIND_OF_OP } from './schedule-state.js';
 import { isSearchIndexTable } from './search-index.js';
 import { SWITCH_KINDS, dumpCarriesSwitches, switchesBackfillSqlOf } from './system-switch-record.js';
 import { dumpCarriesMembershipFences, membershipFencesBackfillSql } from './membership-fence.js';
+import { WIRE_DOWN_CHANNEL_CATCH_UP_SQL } from './deployment-wire-auth.js';
 import { mapLegacyStoreDriverDump } from './store-driver-releases.js';
 import {
   VERTICAL_OWNERS_BACKFILL,
@@ -315,4 +316,7 @@ export function loadDirectoryDump(
   const names = tables.map((t) => t.name);
   for (const kind of SWITCH_KINDS) if (!dumpCarriesSwitches(names, kind)) host.exec(switchesBackfillSqlOf(kind));
   if (!dumpCarriesMembershipFences(names)) host.exec(membershipFencesBackfillSql(host.now()));
+  // K-70: the down channel's own record, caught up from the dump's admin log (a dump from before the
+  // record carries none; one that carries it is never moved back).
+  host.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
 }

@@ -126,7 +126,9 @@ bundles:
   rather than by a cron the module holds. A schedule may also declare that it is due by an
   event (`due: 'event'`). The operation that creates its work then writes when it is due
   (`ctx.scheduleDue`), and the scope's own alarm runs it then. That path is behind a platform
-  switch, off by default, and until it is on the schedule's cadence decides;
+  switch, off by default, and until it is on the schedule's cadence decides. A second switch, also
+  off by default, runs a schedule with a fixed cadence from that same alarm, its cadence after its
+  last run;
 - **jobs** — work longer than one operation, such as an import or an encode. A module declares
   each job with the key that starts it and the schema of its payload. An operation starts a run with
   `ctx.jobs.start`, or joins the live run for the same instance, inside its own transaction and
@@ -190,8 +192,10 @@ system beside the kernel. Instead, the platform says which app is calling:
   declares. See [calling a plugin as the person](/concepts/identity#calling-a-plugin-as-the-person).
 - **Same tenant only.** The target is found by slug, as the tenant's primary, active
   instance of that app. Of several it is the app's home scope, the earliest live install, unless a
-  team admin chose another for the caller. It is never found by hostname or in another tenant, and
-  it is never a preview.
+  team admin chose another for the caller. A call may instead name the scope it means
+  (`scopeId`), an install of the target or a child scope under one, and it reaches that scope or
+  is refused `not_found`. It is never found by hostname or in another tenant, and it is never a
+  preview.
 - **An environment calls its own environment.** A synchronous call from a named
   [environment](/guide/environments-and-previews) of the caller reaches the same environment of the
   target app, never its production instance, and it makes no outside effects there. If the target
