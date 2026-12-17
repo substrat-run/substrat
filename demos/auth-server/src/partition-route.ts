@@ -271,7 +271,13 @@ export function routeQuery(query: Query): Route {
   };
 }
 
-const CARRIED = /^([0-9a-f]{4})_[A-Za-z0-9]+$/;
+/**
+ * What the adapter mints, exactly: four hex digits, `_`, then Better Auth's own 32 alphanumerics
+ * (its ids, and its session tokens, `generateId(32)`). Anchored to the length, so no other value is
+ * read as carrying a bucket: Better Auth's reservation id is 43 characters of base64url, and about
+ * one identifier in 55,000 hashes to one starting with four hex digits and `_`.
+ */
+const CARRIED = /^([0-9a-f]{4})_[A-Za-z0-9]{32}$/;
 
 /** The bucket an id or token the partitioned adapter minted carries, or `undefined` for any other. */
 export function carriedBucket(value: string): number | undefined {
@@ -282,7 +288,7 @@ export function carriedBucket(value: string): number | undefined {
 /** An id or token carrying `bucket`, around `random` (Better Auth's own 32 alphanumerics). */
 export function carryingBucket(bucket: number, random: string): string {
   if (!Number.isInteger(bucket) || bucket < 0 || bucket >= 1 << BUCKET_BITS) throw new RangeError(`bucket ${bucket} out of range`);
-  if (!/^[A-Za-z0-9]+$/.test(random)) throw new RangeError('an id carrying a bucket ends in alphanumerics');
+  if (!/^[A-Za-z0-9]{32}$/.test(random)) throw new RangeError('an id carrying a bucket ends in 32 alphanumerics');
   return `${bucket.toString(16).padStart(4, '0')}_${random}`;
 }
 

@@ -225,7 +225,7 @@ describe("a login's places, where its people are", () => {
 
   it('keeps each entry with its person, and reads a login’s places from them and the registry', async () => {
     // An id carrying a partition, with nothing issued for it there.
-    const stranger = carryingBucket(await hashedBucket('nobody@people.test'), 'Stranger');
+    const stranger = carryingBucket(await hashedBucket('nobody@people.test'), 'Stranger'.padEnd(32, '0'));
     expect(await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea, stranger] }))).toEqual({ added: 2, removed: 0, dropped: 1 });
     expect(memberIn(ada)).toEqual([partitionOf(await hashedBucket(PERSON.email), COUNT)]);
     expect(memberIn(bea)).toHaveLength(1);
@@ -414,7 +414,7 @@ describe('SCIM on a partitioned issuer', () => {
 
   it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {
     // A claim with no row behind it reads as free, and is still held: the race, frozen.
-    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'));
+    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'.padEnd(32, '0')));
     const res = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'fay', emails: [{ value: 'fay@people.test' }] } });
     expect(res).toMatchObject({ status: 409, body: { scimType: 'uniqueness' } });
     expect(await claimOf('email', 'fay@people.test')).toBeUndefined();
