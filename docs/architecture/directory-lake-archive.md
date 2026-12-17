@@ -129,7 +129,7 @@ does not (`prunableDirectoryDatasets`):
    the rows the prune takes. Without a window the admin log's reads stay `compare` under `on`, as
    before.
 5. **No decision reads the admin log as its own record** (`ADMIN_LOG_RECORD_READERS`). **This one does
-   not hold yet**, so today the admin log is refused here whatever the switches say. Seven decisions ask
+   not hold yet**, so today the admin log is refused here whatever the switches say. Eight decisions ask
    for the newest row of an action, or walk every row, with no `since` the window would keep, and none
    reads through the lake:
 
@@ -142,10 +142,12 @@ does not (`prunableDirectoryDatasets`):
    | the pass receipts (`reconcile-progress.ts`) | the switch or receipt before a scope's pass receipt |
    | `backfillScopeScriptCopies` | each scope's provisioning, binding and serving rows, from which its copies are placed |
    | `lastSwitchedOffBy` (both adapters) | who switched a module's system or peer authority off, and why, in the scope's status read |
+   | the outside connector releases (`outside-connectors.ts`) | a release's upload, and whether its digest is approved or revoked; an approval pruned reads as none |
 
    Each leaves the list when what it decides from has a record of its own that no window prunes,
-   written in the same unit as its admin row. Each such record is a directory migration, except the
-   last: the system and peer switch records already hold the actor, the reason and the time.
+   written in the same unit as its admin row. Each such record is a directory migration, except
+   `lastSwitchedOffBy`'s: the system and peer switch records already hold the actor, the reason and the
+   time.
 
 Then the kernel's verdict decides, row by row, as for every data set. It deletes nothing unless the
 admin log captures, its capture backfill and the **archive's** backfill have both ended (`not-archived`
