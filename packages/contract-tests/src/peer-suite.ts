@@ -36,6 +36,8 @@ import {
   type VerticalCaller,
 } from '@substrat-run/contracts';
 import { previewScopeSlug, seatedContractsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { fixtureVersion } from './fixture-version.js';
+import { heldVersion } from './held-migrations.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { expectAnswered, expectSettledUnknown, withEmptyOutcomeError, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod } from './modules.js';
@@ -781,6 +783,55 @@ export function verticalResolutionContractSuite(
       expect(await boundTo()).toEqual([]);
       expect(await host.admin.peerBinding(staff, t, caller, slug)).toMatchObject({ targetScopeId: primary, invalidated: false });
       await host.admin.markScopeProvisioned(staff, t, primary, null);
+      await host.admin.archiveScope(staff, t, caller);
+    });
+
+    // D-89 (row 14 step 3-3): whether an offer's personal fields reach a bound caller is its RUNNING use's.
+    it("names the contracts the caller's running version uses with personal data, and moves with its version", async () => {
+      const app = `pd-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug: app, name: app, source: 'cli' });
+      const CONTRACT = '@acme/board.notes@1';
+      const LISTS = '@acme/board.lists@1';
+      const version = async (uses: unknown): Promise<string> => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: app, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `${app}-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+            registry: { permissions: [], roles: [], entityGrants: [], uses }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          }),
+        }));
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      // Personal data for one bound contract, and for one this install is not bound for.
+      const taking = await version([
+        { contract: CONTRACT, as: 'person', personalData: true },
+        { contract: '@acme/board.unbound@1', as: 'app', personalData: true },
+      ]);
+      const not = await version([{ contract: CONTRACT, as: 'person', personalData: false }]);
+      // Read off the version the install's script serves, as every install is born on its app's.
+      const serve = (versionId: string) =>
+        host.admin.setVerticalServing(staff, app, { ref: `${app}-serving`, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+      await serve(taking);
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: app });
+      await host.admin.activateScope(staff, t, caller);
+      await host.admin.bindScopeVersion(staff, t, caller, not);
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT, LISTS]);
+      const listed = async () => (await host.admin.contractBindingsTo(staff, t, primary)).filter((b) => b.callerScopeId === caller);
+      const ofTargets = async () =>
+        ((await host.admin.contractBindingTargets(staff)).find((x) => x.targetScopeId === primary)?.bindings ?? []).filter((b) => b.callerScopeId === caller);
+      expect((await listed()).map((b) => b.personal)).toEqual([[CONTRACT]]);
+      expect(await ofTargets()).toEqual(await listed());
+      // A receipt that delivered it says so, so a version that changes it makes the install due again.
+      expect(seatedContractsOf(await listed())).toEqual([`v2 ${app} ${caller} ${LISTS}`, `v2 ${app} ${caller} ${CONTRACT} personal`].sort());
+
+      await serve(not);
+      expect(await listed()).toEqual([expect.not.objectContaining({ personal: expect.anything() })]);
+      expect((await ofTargets()).map((b) => b.personal)).toEqual([undefined]);
+      await host.admin.setPeerBinding(staff, t, caller, slug, null);
       await host.admin.archiveScope(staff, t, caller);
     });
 

@@ -19,6 +19,7 @@ import {
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 
+const installer = ulid();
 const t = tenantId.parse(ulid());
 const ADMIN = 'root@acme.test';
 const PASSWORD = 'correct-horse-battery';
@@ -33,7 +34,7 @@ async function installed() {
   const scope = scopeId.parse(ulid());
   const res = await platform('/internal/provision', {
     method: 'POST',
-    body: JSON.stringify({ tenantId: t, scopeId: scope, owner: ulid(), slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: ADMIN, ADMIN_PASSWORD: PASSWORD } }),
+    body: JSON.stringify({ tenantId: t, scopeId: scope, owner: installer, installerSetup: { scopeId: scope, principal: installer, expiresAt: Date.now() + 60_000 }, slug: 'acme-auth', name: 'Acme Auth', config: { ADMIN_EMAIL: ADMIN, ADMIN_PASSWORD: PASSWORD } }),
   });
   expect(res.status).toBe(201);
   /** Through the worker, as the router delivers a request for this issuer's hostname. */

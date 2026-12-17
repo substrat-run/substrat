@@ -427,6 +427,18 @@ describe('an app that owns its people takes a call made for one of them (D-96)',
     expect(wired).toEqual([]);
   });
 
+  // D-89 (row 14): an entry naming a contract names no app; its keys go on as `bound`, for the scope host to count
+  // only for an install bound for the contract, and the calling install itself is asked for its client.
+  it('from any app, through a contract: no named keys, the contract’s keys handed on as bound', async () => {
+    const through = [{ contract: '@todo/lists@1', permissions: ['notes:read', 'notes:admin'], channels: ['peer'] }];
+    expect(await ownerApp(ada, through as never).call('todo')).toEqual({
+      admitted: true, principal: ada, scope: [], bound: [{ contract: '@todo/lists@1', keys: ['notes:read'] }], actor: 'todo-client', readOnly: true,
+    });
+    expect(wired.at(-1)!.delegation).toEqual({ actors: ['todo-client'], channels: ['peer'] });
+    // Off the peer channel it delegates nothing.
+    expect(await ownerApp(ada, [{ ...through[0]!, channels: ['mcp'] }] as never).call('todo')).toEqual({ admitted: false, reason: 'not-delegated' });
+  });
+
   it('a login bound to nobody here is unknown, and a token that does not verify token-refused', async () => {
     expect(await ownerApp(null).call('todo')).toEqual({ admitted: false, reason: 'unknown' });
     expect(await ownerApp().call('todo', 'eyJ.forged.sig')).toEqual({ admitted: false, reason: 'token-refused' });

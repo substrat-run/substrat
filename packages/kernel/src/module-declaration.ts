@@ -10,9 +10,27 @@
  * input, predicate and hook in that registration refuses with a message naming the facet, so a host
  * that ran one fails rather than acting without the code.
  *
- * Nothing reads a declaration yet: the next step is the release carrying one (§9).
+ * An app's declarations (`appDeclarationsOf`, read back by `declaredApp`) are every module's, beside the
+ * rest of its permission surface and the two other things its provision module states as data: the
+ * per-instance settings (`envSpec`) and the service roles. The generated entry of an app whose scopes all
+ * run as facets and whose routes run in theirs imports them in place of the provision module (§9).
  */
-import { moduleManifest, permissionKey, z, type ModuleManifest, type OperationCheck } from '@substrat-run/contracts';
+import {
+  definePermissions,
+  entityGrantShape,
+  envVarSpec,
+  moduleManifest,
+  permissionKey,
+  roleDefinition,
+  z,
+  type EnvVarSpec,
+  type ModuleManifest,
+  type OperationCheck,
+  type PermissionsInput,
+  type ScopeTypeDeclaration,
+  type StoreOperationKeys,
+} from '@substrat-run/contracts';
+import { modulePayloadsOf, statePayloads, type ModulePayloads } from './delivery-contract.js';
 import { registerTrashTargets } from './entity-trash.js';
 import type { JobDeclaration, JobDeclarations } from './job-start.js';
 import { moduleErasurePlan } from './module-erasure.js';
@@ -44,6 +62,11 @@ export interface ModuleDeclaration {
   readonly erasesSubjects: boolean;
   /** Its jobs (D-85), each without the payload schema; `null` where it declares none. */
   readonly jobs: Readonly<Record<string, JobFacts>> | null;
+  /**
+   * The payloads it states for the messages it sends and receives, as JSON Schema (`modulePayloadsOf`):
+   * what the event contract a script offers at `/api/docs` reads, where the schemas are code.
+   */
+  readonly payloads: ModulePayloads;
 }
 
 /**
@@ -75,6 +98,7 @@ export function moduleDeclarationOf(registration: ModuleRegistration): ModuleDec
     jobs: registration.jobs === undefined
       ? null
       : Object.fromEntries(Object.entries(registration.jobs).map(([name, { payload: _payload, ...job }]) => [name, job])),
+    payloads: modulePayloadsOf(registration),
   };
   // As the release will carry it: a value that does not survive JSON is not a declaration.
   return JSON.parse(JSON.stringify(declaration)) as ModuleDeclaration;
@@ -104,6 +128,12 @@ const operationFacts = z.strictObject({
   waits: z.record(z.string(), z.string()).nullable(),
 });
 
+const statedPayload = z.strictObject({
+  type: z.string(),
+  schemaVersion: z.number().int().positive(),
+  payload: z.record(z.string(), z.unknown()),
+});
+
 const declaredJob = z.strictObject({
   version: z.number().int().positive(),
   start: z.strictObject({ permission: permissionKey }),
@@ -131,6 +161,10 @@ export const moduleDeclaration = z.strictObject({
   predicates: names,
   erasesSubjects: z.boolean(),
   jobs: z.record(z.string(), declaredJob).nullable(),
+  // Absent from a declaration written before it was carried: such a module states none.
+  payloads: z
+    .strictObject({ sent: z.array(statedPayload), received: z.array(statedPayload) })
+    .default({ sent: [], received: [] }),
 });
 
 /**
@@ -150,7 +184,7 @@ export function declaredModuleRegistration(declaration: unknown): ModuleRegistra
     : Object.fromEntries(
       Object.entries(d.jobs).map(([name, job]) => [name, { ...job, payload: z.unknown().superRefine(refuse(`job '${name}'`)) }]),
     );
-  return {
+  const registration: ModuleRegistration = {
     manifest: d.manifest,
     migrations: d.migrations,
     ...(d.operations === null ? {} : { operations: declaredOperations(d.operations, (name) => refusal(`'${name}'`)) }),
@@ -170,4 +204,92 @@ export function declaredModuleRegistration(declaration: unknown): ModuleRegistra
     ...(d.erasesSubjects ? { onSubjectErased: refuse('its step in a subject erasure') } : {}),
     ...(jobs === undefined ? {} : { jobs }),
   };
+  statePayloads(registration, d.payloads);
+  return registration;
 }
+
+/** The format of {@link AppDeclarations}: bumped when a reader of an older one would misread it. */
+export const APP_DECLARATIONS_FORMAT = 1;
+
+/** An app's declarations: what its script reads from its provision module, as data. JSON throughout. */
+export interface AppDeclarations {
+  readonly format: typeof APP_DECLARATIONS_FORMAT;
+  readonly modules: readonly ModuleDeclaration[];
+  readonly roles: PermissionsInput['roles'];
+  readonly entityGrants?: PermissionsInput['entityGrants'];
+  readonly scopeTypes?: PermissionsInput['scopeTypes'];
+  readonly stores?: PermissionsInput['stores'];
+  readonly keys?: PermissionsInput['keys'];
+  /** The provision module's `envSpec`, where it exports one. */
+  readonly envSpec?: readonly EnvVarSpec[];
+  /** The provision module's `SERVICE_ROLES`, where it exports them (#3524). */
+  readonly serviceRoles?: readonly string[];
+}
+
+/** What the provision module states beside `permissions` that an entry reads. */
+export interface ProvisionData {
+  readonly envSpec?: readonly EnvVarSpec[];
+  readonly serviceRoles?: readonly string[];
+}
+
+/** An app's {@link AppDeclarations}, from its provision module's `permissions` and the data beside it. */
+export function appDeclarationsOf(permissions: PermissionsInput, data: ProvisionData = {}): AppDeclarations {
+  const declarations: AppDeclarations = {
+    format: APP_DECLARATIONS_FORMAT,
+    modules: permissions.modules.map((m) => moduleDeclarationOf(m as ModuleRegistration)),
+    roles: permissions.roles,
+    ...(permissions.entityGrants === undefined ? {} : { entityGrants: permissions.entityGrants }),
+    ...(permissions.scopeTypes === undefined ? {} : { scopeTypes: permissions.scopeTypes }),
+    ...(permissions.stores === undefined ? {} : { stores: permissions.stores }),
+    ...(permissions.keys === undefined ? {} : { keys: permissions.keys }),
+    ...(data.envSpec === undefined ? {} : { envSpec: data.envSpec }),
+    ...(data.serviceRoles === undefined ? {} : { serviceRoles: data.serviceRoles }),
+  };
+  return JSON.parse(JSON.stringify(declarations)) as AppDeclarations;
+}
+
+/** The parse {@link AppDeclarations} go through where an entry reads them. */
+export const appDeclarations = z.strictObject({
+  format: z.literal(APP_DECLARATIONS_FORMAT),
+  // Each one parsed by `declaredModuleRegistration`, which says which module a refusal is about.
+  modules: z.array(z.unknown()),
+  roles: z.array(roleDefinition),
+  entityGrants: z.array(entityGrantShape).optional(),
+  // Held together by `definePermissions`, as the provision module's own are.
+  scopeTypes: z.array(z.custom<ScopeTypeDeclaration>(isObject)).optional(),
+  stores: z.array(z.custom<StoreOperationKeys>(isObject)).optional(),
+  keys: z.array(z.string()).optional(),
+  envSpec: z.array(envVarSpec).optional(),
+  serviceRoles: z.array(z.string()).optional(),
+});
+
+/** What an entry built from {@link AppDeclarations} registers and hands its host, in place of the provision module's exports. */
+export interface DeclaredApp {
+  /** `MODULES`: every module as {@link declaredModuleRegistration} makes it. */
+  readonly modules: readonly ModuleRegistration[];
+  /** `permissions`, over those modules, held together as `definePermissions` holds the provision module's. */
+  readonly permissions: PermissionsInput;
+  readonly envSpec: EnvVarSpec[];
+  readonly serviceRoles?: readonly string[];
+}
+
+/** An app as its script holds it: from its {@link AppDeclarations}, parsed, with no module's code. */
+export function declaredApp(declarations: unknown): DeclaredApp {
+  const d = appDeclarations.parse(declarations);
+  const modules = d.modules.map((m) => declaredModuleRegistration(m));
+  const permissions = definePermissions({
+    modules,
+    roles: d.roles,
+    ...(d.entityGrants === undefined ? {} : { entityGrants: d.entityGrants }),
+    ...(d.scopeTypes === undefined ? {} : { scopeTypes: d.scopeTypes }),
+    ...(d.stores === undefined ? {} : { stores: d.stores }),
+    ...(d.keys === undefined ? {} : { keys: d.keys }),
+  });
+  return {
+    modules,
+    permissions,
+    envSpec: d.envSpec ?? [],
+    ...(d.serviceRoles === undefined ? {} : { serviceRoles: d.serviceRoles }),
+  };
+}
+
