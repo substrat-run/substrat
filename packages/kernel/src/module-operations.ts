@@ -26,6 +26,8 @@
  * `operations` value the binder did not make (`assertBoundOperations`).
  */
 import {
+  declaredOperationInputs,
+  declaredSurfaceOf,
   derivationPlanOf,
   operationConcurrencyOf,
   operationChecksOf,
@@ -33,6 +35,7 @@ import {
   operationQueriesOf,
   operationImpersonationRefusalsOf,
   operationInputsOf,
+  type DeclaredOperationSurface,
   type DerivedKeys,
   type OperationCheck,
   type OperationImpl,
@@ -362,3 +365,82 @@ export function undeclaredOperations(reason: string, handlers: HandlerMap): { op
   if (reason.trim() === '') throw new Error('undeclaredOperations: give the reason this module declares no operations');
   return { operations: new BoundOperations(MINT, handlers, { checks: {} }) };
 }
+
+/**
+ * Track B (scope-facets.md §9): what a host's registration reads off a bound value, as data. The
+ * handlers, the input schemas and the declaration's code stay behind; what is kept is which
+ * operations there are, which take an input, the surface the inputs carried (#119), the maps derived
+ * from the declaration, and the job each operation waits for (D-90). `null` for a module that binds
+ * no operations. Read by `moduleDeclarationOf`, written back by {@link declaredOperations}.
+ */
+export interface BoundOperationFacts {
+  readonly names: readonly string[];
+  /** The operations with an entry in `inputs`, or `null` where the value carries no inputs map. */
+  readonly withInput: readonly string[] | null;
+  readonly surface: DeclaredOperationSurface | null;
+  readonly concurrency: Readonly<Record<string, { readonly entity: string; readonly idFrom: string }>> | null;
+  readonly idempotencyOptOuts: readonly string[] | null;
+  readonly impersonationRefused: readonly string[] | null;
+  readonly queries: readonly string[] | null;
+  readonly checks: Readonly<Record<string, OperationCheck>> | null;
+  readonly checkHeld: readonly string[];
+  /** name → the process it waits for, or `null` where the value carries no declaration. */
+  readonly waits: Readonly<Record<string, string>> | null;
+}
+
+/** The facts of `operations` ({@link BoundOperationFacts}); `null` for a module that binds none. */
+export function boundOperationFactsOf(moduleId: string, operations: unknown): BoundOperationFacts | null {
+  assertBoundOperations(moduleId, operations);
+  if (operations === undefined) return null;
+  const declaration = operationDeclarationOf(operations);
+  const surface = declaredSurfaceOf(operations.inputs);
+  return {
+    names: Object.keys(operations.handlers),
+    withInput: operations.inputs === undefined ? null : Object.keys(operations.inputs),
+    surface: surface === undefined ? null : { operations: [...surface.operations], targets: { ...surface.targets } },
+    concurrency: operations.concurrency ?? null,
+    idempotencyOptOuts: operations.idempotencyOptOuts ?? null,
+    impersonationRefused: operations.impersonationRefused ?? null,
+    queries: operations.queries ?? null,
+    checks: operations.checks ?? null,
+    checkHeld: [...checkHeldOperationsOf(operations)],
+    waits: declaration === undefined
+      ? null
+      : Object.fromEntries(
+        Object.entries(declaration).flatMap(([name, op]) => {
+          const job = (op as { waits?: { job?: unknown } }).waits?.job;
+          return typeof job === 'string' ? [[name, job]] : [];
+        }),
+      ),
+  };
+}
+
+/**
+ * A bound value made from {@link BoundOperationFacts}, for a host that holds a module's declaration and
+ * not its code (Track B, scope-facets.md §9): the script of an app whose scopes run as facets, which
+ * registers every module and runs none of their handlers. It carries what the facts carry, and every
+ * handler and every input refuses with `refusal(name)`, so a host that did run one would fail loudly
+ * rather than act without the module's code.
+ */
+export function declaredOperations(facts: BoundOperationFacts, refusal: (name: string) => string): BoundOperations {
+  const handlers: Record<string, OperationHandler<never, unknown>> = {};
+  for (const name of facts.names) {
+    handlers[name] = () => {
+      throw new Error(refusal(name));
+    };
+  }
+  return new BoundOperations(MINT, handlers, {
+    ...(facts.withInput === null ? {} : { inputs: declaredOperationInputs(facts.surface ?? undefined, facts.withInput, refusal) }),
+    ...(facts.concurrency === null ? {} : { concurrency: facts.concurrency }),
+    ...(facts.idempotencyOptOuts === null ? {} : { idempotencyOptOuts: facts.idempotencyOptOuts }),
+    ...(facts.impersonationRefused === null ? {} : { impersonationRefused: facts.impersonationRefused }),
+    ...(facts.queries === null ? {} : { queries: facts.queries }),
+    ...(facts.checks === null ? {} : { checks: facts.checks }),
+    checkHeld: facts.checkHeld,
+    // Only what a host reads off the declaration: the job each operation waits for (D-90).
+    ...(facts.waits === null
+      ? {}
+      : { declaration: Object.fromEntries(Object.entries(facts.waits).map(([name, job]) => [name, { waits: { job } }])) }),
+  });
+}
+

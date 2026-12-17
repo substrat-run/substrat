@@ -15,6 +15,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  'APP_DECLARATIONS_FORMAT',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
   // D-93 Q3: the connector recordings an environment holds, a column both adapters' directories carry.
@@ -289,6 +290,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2321: the migration replay `substrat push` calls through a vertical's own kernel, and its version.
   'MIGRATION_REPLAY_API',
   'MODEL_USAGE_RETENTION_DAYS',
+  // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
+  'MODULE_DECLARATION_FORMAT',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -542,6 +545,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ancestorsWithin',
   // #4361 row 6: a read's token, for the live filter's refusal answers.
   'answerToken',
+  'appDeclarations',
+  'appDeclarationsOf',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
@@ -637,6 +642,7 @@ export const INDEX_VALUE_EXPORTS = [
   'boundMarker',
   // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
   'boundOfferedKeys',
+  'boundOperationFactsOf',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
@@ -780,8 +786,11 @@ export const INDEX_VALUE_EXPORTS = [
   // #3221: the landing a running version declares, read as the pass reads it, for the door choosing an install's connection.
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
+  'declaredApp',
   'declaredJobsOf',
   'declaredLandingFor',
+  'declaredModuleRegistration',
+  'declaredOperations',
   // #3691: the payloads a vertical's modules state, for the event contract its /api/docs serves (vertical-host).
   'declaredPayloadsOf',
   // D-83 (#3530 step 3): naming a pinned preview an environment, in the directory's transaction.
@@ -1120,6 +1129,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'mintStoreProof',
   'missingAttachmentStore',
+  'moduleDeclaration',
+  'moduleDeclarationOf',
   'moduleErasurePlan',
   'moduleLog',
   'moduleMigrations',
@@ -1693,6 +1704,9 @@ export const INDEX_VALUE_EXPORTS = [
   // RFC wire-signing §7: a capability-record read's access-log target, the tenant its reach names.
   'wireAuthAccessTarget',
   'withCallRoles',
+  // D-89 (row 14 step 3-3): which bound contracts a caller's running use takes personal data for.
+  'withPersonalUses',
+  'withPersonalUsesOfTargets',
   'withRecorded',
   'withTransitions',
   'withheldKeysFor',
