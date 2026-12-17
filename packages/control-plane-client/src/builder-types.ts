@@ -43,6 +43,8 @@ export interface ChannelRow {
 
 /** One scope of a tenant as the directory lists it (`GET /scopes?tenantId=`). */
 export interface ScopeRow {
+  parentScopeId?: string | null;
+  scopeType?: string | null;
   id: string;
   slug: string;
   name: string;
@@ -50,6 +52,8 @@ export interface ScopeRow {
   vertical: string | null;
   verticalVersionId: string | null;
   forkedFrom: string | null;
+  /** `preview` for an environment's or a pull request's copy, which is never an install to move. */
+  kind?: string | null;
   servingRef?: string | null;
   createdAt: string;
 }

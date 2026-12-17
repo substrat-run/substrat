@@ -20,7 +20,6 @@ import {
 } from '@substrat-run/contracts';
 import { assertAllowed, requestConnectLink, ulid, undeclaredOperations, type ConsumerHandler, type OperationHandler } from '@substrat-run/kernel';
 import {
-  CONNECT_LINK_SEND_OFF,
   CONNECT_LINK_SEND_RETRY_BASE_MS,
   VerticalClient,
   connectLinkUrlOf,
@@ -128,7 +127,6 @@ describe('a mailed connect link, asked for by writing (#3374 (b))', () => {
     let sendFails: Error | null = null;
     const relayActor = platformActorId.parse(ulid());
     const deps: ConnectLinkSendDeps = {
-      enabled: true,
       mint: (input) => mintConnectLinkUrl(host!, relayActor, input, OPTIONS),
       resign: (key) => connectLinkUrlOf(host!, relayActor, key, OPTIONS),
       revoke: (key) => relayConnectLinkRevoke(host!, relayActor, key),
@@ -216,15 +214,5 @@ describe('a mailed connect link, asked for by writing (#3374 (b))', () => {
     expect((await w.heard()).at(-1)).toEqual(
       expect.objectContaining({ type: CONNECT_LINK_SEND_REFUSED, request: bounced, linkId: null, status: 400, gaveUp: false }),
     );
-  });
-
-  it('off, a request is refused with an event, and nothing is minted or mailed', async () => {
-    const w = await world();
-    w.deps.enabled = false;
-    const id = await w.stub.invoke<string>('books/invite-admin', ASK);
-    expect(await w.drain()).toMatchObject({ failed: 1 });
-    expect([await w.links(), w.mails]).toEqual([[], []]);
-    expect(await w.intent(id)).toMatchObject({ status: 'failed', lastError: CONNECT_LINK_SEND_OFF });
-    expect(await w.heard()).toEqual([expect.objectContaining({ type: CONNECT_LINK_SEND_REFUSED, code: 'unavailable', status: 503 })]);
   });
 });

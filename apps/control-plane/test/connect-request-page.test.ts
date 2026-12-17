@@ -145,10 +145,10 @@ describe('the credential form', () => {
     expect(connectCredentialPostPaired(request, requestId, sent)).toBe(paired);
   });
 
-  it('is mounted on the worker, renders no form while its setting is off, and stores nothing unpaired', async () => {
+  it('is mounted on the worker, renders no form for a request it cannot find, and stores nothing unpaired', async () => {
     const path = `https://cp.test/connect-credential/${ulid()}/${ulid()}/${ulid()}`;
     const open = await worker.fetch(new Request(path), env as never);
-    expect(open.status).toBe(503);
+    expect(open.status).toBe(404);
     expect(open.headers.get('set-cookie')).toBeNull();
     const post = await worker.fetch(
       new Request(path, { method: 'POST', body: new URLSearchParams({ apiKey: 'pasted-value-that-goes-nowhere' }) }),

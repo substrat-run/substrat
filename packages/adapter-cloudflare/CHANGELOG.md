@@ -1,5 +1,75 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.270.0
+
+### Minor Changes
+
+- fd59c8d: An upload carries a supervised delivery broker's facet, behind the switch that ships a scope's facet: `substrat push` packages it once the control plane lists `broker-facet`, the push route binds it beside a supervised scope's facet, the platform's broker forwards to the supervisor the generated entry registers, and the broker's relay goes through its supervisor's handle, pinned to its tenant.
+- c29549e: The delivery broker's shadow recorder is deleted, with its comparison: `ShadowRecorder`, `compareDeliveries`, `witnessQueries`, `comparisonSince`, the `shadow` delivery mode, `/internal/delivery-comparison` (`DELIVERY_COMPARISON_PATH`) and the control plane's `/delivery-broker/comparison` are gone. A scope hands an event to its broker only where its mode owes it the lake or the relay, so a live scope owing neither hands off its intents alone. A control plane from before that still says shadow is read as off. The recorder's tables stay, unread, and their rows are pruned.
+- 7250c66: A connection keeps the outside connector release it runs, by digest (`Connection.releaseDigest`), and staff move it between approved releases. A normal revoke is refused while a connection holds the release (#2614).
+- c0e7cef: An export read can name a wanted type as a member of a contract (`ExportReadInput.offered`, D-89). The producer then releases it to an app bound to the scope for that contract, without the export's `readPermission`, and stamps each event with `offered`. A switched-off or unbound app gets what it always got. Nothing asks for it yet. `PERMISSIONS.md` lists the event members each offer releases, with the read key each skips, and refuses an offered event the module does not export. The release classifier reports events received through an offer separately from the permission keys a bound install holds.
+- 5603d00: An app bound to another for a contract is told that app's events of a member it uses: the directory lists it as a subscriber with the member beside the list, and the relay hands that to the producer's export read (D-89).
+- fc055b6: An outside connector release is held around every call: a start lease written before the approval is read, a revoke that waits for earlier starts, a script entry that refuses a lapsed lease, and a delivery that keeps the release its first attempt ran until it settles.
+- 7f597c6: Process v1 holds on every host (K-77): a write a process's hold admitted fails the process at its next step, and a process that holds nothing has a deadline. The resume switch that held both back is removed: `PROCESS_RESUME_BINDING` and `PROCESS_RESUME_ON` are no longer exported, `SqliteScopeHostOptions.processResume` and the uploader's `processResume` option are gone, and a scope no longer reads `SUBSTRAT_PROCESS_RESUME`.
+- 4a254e8: An app's routes in a routes facet reach the rest of the platform's door (`child`, `attachments`, `storeCall`, `peerAs`, the service accounts, the invite desk, `grantDeclaredShape`) through the door handle, and the door's hooks run in the routes facet (`routesDoorHooks`, `routesFacetHooks`, `defineRoutesHooks`, `loadRoutesFacetHooks`); called by nothing yet.
+- 9a80216: An app's routes in a loaded isolate, its door (Track B, RFC §6.4): vertical-host's `routesFacetDispatch`, `RoutesDoorCalls` and `pinnedNodeFor` on the new `./routes-door` subpath, and `routesThrough` and `routesFacetApp` on `./routes-facet`; the adapter's door handle `defineRoutesDoor`, which `loadRoutesFacet` now binds as `SUBSTRAT_DOOR`. Nothing calls them yet.
+- c72ebd3: An app's routes facet reaches the network only through the platform's egress gate, behind the scope facet's switch (off everywhere), through an exit (`SubstratRoutesEgress`) that writes the asserted tenant as the claim over whatever the routes wrote.
+- ffc1fae: An app beside supervised scopes may run its own routes in their facet with `substrat.entry.routesFacet: true`, off by default: the generated entry imports no routes module, serves its door to the routes through handles pinned to the tenant, and runs the door module's hooks in the facet (`renderRoutesFacet`, `bridgedDoorOptions`, `localRoutesFacet`). `substrat push` packs the routes facet only for a platform that says it ships one, `--check` refuses it, and `substrat serve` binds it.
+- 72f95ec: The platform's side of an app's routes in a loaded isolate (Track B, RFC §6.4): `loadRoutesFacet`, the live-read handle `defineRoutesLiveDoor`, and `liveReadsThrough` on the new `./routes-facet` subpath. Nothing calls them yet.
+- d561e17: A release whose scopes are supervised may carry its routes as a routes facet: behind the control plane's own `routesFacets` switch, off by default, the uploader puts the platform's routes module in front of the app's entry, which hands each routed request to the routes facet with the tenant pinned before any of the app's code runs (`platformRoutesFacetDecision`, `registerRoutesDoor`, `routesFacetHooksFrom`, contracts' `./routes-dispatch`). The door's own paths (`ROUTES_DOOR_PATHS`) never reach the routes, and a request handed on keeps the platform's records of it.
+- 5b6b6a7: Track B: the platform can register, read, withdraw and roll back a move of one existing scope into a facet on a deployed app, behind `SCOPE_FACET_MOVE_APPS` (unset everywhere); each staff move is written to the admin log.
+- cbe21a1: A scope's move into a facet continues across wakes: a wake copies for its budget, pauses at a page boundary with the capture and the stage held open, and the next wake reads on from there (`FacetMovePaused`, `defineScopeDO`'s `facetMoveWake`).
+- 186bf65: A supervised scope can hold the control plane's export, restore, rewind, redaction and delete to its own check of the control plane's version 2 signature, arguments included, behind `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM`, off by default (#3466). The platform entry now hands the control plane's verified call envelope and signature on to the app's door. A held restore's dump travels once, in the signed body.
+
+### Patch Changes
+
+- d6aa6cf: K-69: every script the hosted uploader uploads or serves is bound `SUBSTRAT_CADENCE_DUE=alarm`, so a schedule with a fixed cadence runs from its scope's own alarm with no setting. The `VERTICAL_CADENCE_DUE` switch, on in production since 12 December with no rollback, is no longer read. A script uploaded before keeps its bindings until its app is pushed or served again.
+- 3816de8: K-69: a scope's own wake drains its platform requests wherever the control plane binds the drain object, and the tenant due index is noted into, read and nudged from wherever it is bound. `SCOPE_WAKE_PHASES` now names only the lake drain (`events`; `platform-requests` is accepted and changes nothing), and `TENANT_DUE_INDEX_NOTES` is no longer read. Both were on in production since 9 and 11 December with no rollback.
+- 119f85d: A signed delete retried on a warm object form whose storage a first delete already wiped reaches the delete again, instead of failing on the missing meta table until the object restarts. A rewind the supervisor refuses for its signature is a definite refusal (`rewind refused: `), so the host drops the switch-hold claim it wrote for it rather than arming it.
+- Updated dependencies [05217cb]
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [7f597c6]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/kernel@0.270.0
+  - @substrat-run/contracts@0.264.0
+  - @substrat-run/model-view@0.16.0
+
+## 0.269.0
+
+### Minor Changes
+
+- e7fa814: Read a login's tenant rows in bounded directory pages while preserving tenant routing and access logs.
+- 06c68d8: A module can take an event through a use (D-89): `events.uses: [{ use: '@acme/items@1', event: 'item-added' }]`, with its handler at `imports['@acme/items@1']['item-added']`. An event its producer stamps as that member (`offered`) runs the handler as this app, from whichever install the tenant bound, with no `peers` entry; the kill switch still holds. `PERMISSIONS.md` lists each such event. Nothing stamps an event yet.
+- 50f486a: A person's call arriving through another app as a peer call may start a process (K-80, amending K-77): the run keeps that call's delegated keys and calling app, and every step runs under them again, so a step outside the keys, or one while the app is switched off, does not run.
+- 9cff2d3: A dependent's binding to its people master records that it is the master's (`peer_bindings.people`, K-63): the install's people step and a person's pick of the master on the peers panel write it, a moved binding keeps it, and `PeerBinding.people` reads it. A control plane switched to `PEOPLE_MASTER_BINDING=enforce` refuses an install's peer call to its people master without such a binding, in the directory and in the routing read model alike; off by default. Staff can record the bindings made before with `POST /people-bindings/backfill`, a dry run unless `PEOPLE_BINDING_BACKFILL=on` lets it write.
+- e36b63b: A queued call from another app may start a process in its target (K-81, proposed, amending K-77; D-90 step 3). The process runs each step as the calling app, with its start key checked again before every step, so a revoked grant stops it at the next one. A synchronous call, or a call asking who a person is, is refused. The door answers the run beside the result, and `POST /internal/vertical-run-status` reads it for that app alone. The control plane's drain keeps a call that started a process pending, follows the run each pass and settles the intent when the run ends.
+
+### Patch Changes
+
+- aaad075: Keep container passes running while their box is idle and preserve the full pass deadline when startup completes during timeout setup.
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/model-view@0.15.0
+
 ## 0.268.0
 
 ### Minor Changes

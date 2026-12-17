@@ -143,19 +143,28 @@ const workspace = `catalog:
   hono: ^4.13.13
   '@scope/x': 1.0.0
 
+catalogs:
+  docs:
+    # a second line of a package the default catalog also holds
+    hono: 4.12.0
+  other:
+    zod: 3.25.0
+
 overrides:
   hono: 'catalog:'
   'a>@scope/x': catalog:default
+  'c>hono': catalog:docs
   b: 2.0.0
 `;
 
-test('a catalog reference in an override reads the catalog entry of the package it overrides', () => {
-  assert.deepEqual(effectiveOverrides(workspace), { hono: '^4.13.13', 'a>@scope/x': '1.0.0', b: '2.0.0' });
+test('a catalog reference in an override reads the entry of the catalog it names, for the package it overrides', () => {
+  assert.deepEqual(effectiveOverrides(workspace), { hono: '^4.13.13', 'a>@scope/x': '1.0.0', 'c>hono': '4.12.0', b: '2.0.0' });
 });
 
-test('a catalog reference with no entry, or to a named catalog, throws', () => {
-  assert.throws(() => effectiveOverrides(workspace.replace('  hono: ^4.13.13\n', '')), /catalog has no hono/);
-  assert.throws(() => effectiveOverrides(workspace.replace("hono: 'catalog:'", 'hono: catalog:other')), /names a catalog/);
+test('a catalog reference with no entry in the catalog it names throws', () => {
+  assert.throws(() => effectiveOverrides(workspace.replace('  hono: ^4.13.13\n', '')), /but the catalog has no hono/);
+  assert.throws(() => effectiveOverrides(workspace.replace("'c>hono': catalog:docs", "'c>hono': catalog:other")), /catalog other has no hono/);
+  assert.throws(() => effectiveOverrides(workspace.replace("'c>hono': catalog:docs", "'c>hono': catalog:missing")), /catalog missing has no hono/);
 });
 
 const lockfile = `lockfileVersion: '9.0'

@@ -19,7 +19,10 @@
  * The pool's main module is the generated entry re-exported beside one plain object, `ScratchDO`,
  * whose storage the fence test fills before it constructs the generated scope class over it. Beside it
  * runs the same declaration with `scopes: "new-supervised"`, the entry of an app that runs both scope
- * classes: its own two classes under bindings of their own, reached as `https://both.test`.
+ * classes: its own two classes under bindings of their own, reached as `https://both.test`. And the
+ * declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as `https://routes.test`:
+ * an entry that imports no routes, whose routes run in the facet `bundleRoutesFacet` packages (bound
+ * as `ROUTES_FACET`), loaded through the same loader, as a local run loads it.
  *
  * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
  * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
@@ -30,7 +33,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
-import { bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
+import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
 import { bundledEntry } from '../../tools/bundled-entry.mjs';
@@ -106,6 +109,8 @@ const entry = join(out, 'worker.generated.ts');
 writeFileSync(entry, renderEntry({ ...configAt(out, facts), supervisor: { app: slug } }));
 // The entry of an app that runs both classes, under the names a push binds (`SCOPE`, `SCOPE_SUPERVISED`).
 writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, newScopesOnly: true } }));
+// The entry whose routes run in their facet (25d A): it shares the scope class above.
+writeFileSync(join(out, 'routes.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, routesFacet: true } }));
 // The packaged facet, as a push would carry it; the probe below is bundled on top of it.
 writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
 writeFileSync(
@@ -134,14 +139,19 @@ writeFileSync(
 import { DurableObject } from 'cloudflare:workers';
 import supervised from './worker.generated.js';
 import both from './both.generated.js';
+import routes from './routes.generated.js';
 export * from './worker.generated.js';
 export { ScopeDO as BothScopeDO, SupervisedScopeDO } from './both.generated.js';
+// The routes facet's two handles, which a local run's loader reaches through the script's own exports.
+export { RoutesDoorHandle, RoutesLiveDoor } from './routes.generated.js';
 export class ScratchDO extends DurableObject {}
 export default {
-  fetch: (request: Request, env: any, ctx: ExecutionContext) =>
-    new URL(request.url).hostname === 'both.test'
-      ? both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx)
-      : supervised.fetch(request, env, ctx),
+  fetch: (request: Request, env: any, ctx: ExecutionContext) => {
+    const host = new URL(request.url).hostname;
+    if (host === 'both.test') return both.fetch(request, { ...env, SCOPE: env.BOTH_SCOPE, SCOPE_SUPERVISED: env.BOTH_SUPERVISED }, ctx);
+    if (host === 'routes.test') return routes.fetch(request, env, ctx);
+    return supervised.fetch(request, env, ctx);
+  },
 };
 `,
 );
@@ -175,6 +185,8 @@ writeFileSync(
       ROUTER_SECRET: 'test-router-secret',
       SUBSTRAT_VERSION_ID: '01JTESTSVPRV1SED0000000000',
       SCOPE_FACET: new TextDecoder().decode(await bundledEntry(join(out, 'probe-facet.ts'), { nodeCompat: true })),
+      // Todo's routes facet, as the CLI packages it: what `routes.test` loads.
+      ROUTES_FACET: await bundleRoutesFacet(here),
     },
   }),
 );

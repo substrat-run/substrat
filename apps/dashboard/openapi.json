@@ -17529,6 +17529,14 @@
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
                                     }
                                   },
+                                  "events": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
+                                    }
+                                  },
                                   "declaredBy": {
                                     "minItems": 1,
                                     "type": "array",
@@ -18097,6 +18105,14 @@
                                       "type": "string",
                                       "maxLength": 41,
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
+                                    }
+                                  },
+                                  "events": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
                                     }
                                   },
                                   "declaredBy": {

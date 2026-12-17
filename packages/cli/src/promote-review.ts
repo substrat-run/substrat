@@ -82,6 +82,8 @@ export async function readPromoteReview(opts: {
   channel: string;
   /** The version to review; the newest admitted one when absent. */
   versionId?: string;
+  /** A copy waiver requires a binding even for an empty or unchanged channel. */
+  copyWaiver?: boolean;
 }): Promise<PromoteReview> {
   const client = planeFor(opts.controlPlaneUrl, opts.header);
   // Every read must throw when it did not happen: a failure folded into null reads as "declares
@@ -107,8 +109,10 @@ export async function readPromoteReview(opts: {
     channel: opts.channel,
     incoming: { versionId: incoming.id, version: incoming.version },
   };
+  const migrations = () => get(() => client.getVersionMigrations<MigrationDiff>(opts.slug, incoming.id, servingId));
   if (servingId === null) {
-    const first = { ...base, serving: null, servingRegistry: null, incomingRegistry: null, migrations: null, exportBreaks: null, review: null };
+    const binding = opts.copyWaiver ? (await migrations()).review : undefined;
+    const first = { ...base, serving: null, servingRegistry: null, incomingRegistry: null, migrations: null, exportBreaks: null, review: binding ? reviewToken(binding) : null };
     return { ...first, needs: [], command: commandFor(first, []) };
   }
   const same = servingId === incoming.id;
@@ -116,7 +120,7 @@ export async function readPromoteReview(opts: {
   const [servingRegistry, incomingRegistry, read, exportBreaks] = await Promise.all([
     registry(servingId),
     same ? undefined : registry(incoming.id),
-    same ? undefined : get(() => client.getVersionMigrations<MigrationDiff>(opts.slug, incoming.id, servingId)),
+    same && !opts.copyWaiver ? undefined : migrations(),
     same ? undefined : get(() => client.promotionImpact(opts.slug, opts.channel, incoming.id)),
   ]);
   const review: PromoteReviewBinding | undefined = read?.review;
@@ -125,7 +129,7 @@ export async function readPromoteReview(opts: {
     serving: { versionId: servingId, version: labelOf(servingId) },
     servingRegistry,
     incomingRegistry: incomingRegistry === undefined ? servingRegistry : incomingRegistry,
-    migrations: read?.migrations ?? null,
+    migrations: same ? null : read?.migrations ?? null,
     exportBreaks: exportBreaks && (exportBreaks.affected.length > 0 || (exportBreaks.otherTenants ?? 0) > 0) ? exportBreaks : null,
     review: review ? reviewToken(review) : null,
   };
@@ -136,6 +140,9 @@ export async function readPromoteReview(opts: {
 // The gate can see a digest change the stored diffs do not show, or a stranded
 // install after the channel moved. Keep those decisions in the command and the review.
 export function refusedReview(review: PromoteReview, refusal: PromotionWaiting): PromoteReview {
+  if (refusal.needs.includes('--without-copy') && !review.review) {
+    throw new Error('The current review could not be read. Retry the promotion with a copy.');
+  }
   const needs = ACK_FLAGS.filter((flag) => review.needs.includes(flag) || refusal.needs.includes(flag));
   const exportBreaks = refusal.exportBreaks ?? review.exportBreaks;
   return { ...review, needs, exportBreaks, exportBreakCounts: refusal.exportBreakCounts, command: commandFor(review, needs) };

@@ -114,7 +114,7 @@ import {
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
-import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
+import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
@@ -488,7 +488,7 @@ function credentialRefused(env: Env, hostname: string, problem: Problem): Respon
 
 /** Resolve, check the binding, inject, send (#3476). Only reached with injection on and a declared host. */
 async function injectAndSend(request: Request, hostname: string, reference: string, env: Env): Promise<Response> {
-  const injected = await inject(request, hostname, reference, env.OUTBOUND_POLICY, env);
+  const injected = await inject(request, hostname, reference, resolutionCallerOf(env.OUTBOUND_POLICY), env);
   if (!injected.ok) {
     const problem = 'code' in injected ? byCode(injected.code, injected.detail) : problemForStatus(injected.status, injected.detail);
     return credentialRefused(env, hostname, problem);

@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -481,6 +481,15 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
  * which means what `failed` always means: it may have stopped part-way.
  */
 export const AUDITED_CALL_DEADLINE_MS = 60_000;
+
+/**
+ * How long a rollback of a scope out of its facet may run (#3466, scope-facets.md §6). Its copy runs
+ * inline in the request and is as large as the scope's move in was, which a wake may have run for
+ * minutes, so `AUDITED_CALL_DEADLINE_MS` would cut every large rollback off part-way and leave the
+ * transition claimed until its lease lapsed. Sized to that lease (adapter-cloudflare's
+ * `SCOPE_TRANSITION_LEASE_MS`, 15 minutes), past which the scope's claim is no longer this call's.
+ */
+export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
 
 /**
  * How long one call of a paged copy may run (#2450): a page read, a page staged, a stage dropped.
@@ -1250,7 +1259,7 @@ export class VerticalClient {
   async listPlatformRequests(
     tenantId: TenantId,
     scopeId: ScopeId,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
     issuerMailBrokerAfter?: (after: string | undefined) => void,
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams({
@@ -1308,7 +1317,7 @@ export class VerticalClient {
     tenantId: TenantId,
     scopeId: ScopeId,
     after: string | null,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
   ): Promise<PlatformRequestPage> {
     const q = new URLSearchParams({
       tenantId,
@@ -2983,46 +2992,57 @@ export class VerticalClient {
   }
 
   /**
-   * K-74, A5 (#3471): one tenant's shadow comparison from this deployment's delivery broker: what the
-   * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
-   * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
-   *
-   * #3684: `filter` narrows it to one scope and to what was committed since an instant (as
-   * `comparisonSince` writes it). The answer must name each filter asked for in its own `filter`: a
-   * deployment from before #3684 ignores the parameters and answers the unfiltered comparison, which
-   * is never shown under a filtered label.
+   * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
+   * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
+   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * changed the scope.
    */
-  async deliveryComparison(
-    tenantId: TenantId,
-    cursor?: string,
-    environment?: string,
-    filter: { scopeId?: string; since?: string } = {},
-  ): Promise<unknown> {
-    // #3639: a named environment's broker; production's names none, as before.
-    const q = new URLSearchParams({
-      tenantId,
-      ...(cursor ? { cursor } : {}),
-      ...(environment ? { environment } : {}),
-      ...(filter.scopeId ? { scopeId: filter.scopeId } : {}),
-      ...(filter.since ? { since: filter.since } : {}),
-    });
-    const answer = await this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
-    const named = (answer as { filter?: { scopeId?: unknown; since?: unknown } } | null)?.filter;
-    if ((filter.scopeId && named?.scopeId !== filter.scopeId) || (filter.since && named?.since !== filter.since)) {
-      throw new ControlPlaneError(
-        501,
-        "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684) — redeploy it",
-      );
-    }
-    // A named environment's answer must say it is that environment's: a deployment from before #3639
-    // ignores the parameter and answers production's comparison, which is never shown as another's.
-    if (environment && (answer as { environment?: unknown } | null)?.environment !== environment) {
-      throw new ControlPlaneError(
-        501,
-        `this deployment's delivery broker did not answer for environment ${environment} (#3639) — redeploy it`,
-      );
-    }
-    return answer;
+  async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
+    return this.facetMoveAnswer(
+      'facet-move state',
+      facetMoveState,
+      await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
+  async requestFacetMove(scopeId: ScopeId): Promise<FacetMoveRequested> {
+    return this.facetMoveAnswer(
+      'facet-move',
+      facetMoveRequested,
+      await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet-move withdraw',
+      facetMoveWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /**
+   * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
+   * tombstoned and the route moved back. Bounded by `deadlineMs` (`FACET_ROLLBACK_DEADLINE_MS` unless
+   * named); a call that times out may have rolled the scope back, which the state read says.
+   */
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = FACET_ROLLBACK_DEADLINE_MS): Promise<FacetRolledBack> {
+    return this.facetMoveAnswer(
+      'facet rollback',
+      facetRolledBack,
+      await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  private facetMoveAnswer<T>(verb: string, schema: z.ZodType<T>, answer: unknown): T {
+    const parsed = schema.safeParse(answer);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape`);
+    return parsed.data;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */
@@ -3174,6 +3194,10 @@ export class VerticalClient {
    * asynchronous peer call, whose caller the platform took from the scope it drained the
    * intent from. The door at the other end admits it (declared peer, switch on, operation
    * allowlisted) and every check inside runs as `{ vertical, scope }`.
+   *
+   * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
+   * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header.
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3182,8 +3206,10 @@ export class VerticalClient {
     operation: string;
     input?: unknown;
     idempotencyKey?: string;
+    /** K-77 step 3: the process run the call started in the target, as the calling app reads it. */
+    onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
-    const { result } = await this.postInternal<{ result: unknown }>(
+    const answer = await this.postInternal<unknown>(
       '/internal/vertical-invoke',
       {
         caller: input.caller,
@@ -3194,8 +3220,33 @@ export class VerticalClient {
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
       },
       'peer call',
+      undefined,
+      // The second is for the target's line, and the one of the two the platform entry hands on
+      // beside a signed call's envelope (`PEER_CALL_PLACED_HEADER`).
+      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED, [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE },
     );
-    return result;
+    const parsed = queuedPeerAnswer.safeParse(answer);
+    // The run is a promise the target made about what it is still doing: one that does not parse is
+    // never read as "no process", which would settle the call done while the target is still at it.
+    if (!parsed.success) throw new Error('the peer call was answered in a shape this platform does not read');
+    if (parsed.data.process !== undefined) input.onProcess?.(parsed.data.process);
+    return parsed.data.result;
+  }
+
+  /**
+   * K-77 step 3 (a proposed amendment): follow a process run the calling app started in this
+   * deployment by a queued call (`verticalInvoke`'s `onProcess`). `null` when the deployment does not
+   * know the run as that app's: never read as "ended".
+   */
+  async verticalRunStatus(input: { caller: VerticalCaller; tenantId: TenantId; scopeId: ScopeId; runId: string }): Promise<ProcessRunStatus | null> {
+    const answer = await this.postInternal<unknown>(
+      '/internal/vertical-run-status',
+      { caller: input.caller, tenantId: input.tenantId, scopeId: input.scopeId, runId: input.runId },
+      'peer call',
+    );
+    const parsed = z.object({ run: processRunStatus.nullable() }).safeParse(answer);
+    if (!parsed.success) throw new Error('the process status was answered in a shape this platform does not read');
+    return parsed.data.run;
   }
 
   /**
@@ -3282,7 +3333,7 @@ export class VerticalClient {
   }
 
   /** `deadlineMs` bounds the call (#2064): past it the request is aborted and answered 504. */
-  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number): Promise<T> {
+  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number, headers?: Record<string, string>): Promise<T> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     // The request and the reading of its answer are ONE exchange, so a deadline bounds both.
     const exchange = async (signal?: AbortSignal): Promise<T> => {
@@ -3290,6 +3341,7 @@ export class VerticalClient {
         this.options.fetch(`${base}${path}`, {
           method: 'POST',
           headers: {
+            ...headers,
             'content-type': 'application/json',
             [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
           },
@@ -3306,6 +3358,18 @@ export class VerticalClient {
   /** A platform-authenticated GET to the vertical's `/internal/*` surface. */
   private async getInternal<T>(path: string): Promise<T> {
     return this.parseInternal<T>('introspection', path, await this.getInternalResponse(path));
+  }
+
+  /** `getInternal`, with the request and the reading of its answer bounded as one exchange. */
+  private async getInternalWithin<T>(path: string, verb: string, deadlineMs: number): Promise<T> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, deadlineMs, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${path}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret }, signal }),
+      );
+      if (!res.ok) throw await this.refusal(verb, res);
+      return this.parseInternal<T>(verb, path, res);
+    });
   }
 
   /** `getInternal`'s request, answering the response itself, for a caller that reads a header too. */

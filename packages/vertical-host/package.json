@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/vertical-host",
-  "version": "0.268.0",
+  "version": "0.270.0",
   "description": "The platform's /internal/* surface + error envelope, authored once — mount it in a vertical worker instead of re-copying the control-plane contract",
   "license": "AGPL-3.0-only",
   "repository": {
@@ -32,6 +32,14 @@
     "./node": {
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
+    },
+    "./routes-door": {
+      "types": "./dist/routes-door.d.ts",
+      "default": "./dist/routes-door.js"
+    },
+    "./routes-facet": {
+      "types": "./dist/routes-facet.d.ts",
+      "default": "./dist/routes-facet.js"
     }
   },
   "files": [

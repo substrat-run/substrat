@@ -115,7 +115,7 @@ These are recorded rather than fixed:
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->176 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->177 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -167,7 +167,7 @@ How the platform works **today** — present tense. A document here may not open
 | document | status | |
 |---|---|---|
 | [api-surface.md](architecture/api-surface.md) | `built` | Every app serves its own OpenAPI; Scalar renders it. |
-| [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `built` | The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it. |
+| [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `historical` | The protocol that proved one controlled event of the pilot app reached the lake through its broker, once, sealed and within seconds, with the drain shipping nothing. A record: the pilot is signed off and its check removed. |
 | [connections.md](architecture/connections.md) | `built` | The integrations hub: connections, connectors, executor runtime. |
 | [console-data-source.md](architecture/console-data-source.md) | `building` | One query-first contract the console's views read; each source declares what it can answer. |
 | [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-app deployments sit on. |

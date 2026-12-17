@@ -184,6 +184,33 @@ describe('the team-scoped deployments write routes ask the caller’s role (#159
       { waitUntil: () => undefined, passThroughOnException: () => undefined },
     );
 
+  it('gates both CLI writes with the current dashboard role before looking up an app or install', async () => {
+    const node = { tenantId: tenant, scopeId: null };
+    const admin = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: admin, roleKey: 'admin', node });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: tenant, scopeId: dashScope });
+    const check = async (id: string, expected: number) => {
+      const plane = tenantPlane(host, staff, {
+        authenticateBuilder: async () => ({ actor: staff, tenantId: tenant, tenantSlug: 'roles', person: { id, verifiedEmail: 'person@example.test' } }),
+        appManagement: { allowed: (team, subject) => StudioAccess.prototype.allowed.call({ env }, team, subject) },
+      });
+      const before = await host.admin.auditLog(staff);
+      for (const suffix of ['', `/${ulid()}/update`]) {
+        const response = await plane.request(`/tenants/${tenant}/installs${suffix}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(suffix ? {} : { vertical: 'missing' }),
+        });
+        expect(response.status).toBe(expected);
+      }
+      expect(await host.admin.auditLog(staff)).toEqual(before);
+    };
+    for (const id of [subs.owner, 'sub-admin', subs.member]) await check(id, 404);
+    for (const id of [subs.viewer, 'stranger']) await check(id, 403);
+    const member = (await host.admin.resolveIdentity(tenant, PROVIDER, subs.member))!.principal;
+    await host.admin.unassignRole(staff, { principalId: member, roleKey: 'member', node });
+    await check(subs.member, 403);
+  });
+
   it('resolves Studio membership and checks current app management access for each call', async () => {
     const allowed = (subject: string) => StudioAccess.prototype.allowed.call({ env }, tenant, subject);
     const admin = principalId.parse(ulid());

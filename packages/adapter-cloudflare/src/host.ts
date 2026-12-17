@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -178,6 +178,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   type EventEffectsInput,
@@ -356,6 +357,10 @@ import {
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideConnectorStart,
+  type OutsideConnectorStartAsk,
+  connectionId,
   studioBuilderAdmission,
   studioInstallConfirmation,
 } from '@substrat-run/contracts';
@@ -559,6 +564,7 @@ import {
   assertWaitsNameProcesses,
   declaredJobsOf,
   PROCESS_NO_STARTER_NOTE,
+  processStarterSubject,
   startedUnderOf,
   type ProcessPass,
   type ProcessPassHooks,
@@ -916,6 +922,7 @@ const toConnection = (r: ConnectionDoRow): Connection =>
     createdAt: r.created_at,
     revokedAt: r.revoked_at,
     ownerScopeId: r.owner_scope_id,
+    releaseDigest: r.release_digest ?? null,
   });
 
 export interface ControlPlaneStub {
@@ -1784,6 +1791,14 @@ export interface ControlPlaneStub {
   insertConnectionAndAudit: AuditRequired<ControlPlaneStub['insertConnection']>;
   updateConnectionSecretAndAudit: AuditRequired<ControlPlaneStub['updateConnectionSecret']>;
   revokeConnectionAndAudit: AuditRequired<ControlPlaneStub['revokeConnection']>;
+  // #2614: an outside connector release chosen by a connection, and revoked while none holds it.
+  selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntry): Promise<boolean>;
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<{ connections: string[]; deliveries: string[] }>;
+  // #2614: the provider's hold around an outside connector release (outside-connectors.md §3).
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart>;
+  endOutsideConnectorStart(startId: string): Promise<void>;
+  settleOutsideConnectorDelivery(key: string): Promise<void>;
+  outsideConnectorStartsPending(provider: string, digest: string): Promise<string | null>;
   linkIdentityAndAudit: AuditRequired<ControlPlaneStub['linkIdentity']>;
   unlinkIdentityAndAudit: AuditRequired<ControlPlaneStub['unlinkIdentity']>;
   markAccessLogDrainedAndAudit: AuditRequired<ControlPlaneStub['markAccessLogDrained']>;
@@ -1838,8 +1853,6 @@ interface ScopeStubRpc {
   ): Promise<{ answers: TogetherAnswerWire[] } | { failure: WireFailure } | SystemDoorMoved>;
   /** Process v0: why a process run's next step may not run, or null (`processStepRefusal`, in the DO's queue). */
   processStepCheck(runId: string, tenantId: TenantId, scopeId: ScopeId): Promise<string | null>;
-  /** Process v1: whether this scope runs under the resume switch (`SUBSTRAT_PROCESS_RESUME`), as it reads it. */
-  processResumeHere(): Promise<boolean>;
   /** RFC wire-signing §4: spend a signed call's nonce here (`claimWireNonceLocal`). */
   claimWireNonce(nonce: string, until: number): Promise<boolean>;
   /** #3466: a relayed message's proof, verified and taken by a scope's supervisor (`relaySignedLocal`). */
@@ -2231,6 +2244,8 @@ interface ScopeStubRpc {
   principalHoldings(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId): Promise<Holdings | null>;
   /** D-90: a process run's status, as the person (`processRunStatusFor`), or null. */
   processRunStatus(principal: PrincipalId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
+  /** The kernel's `process.ts` rule 12: a run another app started by a queued call, as that app reads it, or null. */
+  appProcessRunStatus(vertical: string, callerScope: ScopeId, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null>;
   /** `grantToSystem`'s scope-level write (#1666): `false`, and nothing written, while the
    *  module's schedule kill switch is off on this scope. */
   writeSystemGrant(moduleId: string, relation: string, object: string, expiresAt: string | null): Promise<boolean>;
@@ -2462,6 +2477,8 @@ interface ScopeStubRpc {
   requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  /** Track B: withdraw a move registered on the scope and not yet run. */
+  withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -4787,6 +4804,18 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async processDoor(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId, as?: PrincipalId, approval?: string): Promise<ScopeStub> {
     if (!run.started_by || !run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
+    const starter = processStarterSubject(run.started_by);
+    if (as === undefined && starter.kind === 'vertical') {
+      // The kernel's `process.ts` rule 12: a process another app started by a queued call runs
+      // through that app's peer door, gated and pinned as its calls are (#2029), and the ScopeDO
+      // admits the peer (declared, switched on, the operation allowed) on every step's invoke.
+      const door = await this.openDoor('peer', starter.id, scopeId);
+      return this.buildStub(
+        tenantId, scopeId, undefined, undefined, door, undefined, undefined, undefined,
+        { vertical: starter.id, scope: starter.scope }, null, undefined, undefined,
+        { runId: run.id, owner: run.lease_owner, approval },
+      );
+    }
     // K-77 as amended 2026-12-11: the starter's steps run under the delegation the run started under,
     // through the calling app's peer door as `personDoor` opens it (the name `peers` uses, the rewind
     // hold, the pin), so the scope re-applies the ceiling and admits the app at every step. An
@@ -4810,11 +4839,8 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     door: (pass: object) => Promise<SubjectDoor>,
-    resume: () => Promise<boolean>,
   ): ProcessPassHooks {
     return {
-      // Process v1: the switch is the scope's, read where the scope reads it.
-      resume,
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
       openAs: async (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async (pass) => {
@@ -4888,7 +4914,7 @@ export class CloudflareScopeHost implements ScopeHost {
           ? this.processDoor(run, tenantId, scopeId)
           : this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       stepRefusal: (run) => (this.isProcessRun(run) ? () => stub.processStepCheck(run.id, tenantId, scopeId) : undefined),
-      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId, (pass) => doorFor(run, pass), () => stub.processResumeHere()) : undefined),
+      process: (run) => (this.isProcessRun(run) ? this.processHooks(run, tenantId, scopeId, (pass) => doorFor(run, pass)) : undefined),
       openSystemScope: async (run, pass) => this.buildStub(tenantId, scopeId, undefined, undefined, await doorFor(run, pass)),
       openAttachments: async (run, pass) =>
         this.systemAttachmentsThrough(await doorFor(run, pass), run.module_id as ModuleId, tenantId, scopeId),
@@ -5797,8 +5823,16 @@ export class CloudflareScopeHost implements ScopeHost {
    * the row; this end just destroys its own bytes.
    */
   async deleteScopeLocal(scopeId: ScopeId, tenantId?: TenantId): Promise<void> {
-    if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
-    await this.scopeStub(scopeId).destroyStorage();
+    if (this.platformProof !== undefined) {
+      // #3466: a supervisor may refuse the call at `destroyStorage`, so that runs first and the stores
+      // are wiped only once it was admitted: a refusal then leaves the scope whole, stores included.
+      // A failed wipe after it is retried as a whole, and destroying a destroyed scope is a no-op.
+      await this.scopeStub(scopeId).destroyStorage();
+      if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
+    } else {
+      if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
+      await this.scopeStub(scopeId).destroyStorage();
+    }
     // #1819: a deleted scope runs nothing; its claims go with it. Best effort, never a failed reap.
     await this.switchHoldsStub()
       .switchHoldRelease(scopeId, null, null)
@@ -9076,6 +9110,11 @@ export class CloudflareScopeHost implements ScopeHost {
       ...(principal !== undefined && sessionId === undefined && delegation === undefined && processPass === undefined
         ? { runStatus: (runId: string) => stub.processRunStatus(principal, tenantId, scopeId, runId) }
         : {}),
+      // Rule 12 of the kernel's `process.ts`: the app that started a process by a queued call reads
+      // its own run through its peer door, as the instance that started it. Never a person question.
+      ...(verticalCaller !== undefined && verticalCaller.asks === undefined && processPass === undefined
+        ? { runStatus: (runId: string) => stub.appProcessRunStatus(verticalCaller.vertical, verticalCaller.scope, tenantId, scopeId, runId) }
+        : {}),
       ...(principal !== undefined && processPass === undefined
         ? {
             readTogether: async (reads: readonly TogetherRead[], readOptions?: ReadTogetherOptions): Promise<TogetherAnswer[]> => {
@@ -11998,6 +12037,23 @@ export class CloudflareScopeHost implements ScopeHost {
       recordOutsideConnectorRelease: async (actor, entry) => {
         await this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry);
       },
+      revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
+        const holders = await this.directory('revokeOutsideReleaseUnlessSelected', entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX,
+          this.adminEntry(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry));
+        return { connections: holders.connections.map((id) => connectionId.parse(id)), deliveries: holders.deliveries };
+      },
+      beginOutsideConnectorStart: async (ask) => this.cp.beginOutsideConnectorStart(ask),
+      endOutsideConnectorStart: async (startId) => this.cp.endOutsideConnectorStart(startId),
+      settleOutsideConnectorDelivery: async (key) => this.cp.settleOutsideConnectorDelivery(key),
+      outsideConnectorStartsPending: async (provider, digest) => this.cp.outsideConnectorStartsPending(provider, digest),
+      selectOutsideConnectorRelease: async (actor, selection) => {
+        const row = await this.cp.readConnection(selection.connectionId);
+        if (!row) throw new Error(`connection not found: ${selection.connectionId}`);
+        return this.directory('selectConnectorReleaseAndAudit', selection.connectionId, selection.from, selection.to,
+          this.adminEntry(actor, 'selectOutsideConnectorRelease', { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
+            { digest: selection.from },
+            { id: selection.connectionId, provider: row.provider, digest: selection.to, approvalId: selection.approvalId }));
+      },
       listScopeTables: async (actor, tenantId, scopeId): Promise<ScopeTable[]> => {
         // K-3 cross-check on the shared directory BEFORE reaching the scope DO: a pair
         // that does not resolve is unreachable, never another tenant's database.
@@ -13418,6 +13474,11 @@ export class CloudflareScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         await this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
       },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        await this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+      },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = brokerDeadLetterAudit.parse(entry);
@@ -14535,7 +14596,27 @@ export class CloudflareScopeHost implements ScopeHost {
   }
 
   private scopeStub(scopeId: ScopeId): ScopeStubRpc {
-    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs);
+    return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof);
+  }
+
+  /**
+   * #3466, Track B row 25: the control plane's proof of the door call this view serves; `null` when the
+   * door holds the call to one and it carries none, `undefined` on a host that is no such view.
+   */
+  private platformProof: SignedPlatformProof | null | undefined;
+
+  /**
+   * #3466, Track B row 25: this host as it serves one door call the control plane made: every scope
+   * call it makes hands a supervisor the control plane's proof of that call, for the methods the
+   * supervisor holds to it (`PLATFORM_HELD_SCOPE_METHODS`). A view for the one request: it shares
+   * everything with this host but the proof. The platform's door makes it only while
+   * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on, with `null` for a call that carries no envelope, so a
+   * held method is still made as held (and refused at a supervisor) and a delete still asks first.
+   */
+  withPlatformProof(proof: SignedPlatformProof | null): this {
+    const view = Object.create(this) as this;
+    view.platformProof = proof;
+    return view;
   }
 
   /**
@@ -14675,6 +14756,11 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Where one scope's move stands: the class serving it, and a move still owed. */
   async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
     return this.objectFormStub(scopeId).facetMoveState();
+  }
+
+  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
+  async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+    return this.objectFormStub(scopeId).withdrawFacetMove();
   }
 
   /** The shared coordinator has only a placeholder ScopeDO for a scope served by another deployment.
@@ -16511,6 +16597,15 @@ export class CloudflareScopeHost implements ScopeHost {
     signedPeer?: SignedRelayProof,
   ): Promise<unknown> {
     return (await this.verticalStub(caller, tenantId, scopeId, undefined, signedPeer)).invoke(operation, input, options);
+  }
+
+  /**
+   * D-90, K-77 step 3 (a proposed amendment): a process run the calling app started here by a queued
+   * call, as that app reads it through its own peer door (`runStatus` on the peer stub), or null.
+   */
+  async verticalRunStatusLocal(caller: VerticalCaller, tenantId: TenantId, scopeId: ScopeId, runId: string): Promise<ProcessRunStatus | null> {
+    const stub = await this.verticalStub(caller, tenantId, scopeId);
+    return stub.runStatus ? stub.runStatus(runId) : null;
   }
 
   /**

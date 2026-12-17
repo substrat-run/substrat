@@ -3,7 +3,8 @@
  * bundle-level worker lints (`worker-node-imports`, `worker-entry-exports`) walk, so a worker
  * one of them sees cannot be missing from the other.
  *
- * Every tracked `wrangler.jsonc` with a `main`, every vertical whose package.json declares
+ * Every tracked `wrangler.jsonc` with a `main`, each second worker a package deploys from a config
+ * of its own (`SECOND_WORKERS`), every vertical whose package.json declares
  * `substrat.runtimeNeeds` (its config derived the way `substrat push` derives it), and the
  * scaffold template, materialized into `packages/template-check` first. Needs the CLI's `dist`.
  */
@@ -13,6 +14,9 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+/** A worker deployed from a package's second config, beside its `wrangler.jsonc` (#2614: the outside connectors' relay). */
+const SECOND_WORKERS = ['apps/vertical-egress/wrangler.outside-connector.jsonc'];
 
 /** Directories holding a worker: tracked wrangler configs, and verticals declaring runtime needs. */
 function workerDirs() {
@@ -61,6 +65,14 @@ export async function workerEntries() {
     // Not a workspace member (an `examples/*` fixture installs from npm): nothing to resolve.
     if (!existsSync(join(abs, 'node_modules'))) continue;
     workers.push({ name: dir, dir: abs, cfg });
+  }
+  for (const config of SECOND_WORKERS) {
+    const abs = join(ROOT, dirname(config));
+    try {
+      workers.push({ name: config, dir: abs, cfg: experimental_readRawConfig({ config: join(ROOT, config) }).rawConfig });
+    } catch (e) {
+      unreadable.push(`${config}: its deploy config could not be read: ${String(e?.message ?? e).split('\n')[0]}`);
+    }
   }
   // The scaffold's runtime needs, as `create-substrat` writes them into its package.json
   // (`packageJson` in project-files.js): the entry it declares, and no node flag.

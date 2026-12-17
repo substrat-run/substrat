@@ -90,9 +90,9 @@ pnpm add @substrat-run/adapter-cloudflare
 - **The delivery broker** — one Durable Object per (tenant, app, environment) that takes a scope's
   outgoing messages after commit and owns their delivery: retries, a pause per receiver, ordering
   per key and a dead letter kept 14 days. Production's is named `<tenant>/<app>`, as it was before
-  environments; a named environment given connections of its own has a broker of its own. It runs behind two per-tenant switches, both off by default
-  (`DELIVERY_BROKER_SHADOW` beside the drain, `DELIVERY_BROKER_LIVE` as the path for intents), so
-  the control plane's drain is still what delivers today. The pure host runs the same contract.
+  environments; a named environment given connections of its own has a broker of its own. A
+  production install hands its intents to its broker once its running version is recorded as handing
+  everything to it; any other install keeps the control plane's drain. The pure host runs the same contract.
 - **The directory's split objects** — a registry object and one directory object per tenant
   (K-68), created beside `ControlPlaneDO` and kept as a copy of it by a trigger-captured
   dual-write, a backfill and a comparison, each behind its own switch (`DIRECTORY_MIRROR`,
@@ -116,8 +116,8 @@ pnpm add @substrat-run/adapter-cloudflare
   platform's bindings, the alarm and the live-read sockets, and forwards the facet only the listed
   surface; `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet` do the same for the
   delivery broker. A generated entry opts in with `substrat.entry.scopes: "supervised"`. It is shown
-  in local workerd and used by no deployment: every running control plane refuses a push that
-  declares it.
+  in local workerd; an upload carries both facets only where the control plane's `SCOPE_FACETS`
+  switch is on (TEST), and production's refuses a push that declares either.
 - **The tenant's due-work object** — `defineTenantDueWorkDO` keeps one object per tenant whose one
   alarm runs that tenant's due work, instead of a phase of the `*/15` pass (K-69): reaps, the
   cleanup after a preview copy, a custom hostname's issuance and heal, every lifecycle delivery the
@@ -252,10 +252,11 @@ listed them as deferred:
   sweeper in between. The hosted control plane's uploader binds
   `SUBSTRAT_PURGE_DUE=event` on every app it uploads or serves; a job run moves to the
   alarm only once a pass has left one of the scope's `due: 'event'` schedules to it. With
-  `SUBSTRAT_CADENCE_DUE=alarm` beside it (off by default), a schedule with a fixed cadence runs
+  `SUBSTRAT_CADENCE_DUE=alarm` beside it, which the hosted uploader binds too (unset in a self-hosted
+  adapter's own configuration), a schedule with a fixed cadence runs
   from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
-  platform-intent and lake drains can arm the scope's own wake too (behind `SCOPE_WAKE_PHASES`,
-  unset by default). The `*/15` pass still runs, as the check.
+  platform-intent drain arms the scope's own wake too, and so can the lake drain (behind
+  `SCOPE_WAKE_PHASES=events`, unset by default). The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
   erasures owed to apps that take their people from an erased person's app
   (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed

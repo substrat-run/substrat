@@ -78,7 +78,7 @@
  * `routed-geo.ts`, which import nothing, so an entry bundle that imports this subpath pulls in no
  * schema and no zod.
  */
-import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, PEER_CALL_HOLD_HEADER, PEER_CALL_HOLD_QUERY, parentRequestIdOf } from './invocation-record.js';
+import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, PEER_CALL_HOLD_HEADER, PEER_CALL_HOLD_QUERY, PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, parentRequestIdOf } from './invocation-record.js';
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
@@ -1462,7 +1462,8 @@ export function wireStreamSignerOf(settings: { readonly sign?: unknown; readonly
  * the field-coverage sample on a route (the dispatch id that arms the per-response field walk, one
  * ULID as vertical-host reads it), a peer call's parent request id on a call (which links the
  * target's line to the request that made it, read by {@link parentRequestIdOf}), its hold to queries
- * (`PEER_CALL_HOLD_HEADER`, which can only have a call refused, never admitted), and the client's
+ * (`PEER_CALL_HOLD_HEADER`, which can only have a call refused, never admitted), its mark as placed
+ * from a queue (`PEER_CALL_PLACED_HEADER`, which only the target's line reads), and the client's
  * coarse geo on a route (#3708: country, region and continent, each a code exactly as the router
  * writes it, which is what `routedGeo` in `routed-geo.ts` gives back unchanged). Each is a claim
  * its reader already treats as one: the walk's report counts only when the router's own line names
@@ -1477,6 +1478,7 @@ const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value:
   [FIELD_COVERAGE_HEADER, 'route', (value: string) => ULID.test(value)],
   [PARENT_REQUEST_ID_HEADER, 'call', (value: string) => parentRequestIdOf(value) !== undefined],
   [PEER_CALL_HOLD_HEADER, 'call', (value: string) => value === PEER_CALL_HOLD_QUERY],
+  [PEER_CALL_PLACED_HEADER, 'call', (value: string) => value === PEER_CALL_PLACED_QUEUE],
   [GEO_COUNTRY_HEADER, 'route', (value: string) => routedGeo({ country: value }).country === value],
   // A region is a code only beside its own country, which is its first two letters.
   [GEO_REGION_HEADER, 'route', (value: string) => routedGeo({ country: value.slice(0, 2), region: value }).region === value],

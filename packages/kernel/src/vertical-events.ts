@@ -310,6 +310,52 @@ export function exportReadPlan(
 }
 
 /**
+ * D-89 (row 14 step 2): the wanted types this read releases by a binding instead of a key, each
+ * with the stamp its events carry. A type is released so when this scope exports it, the read names
+ * it as a member of a contract (`ExportReadInput.offered`), this scope's running modules offer that
+ * contract with the type among its event members (`offers`), and the consumer is bound here for the
+ * contract (`bound`, the live markers `boundContractsOfApp` reads). The member's name comes from the
+ * directory, which read it off this app's offer; whether the type is offered at all is this scope's
+ * own code to say, since a marker outlives an offer that was dropped and the scope may not run the
+ * version the directory read. A marker for a contract offered without the type releases nothing, as
+ * it holds no key at the call door (`boundOfferedKeys`).
+ */
+export function bindingReleases(
+  exports: ReadonlyMap<string, EventExport>,
+  offers: ReadonlyMap<string, { readonly events: ReadonlySet<string> }>,
+  offered: ExportReadInput['offered'],
+  bound: readonly string[],
+): Map<string, { contract: string; event: string }> {
+  const out = new Map<string, { contract: string; event: string }>();
+  for (const o of offered ?? []) {
+    if (exports.has(o.type) && offers.get(o.contract)?.events.has(o.type) && bound.includes(o.contract)) {
+      out.set(o.type, { contract: o.contract, event: o.event });
+    }
+  }
+  return out;
+}
+
+/** The read keys the consumer must still hold: those of the planned types no binding released. */
+export function keysStillNeeded(
+  exports: ReadonlyMap<string, EventExport>,
+  types: readonly string[],
+  released: ReadonlyMap<string, unknown>,
+): string[] {
+  return [...new Set(types.filter((t) => !released.has(t)).map((t) => exports.get(t)!.readPermission))].sort();
+}
+
+/** Each event of a type a binding released carries the member it is (`ExportedEvent.offered`). */
+export function stampReleased<E extends { type: string }>(
+  events: readonly E[],
+  released: ReadonlyMap<string, { contract: string; event: string }>,
+): (E & { offered?: { contract: string; event: string } })[] {
+  return events.map((e) => {
+    const offered = released.get(e.type);
+    return offered ? { ...e, offered } : e;
+  });
+}
+
+/**
  * The exported types this consumer is due (`EXPORT_PREVIOUS_SQL`'s last parameter), or null when the
  * request says they are not known. A type it lacks the key for counts: it was due and not sent.
  */
@@ -815,13 +861,16 @@ export class CrossVerticalRegistry {
   wants(
     source: string,
     batch: { events: readonly { type: string; offered?: { contract: string; event: string } }[]; withheld: readonly { type: string }[] },
-  ): { peerHandled: boolean; useHandled: boolean } {
-    return {
-      peerHandled:
-        batch.withheld.some((w) => this.handlersFor(source, w.type).length > 0) ||
-        batch.events.some((e) => this.handlersFor(source, e.type).length > 0),
-      useHandled: batch.events.some((e) => e.offered !== undefined && this.useHandlersFor(e.offered.contract, e.offered.event).length > 0),
-    };
+  ): { peerHandled: boolean; useHandled: boolean; bareImport?: boolean } {
+    const handles = (from: string) =>
+      batch.withheld.some((w) => this.handlersFor(from, w.type).length > 0) ||
+      batch.events.some((e) => this.handlersFor(from, e.type).length > 0);
+    const peerHandled = handles(source);
+    const useHandled = batch.events.some((e) => e.offered !== undefined && this.useHandlersFor(e.offered.contract, e.offered.event).length > 0);
+    // The relay can list an import by bare name. This is reason to pause an otherwise
+    // unhandled push, never authority to run that import as a different app.
+    const bareImport = !peerHandled && !useHandled && source.includes('/') && handles(source.slice(source.indexOf('/') + 1));
+    return { peerHandled, useHandled, ...(bareImport ? { bareImport: true } : {}) };
   }
 
   /** D-89: the handlers for one member of a used contract, in registration order. */

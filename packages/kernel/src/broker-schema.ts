@@ -204,7 +204,9 @@ export const BROKER_SCHEMA: readonly BrokerSchemaStep[] = [
   },
   {
     by: '#3471 (A5): the mode a message was handed off under, the shadow recorder and its windows',
-    // `broker-shadow.ts`. Ids, types and times only: no table here holds a message's body.
+    // `broker-modes.ts`. Ids, types and times only: no table here holds a message's body. K-74: the
+    // recorder and its comparison are gone; nothing writes the two tables, and `ShadowLeftovers`
+    // prunes what the recorder left until a later step drops them.
     statements: [
       // 'shadow' | 'live', or NULL for a handoff that named no mode (every receiver, as A1–A4).
       // Which receivers a held message is owed when receivers appear is read from it.

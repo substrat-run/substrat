@@ -58,6 +58,13 @@ function run(command: string, session = 'valid', json = true) {
   }
 }
 
+it.each(['install', 'update'])('%s refuses a missing tenant before using a stored default', (command) => {
+  const result = run(`${command} todo --tenant`, 'workspace', false);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain('--tenant needs a value');
+  expect(result.stderr).not.toContain('request');
+});
+
 it.each([
   ['login --list', [{controlPlaneUrl:cp, defaultTenant:'acme', active:true, kind:'both'}]],
   ['whoami', { user:{id:'u',email:null}, tenants:[{id:'t',slug:'acme',name:'Acme',dashboardUrl:null}] }],

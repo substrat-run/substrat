@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-handlebar",
-  "version": "0.4.48",
+  "version": "0.4.50",
   "private": true,
   "substrat": {
     "slug": "handlebar",
