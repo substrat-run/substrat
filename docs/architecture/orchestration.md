@@ -183,10 +183,9 @@ data lives in (set at provision for scopes born on the serving script; set by th
 one-time **adopt-serving** hop — export → restore into the serving script → flip —
 for legacy scopes; once the flip is confirmed the old script's copy is deleted by the
 copy-ledger sweep (#1722), so rollback is an explicit snapshot taken first; copies made
-before the ledger existed are recorded `retained` by the staff backfill, `POST /scope-copies/backfill`,
-which derives where each scope lived from its own rows in the never-swept admin log (its pins, its
-binds while unpinned, the `prod` version its slug was born into, a fork's source route), reports
-what it cannot derive as a failure, and never wipes), and `readHostname` resolves `COALESCE(serving_ref, bound
+before the ledger existed were recorded `retained` by a one-time staff backfill, which derived where
+each scope lived from its own rows in the admin log and never wiped; it is retired, and a copy it could
+not record is in no ledger (K-70)), and `readHostname` resolves `COALESCE(serving_ref, bound
 version's ref)`. What is conceded is per-scope staged rollout across versions —
 which one shared namespace never truly offered — so blast radius stays per-app,
 the boundary D-30 drew. The safety net replacing it (#286): versions are badged
