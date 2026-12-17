@@ -25,6 +25,7 @@ import {
 } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 
+const installer = ulid();
 const t = tenantId.parse(ulid());
 const HELP_MCP = mcpResourceOf('https://help.acme.test');
 const DESK_MCP = mcpResourceOf('https://desk.acme.test');
@@ -62,7 +63,7 @@ async function world() {
   const provisioned = await platform('/internal/provision', {
     tenantId: t,
     scopeId: scope,
-    owner: ulid(),
+    owner: installer, installerSetup: { scopeId: scope, principal: installer, expiresAt: Date.now() + 60_000 },
     slug: 'acme-auth',
     name: 'Acme Auth',
     config: { ADMIN_EMAIL: 'root@acme.test', ADMIN_PASSWORD: 'correct-horse-battery', ALLOW_SIGNUP: 'true' },

@@ -529,6 +529,13 @@ export const envVarSpec = z.object({
 });
 export type EnvVarSpec = z.infer<typeof envVarSpec>;
 
+/** The built-in issuer predates capability declarations. A private name alone carries no contract. */
+export function usesInstallerSetup(slug: string, provides?: readonly string[], envSpec?: readonly { key: string }[]): boolean {
+  return slug === 'auth-server' || (slug.endsWith('/auth-server') && !!provides?.includes('oidc-issuer') &&
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].every((key) => envSpec?.some((field) => field.key === key)));
+}
+
+
 /**
  * A named capability a vertical **provides** or **requires** (e.g. `oidc-issuer`), wired
  * tenant-side through the connection store (marketplace-publish.md §4). Lowercase kebab.
