@@ -15,7 +15,7 @@
  */
 import { SELF, env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId, tenantId } from '@substrat-run/contracts';
+import { MCP_RESOURCES_CONFIG_PREFIX, mcpResourceOf, scopeId, tenantId, type ScopeDumpTable } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createLocalJWKSet, jwtVerify, type JSONWebKeySet } from 'jose';
 
@@ -143,6 +143,56 @@ describe('auth-server /internal/reconcile refuses what it cannot vouch for (#166
     expect((await platform('/internal/reconcile', { scopeId: scope })).status).toBe(400);
     expect((await platform('/internal/reconcile', { tenantId: t, scopeId: 'not-a-ulid' })).status).toBe(400);
   });
+});
+
+it('exports an issuer with KV and an alarm and restores a working account into fresh storage', async () => {
+  const scope = scopeId.parse(ulid());
+  const input = install(scope);
+  expect((await platform('/internal/provision', input)).status).toBe(201);
+  await runInDurableObject(stubOf(scope), async (_, { storage }) => {
+    await storage.put('delivery-handoff', { marks: {} });
+    await storage.setAlarm(Date.now() + 3_600_000);
+    const names = [...storage.sql.exec("SELECT name FROM sqlite_master WHERE name GLOB '_cf_*'")].map((r) => r.name);
+    expect(names).toEqual(expect.arrayContaining(['_cf_KV', '_cf_METADATA']));
+  });
+
+  const read = (path: string) => SELF.fetch(`https://auth-server.test/internal/${path}?scopeId=${scope}`, {
+    headers: { 'x-substrat-platform': env.PLATFORM_SECRET },
+  });
+  const result = await read('export');
+  expect(result.status).toBe(200);
+  const tables = await result.json<ScopeDumpTable[]>();
+  const original = await dumpOf(scope);
+  expect(tables.map((t) => t.name)).toEqual(Object.keys(original));
+  expect(tables.find((t) => t.name === 'account')?.objects?.some((o) => o.name === 'account_provider_id_account_id_unique')).toBe(true);
+  const listed = await read('tables');
+  expect(listed.status).toBe(200);
+  expect((await listed.json<{ name: string }[]>()).some((t) => t.name.startsWith('_cf_'))).toBe(false);
+
+  // Replay only this test's own dump. The issuer has no public or internal restore route.
+  const target = scopeId.parse(ulid());
+  await runInDurableObject(stubOf(target), async (_, { storage }) => {
+    await storage.deleteAll();
+    storage.transactionSync(() => {
+      const sql = storage.sql;
+      sql.exec('PRAGMA defer_foreign_keys = ON');
+      for (const t of tables) sql.exec(t.ddl);
+      for (const t of tables) {
+        const insert = `INSERT INTO "${t.name}" VALUES (${t.columns.map(() => '?').join(', ')})`;
+        for (const row of t.rows) sql.exec(insert, ...row);
+      }
+      for (const t of tables) for (const object of t.objects ?? []) sql.exec(object.ddl);
+    });
+  });
+  // Compare without printing credential rows on a mismatch. Wake again to read the restored signing secret.
+  expect(JSON.stringify(await dumpOf(target)) === JSON.stringify(original)).toBe(true);
+  await runInDurableObject(stubOf(target), (_, state) => state.abort('wake restored issuer')).catch(() => undefined);
+  const signedIn = await SELF.fetch('https://auth.acme.test/api/auth/sign-in/email', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-substrat-tenant': t, 'x-substrat-scope': target, 'x-substrat-router': env.ROUTER_SECRET },
+    body: JSON.stringify({ email: input.config.ADMIN_EMAIL, password: input.config.ADMIN_PASSWORD }),
+  });
+  expect(signedIn.status).toBe(200);
 });
 
 describe('the rest of /internal/* is still an honest 501 (#1660)', () => {
