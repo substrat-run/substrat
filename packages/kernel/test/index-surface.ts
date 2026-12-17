@@ -525,6 +525,8 @@ export const INDEX_VALUE_EXPORTS = [
   'VERTICAL_SCOPE_STORES_DDL',
   // RFC wire-signing §7: the longest vertical or cursor a capability-record read takes.
   'WIRE_AUTH_FILTER_TEXT_MAX',
+  // K-70: the wire down channel's own record, caught up from the admin log by both adapters.
+  'WIRE_DOWN_CHANNEL_CATCH_UP_SQL',
   // RFC wire-signing §4: the nonce store, its tables, its cap and the one claim both adapters make.
   'WIRE_NONCE_CAP',
   'WIRE_NONCE_DDL',
@@ -1364,6 +1366,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readTenantRequestMeterRows',
   'readTimeline',
   'readUndrainedOutbox',
+  // K-70: the wire down channel's own record, as both adapters read it.
+  'readWireDownChannel',
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',
