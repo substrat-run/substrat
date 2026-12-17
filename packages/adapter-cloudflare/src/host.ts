@@ -1362,7 +1362,7 @@ export interface ControlPlaneStub {
   renewScopeScriptCopy(tenantId: string, scopeId: string, moveId: string, leaseMs?: number): Promise<{ renewedAt: number; leaseUntil: string } | null>;
   listScopeScriptCopies(filter: { tenantId?: string; scopeId?: string; state?: string; limit?: number;
     after?: { scriptRef: string; moveId: string } }): Promise<ScopeScriptCopyRow[]>;
-  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[]): Promise<void>;
+  markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[], audit?: AdminEntry, contracts?: string[], entitlements?: string[]): Promise<void>;
   setVerticalServing(
     slug: string,
     s: { ref: string; versionId: string; doClassesJson: string; migrationTag: string },
@@ -1444,6 +1444,7 @@ export interface ControlPlaneStub {
   revokeEntitlement(tenantId: string, key: string, audit?: AdminEntry): Promise<EntitlementRow | null>;
   tenantHoldsEntitlement(tenantId: string, key: string): Promise<boolean>;
   listEntitlements(tenantId: string): Promise<EntitlementRow[]>;
+  fleetEntitlements(): Promise<(EntitlementRow & { tenant_id: string })[]>;
   /** The three projections §5's meters fold from (#38); narrowed when a tenant is given. */
   meterRows(tenantId?: string): Promise<{
     tenants: { tenant_id: string; slug: string; status: string }[];
@@ -11526,7 +11527,7 @@ export class CloudflareScopeHost implements ScopeHost {
             versionId,
             ...(finished ? { retirementsFinished: true } : {}),
             ...(versionId !== null && outcome?.boundShapes ? { boundShapes: outcome.boundShapes } : {}),
-          }), outcome?.contracts);
+          }), outcome?.contracts, outcome?.entitlements);
       },
       verticalServing: async (actor, verticalSlug: string) => {
         const r = await this.cp.readVertical(verticalSlug);
@@ -13028,6 +13029,21 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         await this.recordAccess(actor, 'listEntitlements', { tenantId }, null, grants.length);
         return grants;
+      },
+      fleetEntitlements: async (actor) => {
+        const rows = await this.cp.fleetEntitlements();
+        await this.recordAccess(actor, 'fleetEntitlements', {}, null, rows.length);
+        return rows.map((r) => ({
+          tenantId: r.tenant_id as TenantId,
+          ...entitlementGrant.parse({
+            entitlementKey: r.entitlement_key,
+            expiresAt: r.expires_at,
+            quota: r.quota,
+            plan: r.plan,
+            grantedAt: r.granted_at,
+            grantedBy: r.granted_by,
+          }),
+        }));
       },
       readMeters: async (actor, filter?: { tenantId?: TenantId }): Promise<MeterReading> => {
         const only = filter?.tenantId;
