@@ -143,8 +143,16 @@ const envOf = (dispatch: unknown, wire: Record<string, string | undefined>, ref 
 
 /** The dispatch parameters egress reads: the calling app and the scope its dispatch served. */
 const CALLER = { vertical: 'acme/board-room', tenantId: T, scopeId: CALLER_SCOPE, calls: ['acme/crm'], depth: 0 };
+const personRoutes = {
+  get: async () => ({
+    v: 1, peer: true, caller_tenant_slug: null,
+    target: { tenant_id: T, scope_id: TARGET_SCOPE, vertical: 'acme/crm',
+      dispatch: { kind: 'version', ref: PEER_REF, outbound_json: '[]', calls_json: null } },
+  }),
+} as unknown as KVNamespace;
 const peer = (env: Env, onBehalf?: string) =>
-  handlePeerCall(env, CALLER, { vertical: 'acme/crm', operation: 'customer/list', ...(onBehalf ? { onBehalf: { token: onBehalf } } : {}) });
+  handlePeerCall(onBehalf ? { ...env, ROUTES: personRoutes } : env, CALLER,
+    { vertical: 'acme/crm', operation: 'customer/list', ...(onBehalf ? { onBehalf: { token: onBehalf } } : {}) });
 
 const relay = (env: Env) =>
   handleBrokerRelay(env, { ...CALLER, calls: [] }, {

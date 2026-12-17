@@ -17,6 +17,13 @@ tracking: ["#2855"]
 > then the platform's connectors run in process ([one-model-for-shipped-code.md](../rfc/one-model-for-shipped-code.md) §5.9). The design
 > is [connector-scripts.md](../rfc/connector-scripts.md). The pilot runs in the test environment only,
 > and its flag is off everywhere.
+>
+> **Owner's answer, 2026-12-17, on outside connector releases
+> ([rfc/outside-connectors.md](../rfc/outside-connectors.md)).** A release declares its binding options in
+> its manifest as a schema. The platform validates a binding's options against it before any release code is
+> called, and the release's own `bind` stays as a second check. Built in
+> [#4749](https://github.com/substrat-run/substrat/pull/4749). Approving a release in TEST stays a
+> person's own action.
 
 **Every connector is its own deployable unit, called through one contract: D-64's
 `connectorCallRequest` → `connectorCallResponse`.** A first-party connector may run as its own platform

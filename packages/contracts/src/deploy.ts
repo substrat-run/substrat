@@ -4,6 +4,7 @@ import { peopleDeclaration, type PeopleDeclaration } from './people.js';
 import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
+import { offerSpec } from './peer.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
 import { declaredSurface } from './routing.js';
 import { emittedModel } from './model.js';
@@ -1937,6 +1938,13 @@ export const deployModuleDeclaration = z.object({
    * module delegates nothing; absent means a CLI that predates it.
    */
   delegations: z.array(manifestDelegation).optional(),
+  /**
+   * D-89 (row 14 step 3-2): the module's `offers`, so the control plane can hold `registry.offers` to
+   * what the modules declare ({@link pushedOfferProblems}) and read, per module, the keys an offer
+   * opens to an install a tenant binds for it. A current CLI sends it on every module, empty when the
+   * module offers nothing; absent means a CLI that predates it.
+   */
+  offers: z.array(offerSpec).optional(),
 });
 export type DeployModuleDeclaration = z.infer<typeof deployModuleDeclaration>;
 
@@ -2234,6 +2242,10 @@ export const permissionRegistryOffer = z.object({
   operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
   events: z.array(eventType).min(1).optional(),
+  // D-89 (row 14 step 3-3): per operation, the output fields withheld from a use without personal
+  // data. Omitted when none, so an offer that withholds nothing keeps its digest; unmarking a field
+  // is a widening, so it moves the digest and a promote asks.
+  personal: z.array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1) })).min(1).optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
@@ -2563,6 +2575,38 @@ export function pushedDelegationProblems(
   }
   for (const e of expected) {
     if (!rows.some((r) => named(r) === named(e))) problems.push(`delegations '${label(e)}': module declaration is absent from registry`);
+  }
+  return problems;
+}
+
+/**
+ * D-89 (row 14 step 3-2): `registry.offers` against the offers the module declarations carry, so the
+ * copy the permission digest covers cannot say other than what the modules declare: each contract's
+ * row is the one {@link offerRowsOf} builds from them. Checked only when every module carries the
+ * field, as a current CLI sends it; an older CLI's push cannot be cross-checked.
+ */
+export function pushedOfferProblems(
+  modules: readonly DeployModuleDeclaration[] | undefined,
+  registry: Pick<PermissionRegistry, 'offers'>,
+): string[] {
+  if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return [];
+  const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
+  const rows = registry.offers ?? [];
+  // `personal` too: a row dropping a field the modules mark would let a door hand it to a use without
+  // personal data (D-89 row 14 step 3-3).
+  const personal = (o: PermissionRegistryOffer) =>
+    (o.personal ?? []).map((p) => [p.operation, [...p.fields].sort()] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const shape = (o: PermissionRegistryOffer) => JSON.stringify([
+    [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(), personal(o),
+  ]);
+  const problems: string[] = [];
+  for (const row of rows) {
+    const declared = expected.find((e) => e.contract === row.contract);
+    if (!declared) problems.push(`offers '${row.contract}': registry lists an offer no module declares`);
+    else if (shape(row) !== shape(declared)) problems.push(`offers '${row.contract}': registry row disagrees with module declarations`);
+  }
+  for (const e of expected) {
+    if (!rows.some((r) => r.contract === e.contract)) problems.push(`offers '${e.contract}': module declaration is absent from registry`);
   }
   return problems;
 }
@@ -3011,14 +3055,22 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  */
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; events: Set<string>; declaredBy: Set<string> }>();
+  const rows = new Map<
+    string,
+    { operations: Set<string>; permissions: Set<string>; events: Set<string>; personal: Map<string, Set<string>>; declaredBy: Set<string> }
+  >();
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const o of m.manifest.offers ?? []) {
-      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), declaredBy: new Set() };
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), personal: new Map(), declaredBy: new Set() };
       for (const op of o.operations) row.operations.add(op);
       for (const p of o.permissions) row.permissions.add(p);
       for (const type of o.events ?? []) row.events.add(type);
+      for (const p of o.personal ?? []) {
+        const fields = row.personal.get(p.operation) ?? new Set<string>();
+        for (const f of p.fields) fields.add(f);
+        row.personal.set(p.operation, fields);
+      }
       row.declaredBy.add(m.manifest.id);
       rows.set(o.contract, row);
     }
@@ -3030,6 +3082,13 @@ function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | '
       operations: [...r.operations].sort(cmp),
       permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
       ...(r.events.size ? { events: [...r.events].sort(cmp) } : {}),
+      ...(r.personal.size
+        ? {
+            personal: [...r.personal.entries()]
+              .sort(([a], [b]) => cmp(a, b))
+              .map(([operation, fields]) => ({ operation, fields: [...fields].sort(cmp) })),
+          }
+        : {}),
       declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
     }));
 }

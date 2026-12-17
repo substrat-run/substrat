@@ -38,7 +38,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; model?: unknown; registryUses?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
+  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; registryOffers?: unknown[]; model?: unknown; registryUses?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string }) => {
@@ -74,6 +74,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
             : {}),
           uses: manifest.registryUses,
           ...(manifest.registryDelegations ? { delegations: manifest.registryDelegations } : {}),
+          ...(manifest.registryOffers ? { offers: manifest.registryOffers } : {}),
           ...(manifest.registryScopeTypes ? { scopeTypes: manifest.registryScopeTypes } : {}),
         } } : {}),
         ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
@@ -141,6 +142,22 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
     );
     expect(uploads.length).toBe(before);
     expect((await push({ marked: false, modules, registryDelegations: [{ ...delegation, declaredBy: ['crm'] }] })).status).toBe(201);
+  });
+
+  it('holds registry.offers to the offers the modules declare, before upload (D-89 row 14 step 3-2)', async () => {
+    const offer = { contract: '@acme/contacts@1', operations: ['crm/read'], permissions: ['crm:contact-read'] };
+    const modules = [{ id: 'crm', permissions: [
+      { key: 'crm:contact-read', description: 'Read a contact' },
+      { key: 'crm:sync-run', description: 'Run a sync' },
+    ], offers: [offer] }];
+    const before = uploads.length;
+    const widened = await push({ marked: false, modules, registryOffers: [{ ...offer, permissions: [], declaredBy: ['crm'] }] });
+    expect(widened.status).toBe(400);
+    expect(((await widened.json()) as { error: string }).error).toBe(
+      "manifest registry.offers: offers '@acme/contacts@1': registry row disagrees with module declarations",
+    );
+    expect(uploads.length).toBe(before);
+    expect((await push({ marked: false, modules, registryOffers: [{ ...offer, declaredBy: ['crm'] }] })).status).toBe(201);
   });
 
   it('refuses a widened model use missing from the permission checkpoint before uploading', async () => {
