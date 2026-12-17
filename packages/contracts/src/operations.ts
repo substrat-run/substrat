@@ -3507,7 +3507,10 @@ function personalFieldsOf(
   const decl = op as { emits?: { entity?: unknown }; permission?: { entity?: unknown }; paged?: { over?: { entity?: unknown } } };
   const about = decl.emits?.entity ?? decl.permission?.entity ?? decl.paged?.over?.entity;
   const def = typeof about === 'string' ? entities[about] : undefined;
-  const derived = [...(def?.erasable ?? []), ...(def?.outsideText ?? [])].filter((f) => fields.includes(f));
+  // An entity names its columns in snake_case and an output often spells them in camelCase
+  // (`display_name`, `displayName`): either spelling is the column, as `offeredEntity` reads it.
+  const withheld = new Set([...(def?.erasable ?? []), ...(def?.outsideText ?? [])]);
+  const derived = fields.filter((f) => withheld.has(f) || withheld.has(snakeCaseField(f)));
   return [...new Set([...derived, ...named])].sort();
 }
 
@@ -3658,6 +3661,7 @@ export function offersDeclaredBy(
       // data; `paged` says the answer is a page, whose `entries` carry them.
       const fieldsOf = new Map<string, Set<string>>();
       for (const o of Object.values(offer.operations ?? {})) {
+        // Members one operation serves are withheld as their union: a field personal under any of them is withheld for all.
         for (const f of o.personal ?? []) fieldsOf.set(o.operation, (fieldsOf.get(o.operation) ?? new Set()).add(f));
       }
       const personal = [...fieldsOf.entries()]

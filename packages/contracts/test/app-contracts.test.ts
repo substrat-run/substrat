@@ -211,6 +211,10 @@ describe('an entity other apps keep copies of (K-75)', () => {
     ]);
     expect(() => offered({ list: ['phone'] })).toThrow(/names personal field\(s\) phone, which its output does not carry/);
     expect(() => offered({ gone: ['name'] })).toThrow(/personal fields of gone, which it serves by no operation/);
+    // A column the entity names in snake_case is found under the output's camelCase spelling.
+    const contacts = { 'crm/contacts': { input: z.object({}), output: z.object({ id: z.string(), displayName: z.string() }), permission: 'account:read', paged: { over: { entity: 'contact', sortable: ['id'] } } } };
+    const contact = { table: 'crm_contacts', fields: z.object({ id: z.string(), display_name: z.string() }), erasable: ['display_name'] };
+    expect(appContractsOf(contacts, { offers: { [name]: { operations: { contacts: 'crm/contacts' } } } }, { contact }).offers![name]!.operations!.contacts!.personal).toEqual(['displayName']);
     // The platform's people contract withholds nothing (K-63).
     expect(offered(undefined, 'identity.person@1').offers!['@substrat/identity.person@1']!.operations!.call!.personal).toBeUndefined();
     expect(() => offered({ list: ['name'] }, 'identity.person@1')).toThrow(/the people contract withholds nothing/);
