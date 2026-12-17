@@ -47,7 +47,7 @@ The table names and keys are from the directory schema in `packages/adapter-clou
 | `_substrat_tenant_tuples` (`tenant_id`, `subject`, `relation`, `object`) | about *m* live, plus a tombstone for each removal | Owner seat and the membership executor's tenant-level add and remove. | **The dashboard scope** (constraint 2). |
 | `_substrat_entitlements` (`tenant_id`, `entitlement_key`) | 2: `dashboard`, `invites` | Team bootstrap; legacy roster healing can grant `invites`. `payment-method` is read from the shared plane and never written here. | **The dashboard scope** (constraint 2): a constant of the dashboard's host, not a stored grant. |
 | `orgs` (`org_id`) | 1 (`team`) | Team creation; legacy roster healing. | **The tenant's object**, through the shared directory. |
-| `_substrat_connections`, `_substrat_connection_secrets` (`connection_id`), `_substrat_connection_grants` | 0 or 1, plus revoked history | The GitHub callback creates or replaces a connection; repository reads open its sealed installation reference. | **Open** (Decisions): a directory holds one sealing key, so a value sealed under the dashboard's key cannot simply join the shared directory. Not copied until the owner decides. |
+| `_substrat_connections`, `_substrat_connection_secrets` (`connection_id`), `_substrat_connection_grants` | 0 or 1, plus revoked history | The GitHub callback creates or replaces a connection; repository reads open its sealed installation reference. | **The dashboard scope** (Decisions, 2026-12-17), still sealed under the dashboard's own key (phase 2c). Never the shared directory or the tenant's object. |
 | `_substrat_admin_log` (`id`) | about 10 at provisioning, then one per membership or connection change | Every local administrative write. | **Not copied.** Exported privately before 7b (Decisions). New writes land in the shared directory's admin log once phase 6 moves them. |
 | `_substrat_access_log` (`id`) | one per sign-in or team switch, plus other audited reads | `listIdentityMemberships` records each login's read. | **Not copied**, as the admin log. Nothing drains or prunes it in this deployment: the drain and the lake capture run in the control plane's scheduled pass, and the dashboard has no cron. It is the one local table that grows with tenants times time. |
 | `hostnames`, `verticals`, `vertical_versions`, `vertical_channels`, `scope_*`, `tenant_stores`, `blob_stores`, `lifecycle_*` | 0 for a team created since #978 | Written only by the embedded-mode arms in `provision.ts`, which a deployment no longer reaches: `controlPlaneFor` refuses without the service binding (#978). The catalog has written nothing since phase 2. | **Discarded** with the class in 7b. |
@@ -78,7 +78,7 @@ The local DO has three independent jobs today:
 
 ## Target shape
 
-The tenant's directory object holds the team's record: its status and name, its people's identity links (each naming the team's dashboard scope) and its org. Where its GitHub connection lives is open (Decisions). The registry holds the identity pool. The dashboard scope holds what decides inside it: its role definitions, its members' tuples, and its two entitlements as a constant of the dashboard's host. Permissions are evaluated scope-locally, so no `ctx.check` reads any directory. The dashboard scope has no directory row; it is admitted on the tenant's status plus the scope's own `provisioned_for` receipt.
+The tenant's directory object holds the team's record: its status and name, its people's identity links (each naming the team's dashboard scope) and its org. The registry holds the identity pool. The dashboard scope holds what decides inside it: its role definitions, its members' tuples, written there by a scope-level membership executor, its two entitlements as a constant of the dashboard's host, and its GitHub connection, sealed under the dashboard's own key. Permissions are evaluated scope-locally, so no `ctx.check` reads any directory. The dashboard scope has no directory row; it is admitted on the tenant's status plus the scope's own `provisioned_for` receipt.
 
 Until step 3f the dashboard reaches the tenant's record through the shared directory, over a privileged path that only the platform's own dashboard holds: a **direct Durable Object binding** to the control plane's directory class, needing no new HTTP routes and keeping the control-plane API's policy that identity resolution is not an HTTP route. Builder-facing routes stay tenant-narrowed. After 3f the same port in the dashboard addresses the tenant's object and the registry instead, and no data moves.
 
@@ -112,11 +112,17 @@ Code (on `main`): the catalog writes nothing to a directory; the platform's pass
 
 ### Phase 2b — the dashboard scope holds its own permission rows
 
-Code: behind a switch, off by default, the dashboard's host takes its role definitions and its members' tuples from the dashboard scope and nowhere else, and holds `dashboard` and `invites` as a constant of its own host instead of reading stored grants. Off, the local directory decides as today. This phase is a permission checkpoint: the pull request shows where each role, tuple and entitlement is decided before and after.
+Code: behind a switch, off by default, the dashboard's host takes its role definitions and its members' tuples from the dashboard scope and nowhere else, and holds `dashboard` and `invites` as a constant of its own host instead of reading stored grants. Its later writes go there too: the owner seat, an invite accepted, a member removed or leaving and a role reconcile are written in the dashboard scope through its bounded role doors, by a scope-level membership executor that keeps its removal fence in the scope. That executor's shape is a decision record of its own, proposed in its own pull request, and no executor code is written until it is reviewed. Off, the local directory decides as today. This phase is a permission checkpoint: the pull request shows where each role, tuple and entitlement is decided before and after.
 
 Steps: after phase 1's window, switch it on in the test environment and walk phase 1's matrix again; then production.
 
 Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off; the local rows are still written while it is on, so off decides exactly as before.
+
+### Phase 2c — the GitHub connection moves into the dashboard scope
+
+Code: behind a switch, off by default, the team's GitHub connection is copied from the local directory into the dashboard scope, still sealed under the dashboard's own key, so nothing is opened or resealed; with the switch on, the callback stores a new connection there and repository reads open it there. A scope's store has no connection tables today (connections are directory rows in both adapters), so where in the scope it is kept is designed in this phase's pull request, which is a migration checkpoint. Off, the local directory holds it as today.
+
+Exit check: in the test environment, connect, list repositories, reconnect and disconnect, with the switch on; then production. Rollback: switch it off; the local copy is written while it is on.
 
 ### Phase 3 — the port, and a shadow read
 
@@ -128,7 +134,7 @@ Rollback: select `local`. Nothing reads the shadow's result.
 
 ### Phase 4 — continuous copy of the team's record, local to shared
 
-Code: an idempotent per-team copy, keyed on the local ids, through the privileged path, of the team's record only: the tenant with its status (the dashboard scope row is **not** copied), its identity links, and its org. Every identity link is copied **naming the team's dashboard scope**, including a local link that names no scope: with no scope row in the shared directory, the link's own scope is the only place a login's landing scope can come from (phase 6). Role definitions, tuples and entitlements are **not** copied (constraint 2). GitHub connections are **not** copied until the owner decides how they are sealed (Decisions). The copy runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep; both are off until switched on. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten. Where the shared directory's mirror is on, what the copy writes lands in the tenant's object in the same pass. That is the test environment today; in production the copy stops in the shared directory, and no phase here waits for production's mirror and backfill, which are K-68's own rollout. Nothing is lost by that order: the team's record is in the shared directory, the one place K-68's backfill reads from.
+Code: an idempotent per-team copy, keyed on the local ids, through the privileged path, of the team's record only: the tenant with its status (the dashboard scope row is **not** copied), its identity links, and its org. Every identity link is copied **naming the team's dashboard scope**, including a local link that names no scope: with no scope row in the shared directory, the link's own scope is the only place a login's landing scope can come from (phase 6). Role definitions, tuples and entitlements are **not** copied (constraint 2). GitHub connections are **not** copied: they stay with the dashboard scope (phase 2c). The copy runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep; both are off until switched on. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten. Where the shared directory's mirror is on, what the copy writes lands in the tenant's object in the same pass. That is the test environment today; in production the copy stops in the shared directory, and no phase here waits for production's mirror and backfill, which are K-68's own rollout. Nothing is lost by that order: the team's record is in the shared directory, the one place K-68's backfill reads from.
 
 Steps: run the sweep in the test environment and paste the phase-0 inventory totals, with K-68's comparison of the copied teams' objects against the shared directory (step 3d); then production, where the inventory alone applies.
 
@@ -148,7 +154,7 @@ Exit check: **14 days** with no fallback and no difference in either direction; 
 
 ### Phase 7a — remove the binding, keep the data
 
-Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
+Starts only once the decision record on the scope-level membership executor is merged and phases 2b and 2c have run (Decisions). Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
 
 ### Phase 7b — delete the class
 
@@ -172,6 +178,7 @@ Before phase 6 the person is unaffected, because local decides. The failure is l
 
 - One table-driven test of the divergence derivation over every fact the copy carries: missing, extra, conflicting, a tombstone not resurrected, a tenant status that differs.
 - Phase 2b: with the switch on, a member's check is decided by the dashboard scope alone, and no tenant-wide role, tuple or entitlement row is read or written.
+- Phase 2c: with the switch on, a copied connection opens in the dashboard scope under the dashboard's key without being resealed, repository reads and the callback use it there, and no connection row reaches the shared directory.
 - The copy against two real directories: after a copy the two agree; a second copy writes nothing; a conflicting link is reported and left alone; every copied link names the team's dashboard scope, a local link that named none included; no role, tuple, entitlement or connection row reaches the shared directory.
 - The fallback: the shared side lacks a link the local side has, and the login resolves to the same principal and writes one fallback line.
 - Landing with no scope row: a shared membership whose link names the dashboard scope lands there once the scope's receipt confirms it; a link that names no scope, or a scope whose receipt names another tenant, falls back to local and writes one fallback line.
@@ -187,7 +194,8 @@ No test runs against a live environment; the test environment is driven by the s
 | 0 | Staff route and its answer's shape |
 | 1 | Permission: changes how production answers `ctx.check`, one way per scope |
 | 2 | Adapter contract: which scopes a fan-out and the shared enumerators reach |
-| 2b | Permission: where the dashboard's roles, tuples and entitlements are decided |
+| 2b | Permission: where the dashboard's roles, tuples and entitlements are decided and written |
+| 2c | Migration: where the dashboard scope keeps its GitHub connection |
 | 3 | Privileged path from the dashboard to the shared directory |
 | 4, 5 | Migration: the team's record written into the shared directory and its tenant's object |
 | 6 | Migration: authority moves |
@@ -213,12 +221,9 @@ Settled by the owner on 2026-12-17, with this revision:
 - **The new Durable Object binding stays out of `wrangler.jsonc`** until the owner decides to add it; the code treats it as optional.
 - **This work is code behind switches that are off, and documentation.** Every run, switch and binding is the owner's step.
 
-Reopened, for the owner:
+Decided by the owner on 2026-12-17, after the questions were reopened:
 
-- **How a GitHub connection is sealed once it leaves the dashboard's directory.** The answer of 2026-12-17 (open with the dashboard's key, seal under the control plane's, share no key) cannot be built as stated. The connection box is symmetric, so sealing under the control plane's key needs that key. The dashboard's host is also the one that opens the connection afterwards (repository listing) and seals new ones (the GitHub callback), with its own key. And a directory holds one key: its canary refuses a host whose key does not open it, so the dashboard's host could not seal into the shared directory either. The ways that share no key:
-  - The control plane seals and opens: the dashboard hands the opened value once to a control-plane route that seals it, and after the cut-over the repository reads and the callback's store run in the control plane, which opens it.
-  - The connection stays with the dashboard scope, sealed under the dashboard's key, the way its permission rows do, and never enters the shared directory.
-
-  Until this is decided, phase 4 copies no connection.
+- **A GitHub connection stays with the dashboard scope**, sealed under the dashboard's own key, and never enters the shared directory or the tenant's object (phase 2c). The earlier answer (open with the dashboard's key, seal under the control plane's) could not be built: the connection box is symmetric, the dashboard's host opens and seals its connections itself, and a directory's canary refuses a host whose key does not open it. Having the control plane seal and open them was the other option, not taken.
+- **The dashboard's later permission writes are written in the dashboard scope itself**, through its bounded role doors, by a scope-level membership executor with the removal fence moved into the scope (phase 2b). Role definitions and the two entitlements are constants of the dashboard's code, so only the tuples need the executor. Its shape is a decision record proposed first, and no executor code is written until that record is reviewed; 7a does not start until it is merged. Keeping the local directory as a store for these rows alone was the other option, not taken.
 
 [#1343]: https://github.com/substrat-run/substrat/issues/1343
