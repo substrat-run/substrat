@@ -330,6 +330,20 @@ function withSignals(Base: ScopeDOClass): ScopeDOClass {
 export const SignalsScopeDO = withSignals(ScopeDO);
 
 /**
+ * K-82: the contract-test scope with its roles declared its own, read from env as a deployed host's
+ * switch is (`ownRoles` as a function of env), so `scopeMembershipContractSuite` drives that path.
+ */
+const OwnRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string }>(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  ownRoles: (env) => env.OWN_ROLES === 'on',
+});
+export class OwnRolesScopeDO extends OwnRolesBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, { ...env, OWN_ROLES: 'on' } as ScopeDoEnv);
+  }
+}
+
+/**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
  * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
  */
