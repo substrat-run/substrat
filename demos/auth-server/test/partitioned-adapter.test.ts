@@ -70,6 +70,56 @@ async function signIn(who: { email: string; password: string }): Promise<string>
   return cookieOf(res);
 }
 
+const REDIRECT = 'https://app.partition.test/cb';
+type Client = { client_id: string; client_secret: string };
+
+async function registerClient(name: string): Promise<Client> {
+  const reg = await call('/api/auth/oauth2/register', {
+    method: 'POST',
+    headers: json,
+    body: JSON.stringify({ client_name: name, redirect_uris: [REDIRECT], token_endpoint_auth_method: 'client_secret_post' }),
+  });
+  return (await reg.json()) as Client;
+}
+
+/** A person signed in and consenting to a client, and the code exchanged for tokens. */
+async function authorizeAndIssue(person: { email: string; password: string }, client: Client) {
+  const redirect = REDIRECT;
+  const cookie = await signIn(person);
+  const verifier = 'v'.repeat(64);
+  const challenge = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const authorize = await call(
+    `/api/auth/oauth2/authorize?${new URLSearchParams({
+      response_type: 'code',
+      client_id: client.client_id,
+      redirect_uri: redirect,
+      scope: 'openid email offline_access',
+      state: 'st',
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+    })}`,
+    { headers: { 'sec-fetch-mode': 'navigate', cookie } },
+  );
+  const consent = await call('/api/auth/oauth2/consent', {
+    method: 'POST',
+    headers: { ...json, 'sec-fetch-mode': 'cors', cookie },
+    body: JSON.stringify({ accept: true, oauth_query: (authorize.headers.get('location') ?? '').split('?')[1] }),
+  });
+  const code = new URL(((await consent.json()) as { url: string }).url).searchParams.get('code') ?? '';
+  const token = (form: Record<string, string>) =>
+    call('/api/auth/oauth2/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ ...form, client_id: client.client_id, client_secret: client.client_secret }).toString(),
+    });
+  const first = await token({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier });
+  expect(first.status).toBe(200);
+  return { token, issued: (await first.json()) as { refresh_token: string } };
+}
+
 /** Better Auth over a configuration store and `partitions.length` partition stores. */
 function buildIssuer(config: Database.Database, partitions: Database.Database[]): Auth {
   const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
@@ -102,13 +152,26 @@ describe('a partitioned issuer', () => {
       [...tables(db)].flatMap((t) => (db.prepare(`PRAGMA foreign_key_list(${t})`).all() as { table: string }[]).map((k) => k.table));
     const partition = tables(partitionDbs[0]!);
     expect([...partition].sort()).toEqual(
-      ['account', 'oauth_access_token', 'oauth_consent', 'oauth_refresh_token', 'partition_claim', 'session', 'user', 'verification'],
+      [
+        'account',
+        'oauth_access_token',
+        'oauth_consent',
+        'oauth_refresh_token',
+        'partition_claim',
+        'session',
+        'user',
+        'user_activity',
+        'user_client_activity',
+        'verification',
+      ],
     );
     for (const table of keysTo(partitionDbs[0]!)) expect(partition).toContain(table);
     const config = tables(configDb);
     // Clients, and the tokens that belong to nobody; no person and no claim.
     for (const table of ['oauth_client', 'oauth_access_token', 'oauth_refresh_token']) expect(config).toContain(table);
-    for (const table of ['user', 'session', 'account', 'oauth_consent', 'partition_claim']) expect(config).not.toContain(table);
+    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'partition_claim']) {
+      expect(config).not.toContain(table);
+    }
     for (const table of keysTo(configDb)) expect(config).toContain(table);
   });
 
@@ -169,52 +232,13 @@ describe('a partitioned issuer', () => {
 
   it('issues and refreshes OAuth tokens kept beside their person, found through their claims', async () => {
     const person = PEOPLE[2]!;
-    const redirect = 'https://app.partition.test/cb';
-    const reg = await call('/api/auth/oauth2/register', {
-      method: 'POST',
-      headers: json,
-      body: JSON.stringify({ client_name: 'Partition RP', redirect_uris: [redirect], token_endpoint_auth_method: 'client_secret_post' }),
-    });
-    const client = (await reg.json()) as { client_id: string; client_secret: string };
+    const client = await registerClient('Partition RP');
+    const { token, issued } = await authorizeAndIssue(person, client);
     // A client is configuration.
     expect(configDb.prepare('SELECT count(*) AS n FROM oauth_client WHERE client_id = ?').get(client.client_id)).toEqual({ n: 1 });
 
-    const cookie = await signIn(person);
-    const verifier = 'v'.repeat(64);
-    const challenge = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)))))
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-    const authorize = await call(
-      `/api/auth/oauth2/authorize?${new URLSearchParams({
-        response_type: 'code',
-        client_id: client.client_id,
-        redirect_uri: redirect,
-        scope: 'openid email offline_access',
-        state: 'st',
-        code_challenge: challenge,
-        code_challenge_method: 'S256',
-      })}`,
-      { headers: { 'sec-fetch-mode': 'navigate', cookie } },
-    );
-    const consent = await call('/api/auth/oauth2/consent', {
-      method: 'POST',
-      headers: { ...json, 'sec-fetch-mode': 'cors', cookie },
-      body: JSON.stringify({ accept: true, oauth_query: (authorize.headers.get('location') ?? '').split('?')[1] }),
-    });
-    const code = new URL(((await consent.json()) as { url: string }).url).searchParams.get('code') ?? '';
-    const token = (form: Record<string, string>) =>
-      call('/api/auth/oauth2/token', {
-        method: 'POST',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ ...form, client_id: client.client_id, client_secret: client.client_secret }).toString(),
-      });
-    const first = await token({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier });
-    expect(first.status).toBe(200);
-    const issued = (await first.json()) as { refresh_token: string };
-
     const home = await partitionDbOf(person.email);
-    const stored = home.prepare('SELECT token FROM oauth_refresh_token').get() as { token: string };
+    const stored = home.prepare('SELECT token FROM oauth_refresh_token WHERE client_id = ?').get(client.client_id) as { token: string };
     expect(findClaim(sqlOver(partitionDbs[partitionOf(await hashedBucket(stored.token), COUNT)]!), 'oauth-token', stored.token)).toBe(
       await hashedBucket(person.email),
     );
@@ -222,6 +246,41 @@ describe('a partitioned issuer', () => {
     const refreshed = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token });
     expect(refreshed.status).toBe(200);
     expect(((await refreshed.json()) as { refresh_token: string }).refresh_token).not.toBe(issued.refresh_token);
+  });
+
+  it('deletes a client\u2019s tokens and consents in every partition with the client', async () => {
+    // Two people in two partitions, so the client's rows are in more than one of them.
+    const homes = await Promise.all(PEOPLE.map((p) => partitionDbOf(p.email)));
+    const one = PEOPLE[0]!;
+    const two = PEOPLE[homes.findIndex((db) => db !== homes[0])]!;
+    expect(two).toBeDefined();
+    const client = await registerClient('Deleted RP');
+    await authorizeAndIssue(one, client);
+    await authorizeAndIssue(two, client);
+    const held = (db: Database.Database) =>
+      ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent'].map((t) =>
+        db === configDb && t === 'oauth_consent'
+          ? 0
+          : (db.prepare(`SELECT count(*) AS n FROM ${t} WHERE client_id = ?`).get(client.client_id) as { n: number }).n,
+      );
+    for (const { email } of [one, two]) expect(held(await partitionDbOf(email))).toEqual([1, 1, 1]);
+    // And the client's own token, which belongs to nobody and so is configuration.
+    configDb.prepare(`UPDATE oauth_client SET grant_types = '["authorization_code","refresh_token","client_credentials"]', client_credentials_scopes = '["read:users"]' WHERE client_id = ?`).run(client.client_id);
+    const machine = await call('/api/auth/oauth2/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: client.client_id, client_secret: client.client_secret }).toString(),
+    });
+    expect(machine.status).toBe(200);
+    expect(held(configDb).slice(0, 1)).toEqual([1]);
+
+    // What Better Auth's `/oauth2/delete-client` asks of its database.
+    const ctx = await auth.$context;
+    await ctx.adapter.delete({ model: 'oauthClient', where: [{ field: 'clientId', value: client.client_id }] });
+
+    expect(configDb.prepare('SELECT count(*) AS n FROM oauth_client WHERE client_id = ?').get(client.client_id)).toEqual({ n: 0 });
+    for (const db of partitionDbs) expect(held(db)).toEqual([0, 0, 0]);
+    expect(held(configDb).slice(0, 2)).toEqual([0, 0]);
   });
 
   it('lists and counts people across every partition, one page at a time', async () => {

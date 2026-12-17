@@ -35,7 +35,7 @@ import {
   type TenantId,
   type VerticalCaller,
 } from '@substrat-run/contracts';
-import { previewScopeSlug, seatedContractsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, seatedContractsOf, seatedEntitlementsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { fixtureVersion } from './fixture-version.js';
 import { heldVersion } from './held-migrations.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
@@ -784,6 +784,23 @@ export function verticalResolutionContractSuite(
       expect(await host.admin.peerBinding(staff, t, caller, slug)).toMatchObject({ targetScopeId: primary, invalidated: false });
       await host.admin.markScopeProvisioned(staff, t, primary, null);
       await host.admin.archiveScope(staff, t, caller);
+    });
+
+    // #4795: what a receipt's entitlements are compared with, and that it keeps them, the empty list included.
+    it("answers every tenant's entitlements in one read, and a receipt keeps the list its reconcile delivered", async () => {
+      await host.admin.grantEntitlement(staff, t, 'fleet-read', { plan: 'pro', quota: 3 });
+      const mine = async () => (await host.admin.fleetEntitlements(staff)).filter((g) => g.tenantId === t);
+      expect(await mine()).toEqual(
+        (await host.admin.listEntitlements(staff, t)).map((g) => ({ ...g, tenantId: t })),
+      );
+      const handed = seatedEntitlementsOf(await mine());
+      for (const entitlements of [handed, []]) {
+        await host.admin.markScopeProvisioned(staff, t, primary, 'v1', { boundShapes: [], entitlements });
+        expect((await host.admin.getScopeRecord(staff, t, primary))?.boundShapes).toEqual({ versionId: 'v1', types: [], entitlements });
+      }
+      await host.admin.revokeEntitlement(staff, t, 'fleet-read');
+      expect((await mine()).map((g) => g.entitlementKey)).not.toContain('fleet-read');
+      await host.admin.markScopeProvisioned(staff, t, primary, null);
     });
 
     // D-89 (row 14 step 3-3): whether an offer's personal fields reach a bound caller is its RUNNING use's.
