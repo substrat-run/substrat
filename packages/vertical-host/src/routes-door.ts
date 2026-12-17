@@ -1,8 +1,9 @@
 /**
  * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the platform's side of an app's routes
  * in an isolate of their own. The uploader's routes module (`supplied-routes.ts` in adapter-cloudflare)
- * dispatches with the same core, contracts' `dispatchToRoutesFacet`; this middleware is for an entry
- * that mounts its routes facet itself, and is called by nothing yet.
+ * dispatches with the same core, contracts' `dispatchToRoutesFacet`; this middleware is the generated
+ * entry's under `routesFacet`, which dispatches itself where no platform routes module stands in front
+ * of it, as in a local run.
  *
  * - `routesFacetDispatch` stands where the generated entry mounts the app's routes today. It reads the
  *   node from the router's verified assertion, hands the request to the routes facet with that node
@@ -16,10 +17,11 @@
  * Node-loadable: nothing here imports `cloudflare:workers`.
  */
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
-import { principalId, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { principalId, REQUEST_ID_HEADER, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
 import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
+import { requestIdOf } from './invocation-log.js';
 
 export * from './routes-wire.js';
 import {
@@ -79,7 +81,15 @@ export function routesFacetDispatch<E extends object>(deps: RoutesFacetDispatchD
   return async (c, next) => {
     if (isPlatformPath(c.req.url) || isDoorPath(c.req.url)) return next();
     const node = deps.nodeFor(c.req.raw, c.env);
-    const outcome = await dispatchToRoutesFacet(c.req.raw, node, (request) => deps.facet(c, node).fetch(request));
+    // The id this script's log line carries, for the facet's refusals to name, where no router sent one.
+    const requestId = requestIdOf(c);
+    let request = c.req.raw;
+    if (requestId !== undefined && !request.headers.has(REQUEST_ID_HEADER)) {
+      const headers = new Headers(request.headers);
+      headers.set(REQUEST_ID_HEADER, requestId);
+      request = new Request(request, { headers });
+    }
+    const outcome = await dispatchToRoutesFacet(request, node, (forwarded) => deps.facet(c, node).fetch(forwarded));
     if ('answered' in outcome) return outcome.answered;
     c.req.raw = outcome.onward;
     await next();
@@ -365,4 +375,49 @@ export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
       return valueOf(await hooks.cancel(target, nodeOf(scope), plain(invitation)));
     },
   };
+}
+
+/** The door options whose hooks the bridge replaces, as an app's door module names them. */
+interface BridgeableDoorOptions {
+  readonly me?: unknown;
+  readonly inviteLinks?: object;
+  readonly ownerClaim?: { readonly noun?: string; readonly onClaimed?: unknown };
+  readonly invites?: object;
+}
+
+/**
+ * An app's door options (its door module's `DOOR`) with each hook it names run in its routes facet:
+ * `me`, `inviteLinks.admits`, `ownerClaim.onClaimed` and `invites.send` and `cancel` become `hooks`'
+ * (`routesDoorHooks`), and the data beside them stays. A hook the module does not name stays unnamed,
+ * so the door answers as it does without one.
+ *
+ * Any other function left in the options would run in this script, beside every binding it holds,
+ * which is what the routes facet exists to keep an app's code out of: it is refused, naming where it
+ * is, as the worker starts.
+ */
+export function bridgedDoorOptions<D extends BridgeableDoorOptions>(options: D, hooks: RoutesDoorHooks): D {
+  const bridged = { ...options } as Record<string, unknown>;
+  if (options.me !== undefined) bridged.me = hooks.me;
+  if (options.inviteLinks !== undefined) bridged.inviteLinks = { ...options.inviteLinks, admits: hooks.admits };
+  if (options.ownerClaim?.onClaimed !== undefined) bridged.ownerClaim = { ...options.ownerClaim, onClaimed: hooks.onClaimed };
+  if (options.invites !== undefined) bridged.invites = { ...options.invites, send: hooks.send, cancel: hooks.cancel };
+  const bridges = new Set<unknown>(Object.values(hooks));
+  const code = (value: unknown, at: string, seen: Set<unknown>): string | undefined => {
+    if (typeof value === 'function') return bridges.has(value) ? undefined : at;
+    if (value === null || typeof value !== 'object' || seen.has(value)) return undefined;
+    seen.add(value);
+    for (const [key, inner] of Object.entries(value)) {
+      const found = code(inner, Array.isArray(value) ? `${at}[${key}]` : `${at}.${key}`, seen);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+  const left = code(bridged, 'DOOR', new Set());
+  if (left !== undefined) {
+    throw new Error(
+      `routes facet: the door module's ${left} is code the door would run in this script; an app whose routes run in ` +
+        'their facet hands the door data and its hooks (me, inviteLinks.admits, ownerClaim.onClaimed, invites.send and cancel) only',
+    );
+  }
+  return bridged as D;
 }

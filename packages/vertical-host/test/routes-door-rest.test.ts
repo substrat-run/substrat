@@ -9,7 +9,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { principalId, scopeId, substratError, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { ulid, type InvokeOptions, type ScopeStub } from '@substrat-run/kernel';
-import { pinnedNodeFor, routesDoorHooks, RoutesDoorCalls, ROUTES_FACET_DOOR_BINDING, ROUTES_NODE_HEADER } from '../src/routes-door.js';
+import { bridgedDoorOptions, pinnedNodeFor, routesDoorHooks, RoutesDoorCalls, ROUTES_FACET_DOOR_BINDING, ROUTES_NODE_HEADER } from '../src/routes-door.js';
 import { routesFacetApp, routesFacetHooks } from '../src/routes-facet.js';
 
 const tenant = tenantId.parse(ulid());
@@ -216,5 +216,33 @@ describe('the app\'s door hooks through the routes facet (25d A)', () => {
     refuseInvoke = substratError('forbidden', 'not yours');
     const { hooks } = hooked({ send: async (s, invitation) => s.invoke('todo/send', invitation) });
     await expect(hooks.send(platformScope, { id: 'i1' } as never)).rejects.toMatchObject({ code: 'forbidden', message: expect.stringContaining('not yours') });
+  });
+
+  it('hands the door the app\'s data with each hook it names bridged, and leaves the rest unnamed', () => {
+    const { hooks } = hooked({});
+    const own = async () => true;
+    const options = bridgedDoorOptions(
+      { me: own, inviteLinks: { roles: ['admin'], admits: own }, ownerClaim: { noun: 'desk' }, members: { roles: ['admin'] }, sites: true as const },
+      hooks,
+    );
+    expect(options).toEqual({
+      me: hooks.me,
+      inviteLinks: { roles: ['admin'], admits: hooks.admits },
+      ownerClaim: { noun: 'desk' },
+      members: { roles: ['admin'] },
+      sites: true,
+    });
+    expect(bridgedDoorOptions({ ownerClaim: { onClaimed: own }, invites: { roles: ['admin'], send: own, cancel: own } }, hooks)).toEqual({
+      ownerClaim: { onClaimed: hooks.onClaimed },
+      invites: { roles: ['admin'], send: hooks.send, cancel: hooks.cancel },
+    });
+  });
+
+  it('refuses a door module handing the door any other code, which would run in the script', () => {
+    const { hooks } = hooked({});
+    expect(() => bridgedDoorOptions({ storeCalls: () => 'app', members: { roles: ['admin'] } } as never, hooks)).toThrow(/DOOR\.storeCalls is code/);
+    expect(() => bridgedDoorOptions({ invites: { roles: ['a'], send: async () => null, cancel: async () => null, extra: [() => 1] } } as never, hooks)).toThrow(
+      /DOOR\.invites\.extra\[0\] is code/,
+    );
   });
 });

@@ -1,7 +1,8 @@
 /**
  * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the platform's side of an app's routes
- * in an isolate the platform loads. Nothing calls it yet; the uploader's main module will, behind a
- * switch of its own that is off everywhere.
+ * in an isolate the platform loads. The generated entry calls it under `routesFacet`; the uploader's
+ * routes module loads the facet behind a switch of its own that is off everywhere, and a local run's
+ * entry loads it itself (`localRoutesFacet`).
  *
  * - `loadRoutesFacet` loads the routes facet through the Worker Loader under the id (release, tenant,
  *   app). Its env holds only the handles; its network is what the platform passes (the egress gate, or
@@ -15,6 +16,7 @@
  *   platform's door, run by vertical-host's `RoutesDoorCalls` (`@substrat-run/vertical-host/routes-door`)
  *   on a request whose node is pinned. This package knows the calls by their names only.
  */
+import * as ambient from 'cloudflare:workers';
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   LIVE_MODE_HEADER,
@@ -30,6 +32,7 @@ import {
 } from '@substrat-run/contracts';
 import type { LiveReadSurface } from '@substrat-run/kernel';
 import { readRoutesLiveAsk, ROUTES_FACET_HOOKS_ENTRYPOINT, type RoutesHooksLike } from './routes-live.js';
+import { SCOPE_FACET_COMPATIBILITY_DATE } from './scope-supervisor-do.js';
 
 /** The name the live-read handle has in a routes facet's env. */
 export const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
@@ -286,3 +289,78 @@ export function routesFacetHooksFrom(): ((tenant: TenantId) => RoutesHooksLike) 
   return typeof published === 'function' ? (published as (tenant: TenantId) => RoutesHooksLike) : undefined;
 }
 
+/** The var a local run carries the routes facet's bundle in, as text (`routesFacetCodeFrom`). */
+export const ROUTES_FACET_VAR = 'ROUTES_FACET';
+
+/** The routes facet's one module, as the loader is handed it. */
+const ROUTES_FACET_MODULE = 'routes.js';
+
+/**
+ * The routes facet's code in a local run: the bundle `substrat serve` binds as `ROUTES_FACET`, at the
+ * date and flags a scope's facet runs under. An upload never reads it: the platform's routes module
+ * carries the bundle as a module of the release, under the release's own compatibility.
+ */
+export function routesFacetCodeFrom(env: { readonly [ROUTES_FACET_VAR]?: unknown }): RoutesFacetCode {
+  const text = env[ROUTES_FACET_VAR];
+  if (typeof text !== 'string' || text.length === 0) {
+    throw new Error(
+      `routes facet: ${ROUTES_FACET_VAR} holds no bundle, and no platform routes module stands in front of this entry; ` +
+        'a local run binds the bundle `substrat serve` makes (docs/architecture/scope-facets.md §9)',
+    );
+  }
+  return {
+    mainModule: ROUTES_FACET_MODULE,
+    modules: { [ROUTES_FACET_MODULE]: text },
+    compatibilityDate: SCOPE_FACET_COMPATIBILITY_DATE,
+    compatibilityFlags: ['nodejs_compat'],
+  };
+}
+
+/** What `localRoutesFacet` needs: the app, and the names its entry exports the two handle classes under. */
+export interface LocalRoutesFacetOptions {
+  /** The app's slug: the last part of the facet's loader id. */
+  readonly app: string;
+  /** The entry's export of `defineRoutesLiveDoor`'s class. */
+  readonly live: string;
+  /** The entry's export of `defineRoutesDoor`'s class. */
+  readonly door: string;
+}
+
+/** The routes facet a local run loads itself, for an entry no platform routes module stands in front of. */
+export interface LocalRoutesFacet {
+  /** The routes facet for `tenant`: what `routesFacetDispatch` hands the request. */
+  fetcher(tenant: TenantId): Fetcher;
+  /** The app's door hooks in the same isolate, for `routesDoorHooks`' `hooksFor`. */
+  hooks(tenant: TenantId): RoutesHooksLike;
+}
+
+type Loopback = (options: { props: { tenantId: string } }) => Fetcher;
+
+/**
+ * The routes facet as a local run loads it, the way the platform's routes module does for an upload:
+ * through the script's `SCOPE_LOADER`, from `ROUTES_FACET`, with no network and an env holding the two
+ * handles made from the script's own loopback exports with the tenant in their props. Read from the
+ * script's env and exports, so a door hook, called where no request's context is in reach, loads the
+ * same isolate a request does.
+ */
+export function localRoutesFacet(options: LocalRoutesFacetOptions): LocalRoutesFacet {
+  const worker = (tenant: TenantId): WorkerStub => {
+    const env = ambient.env as unknown as Record<string, unknown>;
+    const exports = ((ambient as unknown as { exports?: Record<string, Loopback | undefined> }).exports ?? {}) as Record<string, Loopback | undefined>;
+    const loader = env.SCOPE_LOADER as WorkerLoader | undefined;
+    const live = exports[options.live];
+    const door = exports[options.door];
+    if (!loader || typeof live !== 'function' || typeof door !== 'function') {
+      throw new Error(
+        `routes facet: a local run needs the SCOPE_LOADER binding and the entry's ${options.live} and ${options.door} exports ` +
+          '(loopback exports are on from compatibility date 2025-11-17, or with enable_ctx_exports)',
+      );
+    }
+    const pin = { release: String(env.SUBSTRAT_VERSION_ID ?? 'local'), tenantId: tenant, app: options.app };
+    return routesFacetWorker(loader, pin, () => routesFacetCodeFrom(env), { live: live({ props: { tenantId: tenant } }), door: door({ props: { tenantId: tenant } }) }, null);
+  };
+  return {
+    fetcher: (tenant) => worker(tenant).getEntrypoint(),
+    hooks: (tenant) => worker(tenant).getEntrypoint(ROUTES_FACET_HOOKS_ENTRYPOINT) as unknown as RoutesHooksLike,
+  };
+}
