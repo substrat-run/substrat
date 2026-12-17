@@ -86,6 +86,12 @@ export function pruneSettingsOf(cfg: Record<string, string | undefined>): PruneS
 
 export type PruneKind = 'oauth_access_token' | 'oauth_refresh_token' | 'session' | 'verification' | 'oauth_client_assertion';
 
+/**
+ * The kinds a shared issuer's partition holds (K-71, `AuthPartitionDO` in `src/auth-do.ts`): a
+ * person's tokens, sessions and verifications. Client assertions are configuration, and stay in the issuer object.
+ */
+export const PARTITION_PRUNE_KINDS: readonly PruneKind[] = ['oauth_access_token', 'oauth_refresh_token', 'session', 'verification'];
+
 interface KindRule {
   kind: PruneKind;
   /** What else must be true of `t` before it may go, beyond `t.expires_at < cut`. */
@@ -126,7 +132,13 @@ export interface PruneOptions {
   graceMs: number;
   batch?: number;
   maxBatches?: number;
+  /** The kinds this store holds, in the order above. Absent: all of them, as the issuer object. */
+  kinds?: readonly PruneKind[];
 }
+
+/** The rules for `kinds`, kept in their load-bearing order. */
+const rulesFor = (kinds: readonly PruneKind[] | undefined): KindRule[] =>
+  kinds === undefined ? RULES : RULES.filter((r) => kinds.includes(r.kind));
 
 export interface PruneResult {
   /** Rows deleted (`on`) or that would be (`count`), per kind. A count is at most `batch × maxBatches`. */
@@ -142,7 +154,7 @@ export function pruneExpired(sql: SqlExec, now: number, opts: PruneOptions): Pru
   const cut = now - opts.graceMs;
   const counts = {} as Record<PruneKind, number>;
   let more = false;
-  for (const rule of RULES) {
+  for (const rule of rulesFor(opts.kinds)) {
     if (opts.mode === 'count') {
       const cap = batch * maxBatches;
       const row = sql.exec(`SELECT count(*) AS n FROM (${candidates(rule)})`, ...bindings(rule, cut, cap)).toArray()[0];
@@ -170,11 +182,12 @@ export function pruneExpired(sql: SqlExec, now: number, opts: PruneOptions): Pru
  * or a replay window whose own time is in this minimum, so it is reached when that is.
  * One indexed `min` per column.
  */
-export function nextPruneDue(sql: SqlExec, now: number, graceMs: number): number | null {
+export function nextPruneDue(sql: SqlExec, now: number, graceMs: number, kinds?: readonly PruneKind[]): number | null {
   const cut = now - graceMs;
+  const rules = rulesFor(kinds);
   const columns: [string, string][] = [
-    ...RULES.map((r): [string, string] => [r.kind, 'expires_at']),
-    ['oauth_refresh_token', 'rotation_replay_expires_at'],
+    ...rules.map((r): [string, string] => [r.kind, 'expires_at']),
+    ...(rules.some((r) => r.kind === 'oauth_refresh_token') ? [['oauth_refresh_token', 'rotation_replay_expires_at'] as [string, string]] : []),
   ];
   let earliest: number | null = null;
   for (const [table, column] of columns) {
@@ -186,8 +199,14 @@ export function nextPruneDue(sql: SqlExec, now: number, graceMs: number): number
 }
 
 /** Where the alarm goes after a run: soon when a bound stopped it, else the next due row. */
-export function nextPruneAlarm(sql: SqlExec, now: number, graceMs: number, more: boolean): number | null {
+export function nextPruneAlarm(
+  sql: SqlExec,
+  now: number,
+  graceMs: number,
+  more: boolean,
+  kinds?: readonly PruneKind[],
+): number | null {
   if (more) return now + PRUNE_DEFAULTS.continueMs;
-  const due = nextPruneDue(sql, now, graceMs);
+  const due = nextPruneDue(sql, now, graceMs, kinds);
   return due === null ? null : Math.max(due, now + PRUNE_DEFAULTS.minGapMs);
 }

@@ -627,10 +627,11 @@ export function markScopeProvisionedIn(
   boundShapes: string[] | undefined,
   audit: ScopeAdminEntry | null,
   contracts?: readonly string[] | null,
+  entitlements?: readonly string[] | null,
 ): boolean {
   const written = store.sql.exec(
     'UPDATE scopes SET provisioned_version_id = ?, retirements_finished_version_id = ?, bound_shapes = ? WHERE scope_id = ?',
-    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes, contracts), scopeId,
+    versionId, versionId !== null && retirementsFinished === true ? versionId : null, boundShapesColumn(versionId, boundShapes, contracts, entitlements), scopeId,
   ).rowsWritten > 0;
   if (written) {
     touchedScope(store, scopeId);
@@ -698,7 +699,7 @@ export type ScopeOp =
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
-  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; audit: ScopeAdminEntry | null }
+  | { kind: 'provisioned'; scopeId: string; versionId: string | null; retirementsFinished: boolean | null; boundShapes: string[] | null; contracts?: string[] | null; entitlements?: string[] | null; audit: ScopeAdminEntry | null }
   | { kind: 'clearReceipt'; scopeId: string }
   // `hostnames`: the tenant's bindings are its object's too (the tenth family), so the unit removes them.
   // `own`, here and on a transition: so are the other rows beside the scope's that it names (`ScopeStore`).
@@ -748,7 +749,7 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
     case 'claimErasure':
       return claimSubjectErasureIn(store, tenantId, op.scopeId, op.fence, op.vertical);
     case 'provisioned':
-      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts);
+      return markScopeProvisionedIn(store, op.scopeId, op.versionId, op.retirementsFinished ?? undefined, op.boundShapes ?? undefined, op.audit, op.contracts, op.entitlements);
     case 'clearReceipt':
       clearScopeReceiptIn(store, op.scopeId);
       return null;

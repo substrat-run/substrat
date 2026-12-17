@@ -48,15 +48,16 @@ export function planOf(flags: { plan?: string; expires?: string; quota?: string 
 }
 
 /**
- * What a grant or revoke changes, and what it does not yet (#3721). The tenant's list moves at once,
- * but a running install reads the keys projected into its own scope, and those move at the scope's
- * next reconcile. Printed after every grant and revoke, so the author is not left reading "tenant
- * does not hold" from a scope whose tenant now holds it.
+ * What a grant or revoke changes, and what takes a moment longer (#3721, #4795). The tenant's list
+ * moves at once, but a running install reads the keys projected into its own scope: the platform
+ * reconciles each install to deliver them, and retries one it could not reach. Printed after every
+ * grant and revoke, so the author is not left reading "tenant does not hold" from a scope whose
+ * delivery is still on its way.
  */
 export const ENTITLEMENT_CHANGE_REACH =
   "The workspace's list is changed. A running install reads the keys projected into its own scope,\n" +
-  'which follow at its next reconcile. To apply it now, run `substrat scope provision <scopeId>` for\n' +
-  'each install, and check with `substrat scope status <scopeId>`.';
+  'and the platform is delivering them. Check with `substrat scope status <scopeId>`; if a key there\n' +
+  'still differs after a while, run `substrat scope provision <scopeId>`.';
 
 /**
  * The `entitlements` lines of `substrat scope status` (#3721): the keys the scope's gate reads next
