@@ -208,7 +208,7 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
     // 50 days on, the default window would take A1; the admin log has none until one is chosen.
     expect(await prune()).toEqual({ admin_log: 'no-window' });
     expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 'not-archived' });
-    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 1, done: true }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 1, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
     expect(await prune({ admin_log: 60 })).toEqual({ admin_log: 0 });
     expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 1 });
     expect(d.sql(`SELECT id FROM _substrat_admin_log`, [])).toEqual([]);
