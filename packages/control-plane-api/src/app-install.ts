@@ -476,7 +476,8 @@ export interface InstallCandidate {
  */
 export interface InstallChoices {
   people: { master: string | null; candidates: InstallCandidate[] };
-  contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; candidates: InstallCandidate[] }>; refusal: string | null };
+  /** A use marked `optional` (D-89) owes no choice: with several candidates and none chosen, the install leaves it unbound. */
+  contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; optional?: true; candidates: InstallCandidate[] }>; refusal: string | null };
 }
 
 /**
@@ -510,7 +511,11 @@ export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, on
           hosts: offeredHostsOf(plan).map(named),
           uses: plan.plugin
             ? []
-            : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
+            : plan.uses.map((u) => ({
+                contract: u.contract,
+                ...(u.optional ? { optional: true as const } : {}),
+                candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)),
+              })),
           refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
         }
       : none.contracts,
