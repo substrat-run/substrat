@@ -1,106 +1,142 @@
 ---
-status: proposed
+status: building
 layer: plan
-description: Inventory of what the dashboard's own ControlPlaneDO holds, and the phased plan with rollback for moving it to the shared directory (#1343). Nothing here has been run.
+description: Inventory of what the dashboard's own ControlPlaneDO holds and serves, and the phased plan with rollback for retiring it into the tenants' directory objects through the shared directory (#1343, K-68). No phase has been run in any environment.
 ---
 
 # Retiring the dashboard's own control-plane directory
 
-> **Target architecture — this document describes today's shape.** The target changes the
-> destination of this move: the tenant's own directory object, not the one shared directory
-> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)). Whether each change
-> is decided, and how much of it is built, is in
-> [target-architecture.md](../target-architecture.md) and only there.
+> **Target architecture — this plan reaches the tenant objects through the shared directory.** Each
+> team's rows go to its tenant's directory object, as the target says, but they go in through today's
+> shared directory, which the target's write cut-over (step 3f) takes out of the path. Whether each
+> part is decided, and how much of it is built, is in
+> [target-architecture.md](../target-architecture.md#10-the-platforms-own-data-at-scale) and only there.
 
-Decision record for [#1343]. This is a source-code inventory and a migration plan, **not evidence that either live directory has been reconciled**. No live data has been read or changed for it. The dashboard's own `ControlPlaneDO` remains bound in both dashboard environments (`apps/dashboard/wrangler.jsonc`); `hostFor` still passes it to `CloudflareScopeHost` (`apps/dashboard/src/worker.ts`). The shared directory is a different DO, reached through `CONTROL_PLANE_SVC`.
+Decision record for [#1343]. This is a source-code inventory and a migration plan, **not evidence that either live directory has been reconciled**. No live data has been read or changed for it, and every size below comes from code paths, not from an environment. The dashboard's own `ControlPlaneDO` remains bound in both dashboard environments (`apps/dashboard/wrangler.jsonc`); `hostFor` still passes it to `CloudflareScopeHost` (`apps/dashboard/src/worker.ts`). The shared directory is a different DO, reached through `CONTROL_PLANE_SVC`.
 
-The first revision of this brief listed three options. This revision picks one, records two facts the first did not state, and turns the chosen option into phases, each with the human steps, the checks and the rollback that belong to it. The decisions still open are in the last section.
+The first two revisions planned a move into the shared directory. This revision changes the destination to the tenant objects ([K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md), whose open choice on this was settled that way), adds two constraints the move into the tenant objects brings, and records the owner's answers of 2026-12-17.
 
-## What is in each store
+## What the dashboard's directory is
 
-The table names and keys below are from `DIRECTORY_DDL` in `packages/adapter-cloudflare/src/control-plane-do.ts`. “Local” means the dashboard deployment's `CONTROL_PLANE` binding, not its `ScopeDO`. “Shared” means the control-plane deployment's directory. A code path proves that a row *can* be present; only the read-only inventory (phase 0) establishes which rows are present.
+- **The same class as the control plane's.** `ControlPlaneDO` in `apps/dashboard/src/worker.ts` extends the adapter's class and only hides `ROUTES` unless `LOGIN_TEAMS_FROM_KV` is on. It is one object, `idFromName('control-plane')`.
+- **The split's machinery is in it and does not run.** The dual-write, backfill, comparison and cut-over of K-68 steps 3b to 3e are built only where `TENANT_DIRECTORY` and `DIRECTORY_REGISTRY` are bound. The dashboard binds neither.
+- **A team's id is its shared tenant's id.** The narrowed seam's `ensureTenant` posts the team's own id, so every mirrored team already has a tenant in the shared directory. Its tenant directory object is fed only where K-68's dual-write and backfill run (`DIRECTORY_MIRROR`, `DIRECTORY_BACKFILL`): today the test environment. In production the shared directory feeds no tenant object yet, so there the team's record stops in the shared directory, as every other tenant's does, until K-68's own rollout of the mirror and the backfill moves it (Phase 4).
 
-| Local table and key | Dashboard use | Shared directory today |
+### Who calls it
+
+| Caller | How | What for |
 |---|---|---|
-| `tenants` (`tenant_id`) | `provisionDashboard` creates the team; team deletion changes its `status`; login reads its name, slug and status. | The mirror ensures a tenant and updates its display name, but does not copy `status` or later lifecycle changes, so a deleted team stays `active` there. App provisioning also ensures a tenant independently. |
-| `scopes` (`scope_id`) | `provisionDashboard` creates and activates the team's **dashboard** scope. `host.getScope` validates tenant, scope and lifecycle against this row before authenticated operations. | App scopes are created through the shared service. The dashboard scope is not mirrored. |
-| `_substrat_identity_pools` (`provider`) and `_substrat_identities` (`tenant_id`, `provider`, `external_id`) | `ensureIdentityPool`, team creation and invite acceptance write links; login and team switching read cross-tenant memberships; leave, member removal and team deletion unlink. The identity row also carries principal and optional landing scope. | The mirror ensures the pool and copies an active tenant's current login link, including principal and optional scope, on team creation, invite acceptance and `/api/me`. Shared unlink is best effort, and before phase 0 its failure on member removal and leave left no log line. There is no general cross-tenant dashboard login read on the service seam. |
-| `_substrat_roles` (`tenant_id`, `role_key`) | `provisionDashboard` writes the declared team roles; `reconcileRoles` updates definitions on a login's first resolve in an isolate. | No role-definition mirror or service write. The service-only assignment routes from #1370 do not create definitions, so an assignment alone grants nothing. |
-| `_substrat_tenant_tuples` (`tenant_id`, `subject`, `relation`, `object`) | Owner assignment and the membership executor's tenant-level add/remove write role tuples; revocations are tombstones. | No mirror. Scope-local projection can copy these rows into a `ScopeDO`, but that is not a copy into the shared directory. |
-| `_substrat_entitlements` (`tenant_id`, `entitlement_key`) | Team bootstrap grants the dashboard and invites entitlements; legacy roster healing can grant invites. | No mirror of these local grants. App entitlements in the shared directory are separate writes. |
-| `orgs` (`org_id`) | Team creation makes the `team` org; legacy roster healing may do the same. | No mirror. The dashboard roster itself is in `ScopeDO`; the org is a directory row. |
-| `verticals` (`slug`) | Until phase 2, `ensureCatalog` registered current builtins and marked older local entries unlisted or blocked; since phase 2 the catalog read merges `CATALOG` in and writes nothing (`catalogRows`), so the rows are historical. Dashboard reads merge this local catalog with the shared catalog. | The shared catalog has its own entries; the two sets are not interchangeable. `vertical_versions` (`id`) and `vertical_channels` (`vertical_slug`, `channel`) may also contain historical embedded-mode rows; current connected app deployment writes go to the shared plane. |
-| `_substrat_connections` (`id`) and `_substrat_connection_secrets` (`connection_id`) | The GitHub callback creates/replaces a local connection; repository reads open its sealed installation reference. Revocation leaves historical metadata. | These connections are **not mirrored**. The shared plane's app connections are distinct. Phase 4 moves them, sealed values copied sealed (Decisions). |
-| `hostnames`, `scope_*`, `tenant_stores`, `blob_stores`, `lifecycle_*` | Written only by the embedded-mode arms in `provision.ts`, which a deployment no longer reaches: `controlPlaneFor` refuses without the service binding (#978). | Not mirrored. Any rows are historical. |
-| `_substrat_admin_log` (`id`) and `_substrat_access_log` (`id`) | Local administrative writes and audited directory reads append history. | No mirror. These records describe the local directory's actions; copying them into the shared log would misstate their origin. Exported privately and kept 90 days (Decisions). |
+| The dashboard's worker | `hostFor` → `CloudflareScopeHost({ controlPlane: env.CONTROL_PLANE })` | 38 `HostAdmin` methods (below), and `validateScopeAccess` behind `host.getScope` on every authenticated request |
+| The dashboard's `ScopeDO` | its own `CONTROL_PLANE` over RPC | every `ctx.check` of a scope that has not received a projection. `SCOPE_LOCAL_PERMISSIONS` is on in the test environment and absent in production, so in production every dashboard check reads this object |
+| The dashboard's `SweeperDO` | `hostFor(env, { membership: true })` | the executor drain (#1184) |
+| `GET /api/internal/directory-inventory` | the object directly, `directoryInventory()` | phase 0's counts |
 
-`dashboard_apps`, `dashboard_members`, `dashboard_team`, `dashboard_app_events`, `dashboard_app_env`, `dashboard_install_steps` and `dashboard_connect_links` live in the dashboard **ScopeDO**, and nothing here moves them. `GithubRepoLinkDO` and `SweeperDO` are separate bindings, also untouched. Phase 0 counts every local directory table, including tables without an identified current writer, before any is treated as empty.
+Nothing outside the dashboard's script reaches this namespace. `GithubRepoLinkDO` is a separate class and does not touch it.
+
+## What is in it, and where each part goes
+
+The table names and keys are from the directory schema in `packages/adapter-cloudflare/src/control-plane-do.ts`. “Local” means the dashboard deployment's `CONTROL_PLANE` binding, not its `ScopeDO`. *m* is a team's member count. A code path proves that a row *can* be present; only the read-only inventory (phase 0) establishes which rows are present.
+
+| Local table and key | Rows per team | Dashboard use | Destination |
+|---|---|---|---|
+| `tenants` (`tenant_id`) | 1 | `provisionDashboard` creates the team; team deletion changes its `status`; login reads its name, slug and status. | **The tenant's object**, through the shared directory. The mirror ensures the tenant and its name today but not its `status`, so a deleted team stays `active` there. |
+| `scopes` (`scope_id`) | 1 | `provisionDashboard` creates and activates the team's **dashboard** scope; `listScopes(vertical: dashboard)` finds it; `validateScopeAccess` admits it. | **None.** No row in the shared directory or the tenant's object (Decisions). |
+| `_substrat_identity_pools` (`provider`) | 1 in all | `ensureIdentityPool` | The registry's, as K-68 places identity pools. The shared directory already holds the pool. |
+| `_substrat_identities` (`tenant_id`, `provider`, `external_id`) | *m* | Linked at team creation and invite acceptance, unlinked on leave, member removal and team deletion; read by login (`resolveIdentity`, `listIdentityMemberships`, `listIdentityTenants`) and `listIdentityLinks`. | **The tenant's object**, through the shared directory. Mirrored best-effort today; a failed link or unlink is logged. |
+| `_substrat_roles` (`tenant_id`, `role_key`) | 4: `owner`, `admin`, `member`, `viewer` | `provisionDashboard` writes them; `reconcileRoles` updates them on a login's first resolve in an isolate. | **The dashboard scope** (constraint 2). Never tenant-wide rows. |
+| `_substrat_tenant_tuples` (`tenant_id`, `subject`, `relation`, `object`) | about *m* live, plus a tombstone for each removal | Owner seat and the membership executor's tenant-level add and remove. | **The dashboard scope** (constraint 2). |
+| `_substrat_entitlements` (`tenant_id`, `entitlement_key`) | 2: `dashboard`, `invites` | Team bootstrap; legacy roster healing can grant `invites`. `payment-method` is read from the shared plane and never written here. | **The dashboard scope** (constraint 2): a constant of the dashboard's host, not a stored grant. |
+| `orgs` (`org_id`) | 1 (`team`) | Team creation; legacy roster healing. | **The tenant's object**, through the shared directory. |
+| `_substrat_connections`, `_substrat_connection_secrets` (`connection_id`), `_substrat_connection_grants` | 0 or 1, plus revoked history | The GitHub callback creates or replaces a connection; repository reads open its sealed installation reference. | **The dashboard scope** (Decisions, 2026-12-17), still sealed under the dashboard's own key (phase 2c). Never the shared directory or the tenant's object. |
+| `_substrat_admin_log` (`id`) | about 10 at provisioning, then one per membership or connection change | Every local administrative write. | **Not copied.** Exported privately before 7b (Decisions). New writes land in the shared directory's admin log once phase 6 moves them. |
+| `_substrat_access_log` (`id`) | one per sign-in or team switch, plus other audited reads | `listIdentityMemberships` records each login's read. | **Not copied**, as the admin log. Nothing drains or prunes it in this deployment: the drain and the lake capture run in the control plane's scheduled pass, and the dashboard has no cron. It is the one local table that grows with tenants times time. |
+| `hostnames`, `verticals`, `vertical_versions`, `vertical_channels`, `scope_*`, `tenant_stores`, `blob_stores`, `lifecycle_*` | 0 for a team created since #978 | Written only by the embedded-mode arms in `provision.ts`, which a deployment no longer reaches: `controlPlaneFor` refuses without the service binding (#978). The catalog has written nothing since phase 2. | **Discarded** with the class in 7b. |
+
+`dashboard_apps`, `dashboard_members`, `dashboard_team`, `dashboard_app_events`, `dashboard_app_env`, `dashboard_install_steps` and `dashboard_connect_links` live in the dashboard **ScopeDO**, and nothing here moves them. `GithubRepoLinkDO` and `SweeperDO` are separate bindings, also untouched. The schema creates about a hundred more tables that the dashboard never writes; phase 0 counts every one, so an empty table is a count, not an assumption.
+
+The object's alarm runs the route read model's retry (inert while `LOGIN_TEAMS_FROM_KV` is off) and the version-migrations backfill (#1764) over the historical `vertical_versions` rows.
 
 ## Divergence and dependencies
 
-The mirror in `src/identity-mirror.ts` writes tenant, display name and one identity link only. It logs failure and returns without failing the local request. A failed create/link leaves a local-only link until that user returns to `/api/me` or another mirror call. A failed shared unlink leaves a shared-only link. A shared-side change can also leave a different principal for the same `(provider, externalId)`; a count comparison misses that. `/api/teams/:teamId/identity-mirror` and `deriveIdentityDivergence` (#1366) expose missing, extra and conflicting links **for the caller's tenant**; phase 0 adds the fleet-wide count. The next mirror attempt may overwrite a shared-side difference, so every conflict needs review before any automated repair.
+The mirror in `src/identity-mirror.ts` writes tenant, display name and one identity link only. It logs failure and returns without failing the local request. A failed create or link leaves a local-only link until that user returns to `/api/me` or another mirror call. A failed shared unlink leaves a shared-only link. A shared-side change can also leave a different principal for the same `(provider, externalId)`; a count comparison misses that. `/api/teams/:teamId/identity-mirror` and `deriveIdentityDivergence` (#1366) expose missing, extra and conflicting links **for the caller's tenant**; phase 0 sums them across teams. The next mirror attempt may overwrite a shared-side difference, so every conflict needs review before any automated repair.
 
 The local DO has three independent jobs today:
 
 1. **Login and tenant selection.** `account.ts` uses `listIdentityMemberships` to answer which teams a login belongs to, then resolves the selected team. `listIdentityTenants` and `resolveIdentity` are used elsewhere in `worker.ts`. The existing `TenantNarrowedControlPlane` cannot answer the first, cross-tenant question because it requires a tenant at construction.
-2. **Scope admission and administration.** `host.getScope` calls directory-backed `validateScopeAccess`; `provisionDashboard`, team lifecycle, role reconciliation, membership effects, org creation, catalog reads and GitHub connection operations use `host.admin`. Merely dropping `CONTROL_PLANE` makes these calls unavailable. A CP-less host's no-op directory gate assumes an upstream router checks lifecycle; the dashboard is reached directly, so that assumption needs an explicit replacement.
-3. **Permission inputs.** With `SCOPE_LOCAL_PERMISSIONS` off, the checker reads role definitions and tenant tuples from the local directory. The flag is on in the test environment and absent in the production config. With it on, writes and `reconcileTenantProjection` project roles, tuples, entitlements and identity links into each scope; the checker can then read locally. This covers the permission path, **not** cross-tenant login, directory administration or `validateScopeAccess` (`docs/architecture/scope-local-permissions.md` §9 question 4).
+2. **Scope admission and administration.** `host.getScope` calls directory-backed `validateScopeAccess`; `provisionDashboard`, team lifecycle, role reconciliation, membership effects, org creation and GitHub connection operations use `host.admin`. Merely dropping `CONTROL_PLANE` makes these calls unavailable. A CP-less host's no-op directory gate assumes an upstream router checks lifecycle; the dashboard is reached directly, so that assumption needs an explicit replacement.
+3. **Permission inputs.** With `SCOPE_LOCAL_PERMISSIONS` off, the checker reads role definitions and tenant tuples from the local directory. With it on, writes and `reconcileTenantProjection` project roles, tuples, entitlements and identity links into each scope, and the checker reads locally. This covers the permission path, **not** cross-tenant login, directory administration or `validateScopeAccess` (`docs/architecture/scope-local-permissions.md` §9 question 4).
 
-### Two facts that constrain every shape
+### Four facts that constrain every shape
 
-**Projection fan-out addresses every scope the directory lists, through the host's own scope namespace.** `fanOut` in `packages/adapter-cloudflare/src/host.ts` lists the tenant's scopes from the directory and sends the projection to each through `this.scopeStub(id)`. Today the local directory lists only the team's dashboard scope, so that is right. Put the dashboard's host over a directory that also lists the tenant's **app** scopes and a membership change would address a `ScopeDO` in the dashboard's namespace under an app's scope id, creating a Durable Object nothing serves. The same holds in reverse for the control plane's host meeting a dashboard scope row. Every shared-plane enumerator of `scopes` (sweeps, drains, reaping, console lists, tenant deletion) would also meet a dashboard scope that no dispatched script serves. Phase 2 exists for this.
+**Projection fan-out addresses every scope the directory lists, through the host's own scope namespace.** `fanOut` in `packages/adapter-cloudflare/src/host.ts` lists the tenant's scopes from the directory and sends the projection to each through `this.scopeStub(id)`. Today the local directory lists only the team's dashboard scope, so that is right. Put the dashboard's host over a directory that also lists the tenant's **app** scopes and a membership change would address a `ScopeDO` in the dashboard's namespace under an app's scope id, creating a Durable Object nothing serves. The same holds in reverse for the control plane's host meeting a dashboard scope row. Phase 2 exists for this.
 
 **The scope-local switch is one-way per scope.** A scope that has received a projection reads its permissions from its own storage and has no path back. Turning `SCOPE_LOCAL_PERMISSIONS` off after scopes have switched stops the fan-out while those scopes keep reading their projection, so a later revocation would not reach them. Turning the flag off is therefore **not** a rollback for phase 1. Re-running `reconcileTenantProjection` is.
 
+**A tenant's directory object has one writer, the shared directory** (constraint 1). `TenantDirectoryDO` checks its owner on every call, keeps a ledger of what it owes the shared directory, and is held to the shared directory by K-68's comparison (step 3d) and the cut-over's gate (step 3e). A row the dashboard wrote into the object directly would be a row the shared directory does not hold: the comparison would report it and the gate would refuse that tenant's cut-over. So until the write cut-over (step 3f) the dashboard writes **through the shared directory**, which dual-writes into the tenant's object where its mirror is on, and writes into the object first for a tenant that is cut over. The data still moves once: what the copy writes lands in the object in the same pass, and nothing is moved again when 3f lets the dashboard address the object.
+
+**The dashboard's permission rows are not the tenant's** (constraint 2). The four role definitions, their tenant-level tuples and the `dashboard` and `invites` entitlements say what a person may do in the dashboard scope. As rows in the shared tenant they would say it for every scope of the tenant: the control plane's host projects a tenant's roles and tuples into every app scope it serves, and `invites` is the entitlement key of the invites module (`engine-invites`), so it would entitle that module in any of the team's apps that compose it. They stay with the dashboard scope.
+
 ## Target shape
 
-> **Target architecture — the target replaces this destination.** The destination is the tenant
-> objects, reached through the shared directory until the write cut-over (3f)
-> ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
+The tenant's directory object holds the team's record: its status and name, its people's identity links (each naming the team's dashboard scope) and its org. The registry holds the identity pool. The dashboard scope holds what decides inside it: its role definitions, its members' tuples, written there by a scope-level membership executor, its two entitlements as a constant of the dashboard's host, and its GitHub connection, sealed under the dashboard's own key. Permissions are evaluated scope-locally, so no `ctx.check` reads any directory. The dashboard scope has no directory row; it is admitted on the tenant's status plus the scope's own `provisioned_for` receipt.
 
-The shared directory becomes the dashboard's only directory. Permissions are evaluated scope-locally (`scopeLocalPermissions` on), so no `ctx.check` reads the shared singleton per request. The remaining reads — which teams a login belongs to, scope admission, administration — go to the shared directory over a privileged path that only the platform's own dashboard holds, and builder-facing routes stay tenant-narrowed. The builtin catalog stops being written into a directory at all: it is already a deploy constant (`CATALOG`), merged at read.
+Until step 3f the dashboard reaches the tenant's record through the shared directory, over a privileged path that only the platform's own dashboard holds: a **direct Durable Object binding** to the control plane's directory class, needing no new HTTP routes and keeping the control-plane API's policy that identity resolution is not an HTTP route. Builder-facing routes stay tenant-narrowed. After 3f the same port in the dashboard addresses the tenant's object and the registry instead, and no data moves.
 
-The privileged path is a **direct Durable Object binding** from the dashboard to the control plane's directory class. It needs no new HTTP routes and keeps the control-plane API's existing policy that identity resolution is not an HTTP route. Service-only HTTP routes on the control plane (a cross-tenant login read, role-definition writes) were the alternative and are not pursued.
+The builtin catalog is not written into any directory: it is a deploy constant (`CATALOG`), merged at read.
 
 ## Phases
 
 The invariant every phase holds: **a login that resolves today resolves to the same principal the moment after, and no phase depends on a user returning to `/api/me`.** The local directory stays authoritative until phase 6. From phase 6 until 7a the shared directory decides, with a fallback to local whenever the shared side has no membership for a login the local side does. 7a requires an observation window with no fallback at all.
 
-Each phase is its own PR and its own checkpoint, and none starts before the previous phase's exit check is met. "Paste back" means the operator posts the named output on the tracking issue's private channel, not in a public comment.
+Every phase's code merges with its switch off, or its route answering 404, so the code alone changes nothing in an environment and reverting it is its rollback. **Running a phase, setting a switch and adding a binding are the owner's steps**, in the order below, and none starts before the previous phase's exit check is met. "Paste back" means the operator posts the named output on the tracking issue's private channel, not in a public comment.
 
 ### Phase 0 — inventory, and an honest unlink
 
-Code: a read-only inventory route on the dashboard, `GET /api/internal/directory-inventory`, gated on a credential set for it alone per environment, and a 404 while that credential is unset. It answers counts only: every local directory table with its row count, local teams by status, and, a page of teams at a time, the identity comparison with the shared directory summed over the page (local, shared, missing, extra, conflicting, teams that diverge, teams whose shared side could not be read). No team, person, login or id is in the answer. Member removal and leave stop swallowing a failed shared unlink; it is logged as `dashboard.identity-unmirror.failed`, the same way a failed link is.
+Code (on `main`): `GET /api/internal/directory-inventory`, gated on a credential set for it alone per environment, and a 404 while that credential is unset. It answers counts only: every local directory table with its row count, local teams by status, and, a page of teams at a time, the identity comparison with the shared directory summed over the page (local, shared, missing, extra, conflicting, teams that diverge, teams whose shared side could not be read). No team, person, login or id is in the answer. A failed shared unlink on member removal and leave is logged as `dashboard.identity-unmirror.failed`.
 
 Steps: run the inventory in the test environment, then production, walking every page. Paste back the `local` block and the summed `identities` totals.
 
-Exit check: every table with rows has a phase below that owns it, or the explicit decision to discard it. Rollback: none needed; the route reads only and the logging changes no outcome.
+Exit check: every table with rows has a phase below that owns it, or the explicit decision to discard it. Rollback: none needed; the route reads only.
 
 ### Phase 1 — scope-local permissions in production
 
-Code: the production flag, and a staff-run reconcile that walks every active dashboard team and runs `reconcileTenantProjection` on it, reporting how many teams converged and which did not. A dashboard team's directory holds one dashboard scope, so the fan-out is one scope per team (`scope-local-permissions.md` §9 question 1); phase 0's counts confirm it.
+Code: a staff route that walks the active dashboard teams a page at a time and runs `reconcileTenantProjection` on each, reporting how many converged and which did not; a 404 while its credential is unset. It flips no flag. A dashboard team's directory holds one dashboard scope, so the fan-out is one scope per team (`scope-local-permissions.md` §9 question 1); phase 0's counts confirm it.
 
-Steps: in the test environment, where the flag is already on, run the reconcile and paste back its summary. Walk the permission matrix by hand: owner, invited member after accepting, removed member (denied on the next request), a member who left, a deleted team, an entitlement-gated action. Paste pass or fail per row. Then the same in production, on a team staff own.
+Steps: in the test environment, where the flag is already on, run the reconcile and paste back its summary. Walk the permission matrix by hand: owner, invited member after accepting, removed member (denied on the next request), a member who left, a deleted team, an entitlement-gated action. Paste pass or fail per row. Then set the production flag and do the same there, on a team staff own.
 
 Exit check: every active dashboard scope reads locally, the matrix passes, and no projection failure is logged for **7 days**. Rollback: re-run the reconcile; a misbehaving scope is repaired by reconciling its tenant, and a wrong projection is fixed in code and then reconciled. Not the flag.
 
 ### Phase 2 — guards before any shared write
 
-Code only, no data: fan-out and projection address only scopes of the verticals the host serves (the host's `projectsVerticals`, which the dashboard sets to its own vertical); every shared-plane `scopes` enumerator skips the dashboard's own scopes (a backstop: no dashboard scope row is ever written there); `ensureCatalog` writes nothing to a directory. Tests cover each (see below). Rollback: revert the PR.
+Code (on `main`): the catalog writes nothing to a directory; the platform's pass over scopes steps over a scope no script it reaches serves (`servedElsewhere`); a host given `projectsVerticals` projects only into scopes of the verticals it serves. The dashboard does not set `projectsVerticals` yet. Setting it is an operational checkpoint: a scope already reading its projection never falls back to the directory, so a projected scope the option would exclude stops receiving revocations and needs continued projection or an explicit reconciliation first.
 
-### Phase 3 — shadow read
+### Phase 2b — the dashboard scope holds its own permission rows
 
-Code: every login membership read, team switch, scope admission and role read also reads the shared directory in the background, compares, and logs one line `dashboard.directory-shadow` with the kind of read and the outcome (`same`, `missing`, `extra`, `conflicting`), never a login or principal. Local still decides. Sampled conservatively, because the shared directory is one Durable Object with a history of running out of memory: every team switch and scope admission on a write, and **one login read in twenty**, with the rate a deployment variable so it can be lowered without a release.
+Code: behind a switch, off by default, the dashboard's host takes its role definitions and its members' tuples from the dashboard scope and nowhere else, and holds `dashboard` and `invites` as a constant of its own host instead of reading stored grants. Its later writes go there too: the owner seat, an invite accepted, a member removed or leaving and a role reconcile are written in the dashboard scope through its bounded role doors, by a scope-level membership executor that keeps its removal fence in the scope. That executor's shape is a decision record of its own, proposed in its own pull request, and no executor code is written until it is reviewed. Off, the local directory decides as today. This phase is a permission checkpoint: the pull request shows where each role, tuple and entitlement is decided before and after.
 
-Steps: in the test environment, after 24 hours, group the shadow lines by kind and outcome and paste the table, with the shared directory object's CPU and memory over the same window. Production after 72 hours, the same.
+Steps: after phase 1's window, switch it on in the test environment and walk phase 1's matrix again; then production.
 
-Rollback: switch the shadow read off. Nothing reads its result.
+Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off; the local rows are still written while it is on, so off decides exactly as before.
 
-### Phase 4 — continuous copy, local to shared
+### Phase 2c — the GitHub connection moves into the dashboard scope
 
-Code: an idempotent per-team copy, keyed on the local ids, through the privileged path: the tenant with its status (the dashboard scope row is **not** copied; see Decisions), the identity pool and links, orgs, and the GitHub connections (below). Role definitions, tuples and entitlements are **not** copied: they stay the dashboard scope's and never become tenant-wide rows in the shared directory (Decisions, 2026-12-17). It runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten.
+Code: behind a switch, off by default, the team's GitHub connection is copied from the local directory into the dashboard scope, still sealed under the dashboard's own key, so nothing is opened or resealed; with the switch on, the callback stores a new connection there and repository reads open it there. A scope's store has no connection tables today (connections are directory rows in both adapters), so where in the scope it is kept is designed in this phase's pull request, which is a migration checkpoint. Off, the local directory holds it as today.
 
-Steps: run the sweep in the test environment and paste the phase-0 inventory totals; then production.
+Exit check: in the test environment, connect, list repositories, reconnect and disconnect, with the switch on; then production. Rollback: switch it off; the local copy is written while it is on.
+
+### Phase 3 — the port, and a shadow read
+
+Code: every directory call the dashboard makes goes through one port with two implementations: the local directory, and the shared directory over the privileged path. The binding the shared implementation reads is optional in code and is **not** added to `wrangler.jsonc` until the owner decides to. A deployment variable selects `local` (the default), `shadow` or `shared`. Under `shadow`, every login membership read, team switch, scope admission and tenant read also reads the shared directory in the background, compares, and logs one line `dashboard.directory-shadow` with the kind of read and the outcome (`same`, `missing`, `extra`, `conflicting`), never a login or principal. Local still decides. Sampled conservatively, because the shared directory is one Durable Object with a history of running out of memory: every team switch and scope admission on a write, and **one login read in twenty**, with the rate a deployment variable defaulting to none.
+
+Steps: add the binding, select `shadow`, and in the test environment after 24 hours group the shadow lines by kind and outcome and paste the table, with the shared directory object's CPU and memory over the same window. Production after 72 hours, the same.
+
+Rollback: select `local`. Nothing reads the shadow's result.
+
+### Phase 4 — continuous copy of the team's record, local to shared
+
+Code: an idempotent per-team copy, keyed on the local ids, through the privileged path, of the team's record only: the tenant with its status (the dashboard scope row is **not** copied), its identity links, and its org. Every identity link is copied **naming the team's dashboard scope**, including a local link that names no scope: with no scope row in the shared directory, the link's own scope is the only place a login's landing scope can come from (phase 6). Role definitions, tuples and entitlements are **not** copied (constraint 2). GitHub connections are **not** copied: they stay with the dashboard scope (phase 2c). The copy runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep; both are off until switched on. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten. Where the shared directory's mirror is on, what the copy writes lands in the tenant's object in the same pass. That is the test environment today; in production the copy stops in the shared directory, and no phase here waits for production's mirror and backfill, which are K-68's own rollout. Nothing is lost by that order: the team's record is in the shared directory, the one place K-68's backfill reads from.
+
+Steps: run the sweep in the test environment and paste the phase-0 inventory totals, with K-68's comparison of the copied teams' objects against the shared directory (step 3d); then production, where the inventory alone applies.
 
 Exit check: two consecutive daily inventories with nothing missing, nothing conflicting, and every extra row explained by the shared-side writer that made it. Rollback: stop the copy. What it wrote is additive and nothing decides on it yet.
 
@@ -110,19 +146,19 @@ A person reviews every conflicting identity link. The truth is the principal on 
 
 ### Phase 6 — cut over, with a fallback and a reverse copy
 
-Code: a deployment variable selects the shared directory for the dashboard's host. Login reads shared; **when shared has no active membership for a login and local does, the local answer is used and `dashboard.directory-fallback` is logged.** That is what keeps every signed-in user resolving. Scope admission reads the shared tenant status and the scope's own receipt, the status cached 60 seconds (Decisions). Writes of what phase 4 copies go to the shared directory, and that copy runs in reverse, shared to local, so the local directory stays a valid rollback target. Role definitions, tuples and entitlements are in neither direction.
+Code: under `shared`, login reads go to the shared directory. The dashboard lands a login in the scope **its identity link names**, not in a scope row: the shared directory holds no dashboard scope row, so today's membership read, which takes the scope from a join on `scopes`, answers no scope, and `landIn`'s fallback to `listScopes` finds none. The membership read therefore also returns the link's own scope id (an additive field), and the dashboard confirms that scope by asking the scope itself: its `provisioned_for` receipt must name the team's tenant and the scope must run the dashboard. **When the shared side has no active membership for a login, or has one whose link names no scope or a scope that fails that confirmation, and local has one, the local answer is used and `dashboard.directory-fallback` is logged.** That is what keeps every signed-in user resolving. Scope admission reads the shared tenant status and the scope's own receipt, the status cached 60 seconds (Decisions). Writes of the team's record go to the shared directory, and the phase-4 copy runs in reverse, shared to local, so the local directory stays a valid rollback target.
 
 Steps: in the test environment, sign in as an existing member, switch team, create a team, invite and accept, remove a member, leave, delete a team, list GitHub repositories, create and update an app; paste pass or fail per step. The same in production on a team staff own. Daily, paste the fallback count and the inventory in both directions.
 
-Exit check: **14 days** with no fallback and no difference in either direction; any fallback restarts the count. Rollback: set the variable back to local. Run the inventory in the local direction first to confirm the reverse copy holds every write made since the cutover.
+Exit check: **14 days** with no fallback and no difference in either direction; any fallback restarts the count. Rollback: select `local`. Run the inventory in the local direction first to confirm the reverse copy holds every write made since the cutover.
 
 ### Phase 7a — remove the binding, keep the data
 
-Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
+Starts only once the decision record on the scope-level membership executor is merged and phases 2b and 2c have run (Decisions). Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
 
 ### Phase 7b — delete the class
 
-Only after: 7a has run **at least 30 days** with no rollback; a final export of the local directory has been taken and verified readable, and kept privately under the retention decision (below), never in the repository or a public artifact; and GitHub connections have been moved, or reconnected where a row could not move. Then a new migration tag, in **both** environments' migration lists:
+Only after: 7a has run **at least 30 days** with no rollback; a final export of the local directory has been taken and verified readable, and kept privately under the retention decision (below), never in the repository or a public artifact. Then a new migration tag, in **both** environments' migration lists:
 
 ```jsonc
 { "tag": "v4", "deleted_classes": ["ControlPlaneDO"] }
@@ -130,21 +166,23 @@ Only after: 7a has run **at least 30 days** with no rollback; a final export of 
 
 and the export goes. This deletes every row in the **dashboard's** namespace of that class and nothing else: the control plane's class of the same name belongs to a different script. The test environment proves it first, with the shared-side inventory counts unchanged across the deploy. This step cannot be undone. The original v1 tag stays in history.
 
+### After step 3f
+
+When the write cut-over takes the shared directory out of the tenant's write path, the port's shared implementation addresses the tenant's object and the registry directly. The rows are already there, so nothing is copied.
+
 ### A link that fails to reach the shared directory during the move
 
 Before phase 6 the person is unaffected, because local decides. The failure is logged, the per-write copy and the daily sweep retry it without waiting for them to sign in again, the inventory counts it as missing, and phases 5 and 6 do not start while any is missing. Between phase 6 and 7a, the fallback resolves the person from local, logs it and restarts the 14-day count while the copy retries. A conflicting link (one login, two principals) is never repaired automatically in either direction; it blocks the cutover until a person resolves it against the roster. After 7a there is no local copy, which is why 7a needs a window with no fallback.
 
-### Historical embedded-mode rows
-
-Rows in `hostnames`, `vertical_versions`, `vertical_channels` and the other embedded-mode tables are **discarded**: phase 0 counts them, nothing copies them, and they go with the class in 7b. This was decided with this revision.
-
 ## Tests
 
-- One table-driven test of the divergence derivation over every directory fact: missing, extra, conflicting, a tombstone not resurrected, a tenant status that differs.
-- The copy against two real directories (`SqliteScopeHost`): after a copy the two agree; a second copy writes nothing; a conflicting link is reported and left alone.
+- One table-driven test of the divergence derivation over every fact the copy carries: missing, extra, conflicting, a tombstone not resurrected, a tenant status that differs.
+- Phase 2b: with the switch on, a member's check is decided by the dashboard scope alone, and no tenant-wide role, tuple or entitlement row is read or written.
+- Phase 2c: with the switch on, a copied connection opens in the dashboard scope under the dashboard's key without being resealed, repository reads and the callback use it there, and no connection row reaches the shared directory.
+- The copy against two real directories: after a copy the two agree; a second copy writes nothing; a conflicting link is reported and left alone; every copied link names the team's dashboard scope, a local link that named none included; no role, tuple, entitlement or connection row reaches the shared directory.
 - The fallback: the shared side lacks a link the local side has, and the login resolves to the same principal and writes one fallback line.
+- Landing with no scope row: a shared membership whose link names the dashboard scope lands there once the scope's receipt confirms it; a link that names no scope, or a scope whose receipt names another tenant, falls back to local and writes one fallback line.
 - The fan-out guard, on workerd: a directory listing a team's dashboard scope and an app scope; a membership change projects into the dashboard scope only and creates no Durable Object under the app's id.
-- `ensureCatalog` writes nothing to the directory.
 - With 7b, a source assertion that the dashboard's configuration binds no local `ControlPlaneDO` and lists it in `deleted_classes` in both environments.
 
 No test runs against a live environment; the test environment is driven by the steps above.
@@ -156,43 +194,36 @@ No test runs against a live environment; the test environment is driven by the s
 | 0 | Staff route and its answer's shape |
 | 1 | Permission: changes how production answers `ctx.check`, one way per scope |
 | 2 | Adapter contract: which scopes a fan-out and the shared enumerators reach |
+| 2b | Permission: where the dashboard's roles, tuples and entitlements are decided and written |
+| 2c | Migration: where the dashboard scope keeps its GitHub connection |
 | 3 | Privileged path from the dashboard to the shared directory |
-| 4, 5 | Migration: dashboard state written into the shared directory |
+| 4, 5 | Migration: the team's record written into the shared directory and its tenant's object |
 | 6 | Migration: authority moves |
 | 7a | Migration: the rollback target's binding is removed |
 | 7b | Migration, destructive: `deleted_classes` |
 
 ## Decisions
 
-**Owner's answers, 2026-12-17**, recorded on
-[K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md).
-Where the text above or below differs, these hold.
+Settled with the second revision, and still holding:
 
-- The dashboard reaches the tenant objects through the shared directory now, since a tenant object has
-  one writer, and points at the object after step 3f.
-- Roles, tuples and entitlements stay owned by the dashboard scope, never tenant-wide rows. Phase 4 does
-  not copy them.
-- The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
-- GitHub connections are re-sealed during the copy: opened with the dashboard's key inside the dashboard
-  worker, and sealed under the control plane's key. No key sharing and no reconnect. This replaces
-  "copied sealed, never opened" below. The value is still never logged.
-- The work is code behind switches that are off, plus docs. Every run, flip and binding is the owner's
-  step.
-
-Settled with the earlier revision:
-
-- The plan is the staged dual-read and cutover (the first revision's option A), with the phases above. The one-shot copy (option B) and keeping login local (option C) are not pursued.
+- The plan is the staged dual-read and cutover, with the phases above. A one-shot copy and keeping login local are not pursued.
 - Historical embedded-mode rows are discarded (above).
 - The observation windows are 7 days (phase 1), 14 days with no fallback (phase 6) and at least 30 days (7a to 7b).
 - Shadow reads are sampled as phase 3 states.
 - The privileged path is a direct Durable Object binding (Target shape).
-- **GitHub connections are moved** into the shared directory's connection model, not kept in a second store and not reconnected by default: a second store would keep the split alive, and reconnecting makes every team redo an integration that works. A sealed value is copied **sealed**, never opened or logged on the way. Phase 4's design first establishes what a connection row actually holds and which parts are secret; a row that cannot be moved safely is named there, and only that case is reconnected.
 - **The local admin and access logs** are exported privately, before 7b, to a staff-only storage location; the export is kept 90 days and then deleted. The rows themselves go with the class in 7b.
-- **The dashboard scope has no row in the shared `scopes` table** (`scope-local-permissions.md` §9 question 4). It is admitted on the team's tenant status in the shared directory plus the scope's own `provisioned_for` receipt, which names its tenant and refuses any other. A team has exactly one dashboard scope, created and removed with it, so the tenant's status carries its whole lifecycle. With no row, no shared enumerator ever meets a scope that no dispatched script serves, and phase 2's enumerator guard is a backstop rather than a rule every future enumerator must remember. Nothing in front of the dashboard checks lifecycle, so the dashboard reads the tenant's status itself, once per sign-in and team switch, cached for **60 seconds**: suspending or deleting a team takes effect within that window, not on the very next request. Staff tools that need the dashboard scopes derive them from the team list, one per team.
+- **The dashboard scope has no directory row** (`scope-local-permissions.md` §9 question 4): none in the shared `scopes` table and none in the tenant's object. It is admitted on the team's tenant status plus the scope's own `provisioned_for` receipt, which names its tenant and refuses any other. A team has exactly one dashboard scope, created and removed with it, so the tenant's status carries its whole lifecycle. Nothing in front of the dashboard checks lifecycle, so the dashboard reads the tenant's status itself, once per sign-in and team switch, cached for **60 seconds**: suspending or deleting a team takes effect within that window, not on the very next request. Staff tools that need the dashboard scopes derive them from the team list, one per team.
 
-One design question is open, and has to be answered before phase 4: today those role definitions, tuples
-and entitlements are written in the local directory and projected into the scope. Where later grants and
-revocations are written once the local directory goes (7a), and how a rollback keeps them, is not
-designed here.
+Settled by the owner on 2026-12-17, with this revision:
+
+- **The destination is the tenant's directory object, reached through the shared directory until step 3f**, and addressed directly after it (constraint 1). Waiting for 3f before any of this starts is not pursued.
+- **The dashboard's role definitions, tuples and entitlements stay with the dashboard scope** and never become tenant-wide rows (constraint 2, phase 2b). This replaces the second revision's copy of them into the shared directory.
+- **The new Durable Object binding stays out of `wrangler.jsonc`** until the owner decides to add it; the code treats it as optional.
+- **This work is code behind switches that are off, and documentation.** Every run, switch and binding is the owner's step.
+
+Decided by the owner on 2026-12-17, after the questions were reopened:
+
+- **A GitHub connection stays with the dashboard scope**, sealed under the dashboard's own key, and never enters the shared directory or the tenant's object (phase 2c). The earlier answer (open with the dashboard's key, seal under the control plane's) could not be built: the connection box is symmetric, the dashboard's host opens and seals its connections itself, and a directory's canary refuses a host whose key does not open it. Having the control plane seal and open them was the other option, not taken.
+- **The dashboard's later permission writes are written in the dashboard scope itself**, through its bounded role doors, by a scope-level membership executor with the removal fence moved into the scope (phase 2b). Role definitions and the two entitlements are constants of the dashboard's code, so only the tuples need the executor. Its shape is a decision record proposed first, and no executor code is written until that record is reviewed; 7a does not start until it is merged. Keeping the local directory as a store for these rows alone was the other option, not taken.
 
 [#1343]: https://github.com/substrat-run/substrat/issues/1343

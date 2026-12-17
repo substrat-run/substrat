@@ -55,11 +55,17 @@ tracking: ["#3325", "#3326", "#1343"]
 >
 > 3. The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
 >
-> 4. GitHub connections are re-sealed during the copy: opened with the dashboard's key inside the dashboard
->    worker, and sealed under the control plane's key. No key is shared and no team reconnects.
+> 4. A GitHub connection stays with the dashboard scope, sealed under the dashboard's own key, and never
+>    enters the shared directory or the tenant's object. This replaces an earlier answer of the same day, to
+>    re-seal it under the control plane's key during the copy, which could not be built
+>    ([#4765](https://github.com/substrat-run/substrat/pull/4765)).
 >
 > 5. The work is code behind switches that are off, plus docs. Every run, flip and binding is the owner's
 >    step.
+>
+> 6. The dashboard's later permission writes are made in the dashboard scope itself, by a scope-level
+>    membership executor. Its shape is a decision record proposed before any code
+>    ([#4765](https://github.com/substrat-run/substrat/pull/4765)).
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
