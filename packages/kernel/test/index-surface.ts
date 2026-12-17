@@ -544,6 +544,8 @@ export const INDEX_VALUE_EXPORTS = [
   'admitImport',
   'admitPeer',
   'admittedIn',
+  // K-70: the admin archive's own backfill mark; both adapters.
+  'advanceDirectoryLakeArchiveBackfill',
   'advanceDirectoryLakeBackfill',
   // K-74: how far a broker's answer moves a scope's handoff marks; both adapters' scopes.
   'advanceMarks',

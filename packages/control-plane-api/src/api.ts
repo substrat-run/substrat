@@ -13396,6 +13396,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     dryRun: z.boolean().default(true),
     after: z.number().int().min(0).default(0),
     limit: z.number().int().min(1).max(DIRECTORY_LAKE_BACKFILL_PAGE_MAX).default(500),
+    // K-70: the admin archive's own walk (admin_log only): whole rows, sealed per owner.
+    archive: z.boolean().default(false),
   }).strict();
   app.post('/directory-lake/backfill', async (c) => {
     const body = await readJsonBody(c, directoryLakeBackfillBody);
