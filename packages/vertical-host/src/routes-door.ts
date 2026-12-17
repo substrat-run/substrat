@@ -15,21 +15,31 @@
  * Node-loadable: nothing here imports `cloudflare:workers`.
  */
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
-import { HTTPException } from 'hono/http-exception';
-import { substratError, toWireFailure, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { principalId, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
 import { EXPORTED_EVENTS_HEADER, PLATFORM_REQUEST_HEADER } from '@substrat-run/contracts/wire-headers';
-import type { DoorNode, WorkerDoor } from './worker-door.js';
+import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 
 export * from './routes-wire.js';
 import {
   ROUTES_NODE_HEADER,
+  ROUTES_ATTACHMENT_VERBS,
+  ROUTES_DESK_DIRECTORY_VERBS,
+  ROUTES_DESK_HOST_VERBS,
+  ROUTES_DOOR_VERBS,
   ROUTES_UNMATCHED_HEADER,
+  refusalOf,
   routesInvokeOptions,
+  valueOf,
   routesRequest,
   withoutPlatformHeaders,
   type RoutesAnswer,
   type RoutesCaller,
   type RoutesDoorHandle,
+  type RoutesDoorVerb,
+  type RoutesHookNode,
+  type RoutesHooksHandle,
+  type RoutesScopeTarget,
   type RoutesInvokeOptions,
   type RoutesNotes,
   type RoutesRequest,
@@ -130,11 +140,7 @@ function letGo(body: ReadableStream | null): void {
   body.cancel().catch(() => undefined);
 }
 
-/** A throw as the door handle answers it: its wire form, and the HTTP status when the door raised one. */
-function refusal(err: unknown): RoutesAnswer<never> {
-  const failure = toWireFailure(err);
-  return err instanceof HTTPException ? { ok: false, failure, status: err.status } : { ok: false, failure };
-}
+const refusal = refusalOf;
 
 type Notes = { -readonly [K in keyof RoutesNotes]?: RoutesNotes[K] };
 
@@ -150,12 +156,14 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
   readonly #env: E;
   readonly #tenant: TenantId;
   readonly #executionCtx: ExecutionContext | undefined;
+  readonly #options: RoutesDoorCallsOptions<E>;
 
-  constructor(door: WorkerDoor<E>, env: E, tenant: TenantId, executionCtx?: ExecutionContext) {
+  constructor(door: WorkerDoor<E>, env: E, tenant: TenantId, executionCtx?: ExecutionContext, options: RoutesDoorCallsOptions<E> = {}) {
     this.#door = door;
     this.#env = env;
     this.#tenant = tenant;
     this.#executionCtx = executionCtx;
+    this.#options = options;
   }
 
   scope(request: RoutesRequest): Promise<RoutesAnswer<null>> {
@@ -167,25 +175,70 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
 
   invoke(request: RoutesRequest, operation: string, input: unknown, options: RoutesInvokeOptions): Promise<RoutesAnswer<unknown>> {
     return this.#run(request, async (c, notes) => {
-      if (typeof operation !== 'string' || operation.length === 0) throw substratError('validation_failed', 'routes door: an invoke names no operation');
-      const asked = routesInvokeOptions.parse(options ?? {});
-      const stub = await this.#door.scope(c, {
-        onPlatformRequests: (_count, scope) => {
-          notes.platformRequests = scope;
-        },
-        onExportedEvents: () => {
-          notes.exportedEvents = true;
-        },
-      });
-      return stub.invoke(operation, input, {
-        ...asked,
-        onEntityVersion: (version) => {
-          notes.entityVersion = version;
-        },
-        onIdempotentReplay: () => {
-          notes.replayed = true;
-        },
-      });
+      text(operation, 'an operation');
+      const asked = options ?? {};
+      const stub = await this.#door.scope(c, kicksInto(notes));
+      return stub.invoke(operation, input, invokeInto(asked, notes));
+    });
+  }
+
+  call(request: RoutesRequest, verb: RoutesDoorVerb, args: readonly unknown[]): Promise<RoutesAnswer<unknown>> {
+    return this.#run(request, async (c, notes) => {
+      if (!(ROUTES_DOOR_VERBS as readonly string[]).includes(verb)) throw substratError('validation_failed', `routes door: no verb '${String(verb)}'`);
+      if (!Array.isArray(args)) throw substratError('validation_failed', 'routes door: a call\'s arguments are a list');
+      const node = { tenantId: this.#tenant, scopeId: routesRequest.shape.scopeId.parse(request.scopeId) };
+      const door = this.#door;
+      switch (verb) {
+        case 'childScope':
+          await door.child(c, text(args[0], 'a child scope'));
+          return null;
+        case 'childInvoke': {
+          const stub = await door.child(c, text(args[0], 'a child scope'), kicksInto(notes));
+          return stub.invoke(text(args[1], 'an operation'), args[2], invokeInto(args[3], notes));
+        }
+        case 'attachments': {
+          const attachmentVerb = text(args[0], 'an attachment verb');
+          if (!(ROUTES_ATTACHMENT_VERBS as readonly string[]).includes(attachmentVerb)) {
+            throw substratError('validation_failed', `routes door: no attachment verb '${attachmentVerb}'`);
+          }
+          const files = (await door.attachments(c)) as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
+          return files[attachmentVerb]!(...args.slice(1));
+        }
+        case 'storeCall':
+          return door.storeCall(c, args[0] as Parameters<WorkerDoor<E>['storeCall']>[1]);
+        case 'peerAs':
+          return door.peerAs(c, text(args[0], 'an app'), text(args[1], 'an operation'), args[2], args[3] as Parameters<WorkerDoor<E>['peerAs']>[4]);
+        case 'service': {
+          const service = await door.service(c, text(args[0], 'a service role'));
+          return service === null ? null : service.principal;
+        }
+        case 'serviceInvoke': {
+          const service = await door.service(c, text(args[0], 'a service role'), kicksInto(notes));
+          if (service === null) throw substratError('not_found', `routes door: no '${String(args[0])}' service account on this scope yet`);
+          return service.scope.invoke(text(args[1], 'an operation'), args[2], invokeInto(args[3], notes));
+        }
+        case 'services':
+          return door.services(this.#env, node);
+        case 'servicePrincipals':
+          return door.servicePrincipals(this.#env, node);
+        case 'inviteDesk': {
+          const deskVerb = text(args[0], 'a desk verb');
+          const desk = await door.inviteDesk(c);
+          if ((ROUTES_DESK_DIRECTORY_VERBS as readonly string[]).includes(deskVerb)) {
+            return (desk.directory as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[deskVerb]!(...args.slice(1));
+          }
+          if ((ROUTES_DESK_HOST_VERBS as readonly string[]).includes(deskVerb)) {
+            return (desk as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[deskVerb]!(...args.slice(1));
+          }
+          throw substratError('validation_failed', `routes door: no desk verb '${deskVerb}'`);
+        }
+        case 'grantDeclaredShape': {
+          const grant = this.#options.grantDeclaredShape;
+          if (grant === undefined) throw substratError('unavailable', 'routes door: this app declares no bootstrap shape a route may give');
+          await grant(c, args[0] as EntityRef, principalId.parse(args[1]));
+          return null;
+        }
+      }
     });
   }
 
@@ -255,4 +308,115 @@ export class RoutesDoorCalls<E extends object> implements RoutesDoorHandle {
 /** A value as plain data, so it crosses RPC as it reads here. */
 function plain(value: object): Readonly<Record<string, unknown>> {
   return JSON.parse(JSON.stringify(value)) as Readonly<Record<string, unknown>>;
+}
+
+/** What the door handle answers beyond the door itself: what the entry writes beside it. */
+export interface RoutesDoorCallsOptions<E extends object> {
+  /** The entry's `grantDeclaredShape`, for an app whose routes are handed it. */
+  readonly grantDeclaredShape?: (c: Context<{ Bindings: E }>, entity: EntityRef, principal: PrincipalId) => Promise<void>;
+}
+
+/** A non-empty string the routes sent, or a refusal naming what it should have been. */
+function text(value: unknown, what: string): string {
+  if (typeof value !== 'string' || value.length === 0) throw substratError('validation_failed', `routes door: ${what} is a non-empty string`);
+  return value;
+}
+
+/** The stub's observers, noting into `notes` what the routes side flags on its answer. */
+function kicksInto(notes: Notes): ScopeStubOptions {
+  return {
+    onPlatformRequests: (_count, scope) => {
+      notes.platformRequests = scope;
+    },
+    onExportedEvents: () => {
+      notes.exportedEvents = true;
+    },
+  };
+}
+
+/** An invoke's options as the routes sent them, parsed, with its observers noting into `notes`. */
+function invokeInto(options: unknown, notes: Notes): InvokeOptions {
+  return {
+    ...routesInvokeOptions.parse(options ?? {}),
+    onEntityVersion: (version) => {
+      notes.entityVersion = version;
+    },
+    onIdempotentReplay: () => {
+      notes.replayed = true;
+    },
+  };
+}
+
+/** A stub the platform's door opened, as a target the routes isolate invokes back through. */
+export function routesScopeCalls(stub: ScopeStub): RoutesScopeTarget {
+  return {
+    invoke: async (operation, input, options) => {
+      const notes: Notes = {};
+      try {
+        const value = await stub.invoke(text(operation, 'an operation'), input, invokeInto(options, notes));
+        return Object.keys(notes).length > 0 ? { ok: true, value, notes } : { ok: true, value };
+      } catch (err) {
+        return refusal(err);
+      }
+    },
+  };
+}
+
+/** What the door's hook bridge needs from the entry. */
+export interface RoutesDoorHooksDeps {
+  /** The routes facet's `RoutesHooks` entrypoint for a tenant: the adapter's `loadRoutesFacetHooks`. */
+  readonly hooksFor: (tenant: TenantId) => RoutesHooksHandle;
+  /**
+   * The scope handed to a hook, as RPC carries it: the adapter's `routesScopeTarget`, an `RpcTarget`.
+   * Made for each hook call and dropped after it, never held in the routes isolate's env.
+   */
+  readonly target: (calls: RoutesScopeTarget) => RoutesScopeTarget;
+}
+
+/** The door hooks a routes facet serves, as `WorkerDoorDeps` takes them. */
+export interface RoutesDoorHooks {
+  me: NonNullable<WorkerDoorDeps<object>['me']>;
+  admits: NonNullable<WorkerDoorDeps<object>['inviteLinks']>['admits'];
+  onClaimed: NonNullable<NonNullable<WorkerDoorDeps<object>['ownerClaim']>['onClaimed']>;
+  send: NonNullable<WorkerDoorDeps<object>['invites']>['send'];
+  cancel: NonNullable<WorkerDoorDeps<object>['invites']>['cancel'];
+}
+
+/**
+ * The door hooks over the routes facet: each runs the app's own hook in the routes isolate, handing it
+ * the scope the platform's door opened for the caller, which it invokes back through. The entry spreads
+ * them into its door where it names the hooks today (`me`, `inviteLinks.admits`,
+ * `ownerClaim.onClaimed`, `invites.send` and `cancel`); the tenant is the stub's, never the app's word.
+ */
+export function routesDoorHooks(deps: RoutesDoorHooksDeps): RoutesDoorHooks {
+  const nodeOf = (scope: ScopeStub): RoutesHookNode => ({ tenantId: scope.tenantId, scopeId: scope.scopeId });
+  const at = (scope: ScopeStub) => ({ hooks: deps.hooksFor(scope.tenantId), target: deps.target(routesScopeCalls(scope)) });
+  return {
+    me: async (scope, who) => {
+      const { hooks, target } = at(scope);
+      return valueOf(await hooks.me(target, { node: { tenantId: who.node.tenantId, scopeId: who.node.scopeId }, principal: who.principal }));
+    },
+    admits: async (scope) => {
+      const { hooks, target } = at(scope);
+      return valueOf(await hooks.admits(target, nodeOf(scope))) === true;
+    },
+    onClaimed: async (scope, who) => {
+      const { hooks, target } = at(scope);
+      valueOf(
+        await hooks.onClaimed(target, {
+          node: { tenantId: who.node.tenantId, scopeId: who.node.scopeId },
+          principal: who.principal,
+          subject: plain(who.subject),
+        }),
+      );
+    },
+    send: async (scope, invitation) => {
+      const { hooks, target } = at(scope);
+      return valueOf(await hooks.send(target, nodeOf(scope), plain(invitation)));
+    },
+    cancel: async (scope, invitation) => {
+      const { hooks, target } = at(scope);
+      return valueOf(await hooks.cancel(target, nodeOf(scope), plain(invitation)));
+    },
+  };
 }

@@ -13,6 +13,7 @@
  * of its session, as `LiveReadSurface.subscribe` takes them today. It names no tenant: the handle's
  * props carry the one the router asserted, and a `tenantId` the app passes is not sent.
  */
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import { entityRef, permissionKey, principalId, scopeId, z, type ScopeId, type PrincipalId } from '@substrat-run/contracts';
 import {
   checkedWithin,
@@ -112,5 +113,54 @@ export function readRoutesLiveAsk(
     within: withinFromWire(parsed.within),
     expiresAt: parsed.expiresAt,
     request: new Request(request.url, { method: 'GET', headers }),
+  };
+}
+
+/** The name of a routes facet's entrypoint that serves the app's door hooks. */
+export const ROUTES_FACET_HOOKS_ENTRYPOINT = 'RoutesHooks';
+
+/**
+ * The door hooks as the routes side serves them: vertical-host's `routesFacetHooks` over the app's own
+ * hooks. Known here by name only; each takes the scope target and what the hook is told, and answers a
+ * `RoutesAnswer`.
+ */
+export interface RoutesHooksLike {
+  me(scope: unknown, who: unknown): Promise<unknown>;
+  admits(scope: unknown, node: unknown): Promise<unknown>;
+  onClaimed(scope: unknown, who: unknown): Promise<unknown>;
+  send(scope: unknown, node: unknown, invitation: unknown): Promise<unknown>;
+  cancel(scope: unknown, node: unknown, invitation: unknown): Promise<unknown>;
+}
+
+/** The `RoutesHooks` entrypoint's methods; `defineRoutesHooks` binds them to the app's hooks. */
+export abstract class RoutesHooksEntrypoint extends WorkerEntrypoint implements RoutesHooksLike {
+  protected abstract hooks(): RoutesHooksLike;
+  me(scope: unknown, who: unknown): Promise<unknown> {
+    return this.hooks().me(scope, who);
+  }
+  admits(scope: unknown, node: unknown): Promise<unknown> {
+    return this.hooks().admits(scope, node);
+  }
+  onClaimed(scope: unknown, who: unknown): Promise<unknown> {
+    return this.hooks().onClaimed(scope, who);
+  }
+  send(scope: unknown, node: unknown, invitation: unknown): Promise<unknown> {
+    return this.hooks().send(scope, node, invitation);
+  }
+  cancel(scope: unknown, node: unknown, invitation: unknown): Promise<unknown> {
+    return this.hooks().cancel(scope, node, invitation);
+  }
+}
+
+/**
+ * The routes facet's `RoutesHooks` entrypoint: export it from the routes module under that name, and the
+ * platform's door calls the app's hooks through it (`loadRoutesFacetHooks`). The scope each is handed
+ * is an RPC target the platform made for that call.
+ */
+export function defineRoutesHooks(hooks: RoutesHooksLike): typeof RoutesHooksEntrypoint {
+  return class RoutesHooks extends RoutesHooksEntrypoint {
+    protected hooks(): RoutesHooksLike {
+      return hooks;
+    }
   };
 }

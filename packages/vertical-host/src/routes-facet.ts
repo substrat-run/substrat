@@ -1,30 +1,41 @@
 /**
  * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the routes side. An app's routes module,
  * loaded in an isolate of its own, keeps the API it is written against today (`door`, `stub`,
- * `nodeFor`), and this is what answers it there: each call goes to the platform's door handle
- * (`SUBSTRAT_DOOR`) with the request's facts, and comes back as data or as the refusal it was.
+ * `nodeFor`, `grantDeclaredShape`), and this is what answers it there: each call goes to the platform's
+ * door handle (`SUBSTRAT_DOOR`) with the request's facts, and comes back as data or as the refusal it
+ * was. The app's door hooks are served from here too (`routesFacetHooks`), each over the scope the
+ * platform's door opened for the caller.
  *
  * It imports no host and no door, and nothing of `cloudflare:workers`, so a routes facet's bundle
- * carries none of them. Not yet here: `door.child`, `attachments`, `storeCall`, `peerAs`, `service`,
- * `services`, `inviteDesk` and `grantDeclaredShape`, and the door hooks.
+ * carries none of them.
  */
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { fromWireFailure, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type Problem, type ScopeId } from '@substrat-run/contracts';
-import type { InvokeOptions, LiveReadSurface, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
+import { PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type EntityRef, type PrincipalId, type Problem, type ScopeId } from '@substrat-run/contracts';
+import type { InvokeOptions, LiveReadSurface, ScopeAttachments, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
 import { kickFlags } from './kick-flags.js';
 import {
+  ROUTES_ATTACHMENT_VERBS,
   ROUTES_FACET_DOOR_BINDING,
   ROUTES_NODE_HEADER,
   ROUTES_UNMATCHED_HEADER,
+  refusalOf,
   routesNode,
   routesRequestOf,
+  valueOf,
   type RoutesAnswer,
   type RoutesCaller,
+  type RoutesDeskVerb,
   type RoutesDoorHandle,
+  type RoutesDoorVerb,
+  type RoutesHookNode,
+  type RoutesHooksHandle,
+  type RoutesInvokeOptions,
   type RoutesNode,
+  type RoutesRequest,
+  type RoutesScopeTarget,
 } from './routes-wire.js';
+import type { DoorInviteDesk, DoorStoreCall } from './worker-door.js';
 
 export {
   ROUTES_FACET_DOOR_BINDING,
@@ -32,7 +43,9 @@ export {
   ROUTES_UNMATCHED_HEADER,
   type RoutesCaller,
   type RoutesDoorHandle,
+  type RoutesHooksHandle,
   type RoutesNode,
+  type RoutesScopeTarget,
 } from './routes-wire.js';
 
 /** A routes facet's env: the handles, and nothing else. */
@@ -55,29 +68,75 @@ export function routesNodeOf(req: Request): RoutesNode {
   return parsed.data;
 }
 
-/** A refusal the handle answered, thrown again as it was thrown there. */
-function thrownFrom(answer: Extract<RoutesAnswer<unknown>, { ok: false }>): Error {
-  if (answer.status !== undefined) return new HTTPException(answer.status as ContentfulStatusCode, { message: answer.failure.message });
-  return fromWireFailure(answer.failure);
+/** An invoke's options, as the handle takes them: the data, never the observers. */
+function wireOptions(options: InvokeOptions): RoutesInvokeOptions {
+  return {
+    ...(options.ifMatch !== undefined ? { ifMatch: options.ifMatch } : {}),
+    ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+  };
 }
 
-function valueOf<T>(answer: RoutesAnswer<T>): T {
-  if (!answer.ok) throw thrownFrom(answer);
-  return answer.value;
+/**
+ * A stub over an invoke the platform makes: the value, or its refusal thrown again; what the platform's
+ * stub observed is handed to this stub's observers.
+ */
+function stubOver(
+  node: { readonly tenantId: string; readonly scopeId: string },
+  invokeVia: (operation: string, input: unknown, options: RoutesInvokeOptions) => Promise<RoutesAnswer<unknown>>,
+  stubOptions: ScopeStubOptions = {},
+  subjectKind: NonNullable<ScopeStub['subjectKind']> = 'principal',
+): ScopeStub {
+  return {
+    tenantId: node.tenantId as ScopeStub['tenantId'],
+    scopeId: node.scopeId as ScopeStub['scopeId'],
+    subjectKind,
+    invoke: async <O = unknown, I = unknown>(operation: string, input?: I, invokeOptions: InvokeOptions = {}): Promise<O> => {
+      const answer = await invokeVia(operation, input, wireOptions(invokeOptions));
+      const value = valueOf(answer);
+      const notes = answer.ok ? answer.notes : undefined;
+      if (notes?.platformRequests !== undefined) stubOptions.onPlatformRequests?.(1, notes.platformRequests);
+      if (notes?.exportedEvents) stubOptions.onExportedEvents?.(1);
+      if (notes !== undefined && 'entityVersion' in notes) invokeOptions.onEntityVersion?.(notes.entityVersion ?? null);
+      if (notes?.replayed) invokeOptions.onIdempotentReplay?.();
+      return value as O;
+    },
+  };
 }
 
-/** The door a route is handed in a routes facet: the part of the platform's door built so far. */
+/** The door a route is handed in a routes facet: the platform's door, through the handle. */
 export interface RoutesFacetDoor<E extends RoutesFacetEnv> {
   /** The caller's scope stub. 401 for nobody, as the platform's door answers. */
   scope(c: C<E>, options?: ScopeStubOptions): Promise<ScopeStub>;
+  /** The caller's stub on a child of the routed scope; the host judges the link. 401 for nobody. */
+  child(c: C<E>, childScopeId: string, options?: ScopeStubOptions): Promise<ScopeStub>;
+  /** The caller's files on this scope. Each verb is one call to the platform. 401 for nobody. */
+  attachments(c: C<E>): Promise<ScopeAttachments>;
+  /** One scope-store call as the signed-in caller (K-64), as the platform's door makes it. */
+  storeCall(c: C<E>, call: DoorStoreCall): Promise<unknown>;
+  /** Call another app of the tenant as the signed-in person (#3161). */
+  peerAs<O = unknown>(
+    c: C<E>,
+    vertical: string,
+    operation: string,
+    input?: unknown,
+    options?: { scope?: readonly string[]; scopeId?: ScopeId; idempotencyKey?: string },
+  ): Promise<O>;
   /** The signed-in caller bound in this scope, or null for nobody. */
   caller(c: C<E>): Promise<RoutesCaller | null>;
   /** Who the issuer says is signed in, bound here or not, or null. */
   subject(c: C<E>): Promise<Readonly<Record<string, unknown>> | null>;
+  /** One of the app's service accounts on the routed scope, or null before its provision minted it. */
+  service(c: C<E>, role: string, options?: ScopeStubOptions): Promise<{ principal: PrincipalId; scope: ScopeStub } | null>;
+  /** The service accounts recorded for a scope of this tenant, role to principal, or null. */
+  services(env: E, node: { readonly scopeId: ScopeId }): Promise<Readonly<Record<string, PrincipalId>> | null>;
+  /** Every service account recorded for a scope of this tenant. */
+  servicePrincipals(env: E, node: { readonly scopeId: ScopeId }): Promise<PrincipalId[]>;
   /** The declared settings of a scope of this tenant. */
   settings(env: E, node: { readonly scopeId: ScopeId }): Promise<Readonly<Record<string, string | undefined>>>;
   /** The live reads through the platform's live handle, where the routes facet has one. */
   liveReads(env: E): LiveReadSurface<Request, Response> | undefined;
+  /** The routed scope's invite rows and the host's invite verbs. Each verb is one call to the platform. */
+  inviteDesk(c: C<E>): Promise<DoorInviteDesk>;
 }
 
 /** What a routes module is handed in a routes facet. */
@@ -86,6 +145,8 @@ export interface RoutesFacetRoutes<E extends RoutesFacetEnv> {
   /** The caller's scope stub, flagged as the generated entry's `stub(c)` is. 401 for nobody. */
   readonly stub: (c: C<E>) => Promise<ScopeStub>;
   readonly nodeFor: (req: Request, env?: E) => RoutesNode;
+  /** Give a person the bootstrap shapes the app declares on a record, as the entry's does. */
+  readonly grantDeclaredShape: (c: C<E>, entity: EntityRef, principal: PrincipalId) => Promise<void>;
 }
 
 /** What `routesThrough` needs besides the door handle. */
@@ -94,48 +155,133 @@ export interface RoutesThroughOptions<E extends RoutesFacetEnv> {
   readonly liveReads?: (env: E) => LiveReadSurface<Request, Response> | undefined;
 }
 
-/** `door`, `stub` and `nodeFor` over the door handle in a routes facet's env. */
+/** A request's facts for a call that has no request of its own (`services`), on `scope`. */
+function factsFor(scope: ScopeId): RoutesRequest {
+  return { url: 'https://routes.invalid/', method: 'GET', headers: [], scopeId: scope };
+}
+
+/** `door`, `stub`, `nodeFor` and `grantDeclaredShape` over the door handle in a routes facet's env. */
 export function routesThrough<E extends RoutesFacetEnv>(options: RoutesThroughOptions<E> = {}): RoutesFacetRoutes<E> {
   const handle = (env: E): RoutesDoorHandle => env[ROUTES_FACET_DOOR_BINDING];
   const nodeFor = (req: Request): RoutesNode => routesNodeOf(req);
+  const facts = (c: C<E>): RoutesRequest => routesRequestOf(c.req.raw, nodeFor(c.req.raw).scopeId);
+  const call = async <T>(c: C<E>, verb: RoutesDoorVerb, args: readonly unknown[]): Promise<T> =>
+    valueOf(await handle(c.env).call(facts(c), verb, args)) as T;
 
   const scope = async (c: C<E>, stubOptions: ScopeStubOptions = {}): Promise<ScopeStub> => {
-    const node = nodeFor(c.req.raw);
     // Opened first, as the platform's door opens it: a person arriving is admitted, nobody is a 401 here
     // rather than at the first invoke.
-    valueOf(await handle(c.env).scope(routesRequestOf(c.req.raw, node.scopeId)));
-    return {
-      tenantId: node.tenantId,
-      scopeId: node.scopeId,
-      subjectKind: 'principal',
-      invoke: async <O = unknown, I = unknown>(operation: string, input?: I, invokeOptions: InvokeOptions = {}): Promise<O> => {
-        const answer = await handle(c.env).invoke(routesRequestOf(c.req.raw, node.scopeId), operation, input, {
-          ...(invokeOptions.ifMatch !== undefined ? { ifMatch: invokeOptions.ifMatch } : {}),
-          ...(invokeOptions.idempotencyKey !== undefined ? { idempotencyKey: invokeOptions.idempotencyKey } : {}),
-        });
-        if (!answer.ok) throw thrownFrom(answer);
-        const notes = answer.notes;
-        if (notes?.platformRequests !== undefined) stubOptions.onPlatformRequests?.(1, notes.platformRequests);
-        if (notes?.exportedEvents) stubOptions.onExportedEvents?.(1);
-        if (notes !== undefined && 'entityVersion' in notes) invokeOptions.onEntityVersion?.(notes.entityVersion ?? null);
-        if (notes?.replayed) invokeOptions.onIdempotentReplay?.();
-        return answer.value as O;
-      },
-    };
+    valueOf(await handle(c.env).scope(facts(c)));
+    return stubOver(nodeFor(c.req.raw), (operation, input, o) => handle(c.env).invoke(facts(c), operation, input, o), stubOptions);
   };
 
   const door: RoutesFacetDoor<E> = {
     scope,
-    caller: async (c) => valueOf(await handle(c.env).caller(routesRequestOf(c.req.raw, nodeFor(c.req.raw).scopeId))),
-    subject: async (c) => valueOf(await handle(c.env).subject(routesRequestOf(c.req.raw, nodeFor(c.req.raw).scopeId))),
+    child: async (c, childScopeId, stubOptions) => {
+      await call(c, 'childScope', [childScopeId]);
+      const { tenantId } = nodeFor(c.req.raw);
+      return stubOver(
+        { tenantId, scopeId: childScopeId },
+        (operation, input, o) => handle(c.env).call(facts(c), 'childInvoke', [childScopeId, operation, input, o]),
+        stubOptions,
+      );
+    },
+    attachments: async (c) => {
+      // Opened as the door opens the files: nobody is a 401 here.
+      valueOf(await handle(c.env).scope(facts(c)));
+      const files = Object.fromEntries(
+        ROUTES_ATTACHMENT_VERBS.map((verb) => [verb, (...args: unknown[]) => call(c, 'attachments', [verb, ...args])]),
+      );
+      return files as unknown as ScopeAttachments;
+    },
+    storeCall: (c, storeCall) => call(c, 'storeCall', [storeCall]),
+    peerAs: (c, vertical, operation, input, peerOptions) => call(c, 'peerAs', [vertical, operation, input, peerOptions]),
+    caller: async (c) => valueOf(await handle(c.env).caller(facts(c))),
+    subject: async (c) => valueOf(await handle(c.env).subject(facts(c))),
+    service: async (c, role, stubOptions) => {
+      const principal = await call<PrincipalId | null>(c, 'service', [role]);
+      if (principal === null) return null;
+      const scopeOf = stubOver(
+        nodeFor(c.req.raw),
+        (operation, input, o) => handle(c.env).call(facts(c), 'serviceInvoke', [role, operation, input, o]),
+        stubOptions,
+      );
+      return { principal, scope: scopeOf };
+    },
+    services: async (env, node) => valueOf(await handle(env).call(factsFor(node.scopeId), 'services', [])) as Readonly<Record<string, PrincipalId>> | null,
+    servicePrincipals: async (env, node) => valueOf(await handle(env).call(factsFor(node.scopeId), 'servicePrincipals', [])) as PrincipalId[],
     settings: async (env, node) => valueOf(await handle(env).settings(node.scopeId)),
     liveReads: (env) => options.liveReads?.(env),
+    inviteDesk: async (c) => {
+      const verb =
+        (name: RoutesDeskVerb) =>
+        (...args: unknown[]) =>
+          call(c, 'inviteDesk', [name, ...args]);
+      const directory = {
+        listInvites: verb('listInvites'),
+        legacyInviteCount: verb('legacyInviteCount'),
+        createInvite: verb('createInvite'),
+        inviteLink: verb('inviteLink'),
+        revokeInvite: verb('revokeInvite'),
+        inviteMatches: verb('inviteMatches'),
+        claimInviteByCapability: verb('claimInviteByCapability'),
+        claimInvite: verb('claimInvite'),
+      };
+      return {
+        node: nodeFor(c.req.raw),
+        directory,
+        assignScopeRoleBounded: verb('assignScopeRoleBounded'),
+        revokeScopeRole: verb('revokeScopeRole'),
+        mintBecomeCapabilityBounded: verb('mintBecomeCapabilityBounded'),
+        revokeBecomeCapability: verb('revokeBecomeCapability'),
+        exchangeCapability: verb('exchangeCapability'),
+      } as unknown as DoorInviteDesk;
+    },
   };
 
   return {
     door,
     stub: (c) => scope(c, kickFlags((name, value) => c.header(name, value))),
     nodeFor,
+    grantDeclaredShape: async (c, entity, principal) => {
+      await call(c, 'grantDeclaredShape', [entity, principal]);
+    },
+  };
+}
+
+/** The app's own door hooks, as its door module names them today. Each is optional. */
+export interface RoutesFacetHookImpls {
+  readonly me?: (scope: ScopeStub, who: { node: RoutesHookNode; principal: string }) => Promise<Record<string, unknown>>;
+  readonly admits?: (scope: ScopeStub) => Promise<boolean>;
+  readonly onClaimed?: (scope: ScopeStub, who: { node: RoutesHookNode; principal: string; subject: Readonly<Record<string, unknown>> }) => Promise<void>;
+  readonly send?: (scope: ScopeStub, invitation: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  readonly cancel?: (scope: ScopeStub, invitation: Readonly<Record<string, unknown>>) => Promise<unknown>;
+}
+
+/**
+ * The app's door hooks as the routes facet's `RoutesHooks` entrypoint serves them: each over a stub
+ * that invokes back through the scope the platform's door opened, its answer or refusal in the wire
+ * form. A hook the app does not name answers as the door does without one: `{}`, no admission, nothing.
+ */
+export function routesFacetHooks(impls: RoutesFacetHookImpls): RoutesHooksHandle {
+  const over = (target: RoutesScopeTarget, node: RoutesHookNode) => stubOver(node, (operation, input, o) => target.invoke(operation, input, o));
+  const answer = async <T>(fn: () => Promise<T>): Promise<RoutesAnswer<T>> => {
+    try {
+      return { ok: true, value: await fn() };
+    } catch (err) {
+      return refusalOf(err);
+    }
+  };
+  return {
+    me: (target, who) => answer(async () => (impls.me ? impls.me(over(target, who.node), who) : {})),
+    admits: (target, node) => answer(async () => (impls.admits ? (await impls.admits(over(target, node))) === true : false)),
+    onClaimed: (target, who) =>
+      answer(async () => {
+        await impls.onClaimed?.(over(target, who.node), who);
+        return null;
+      }),
+    send: (target, node, invitation) => answer(async () => (impls.send ? impls.send(over(target, node), invitation) : null)),
+    cancel: (target, node, invitation) => answer(async () => (impls.cancel ? impls.cancel(over(target, node), invitation) : null)),
   };
 }
 
