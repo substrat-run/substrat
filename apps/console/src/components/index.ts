@@ -3,5 +3,5 @@
 export * from '@substrat-run/ui';
 export { Badge, Breadcrumbs, Button, Card, Checkbox, Dialog, IconButton, Input, RequestError, Segmented, Select, SelectBox, Table, Tabs, Tag, Toast, UNSET_BUTTON } from '@substrat-run/ui/wa';
 export { useRequest } from '@substrat-run/ui/wa';
-export type { BreadcrumbItem, TableColumn } from '@substrat-run/ui/wa';
+export type { BreadcrumbItem, TableColumn, TableSort } from '@substrat-run/ui/wa';
 export { Stat } from './Stat';

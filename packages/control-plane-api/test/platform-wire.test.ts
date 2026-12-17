@@ -1,5 +1,6 @@
+import { Hono } from 'hono';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { principalId, scopeId, tenantId, ULID_PATTERN, type ScopeId } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, principalId, scopeId, tenantId, ULID_PATTERN, type ScopeId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import {
@@ -20,7 +21,7 @@ import {
 } from '@substrat-run/contracts/wire-signing';
 import { CONNECTOR_ATTACHMENT_META_HEADER } from '@substrat-run/contracts/wire-headers';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { readRoutedNode, withInvocationLog } from '@substrat-run/vertical-host';
+import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
 import { platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
 import { PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
@@ -834,5 +835,64 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     const d = deployment({ ...deploymentEnv('dual', standby.publicKey), [WIRE_ROUTER_KEYS_VAR]: active.publicKey });
     await new VerticalClient({ fetch: signed(d.fetch), platformSecret: SECRET }).listScopeTables(S as ScopeId);
     expect(d.lines).toEqual([expect.objectContaining({ outcome: 'legacy-accepted', reason: 'kid' })]);
+  });
+
+  /**
+   * #4732: a queued call that starts a process works on a signed-only deployment. The control plane's
+   * own client signs the mark into the call's target, the entry hands it on as proven, and the door
+   * the vertical mounts reads it. A mark sent as a header alone grants nothing.
+   */
+  describe('a queued peer call that starts a process, signed-only (#4732)', () => {
+    const run = { id: '01JZ0000000000000000RUN001', job: 'proc/rename', status: 'running' as const, startedAt: '2026-12-12T10:00:00.000Z', endedAt: null };
+    const caller = { vertical: 'acme/board-room', scope: scopeId.parse('01JZ0000000000000000SCP009') };
+    function door() {
+      const options: unknown[] = [];
+      const host = {
+        verticalInvokeLocal: async (...args: unknown[]) => {
+          const opts = args[5] as { queued?: true; onProcessStarted?: (r: { job: string; runId: string }) => void } | undefined;
+          options.push(opts);
+          if (opts?.queued) opts.onProcessStarted?.({ job: run.job, runId: run.id });
+          return { renamed: true };
+        },
+        verticalRunStatusLocal: async () => run,
+      } as unknown as VerticalScopeHost;
+      const app = new Hono<{ Bindings: Env }>();
+      mountPlatformSurface<Env>(app, { platformSecret: (e) => e['CALL_SECRET'], hostFor: () => host, roles: [], ownerRoleKey: 'admin' });
+      const env = deploymentEnv('signed-only');
+      const lines: WireVerificationLine[] = [];
+      const gate = withWireGate<Env>({ fetch: (request: Request, e: Env) => app.fetch(request, e) } as GatedWorker<Env>, {
+        routedNode: (headers, e) => readRoutedNode(headers, { expectedSecret: e['ROUTER_SECRET'] }),
+        routerSecret: (e) => e['ROUTER_SECRET'],
+        platformSecret: (e) => e['CALL_SECRET'],
+        log: (line) => lines.push(JSON.parse(line) as WireVerificationLine),
+        nonceCache: () => ({ claim: () => true }),
+      });
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => gate.fetch!(new Request(input, init), env, {})) as typeof globalThis.fetch;
+      return { fetch, options, lines };
+    }
+
+    it.each(['1', '2'] as const)('version %s: the process starts and the client is told its run', async (version) => {
+      const d = door();
+      const told: unknown[] = [];
+      const client = new VerticalClient({ fetch: platformSignedFetch({ sign: 'on', key: active.privateKey, version }, AUD, d.fetch), platformSecret: SECRET });
+      const result = await client.verticalInvoke({ caller, tenantId: T, scopeId: S, operation: 'proc/rename', onProcess: (r) => told.push(r) });
+      expect(result).toEqual({ renamed: true });
+      expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted' })]);
+      expect(d.options.at(-1)).toMatchObject({ queued: true });
+      expect(told).toEqual([run]);
+    });
+
+    it('the mark sent as a header alone, beside a valid envelope, is stripped: no queued option, no process', async () => {
+      const d = door();
+      const res = await signed(d.fetch)('https://vertical.invalid/internal/vertical-invoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-substrat-platform': SECRET, [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED },
+        body: JSON.stringify({ caller, tenantId: T, scopeId: S, operation: 'proc/rename' }),
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ result: { renamed: true } });
+      expect(d.lines).toEqual([expect.objectContaining({ outcome: 'signed-accepted' })]);
+      expect(d.options.at(-1)).not.toHaveProperty('queued');
+    });
   });
 });

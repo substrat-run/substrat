@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, platformActorId, tenantId, scopeId, z } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, platformActorId, principalId, tenantId, scopeId, z } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
 import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
@@ -14,6 +14,19 @@ import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 
 const t = tenantId.parse(ulid());
 const s = scopeId.parse(ulid());
+
+it('requires explicit issuer confirmation for an installer save', async () => {
+  const deliver = (ack: object) => new VerticalClient({
+    fetch: async () => Response.json(ack),
+    platformSecret: 'secret',
+  }).configureInstance({
+    tenantId: t, scopeId: s, entries: [{ key: 'ADMIN_EMAIL', value: 'admin@acme.test' }],
+    installerSetup: { scopeId: s, principal: principalId.parse(ulid()), expiresAt: Date.now() + 60_000 },
+  });
+  await expect(deliver({ applied: 1 })).rejects.toThrow('did not confirm');
+  await expect(deliver({ administratorReady: false })).rejects.toThrow('did not confirm');
+  await expect(deliver({ administratorReady: true })).resolves.toBeUndefined();
+});
 
 /**
  * #2010: the answers a deployment that HAS a route can give and then lose part of — a 200
