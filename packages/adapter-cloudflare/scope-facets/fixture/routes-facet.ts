@@ -1,0 +1,32 @@
+/**
+ * 25d A: the app's routes, as a routes facet carries them. Bundled by the suite's config into
+ * `ROUTES_FACET_BUNDLE`, loaded as text by `routes-isolate.ts`, never imported by the script.
+ *
+ * Which scope and which principal are the app's own session resolution (here, query parameters).
+ * The tenant it names is ignored: the handle's props carry the one the router asserted.
+ */
+import { PROBLEM_CONTENT_TYPE, problemForStatus, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { liveReadsThrough, type RoutesLiveHandle } from '../../src/routes-live.js';
+
+interface RoutesEnv {
+  SUBSTRAT_LIVE: RoutesLiveHandle & { subscribe(who: unknown, request: Request): Promise<Response> };
+}
+
+export default {
+  async fetch(request: Request, env: RoutesEnv): Promise<Response> {
+    const url = new URL(request.url);
+    const who = {
+      tenantId: (url.searchParams.get('tenant') ?? '') as TenantId,
+      scopeId: url.searchParams.get('scope') as ScopeId,
+      principal: url.searchParams.get('principal') as PrincipalId,
+    };
+    if (url.pathname === '/api/live') return liveReadsThrough(env.SUBSTRAT_LIVE).subscribe({ ...who, request });
+    // The same subscription asked as an RPC method returning the `101`: refused, a socket does not cross RPC.
+    if (url.pathname === '/api/live-rpc') return env.SUBSTRAT_LIVE.subscribe(who, request);
+    if (url.pathname === '/api/reach') {
+      const reached = await fetch('https://example.com/').then((r) => `status ${r.status}`, (e: unknown) => String(e));
+      return Response.json({ reached, envKeys: Object.keys(env) });
+    }
+    return Response.json(problemForStatus(404, 'no such route'), { status: 404, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  },
+};

@@ -1,0 +1,123 @@
+/**
+ * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the platform's side of an app's routes
+ * in an isolate the platform loads. Nothing calls it yet; the uploader's main module will, behind a
+ * switch of its own that is off everywhere.
+ *
+ * - `loadRoutesFacet` loads the routes facet through the Worker Loader under the id (release, tenant,
+ *   app). Its env holds only the handles; its network is what the platform passes (the egress gate, or
+ *   none). The loader caches the isolate and keeps the env of its first load, so a handle is a loopback
+ *   entrypoint, which serves every later request, never an RPC target made inside one.
+ * - `defineRoutesLiveDoor` is the live-read handle: a fetcher, since a WebSocket does not cross RPC.
+ *   Its props pin the tenant the router asserted; the ask it reads (`routes-live.ts`) names the scope,
+ *   the principal and the narrowing, and the platform's own host opens the subscription, refusing a
+ *   scope that is not the pinned tenant's as it refuses any other.
+ */
+import { WorkerEntrypoint } from 'cloudflare:workers';
+import {
+  LIVE_MODE_HEADER,
+  PROBLEM_CONTENT_TYPE,
+  problemForStatus,
+  tenantId,
+  toProblem,
+  type LiveRefusal,
+  type Problem,
+  type TenantId,
+} from '@substrat-run/contracts';
+import type { LiveReadSurface } from '@substrat-run/kernel';
+import { readRoutesLiveAsk } from './routes-live.js';
+
+/** The name the live-read handle has in a routes facet's env. */
+export const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
+
+/** Which routes facet: one isolate per (release, tenant, app), as a scope facet is (§2). */
+export interface RoutesFacetPin {
+  readonly release: string;
+  readonly tenantId: TenantId;
+  readonly app: string;
+}
+
+/** The loader id of a routes facet. Distinct from a scope facet's, which the same loader serves. */
+export function routesFacetId(pin: RoutesFacetPin): string {
+  return `routes:${pin.release}:${pin.tenantId}:${pin.app}`;
+}
+
+/** The props a live-read handle is made with: the tenant the router asserted. */
+export interface RoutesLiveProps {
+  readonly tenantId: string;
+}
+
+function problem(body: Problem, headers: Record<string, string> = {}): Response {
+  return Response.json(body, { status: body.status, headers: { 'content-type': PROBLEM_CONTENT_TYPE, ...headers } });
+}
+
+/**
+ * The live-read handle: a fetcher pinned to a tenant by its props. Made by `defineRoutesLiveDoor`,
+ * which says where the platform's live-read surface comes from; this base has none and answers the
+ * poll refusal. A host refusal comes back as the problem document it maps to, since a typed error does
+ * not survive the hop; a host with no live reads answers `501` with the poll refusal, as
+ * `mountLiveReads` does.
+ */
+export class RoutesLiveDoorEntrypoint extends WorkerEntrypoint<unknown, RoutesLiveProps> {
+  /** The platform's live-read surface, or undefined where the host has none. */
+  protected liveReads(): LiveReadSurface<Request, Response> | undefined {
+    return undefined;
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    const pinned = tenantId.safeParse(this.ctx.props?.tenantId);
+    if (!pinned.success) return problem(problemForStatus(500, 'routes live handle: made without a tenant'));
+    const ask = readRoutesLiveAsk(request);
+    if (!ask) return problem(problemForStatus(400, 'routes live handle: the request carries no well-formed live ask'));
+    const live = this.liveReads();
+    if (!live) {
+      return problem(problemForStatus(501, 'live reads are not available on this host; poll instead'), {
+        [LIVE_MODE_HEADER]: 'poll' satisfies LiveRefusal,
+      });
+    }
+    try {
+      return await live.subscribe({
+        tenantId: pinned.data,
+        scopeId: ask.scopeId,
+        principal: ask.principal,
+        request: ask.request,
+        ...(ask.within ? { within: ask.within } : {}),
+        ...(ask.expiresAt ? { expiresAt: ask.expiresAt } : {}),
+      });
+    } catch (err) {
+      return problem(toProblem(err));
+    }
+  }
+}
+
+/**
+ * The live-read handle's class, over the platform's own live-read surface (the script's host). Export
+ * it from the main module and hand `ctx.exports.<name>({ props: { tenantId } })` to `loadRoutesFacet`.
+ */
+export function defineRoutesLiveDoor<Env>(
+  liveFor: (env: Env) => LiveReadSurface<Request, Response> | undefined,
+): typeof RoutesLiveDoorEntrypoint {
+  return class RoutesLiveDoor extends RoutesLiveDoorEntrypoint {
+    protected override liveReads(): LiveReadSurface<Request, Response> | undefined {
+      return liveFor(this.env as Env);
+    }
+  };
+}
+
+/** The code a routes facet is loaded from: the app's routes, as the release carries them in text. */
+export type RoutesFacetCode = Omit<WorkerLoaderWorkerCode, 'env' | 'globalOutbound'>;
+
+/**
+ * The routes facet for `pin`, loaded once per id. `code` is asked only on a cold load. Its env is the
+ * handles alone, and `globalOutbound` is the platform's (the egress gate) or `null` for no network.
+ */
+export function loadRoutesFacet(
+  loader: WorkerLoader,
+  pin: RoutesFacetPin,
+  code: () => RoutesFacetCode,
+  handles: { readonly live: Fetcher },
+  globalOutbound: Fetcher | null,
+): Fetcher {
+  return loader
+    .get(routesFacetId(pin), () => ({ ...code(), env: { [ROUTES_FACET_LIVE_BINDING]: handles.live }, globalOutbound }))
+    .getEntrypoint();
+}
