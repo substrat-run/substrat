@@ -296,6 +296,18 @@ describe('a partitioned issuer', () => {
     expect(await ctx.adapter.update({ model: 'user', where: [{ field: 'id', value: unbucketed }], update: { name: 'x' } })).toBeNull();
   });
 
+  it('reserves a value once, and finds and consumes the reservation by its own unbucketed id', async () => {
+    const ctx = await auth.$context;
+    const reservation = { identifier: 'cooldown:reserved@partition.test', value: 'sent', expiresAt: new Date(Date.now() + 60_000) };
+    // Better Auth writes the row under a deterministic id carrying no partition, and on the second
+    // reservation reads it back by that id to tell "already reserved" from a failed insert.
+    expect(await ctx.internalAdapter.reserveVerificationValue(reservation)).toBe(true);
+    expect(await ctx.internalAdapter.reserveVerificationValue(reservation)).toBe(false);
+    // Consuming it finds the latest row by identifier, then takes it by that same id.
+    expect((await ctx.internalAdapter.consumeVerificationValue(reservation.identifier))?.value).toBe('sent');
+    expect(await ctx.internalAdapter.reserveVerificationValue(reservation)).toBe(true);
+  });
+
   it('gives back an email claim when the change it was taken for updates nobody', async () => {
     const ctx = await auth.$context;
     const address = 'unclaimed.after.all@partition.test';
