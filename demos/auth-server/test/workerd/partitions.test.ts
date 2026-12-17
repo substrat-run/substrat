@@ -10,8 +10,8 @@ import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { buildAuth } from '../../src/auth.js';
 import { partitionedAdapter } from '../../src/partitioned-adapter.js';
-import { durablePartitions, partitionName } from '../../src/partition-rpc.js';
-import { carriedBucket, hashedBucket, partitionOf } from '../../src/partition-route.js';
+import { durablePartitions, durablePeople, partitionName } from '../../src/partition-rpc.js';
+import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../../src/partition-route.js';
 
 const ORIGIN = 'https://issuer.partition.test';
 const COUNT = 2;
@@ -90,5 +90,19 @@ describe('a shared issuer on partition objects', () => {
   it('answers only the adapter\u2019s queries', async () => {
     const stub = partitionStub(0) as unknown as { query(method: string, args: object): Promise<unknown> };
     await expect(() => stub.query('transaction', {})).rejects.toThrow(/answers no 'transaction'/);
+  });
+
+  it("runs the issuer's own person operations by name, in the partition the id carries", async () => {
+    const issuer = 'k71-people';
+    const id = carryingBucket(0x8001, 'PersonOps00000000000000000000000');
+    const home = env.AUTH_PARTITION.get(env.AUTH_PARTITION.idFromName(partitionName(issuer, COUNT, partitionOf(0x8001, COUNT))));
+    await runInDurableObject(home, (_i, state) => {
+      state.storage.sql.exec("INSERT INTO user (id, name, email) VALUES (?, 'Ada', 'ada@people.test')", id);
+    });
+    const people = durablePeople(env.AUTH_PARTITION, issuer, COUNT);
+    await people.ofUser(id, 'recordLogin', id);
+    expect(await people.ofUser(id, 'readActivity', id)).toEqual({ lastLoginAt: expect.any(Number), loginsCount: 1 });
+    const stub = home as unknown as { personOp(op: string, args: unknown[]): Promise<unknown> };
+    await expect(() => stub.personOp('dropEverything', [])).rejects.toThrow(/no person operation 'dropEverything'/);
   });
 });

@@ -81,7 +81,8 @@ import {
 } from './social-relay.js';
 import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './social-relay-heal.js';
 import { exchangeToken } from './token-exchange.js';
-import { backfillActivity, recordClientToken } from './user-activity.js';
+import { backfillActivity } from './user-activity.js';
+import { localPeople, type People } from './people.js';
 import {
   auth0TokenForm,
   ensureManagementResource,
@@ -126,6 +127,7 @@ import { PAGE_PATH_HEADER, pageTemplateFor } from './page-template-data.js';
 import { indexHtml } from './assets.js';
 import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimedBucket } from './partition-claims.js';
 import type { PartitionRpc } from './partition-rpc.js';
+import { runPersonOp, type PersonOpName } from './person-ops.js';
 import type { Claim, QueryMethod } from './partition-route.js';
 import { PARTITION_STATEMENTS } from './partition-schema.js';
 
@@ -316,10 +318,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // where a hosted install can actually be read: the admin console, the dashboard's Data
       // tab, and `/internal/export`. A dispatch-namespace script's `console.log` is none of
       // those.
-      recordSignIn: signInLoggerFor(this.ctx.storage.sql),
+      recordSignIn: signInLoggerFor(this.ctx.storage.sql, this.people()),
       // When each application last got a token for a person — the Management API's extension
       // read (#3107, `management-api.ts`).
-      recordToken: (userId, clientId) => recordClientToken(this.ctx.storage.sql, userId, clientId),
+      recordToken: async (userId, clientId) => {
+        await this.people().ofUser(userId, 'recordClientToken', userId, clientId);
+      },
       fetchSignInDiagnostic: (input, init) => globalThis.fetch(input, init),
       // `ctx.waitUntil`, which is the DO's own way of saying "finish this, but not before the
       // response". Better Auth cannot find it by itself — it is handed a `Request` and nothing
@@ -364,6 +368,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * not at all. One answer, read by the sign-in plugin, the login screen and the console's
    * connection test alike.
    */
+  /**
+   * Where this issuer's people are (K-71): its own SQLite. A shared issuer switched onto its
+   * partitions reaches them in its partition objects instead; until that switch, every issuer
+   * is one object.
+   */
+  private people(): People {
+    return localPeople(this.ctx.storage.sql);
+  }
+
   private bankidTransportKind(): BankIdTransportKind {
     if (this.env.BANKID) return 'direct';
     return relayHop(this.ctx.storage.sql) ? 'hop' : 'none';
@@ -1028,6 +1041,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const answer = await exchangeToken(
       {
         sql: this.ctx.storage.sql,
+        people: this.people(),
         issuer,
         // #3360: the person exchange, off unless this issuer's setting says `on`.
         personExchange: this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
@@ -1171,6 +1185,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (url.pathname === '/api/v2' || url.pathname.startsWith('/api/v2/')) {
       return managementApiApp({
         sql: this.ctx.storage.sql,
+        people: this.people(),
         verify: managementTokenVerifier(
           async () => (await auth.handler(new Request(`${url.origin}/api/auth/jwks`))).json() as Promise<JSONWebKeySet>,
           issuer(),
@@ -1200,6 +1215,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         await pageTemplateFor(
           {
             sql: this.ctx.storage.sql,
+            people: this.people(),
             cfg,
             secret: async () => (await auth.$context).secret,
             user: async () => {
@@ -1241,6 +1257,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         '/__admin',
         createAdminApi({
           sql: this.ctx.storage.sql,
+          people: this.people(),
           session,
           effectiveCfg: () => this.effectiveCfg(),
           auth: () => auth.api as never,
@@ -1404,5 +1421,9 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
 
   async claimRelease(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void> {
     releaseClaim(this.ctx.storage.sql, kind, value, bucket);
+  }
+
+  async personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown> {
+    return runPersonOp(this.ctx.storage.sql, op, args);
   }
 }
