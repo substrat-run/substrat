@@ -19,38 +19,14 @@ import { fromWireFailure, scopeId, tenantId, toWireFailure, wireFailure, z, type
 /** The name the door handle has in a routes facet's env. */
 export const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
 
-/** The routed (tenant, scope) the dispatcher read from the router's verified assertion, as JSON. */
-export const ROUTES_NODE_HEADER = 'x-substrat-routes-node';
-
-/**
- * On a routes facet's answer: no route of the app's matched, so the dispatcher hands the request on
- * to the platform's own routes, with the answer's body as the request's (the request's own, handed back
- * unread). An app that sets it on purpose only reaches those routes, which judge the request on their
- * own, and never the control plane's.
- */
-export const ROUTES_UNMATCHED_HEADER = 'x-substrat-routes-unmatched';
-
-/**
- * The platform's headers a route may still read. Every other `x-substrat-*` header is dropped on the
- * way in and again on the way back: the router's assertion carries the secret it is checked with.
- */
-export const ROUTES_KEPT_PLATFORM_HEADERS: ReadonlySet<string> = new Set([
-  'x-substrat-request-id',
-  'x-substrat-geo-country',
-  'x-substrat-geo-region',
-  'x-substrat-geo-continent',
-]);
-
-/** `headers` without the platform's own, but for the ones a route may read. */
-export function withoutPlatformHeaders(headers: Headers): Headers {
-  const kept = new Headers();
-  headers.forEach((value, name) => {
-    const lower = name.toLowerCase();
-    if (lower.startsWith('x-substrat-') && !ROUTES_KEPT_PLATFORM_HEADERS.has(lower)) return;
-    kept.append(name, value);
-  });
-  return kept;
-}
+// The dispatcher's names and its header rule, shared with the platform's own routes module.
+export {
+  ROUTES_KEPT_PLATFORM_HEADERS,
+  ROUTES_NODE_HEADER,
+  ROUTES_UNMATCHED_HEADER,
+  withoutPlatformHeaders,
+} from '@substrat-run/contracts/routes-dispatch';
+import { withoutPlatformHeaders } from '@substrat-run/contracts/routes-dispatch';
 
 /** The node a routes facet's request is for, as the dispatcher wrote it. */
 export const routesNode = z.strictObject({ tenantId, scopeId });

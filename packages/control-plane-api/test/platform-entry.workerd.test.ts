@@ -7,6 +7,7 @@ import {
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
@@ -718,3 +719,126 @@ export default class extends WorkerEntrypoint { take(n, name) { return 'the brok
     expect(await res.text()).toBe('the broker facet took 2 for tenant-a/widgets');
   });
 });
+
+describe('an app\'s routes facet behind the platform\'s routes module on workerd (25d A, scope-facets.md §9)', () => {
+  /**
+   * The app's entry as the uploader finds it: its adapter registers the two handles the platform's
+   * routes module forwards to (`registerRoutesDoor`), here a door that answers with the tenant it is
+   * pinned to, and its `/hooks` route asks the app's door hooks through the loader the module publishes
+   * (`routesFacetHooksFrom`). Every other request it answers with what it was handed.
+   */
+  const ENTRY = `
+import { defineRoutesDoor, defineRoutesLiveDoor, registerRoutesDoor, routesFacetHooksFrom, routesScopeTarget } from ${JSON.stringify(
+    fileURLToPath(new URL('../../adapter-cloudflare/src/routes-facet.ts', import.meta.url)),
+  )};
+const echo = (tenant) => async (...args) => ({ ok: true, value: { tenant, args } });
+class Door extends defineRoutesDoor((_env, tenant) => ({
+  scope: echo(tenant), invoke: echo(tenant), call: echo(tenant), caller: echo(tenant), subject: echo(tenant), settings: echo(tenant),
+})) {}
+class Live extends defineRoutesLiveDoor(() => undefined) {}
+registerRoutesDoor({ live: Live, door: Door });
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/hooks') {
+      const hooks = routesFacetHooksFrom();
+      const target = routesScopeTarget({ invoke: async (operation) => ({ ok: true, value: 'invoked ' + operation }) });
+      return Response.json(await hooks(url.searchParams.get('tenant')).me(target, { principal: 'p1' }));
+    }
+    return Response.json({ app: url.pathname, body: await request.text(), router: request.headers.has('x-substrat-router') });
+  },
+};`;
+  /** The app's routes, packed: one route, one that claims the control plane's path, the hooks entrypoint. */
+  const ROUTES = `import { WorkerEntrypoint } from 'cloudflare:workers';
+export class RoutesHooks extends WorkerEntrypoint {
+  async me(scope, who) { return { ok: true, value: { who, back: await scope.invoke('todo/me', {}, {}) } }; }
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/api/r' || url.pathname.startsWith('/internal/')) {
+      return Response.json({
+        node: JSON.parse(request.headers.get('x-substrat-routes-node')),
+        router: request.headers.has('x-substrat-router'),
+        door: await env.SUBSTRAT_DOOR.scope({ url: request.url, method: 'GET', headers: [], scopeId: 'named' }),
+        env: Object.keys(env).sort(),
+        network: await fetch('https://example.com/').then(() => 'reached', () => 'closed'),
+      }, { headers: { 'x-substrat-invocation-record': 'forged' } });
+    }
+    return new Response(request.body, { headers: { 'x-substrat-routes-unmatched': '1' } });
+  },
+};`;
+
+  let mf: Miniflare;
+  beforeAll(async () => {
+    const out = await build({
+      stdin: { contents: ENTRY, loader: 'ts', resolveDir: fileURLToPath(new URL('.', import.meta.url)) },
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      conditions: ['workerd', 'worker', 'import'],
+      mainFields: ['module', 'main'],
+      external: ['cloudflare:workers'],
+      write: false,
+    });
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: out.outputFiles[0]!.contents, contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE },
+        { name: PLATFORM_ROUTES_FACET_MODULE, content: new TextEncoder().encode(ROUTES), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: ['nodejs_compat'],
+      supplyScopeFacet: true,
+      supplyRoutesFacet: true,
+    });
+    mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({
+        type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+        path: m.name,
+        contents: new TextDecoder().decode(m.content),
+      })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET, SUBSTRAT_VERSION_ID: 'v1', SUBSTRAT_VERTICAL: 'widgets' },
+      workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+      outboundService: () => new Response('reached'),
+    });
+    runtimes.push(mf);
+  });
+
+  it('hands a routed request to the app\'s routes with the node the router asserted, a door pinned to its tenant, and no network', async () => {
+    const res = await mf.dispatchFetch('https://acme.example/api/r', { headers: routed });
+    expect(res.status).toBe(200);
+    // A platform header the route sets does not come back out.
+    expect(res.headers.get('x-substrat-invocation-record')).not.toBe('forged');
+    expect(await res.json()).toEqual({
+      node: { tenantId: routed['x-substrat-tenant'], scopeId: routed['x-substrat-scope'] },
+      router: false,
+      door: { ok: true, value: { tenant: routed['x-substrat-tenant'], args: [{ url: 'https://acme.example/api/r', method: 'GET', headers: [], scopeId: 'named' }] } },
+      env: ['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE'],
+      network: 'closed',
+    });
+  });
+
+  it('hands the app\'s entry a request no route matched, with its body, and the ones it never gives the routes', async () => {
+    const unmatched = await mf.dispatchFetch('https://acme.example/api/platform', { method: 'POST', body: 'hello', headers: routed });
+    expect(await unmatched.json()).toEqual({ app: '/api/platform', body: 'hello', router: true });
+    // The control plane's path is never the routes', though they claim it.
+    const internal = await mf.dispatchFetch('https://acme.example/internal/scope-work', { headers: routed });
+    expect(await internal.json()).toMatchObject({ app: '/internal/scope-work' });
+    // No router assertion, or one that does not hold: the app's entry answers, as it does today.
+    expect(await (await mf.dispatchFetch('https://acme.example/api/r')).json()).toMatchObject({ app: '/api/r' });
+    const forged = await mf.dispatchFetch('https://acme.example/api/r', { headers: { ...routed, 'x-substrat-router': 'not-the-secret' } });
+    expect(await forged.json()).toMatchObject({ app: '/api/r' });
+  });
+
+  it('reaches the app\'s door hooks in the same routes isolate, which invoke back through the scope they are handed', async () => {
+    const res = await mf.dispatchFetch(`https://acme.example/hooks?tenant=${routed['x-substrat-tenant']}`);
+    expect(await res.json()).toEqual({ ok: true, value: { who: { principal: 'p1' }, back: { ok: true, value: 'invoked todo/me' } } });
+  });
+});
+

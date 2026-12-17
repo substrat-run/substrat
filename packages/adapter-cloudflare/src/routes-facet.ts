@@ -18,6 +18,8 @@
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   LIVE_MODE_HEADER,
+  PLATFORM_ROUTES_DOOR_KEY,
+  PLATFORM_ROUTES_HOOKS_KEY,
   PROBLEM_CONTENT_TYPE,
   problemForStatus,
   tenantId,
@@ -260,3 +262,23 @@ function routesFacetWorker(
   if (handles.door !== undefined) env[ROUTES_FACET_DOOR_BINDING] = handles.door;
   return loader.get(routesFacetId(pin), () => ({ ...code(), env, globalOutbound }));
 }
+
+/**
+ * The app's entry registers its handle classes here (`defineRoutesLiveDoor`, `defineRoutesDoor`), for the
+ * platform's routes module to forward its own entrypoints to (`PLATFORM_ROUTES_LIVE_ENTRYPOINT`,
+ * `PLATFORM_ROUTES_DOOR_ENTRYPOINT`), whose props the platform pins. Call it once, at module scope.
+ */
+export function registerRoutesDoor(handles: { readonly live: typeof RoutesLiveDoorEntrypoint; readonly door: typeof RoutesDoorEntrypoint }): void {
+  Object.defineProperty(globalThis, Symbol.for(PLATFORM_ROUTES_DOOR_KEY), { value: { live: handles.live, door: handles.door }, configurable: true });
+}
+
+/**
+ * The app's door hooks in its routes facet, as the platform's routes module loads them for a tenant
+ * (the same isolate its requests go to), for `routesDoorHooks`' `hooksFor`; undefined in a script the
+ * platform supplies no routes module to.
+ */
+export function routesFacetHooksFrom(): ((tenant: TenantId) => RoutesHooksLike) | undefined {
+  const published = (globalThis as unknown as Record<symbol, unknown>)[Symbol.for(PLATFORM_ROUTES_HOOKS_KEY)];
+  return typeof published === 'function' ? (published as (tenant: TenantId) => RoutesHooksLike) : undefined;
+}
+
