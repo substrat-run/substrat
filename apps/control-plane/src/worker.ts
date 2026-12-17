@@ -150,6 +150,7 @@ import {
   type FailingRun,
   parseDirectoryLakeCapture,
   type DirectoryLakeDataset,
+  type DirectoryLakeWindows,
   type DirectoryLakeSweepReport,
   CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BY_EVENT,
@@ -249,6 +250,7 @@ import {
   type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
+  parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
   createR2SqlEngine,
@@ -1272,6 +1274,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * docs/architecture/directory-lake-archive.md). Turned off, that record is dropped.
    */
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
+  /**
+   * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
+   * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
+   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
+   * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`), which today refuses it always. Runbook:
+   * docs/architecture/directory-lake-archive.md.
+   */
+  DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
@@ -3686,26 +3698,39 @@ function directoryLakeCaptureOf(env: Env): DirectoryLakeDataset[] {
   }
 }
 
-/** K-70: the prune switch, narrowed to the data sets whose history is read from the lake. Off on any doubt. */
-function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
+/**
+ * K-70: the prune switch, narrowed to the data sets whose history is read from the lake, and the admin
+ * log's own window when its prune is allowed. Off on any doubt. `log` says why each listed data set is
+ * not pruned: the pass logs; a request reading the same decision does not.
+ */
+function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDataset[]; windows?: DirectoryLakeWindows } {
   let wanted: DirectoryLakeDataset[];
   try {
     wanted = parseDirectoryLakeCapture(env.DIRECTORY_LAKE_PRUNE);
   } catch (err) {
-    console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
-    return [];
+    if (log) console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
+    return { prune: [] };
   }
   const spelledAll = env.DIRECTORY_LAKE_PRUNE?.trim() === 'all';
-  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll);
-  for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
-  return allowed;
+  let windowDays: number | null = null;
+  try {
+    windowDays = parseDirectoryLakeAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS);
+  } catch (err) {
+    if (log) console.error('directory-lake: DIRECTORY_LAKE_ADMIN_WINDOW_DAYS refused, the admin log is not pruned:', (err as Error).message);
+  }
+  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll, {
+    archive: directoryLakeAdminArchiveOf(env, false),
+    windowDays,
+  });
+  if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
+  return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
 }
 
 /** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
-function directoryLakeAdminArchiveOf(env: Env): boolean {
+function directoryLakeAdminArchiveOf(env: Env, log = true): boolean {
   const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
   if (value === 'on') return true;
-  if (value !== undefined && value !== '' && value !== 'off') {
+  if (log && value !== undefined && value !== '' && value !== 'off') {
     console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
   }
   return false;
@@ -6445,7 +6470,7 @@ export default {
               directoryLake: {
                 sink: createPipelinesDirectoryLakeSink(env.DIRECTORY_LAKE_STREAM),
                 capture: directoryLakeCaptureOf(env),
-                prune: directoryLakePruneOf(env),
+                ...directoryLakePruneOf(env),
                 archiveAdminLog: directoryLakeAdminArchiveOf(env),
               },
             }
@@ -8224,6 +8249,11 @@ export default {
         // drain writes into every row (`EVENT_ROW_SHAPE`).
         traceEvents: 'lake',
         directoryLakeReads: directoryLakeReadsOf(env),
+        // K-70: the windows the pass prunes to, so a history read and the census cut where it does.
+        ...(() => {
+          const { windows } = directoryLakePruneOf(env, false);
+          return windows ? { directoryLakeWindows: windows } : {};
+        })(),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
         // control plane is the only place that can: it holds the directory, the secret

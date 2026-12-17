@@ -158,6 +158,7 @@ describe('a partitioned issuer', () => {
         'oauth_consent',
         'oauth_refresh_token',
         'partition_claim',
+        'place_member',
         'session',
         'user',
         'user_activity',
@@ -169,7 +170,7 @@ describe('a partitioned issuer', () => {
     const config = tables(configDb);
     // Clients, and the tokens that belong to nobody; no person and no claim.
     for (const table of ['oauth_client', 'oauth_access_token', 'oauth_refresh_token']) expect(config).toContain(table);
-    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'partition_claim']) {
+    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'place_member', 'partition_claim']) {
       expect(config).not.toContain(table);
     }
     for (const table of keysTo(configDb)) expect(config).toContain(table);
