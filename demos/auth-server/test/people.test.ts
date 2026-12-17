@@ -1,0 +1,227 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { MockEmailTransport } from '@substrat-run/adapter-email';
+import { schema } from '../src/auth-schema.generated.js';
+import { buildAuth, type Auth } from '../src/auth.js';
+import type { SqlExec } from '../src/introspect.js';
+import { managementApiApp } from '../src/management-api.js';
+import { claimsOver, findClaim } from '../src/partition-claims.js';
+import { partitionedAdapter } from '../src/partitioned-adapter.js';
+import { hashedBucket, partitionOf } from '../src/partition-route.js';
+import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
+import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
+import { runPersonOp } from '../src/person-ops.js';
+import { signInLoggerFor } from '../src/sign-in-log.js';
+
+/**
+ * K-71: the issuer's own reads and writes of a person, where the person is. A configuration store
+ * and four partition stores; the sign-in log stays in the configuration, a person's login and
+ * per-application activity go to their partition, and the Management API reads them back there.
+ */
+
+const ORIGIN = 'http://localhost:8877';
+const COUNT = 4;
+const PERSON = { email: 'ada@people.test', password: 'people-pass-1', name: 'Ada' };
+const MACHINE = 'people-m2m';
+
+function sqlOver(db: Database.Database): SqlExec {
+  return {
+    exec(query: string, ...bindings: unknown[]) {
+      const stmt = db.prepare(query);
+      if (!stmt.reader) {
+        stmt.run(...(bindings as []));
+        return { columnNames: [], toArray: () => [], raw: () => [][Symbol.iterator]() };
+      }
+      const rows = stmt.all(...(bindings as [])) as Record<string, unknown>[];
+      return { columnNames: stmt.columns().map((c) => c.name), toArray: () => rows, raw: () => [][Symbol.iterator]() };
+    },
+  };
+}
+
+function store(statements: readonly string[]): Database.Database {
+  const db = new Database(':memory:');
+  for (const stmt of statements) db.exec(stmt);
+  return db;
+}
+
+const configDb = store(CONFIG_STATEMENTS);
+const partitionDbs = Array.from({ length: COUNT }, () => store(PARTITION_STATEMENTS));
+const people = partitionedPeople(COUNT, (i) => ({
+  run: async (op, args) => runPersonOp(sqlOver(partitionDbs[i]!), op, args),
+  claims: claimsOver(sqlOver(partitionDbs[i]!)),
+}));
+let auth: Auth;
+
+const homeOf = async (email: string) => partitionDbs[partitionOf(await hashedBucket(email), COUNT)]!;
+const call = (path: string, init?: RequestInit) => auth.handler(new Request(`${ORIGIN}${path}`, init) as never);
+const json = { 'content-type': 'application/json' } as const;
+
+/** The Management API over the configuration store and `people`, for a machine client holding `read:users`. */
+function management(path: string): Promise<Response> {
+  const app = managementApiApp({
+    sql: sqlOver(configDb),
+    people,
+    verify: async () => ({ azp: MACHINE, sub: MACHINE, scope: 'read:users' }),
+    machineScopes: () => ['read:users'],
+  });
+  return Promise.resolve(app.request(`${ORIGIN}/api/v2${path}`, { headers: { authorization: 'Bearer machine' } }));
+}
+
+beforeAll(async () => {
+  const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
+  auth = buildAuth({
+    database: partitionedAdapter({
+      count: COUNT,
+      config: byDb(configDb),
+      partition: (i) => ({ adapter: byDb(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)) }),
+    }),
+    secret: 'test-secret-000000000000000000000000',
+    baseURL: ORIGIN,
+    trustedOrigins: [ORIGIN],
+    transport: new MockEmailTransport(),
+    sender: { email: 'no-reply@send.substrat.test', name: 'Substrat Auth' },
+    allowSignup: true,
+    recordSignIn: signInLoggerFor(sqlOver(configDb), people),
+    recordToken: async (userId, clientId) => {
+      await people.ofUser(userId, 'recordClientToken', userId, clientId);
+    },
+  });
+  await auth.api.signUpEmail({ body: PERSON });
+  configDb
+    .prepare(
+      `INSERT INTO oauth_client (id, client_id, name, redirect_uris, grant_types, client_credentials_scopes, created_at, updated_at)
+       VALUES (?, ?, 'Machine', '[]', '["client_credentials"]', '["read:users"]', 0, 0)`,
+    )
+    .run(MACHINE, MACHINE);
+});
+
+describe("a partitioned issuer's own person rows", () => {
+  it('counts a sign-in where the person is, and the Management API reads it there', async () => {
+    const res = await call('/api/auth/sign-in/email', { method: 'POST', headers: json, body: JSON.stringify(PERSON) });
+    expect(res.status).toBe(200);
+    // The attempt in the issuer's log; the login with the person.
+    expect((configDb.prepare("SELECT count(*) AS n FROM sign_in_attempt WHERE outcome = 'succeeded'").get() as { n: number }).n).toBeGreaterThan(0);
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    // Two: the sign-up signed them in too.
+    expect(home.prepare('SELECT logins_count FROM user_activity WHERE user_id = ?').get(id)).toEqual({ logins_count: 2 });
+
+    const byId = await management(`/users/${id}`);
+    expect(byId.status).toBe(200);
+    expect(await byId.json()).toMatchObject({ user_id: id, email: PERSON.email, logins_count: 2, identities: [{ provider: 'auth0' }] });
+    const byEmail = await management(`/users-by-email?email=${encodeURIComponent(PERSON.email)}`);
+    expect(((await byEmail.json()) as { user_id: string }[]).map((u) => u.user_id)).toEqual([id]);
+  });
+
+  it("names each application that had a token for the person, from the issuer's clients", async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    await people.ofUser(id, 'recordClientToken', id, MACHINE);
+    await people.ofUser(id, 'recordClientToken', id, 'a-client-since-removed');
+    const res = await management(`/users/${id}/x-client-activity`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { clients: { client_id: string; name?: string }[] }).clients).toEqual([
+      expect.objectContaining({ client_id: MACHINE, name: 'Machine' }),
+    ]);
+  });
+
+  it('answers 404 for an id that carries no partition, and nothing for an address nobody holds', async () => {
+    expect((await management('/users/Abcdefghijklmnopqrstuvwxyz012345')).status).toBe(404);
+    expect(await (await management('/users-by-email?email=nobody%40people.test')).json()).toEqual([]);
+  });
+
+  it('reads and removes a sign-in method where the person is, giving back its provider claim', async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    const ctx = await auth.$context;
+    // A federated sign-in, placed and claimed by the partitioned adapter as Better Auth writes it.
+    await ctx.adapter.create({
+      model: 'account',
+      data: { userId: id, providerId: 'github', accountId: '42', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const claimHome = await homeOf('github:42');
+    expect(findClaim(sqlOver(claimHome), 'provider-account', 'github:42')).toBeDefined();
+
+    const found = await people.ofUser(id, 'signInMethods', id);
+    expect(found?.exists).toBe(true);
+    expect(found?.rows.map((r) => [r.provider_id, r.usable])).toEqual(expect.arrayContaining([['credential', 1], ['github', 1]]));
+    const githubRow = found!.rows.find((r) => r.provider_id === 'github')!;
+    expect(await people.ofUser(id, 'removeSignInMethod', id, githubRow.id)).toEqual({ removed: { provider_id: 'github', account_id: '42' } });
+    await people.release('provider-account', 'github:42', id);
+    expect(findClaim(sqlOver(claimHome), 'provider-account', 'github:42')).toBeUndefined();
+    expect(await people.ofUser('Abcdefghijklmnopqrstuvwxyz012345', 'signInMethods', 'Abcdefghijklmnopqrstuvwxyz012345')).toBeUndefined();
+  });
+
+  it("reads a token exchange's subject and a page's picture where the person is", async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    home.prepare("UPDATE user SET image = 'https://people.test/ada.png' WHERE id = ?").run(id);
+    expect(await people.ofUser(id, 'userAddress', id)).toMatchObject({ email: PERSON.email, banned: 0 });
+    expect(await people.ofUser(id, 'userImage', id)).toBe('https://people.test/ada.png');
+  });
+
+  it("forgets a removed client's tokens, consents and activity in every partition", async () => {
+    // Two people in two partitions, each holding every kind of row for two clients.
+    const adaPartition = partitionOf(await hashedBucket(PERSON.email), COUNT);
+    let kit = '';
+    for (let n = 0; !kit; n += 1) if (partitionOf(await hashedBucket(`kit${n}@people.test`), COUNT) !== adaPartition) kit = `kit${n}@people.test`;
+    await auth.api.signUpEmail({ body: { email: kit, password: 'people-pass-9', name: 'Kit' } });
+    for (const email of [PERSON.email, kit]) {
+      const home = await homeOf(email);
+      const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(email) as { id: string }).id;
+      for (const clientId of ['removed-client', 'kept-client']) {
+        const tag = `${clientId}-${id}`;
+        await people.ofUser(id, 'recordClientToken', id, clientId);
+        home
+          .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+          .run(`consent-${tag}`, clientId, id);
+        home
+          .prepare("INSERT INTO oauth_refresh_token (id, token, client_id, user_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, 0, 0, '[]')")
+          .run(`refresh-${tag}`, `refresh-token-${tag}`, clientId, id);
+        // An access token names its refresh token, so the forget must take it first.
+        home
+          .prepare("INSERT INTO oauth_access_token (id, token, client_id, user_id, refresh_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, ?, 0, 0, '[]')")
+          .run(`access-${tag}`, `access-token-${tag}`, clientId, id, `refresh-${tag}`);
+      }
+    }
+    const TABLES = ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent', 'user_client_activity'];
+    const held = (clientId: string) =>
+      partitionDbs.map((db) => TABLES.map((t) => (db.prepare(`SELECT count(*) AS n FROM ${t} WHERE client_id = ?`).get(clientId) as { n: number }).n));
+    const keptBefore = held('kept-client');
+    expect(held('removed-client').filter((counts) => counts.every((n) => n > 0))).toHaveLength(2);
+
+    await people.everywhere('forgetClient', 'removed-client');
+
+    expect(held('removed-client').flat().every((n) => n === 0)).toBe(true);
+    expect(held('kept-client')).toEqual(keptBefore);
+  });
+
+  it('forgets removed clients before removing them, so a failed forget leaves them to retry', async () => {
+    const forgot: string[] = [];
+    let failures = 1;
+    const local = localPeople(sqlOver(partitionDbs[0]!));
+    const flaky: People = {
+      ...local,
+      everywhere: async (op, ...args) => {
+        if (failures-- > 0) throw new Error('a partition was reset');
+        forgot.push(String(args[0]));
+        return local.everywhere(op, ...args);
+      },
+    };
+    const removed: string[][] = [];
+    const remove = (ids: string[]) => () => {
+      removed.push(ids);
+      return { deleted: ids };
+    };
+
+    await expect(forgetThenRemove(flaky, ['a', null], remove(['a']), (r) => r.deleted)).rejects.toThrow('reset');
+    expect(removed).toEqual([]);
+    // The retry forgets first, and a client the removal took that was not read as a target (one
+    // recorded while the forget awaited) is forgotten after, once.
+    expect(await forgetThenRemove(flaky, ['a'], remove(['a', 'b']), (r) => r.deleted)).toEqual({ deleted: ['a', 'b'] });
+    expect(removed).toEqual([['a', 'b']]);
+    expect(forgot).toEqual(['a', 'b']);
+  });
+});

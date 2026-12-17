@@ -69,8 +69,9 @@ export type Claim = 'email' | 'provider-account' | 'oauth-token' | 'reservation'
  * - `partition`, `carried`: the value names its bucket itself (an id or token the adapter minted).
  * - `partition`, `hashed`: the bucket is the hash of the normalized value.
  * - `claim`: the claim row in the partition `value` hashes to says where the row is.
- * - `fan-out`: a read asked of every partition, its answers merged. Only the reads `FAN_OUT`
- *   names are: any other read that names no partition is `unroutable`, as a write is.
+ * - `fan-out`: a read asked of every partition, its answers merged, or a client's tokens and
+ *   consents deleted in every partition with the client. Only the queries `FAN_OUT` and the
+ *   client deletion name are: any other that names no partition is `unroutable`.
  * - `own-sweep`: an expiry sweep each partition runs over its own rows, from its own alarm.
  */
 export type Route =
@@ -189,6 +190,9 @@ const PLACED_WITH_THEIR_USER: ReadonlySet<string> = new Set([
   'oauthConsent',
 ]);
 
+/** What names a client and lives beside a person: deleted in every partition with the client. */
+const HELD_FOR_A_CLIENT: ReadonlySet<string> = new Set(['oauthAccessToken', 'oauthRefreshToken', 'oauthConsent']);
+
 /** The models whose row may belong to no person, and then stays in the configuration object. */
 export const MAY_BELONG_TO_NOBODY: ReadonlySet<string> = new Set(['oauthAccessToken', 'oauthRefreshToken']);
 
@@ -256,6 +260,10 @@ export function routeQuery(query: Query): Route {
     return { to: 'own-sweep' };
   }
   if (FAN_OUT[model]?.has(method)) return { to: 'fan-out' };
+  // A client's tokens and consents, which no foreign key from the client reaches across objects.
+  if (method === 'deleteMany' && HELD_FOR_A_CLIENT.has(model) && where.length === 1 && equalityOn(where, 'clientId') !== undefined) {
+    return { to: 'fan-out' };
+  }
   return {
     to: 'unroutable',
     reason: `${method} on ${model} by ${where.map((w) => `${w.field}${w.operator ? `:${w.operator}` : ''}`).join(',') || 'nothing'} names no partition`,

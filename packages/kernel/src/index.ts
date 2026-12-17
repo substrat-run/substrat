@@ -1034,6 +1034,17 @@ export {
 export { isLifecycleWrite, lifecycleReceipt, lifecycleRefusal, readLifecycle, scopeNotHeldRefusal, settleLifecycleAfterLoad, writeLifecycle } from './scope-lifecycle.js';
 export { CARRIED_AWAY_KEY, COPY_MARK_CLEARED_KEY, KEPT_COPY_REFUSAL, KEPT_DIVERGENT_KEY, LOAD_STAMP_KEY, STORE_LOCAL_META_KEYS, WRITE_REVISION_KEY, type KeptCopy, carriedAwayDump, dumpMetaValue, isCopyMarkInsert, isWriteStatement, metaValueIn, type CarriedAway, type LoadMarker } from './carried-copy.js';
 export { LEGACY_SCOPE_ROWS_BACKFILL, assertSpineTablesBuilt, dumpRowsInsert, isSpineTable, loadDirectoryDump, spineColumnAdditions, type DirectoryDumpRows, type KernelColumnsOf } from './spine-restore.js';
+// K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
+export {
+  SCOPE_ADMIN_LOG_TABLE,
+  SCOPE_MEMBERSHIP_DDL,
+  SCOPE_MEMBERSHIP_FENCES_TABLE,
+  fencedOut,
+  raiseScopeMembershipFence,
+  recordScopeAdmin,
+  scopeMembershipFence,
+} from './scope-membership.js';
+export type { ScopeAdminRow } from './scope-membership.js';
 export {
   SYSTEM_SWITCH_OFF_QUERY,
   SWITCH_FENCES_DDL,
@@ -1719,7 +1730,7 @@ export type {
 export { isPrimaryScope, isPrimaryScopeRow, INERT_SCOPE_REASON, runningVersionOf } from './scope-identity.js';
 export type { ServingPointer } from './scope-identity.js';
 // K-69: the provision reconcile's one rule, for the batched pass, the on-wake reconcile and the count.
-export { provisionReconcileTarget, reconcileProgressOf } from './provision-reconcile.js';
+export { entitlementsOfTenants, provisionReconcileTarget, reconcileProgressOf, seatedEntitlementsOf } from './provision-reconcile.js';
 export type { ProvisionReconcileTarget, ReconcileScopeFields } from './provision-reconcile.js';
 export { opsFailureReferenceWhere, withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 export { landingRefusalSaid } from './landing-refusal.js';
