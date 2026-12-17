@@ -102,7 +102,8 @@ export const DASHBOARD_PERM = {
   giveSupportAccess: dashboardKey('dashboard:give-support-access'),
   /**
    * D-92 Q3: read another team's trace under a support grant that team gave one of this team's apps.
-   * Owner, admin and member: a member runs the apps, so supporting their users is theirs too.
+   * Owner and admin only (the owner's decision, 2026-12-17): what another team let the app's
+   * developer see is read by the people who answer for the app, not by everyone who runs it.
    */
   readSupportTraces: dashboardKey('dashboard:read-support-traces'),
 };
@@ -123,7 +124,7 @@ export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
   owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
-  member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.readSupportTraces],
+  member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
 };
 
