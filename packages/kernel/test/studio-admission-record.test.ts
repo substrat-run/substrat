@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { ALL_ADMIN_RECORD_CATCH_UPS, OUTSIDE_CONNECTOR_RELEASES_DDL, SCOPE_STUDIO_ADMISSIONS_DDL, STORE_DRIVER_DEPLOY_RECORDS_DDL, WIRE_WALK_PASSES_DDL, adminRecordCatchUpsOf, readStudioAdmission, type SwitchSql } from '../src/index.js';
+import { ADMIN_LOG_INDEXES_SQL, ALL_ADMIN_RECORD_CATCH_UPS, OUTSIDE_CONNECTOR_RELEASES_DDL, SCOPE_STUDIO_ADMISSIONS_DDL, STORE_DRIVER_DEPLOY_RECORDS_DDL, WIRE_WALK_PASSES_DDL, adminRecordCatchUpsOf, readStudioAdmission, type SwitchSql } from '../src/index.js';
 
 /**
  * K-70: a scope's studio admission as a record of its own, so a reap still deletes the workspace of a
@@ -14,6 +14,7 @@ describe('the studio admission record (K-70)', () => {
       id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, tenant_id TEXT, scope_id TEXT,
       vertical TEXT, before TEXT, after TEXT, at TEXT NOT NULL
     )`);
+    db.exec(ADMIN_LOG_INDEXES_SQL);
     db.exec(`CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL)`);
     db.exec(SCOPE_STUDIO_ADMISSIONS_DDL);
     // Every record a start's catch-up reaches, as an adapter's directory holds them.
@@ -66,6 +67,25 @@ describe('the studio admission record (K-70)', () => {
     catchUpAll();
     expect([read('s1'), read('s2')]).toEqual([null, null]);
     expect(db.prepare('SELECT COUNT(*) AS n FROM scope_studio_admissions').get()).toEqual({ n: 0 });
+  });
+
+  it("an admission's own catch-up looks its row up and scans nothing, however many admissions came before", () => {
+    const { db, scope, admit, read } = fresh();
+    for (let i = 10; i < 40; i += 1) {
+      scope(`s${i}`);
+      admit(`01JD${i}`, `s${i}`);
+    }
+    const [inUnit, ...rest] = adminRecordCatchUpsOf('admitStudioBuilder');
+    expect(rest).toEqual([]);
+    const plan = (db.prepare(`EXPLAIN QUERY PLAN ${inUnit}`).all() as { detail: string }[]).map((r) => r.detail);
+    // Every step is a keyed lookup: no scan of the admin log, of a subquery over it, or of the scopes.
+    expect(plan.filter((d) => /^SCAN\b/.test(d))).toEqual([]);
+    expect(plan.join('\n')).toMatch(/_substrat_admin_log_action/);
+    // And it still records exactly the scope just admitted.
+    scope('s99');
+    admit('01JD99', 's99');
+    expect(read('s99')?.adminId).toBe('01JD99');
+    expect(read('s39')?.adminId).toBe('01JD39');
   });
 
   it('catches up from rows written while nothing kept the record, and only for a scope the directory holds', () => {
