@@ -10,7 +10,7 @@ import {
   type TenantStoreNeed,
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, HostAdmin, ScopeHost, TenantStoreRecord } from '@substrat-run/kernel';
-import type { ScriptBindingSpec, PatchScriptBindingsFn } from './wfp.js';
+import { StoreAttachRefused, type ScriptBindingSpec, type PatchScriptBindingsFn } from './wfp.js';
 
 /**
  * What a vertical DECLARES its tenants must be given, and where that declaration is
@@ -116,6 +116,38 @@ export async function earlierMajorOfScope(
 const majorOpt = (earlierMajor: number | undefined): { earlierMajor?: number } =>
   earlierMajor !== undefined ? { earlierMajor } : {};
 
+/**
+ * Upload a script again from its stored modules, as the upload that serves it did, so the store
+ * bindings the ledger now holds reach it and every door keeps its props. The fallback of
+ * {@link attachStoreBindings}, given by a caller that can upload (the API); absent, a refused attach
+ * fails the step instead.
+ */
+export type ReuploadScriptFn = (scriptRef: string) => Promise<void>;
+
+/** What a store path attaches bindings with: the patcher, and the upload it falls back to. */
+interface StoreAttach {
+  patchBindings?: PatchScriptBindingsFn;
+  reuploadScript?: ReuploadScriptFn;
+}
+
+/**
+ * Attach store bindings to a script: the one way every store path writes them. The patcher writes the
+ * settings unless doing so would leave a door naming no app (`StoreAttachRefused`, nothing written);
+ * then the script is uploaded again, which carries every ledger store binding with the doors' props.
+ * With no upload to fall back to, the refusal is the caller's: a step that fails, not a script whose
+ * doors refuse every tenant.
+ */
+async function attachStoreBindings(opts: StoreAttach, scriptRef: string, ensure: () => Promise<ScriptBindingSpec[]>): Promise<void> {
+  if (!opts.patchBindings) return;
+  try {
+    await opts.patchBindings(scriptRef, await ensure());
+  } catch (e) {
+    if (!(e instanceof StoreAttachRefused) || !opts.reuploadScript) throw e;
+    await opts.reuploadScript(scriptRef);
+    console.log(JSON.stringify({ message: 'store attached by uploading the script again', script: scriptRef, bindings: e.bindings }));
+  }
+}
+
 /** One store a vertical declared that a tenant has no ledger row for (#825). */
 export interface MissingStore {
   binding: string;
@@ -212,6 +244,8 @@ export async function backfillDeclaredStores(opts: {
   /** The tenants installed on this vertical, from the directory's own inventory. */
   tenantIds: TenantId[];
   patchBindings?: PatchScriptBindingsFn;
+  /** Where a refused attach falls back to ({@link attachStoreBindings}). */
+  reuploadScript?: ReuploadScriptFn;
   /** The earlier major a release went to, whose declaration governs (K-65). */
   earlierMajor?: number;
 }): Promise<MintedStore[]> {
@@ -237,8 +271,8 @@ export async function backfillDeclaredStores(opts: {
       minted.push({ tenantId, ...missing });
     }
   }
-  if (minted.length && opts.patchBindings && declared.scriptRef) {
-    await opts.patchBindings(declared.scriptRef, [
+  if (minted.length && declared.scriptRef) {
+    await attachStoreBindings(opts, declared.scriptRef, async () => [
       ...tenantStoreBindings(await admin.listTenantStores(opts.actor, { vertical: opts.slug })),
       ...blobStoreBindings(await admin.listBlobStores(opts.actor, { vertical: opts.slug })),
     ]);
@@ -268,6 +302,8 @@ export async function collectTenantStoreHandles(opts: {
   tenantId: TenantId;
   /** Attach bindings on the dispatch script (Cloudflare); absent = no attach step. */
   patchBindings?: PatchScriptBindingsFn;
+  /** Where a refused attach falls back to ({@link attachStoreBindings}). */
+  reuploadScript?: ReuploadScriptFn;
   /** The earlier major the scope is served on (K-65): its declaration, its script. */
   earlierMajor?: number;
 }): Promise<TenantStoreHandle[]> {
@@ -296,9 +332,10 @@ export async function collectTenantStoreHandles(opts: {
   // upload's own ledger-derived injection (serveVersionInPlace) keeps re-deploys honest.
   // The target is the script provisioning dispatches to: the serving script, or the
   // resolved version's own script for a vertical not yet serving in place.
-  if (opts.patchBindings && declared.scriptRef) {
-    const ledger = await admin.listTenantStores(opts.actor, { vertical: opts.slug });
-    await opts.patchBindings(declared.scriptRef, tenantStoreBindings(ledger));
+  if (declared.scriptRef) {
+    await attachStoreBindings(opts, declared.scriptRef, async () =>
+      tenantStoreBindings(await admin.listTenantStores(opts.actor, { vertical: opts.slug })),
+    );
   }
   return handles;
 }
@@ -316,6 +353,8 @@ export async function collectBlobStoreHandles(opts: {
   slug: string;
   tenantId: TenantId;
   patchBindings?: PatchScriptBindingsFn;
+  /** Where a refused attach falls back to ({@link attachStoreBindings}). */
+  reuploadScript?: ReuploadScriptFn;
   /** The earlier major the scope is served on (K-65): its declaration, its script. */
   earlierMajor?: number;
 }): Promise<BlobStoreHandle[]> {
@@ -335,9 +374,10 @@ export async function collectBlobStoreHandles(opts: {
     );
   }
 
-  if (opts.patchBindings && declared.scriptRef) {
-    const ledger = await admin.listBlobStores(opts.actor, { vertical: opts.slug });
-    await opts.patchBindings(declared.scriptRef, blobStoreBindings(ledger));
+  if (declared.scriptRef) {
+    await attachStoreBindings(opts, declared.scriptRef, async () =>
+      blobStoreBindings(await admin.listBlobStores(opts.actor, { vertical: opts.slug })),
+    );
   }
   return handles;
 }
