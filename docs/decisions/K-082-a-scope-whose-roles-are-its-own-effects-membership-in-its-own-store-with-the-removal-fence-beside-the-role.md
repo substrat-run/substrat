@@ -41,6 +41,14 @@ executor refuses a scope level because the role would sit in the scope while the
 directory, so an add could always land between a removal's two writes. With both in the scope's own
 store, that interleave cannot happen.
 
+**Every door that takes a scope role raises the fence, not only the executor's.** At tenant level
+today any removal raises it, staff's and one that took nothing included. At a scope with a scope-level
+mount, the same holds for every door that takes a scope role away, in the same task as the write: the
+executor's removal, `HostAdmin.unassignRole` at the scope node, `revokeScopeRolesBounded`,
+`changeScopeRoleBounded` for the role it takes, and so the dashboard's leaving and team deletion, which
+reach one of them. Otherwise an add still retrying, or held, when such a removal lands would be written
+after it, and the access would come back.
+
 **Removal wins by order alone.** The request and the fence share the scope's clock and its outbox
 order, so a removal emitted after the add was requested refuses it, and the five-minute skew the
 tenant level keeps for two unordered clocks (`MEMBERSHIP_REMOVAL_SKEW_MS`) is not applied. Someone
@@ -94,14 +102,16 @@ them. This record adds the first and reuses the second.
   the delivery's own scope, and reads and raises a removal fence held in that scope's store, beside its
   tuples. The fence is a new spine table in the scope, so the pull request that adds it is a migration
   checkpoint.
-- Both hosts: a scope-level add and removal each run as one task of the scope's object; a scope-level
+- Both hosts: a scope-level add and removal each run as one task of the scope's object; every door
+  that takes a scope role at a scope with a scope-level mount raises the person's fence in its task; a scope-level
   mount on a scope whose roles the tenant projects is refused at registration.
 - The dashboard: `registerDashboardMembership` mounts at scope level behind phase 2b's switch, which is
   off by default. While it is on, each write is also made in the local directory, so switching it off
   decides exactly as before. That pull request is a permission checkpoint.
 - A contract suite both adapters run: an add requested before a removal and delivered after it is
-  refused; an add requested after the removal lands, at once, with no skew (Q1); and a scope-level
-  mount on a projected scope is refused.
+  refused; an add requested after the removal lands, at once, with no skew (Q1); a removal outside the
+  seam (each door above, and one that took nothing) wins over a pending add; and a scope-level mount
+  on a projected scope is refused.
 
 ## Questions for the owner
 
