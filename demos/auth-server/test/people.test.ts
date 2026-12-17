@@ -487,6 +487,47 @@ describe('SCIM on a partitioned issuer', () => {
     expect((await scim('/Users?filter=userName%20eq%20%22gus%22')).body.Resources?.map((r) => r.id)).toEqual([id]);
   });
 
+  /**
+   * One personal number, two addresses in two partitions, both judged free: the second create must
+   * not take the BankID over (a pointer would have been written over, linking it twice), nor give
+   * the first person's back when it fails.
+   */
+  it('answers a racing create for a personal number another person holds 409, and leaves their BankID with them', async () => {
+    const number = (() => {
+      for (let c = 0; c <= 9; c++) if (!('refused' in normalizePersonalNumber(`19700101238${c}`))) return `19700101238${c}`;
+      throw new Error('unreachable');
+    })();
+    const created = await scim('/Users', {
+      method: 'POST',
+      body: { schemas: [USER, BANKID_SCHEMA], userName: 'hal', emails: [{ value: 'hal@people.test' }], [BANKID_SCHEMA]: { personalNumber: number } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const halPartition = partitionOf(await hashedBucket('hal@people.test'), COUNT);
+    let other = '';
+    for (let i = 0; !other; i++) {
+      if (partitionOf(await hashedBucket(`ivy${i}@people.test`), COUNT) !== halPartition) other = `ivy${i}@people.test`;
+    }
+    const write = {
+      name: 'Ivy',
+      email: other,
+      emailChanged: true,
+      user_name: 'ivy',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      personalNumber: number,
+      active: 'keep' as const,
+      now: Date.now(),
+    };
+
+    await expect(peopleScimStore(people, { sql: sqlOver(configDb), transaction: (fn) => configDb.transaction(fn)() }).apply(write)).rejects.toBeInstanceOf(ScimConflict);
+    expect(await claimOf('provider-account', `bankid:${number}`)).toBe(carriedBucket(id));
+    expect(await claimOf('email', other)).toBeUndefined();
+    expect(partitionDbs.some((db) => db.prepare('SELECT 1 FROM user WHERE email = ?').get(other))).toBe(false);
+  });
+
   it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {
     // A claim with no row behind it reads as free, and is still held: the race, frozen.
     await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'.padEnd(32, '0')));
