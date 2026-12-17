@@ -460,6 +460,18 @@ describe('model.json — app contracts', () => {
     expect(offered((m) => (m.offers[C].operations.resolve = served('todo/resolve', ['sub', 'extra']))).bump).toBe('major');
   });
 
+  // D-89 (row 14 step 3-3): a field newly withheld no longer reaches a use without personal data.
+  it('an output field newly withheld from a use without personal data is major; one no longer withheld is minor', () => {
+    const withheld = (m: Json) => (m.offers[C].operations.resolve.personal = ['id']);
+    expect(offered(withheld).bump).toBe('major');
+    const base = clone(MODEL);
+    offering(base);
+    withheld(base);
+    const head = clone(base);
+    delete head.offers[C].operations.resolve.personal;
+    expect(classifyModel(JSON.stringify(base), JSON.stringify(head))).toMatchObject({ bump: 'minor', changes: [{ detail: 'id no longer withheld' }] });
+  });
+
   it('an enum value added is major where a bound use reads it, and minor where the use sends it', () => {
     // The match refuses an offer that may send a value the use does not list.
     const status = (...values: string[]) => ({ type: 'object', properties: { status: { type: 'string', enum: values } } });
@@ -918,6 +930,30 @@ describe('PERMISSIONS.md', () => {
     change(offers(first), offers(), 'no longer receives crm.customer-created — narrowing');
     change(offers(first), offers(more), 'now receives crm.customer-updated — widening');
     change(offers(first), offers(first, '`customer:list`, `customer:edit`'), 'now holds customer:edit — widening');
+  });
+
+  // D-89 (row 14 step 3-3): the Withheld column is found by its header, beside or without Receives.
+  it('flags a field no longer withheld as a widening, and reads Receives by its header beside it', () => {
+    const offers = (withheld: string, events?: string) => PERMS + [
+      '', '## 6. Offered to bound installs', '',
+      '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : '') + ' Withheld |',
+      '| --- | --- | --- | --- |' + (events ? ' --- |' : '') + ' --- |',
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/get` | `customer:read` |' + (events ? ' ' + events + ' |' : '') + ' ' + withheld + ' |',
+      '',
+    ].join('\n');
+    const path = 'offered contract @fixture/crm.customers@1 (declared by @fixture/crm)';
+    const both = '`crm/get`: `phone`, `email`; `crm/list`: `phone`';
+    const change = (base: string, head: string, detail: string) =>
+      expect(classifyPermissions(base, head)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true, detail }] });
+    change(offers(both), offers('`crm/get`: `phone`, `email`'), 'crm/list.phone now reach a use without personal data — widening');
+    change(offers('— none —'), offers('`crm/get`: `email`'), 'crm/get.email now withheld from a use without personal data — narrowing');
+    const event = '`crm.customer-created` (without `customer:read`)';
+    expect(parsePermissions(offers(both, event)).offers[`@fixture/crm.customers@1 (declared by @fixture/crm)`]).toMatchObject({
+      events: ['crm.customer-created'],
+      withheld: ['crm/get.phone', 'crm/get.email', 'crm/list.phone'],
+    });
+    // Without Receives, the Withheld cell sits where Receives would: it is no event.
+    expect(parsePermissions(offers(both)).offers[`@fixture/crm.customers@1 (declared by @fixture/crm)`]?.events).toEqual([]);
   });
 
   it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {

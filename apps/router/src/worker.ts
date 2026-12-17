@@ -584,13 +584,12 @@ const resolverFor = (
 };
 
 /**
- * The peer resolver's read-model options (#3395 follow-up, K-72): memory → KV → the directory, which
- * answers every key not published yet and is asked to publish it. None when `ROUTES` is unbound, so
- * the directory answers every call. Shares the routes' memory: a vertical's serving policy read for
- * a route serves its peer calls too.
+ * The peer resolver's read-model options (#3395 follow-up, K-72). App calls can fill missing keys
+ * from the directory and share cached serving policies with routes. Person calls use published
+ * entries and a separate, shorter cache. On a miss they can ask for publication in the background.
  */
-const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
-  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
+const peerReadModelOf = (env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>): PeerReadModelOptions | undefined =>
+  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on', ...(ctx ? { waitUntil: (work) => ctx.waitUntil(work) } : {}) } : undefined;
 
 /**
  * #3395: one isolate's memory of routes, kept across requests. Unlike the memoised resolver the
@@ -1247,6 +1246,7 @@ export async function handlePeerCall(
    * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<PeerCallOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1262,7 +1262,8 @@ export async function handlePeerCall(
   // the install it serves as any named call does, so the resolver is not told what it serves.
   const { serving: _serving, ...unserving } = caller;
   const resolveAs = request.onBehalf === undefined ? caller : unserving;
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
+  const personCall = request.onBehalf !== undefined;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1304,7 +1305,8 @@ export async function handlePeerCall(
   const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
   // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
   // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
-  const oneOwner = request.onBehalf !== undefined && decision.oneOwner === true;
+  const oneOwner = personCall && decision.oneOwner === true;
+  const boundHost = personCall && decision.boundHost === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1331,6 +1333,10 @@ export async function handlePeerCall(
           vertical: caller.vertical,
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
+          // Both versions of the envelope bind the body. An older door strips unknown fields inside caller.
+          ...(oneOwner || boundHost ? {
+            personWrite: { ...(oneOwner ? { oneOwner: true } : {}), ...(boundHost ? { boundHost: true } : {}) },
+          } : {}),
         },
         // D-96: the resolver reached the target only as the install this caller serves. A field of
         // the body, never of `caller`: the door's body is strict, so a door from before it answers 400

@@ -17573,6 +17573,32 @@
                                       "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
                                     }
                                   },
+                                  "personal": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "operation": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "fields": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "operation",
+                                        "fields"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
                                   "declaredBy": {
                                     "minItems": 1,
                                     "type": "array",
@@ -18152,6 +18178,32 @@
                                     "items": {
                                       "type": "string",
                                       "pattern": "^[a-z0-9-]+\\.[a-z0-9-]+$"
+                                    }
+                                  },
+                                  "personal": {
+                                    "minItems": 1,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "operation": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        },
+                                        "fields": {
+                                          "minItems": 1,
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string",
+                                            "minLength": 1
+                                          }
+                                        }
+                                      },
+                                      "required": [
+                                        "operation",
+                                        "fields"
+                                      ],
+                                      "additionalProperties": false
                                     }
                                   },
                                   "declaredBy": {

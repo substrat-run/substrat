@@ -455,7 +455,7 @@ export function refusalText(r: ContractBindingRefusal): string {
  *
  * An optional use nobody chose an install for is judged last, and its one fitting install is taken only
  * where that contradicts nothing: not another use's install of the same app, nor what `standing` holds (the
- * caller's live rows, the install its people come from). Otherwise it is left unbound, since an install is
+ * caller's rows, a gone install's too, the install its people come from). Otherwise it is left unbound, since an install is
  * never refused for an optional use, and the admin, shown no choice for one candidate, could not decline it.
  *
  * A plugin writes one binding, to its host, carrying every contract it uses.
@@ -488,7 +488,6 @@ export function contractBindingTargets(
   if (unknown.length > 0) return { refused: { code: 'choice_invalid', message: `this app does not use ${unknown.sort().join(', ')}` } };
   const byApp = new Map<string, { targetScopeId: string; contracts: string[] }>();
   const unchosenOptional = (u: ContractBindingPlan['uses'][number]) => u.optional === true && choice.uses?.[u.contract] === undefined;
-  const live = standing.filter((b) => !b.invalidated);
   for (const use of [...plan.uses.filter((u) => !unchosenOptional(u)), ...plan.uses.filter(unchosenOptional)]) {
     const fits = use.candidates.filter((c) => c.misfits.length === 0);
     const chosen = choice.uses?.[use.contract];
@@ -498,9 +497,13 @@ export function contractBindingTargets(
     }
     if (pick && unchosenOptional(use)) {
       const other = byApp.get(pick.app);
+      // A row of the same app counts even once its install is gone: the route never moves a held target,
+      // so it would refuse the whole call. Another app's row takes the contract only while it works.
       const contradicts =
         (other !== undefined && other.targetScopeId !== pick.scopeId) ||
-        live.some((b) => (b.app === pick.app ? b.targetScopeId !== pick.scopeId : b.contracts?.includes(use.contract) === true));
+        standing.some((b) =>
+          b.app === pick.app ? b.targetScopeId !== pick.scopeId : !b.invalidated && b.contracts?.includes(use.contract) === true,
+        );
       if (contradicts) continue;
     }
     if (!pick && use.optional) continue;
@@ -539,7 +542,7 @@ export interface StandingBinding {
   readonly app: string | null;
   readonly targetScopeId: string;
   readonly contracts?: readonly string[];
-  /** A row whose install is gone binds nothing. */
+  /** A row whose install is gone: it holds its app's place still, but no contract. */
   readonly invalidated?: boolean;
 }
 
