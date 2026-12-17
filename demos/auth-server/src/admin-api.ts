@@ -79,7 +79,7 @@ import { SIGN_IN_LOG_RETENTION, countSignInsByWindow, readSignInLog, signInLogCu
 import { importBody, importUsers, wallClock } from './user-import.js';
 import { platformOwnerOf } from './resources.js';
 import { log, servedVersion } from './log.js';
-import { adminEraseUser } from './user-erasure.js';
+import { adminErasePerson, adminEraseUser } from './user-erasure.js';
 import { isPausedClient } from './managed-clients.js';
 
 /**
@@ -1339,7 +1339,11 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.delete('/users/:userId', async (c) => {
     const actor = (await deps.session(c.req.raw.headers))!;
     const userId = c.req.param('userId');
-    const outcome = deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub));
+    // One transaction on an issuer that is one object; where its people are in partitions, the
+    // same steps where each row is (`erasePerson`).
+    const outcome = people.inOneObject
+      ? deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub))
+      : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub);
     if ('refused' in outcome) throw new HTTPException(outcome.status, { message: outcome.refused });
     log.info('user deleted', { userId, by: actor.sub });
     return c.json({ deleted: userId });
