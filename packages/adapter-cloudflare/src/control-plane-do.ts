@@ -86,6 +86,7 @@ import {
   readDirectoryOutbox,
   ADMIN_ARCHIVE_KEYS_DDL,
   adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
   type DirectoryOutboxReadOptions,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
@@ -4492,6 +4493,9 @@ export class ControlPlaneDO extends DurableObject {
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
+      // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
+      // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
+      adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
       const reaped = this.sql.exec(
         "UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?",
         tenantId,
