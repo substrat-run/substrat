@@ -81,4 +81,6 @@ function registerIssuerDeliveryBroker(): void {
 registerIssuerDeliveryBroker();
 
 export { AuthServerDO };
+// K-71: a shared issuer's partition, addressed by nothing until an issuer runs on its partitions.
+export { AuthPartitionDO } from './partition-do.js';
 export default app;
