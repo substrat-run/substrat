@@ -124,7 +124,7 @@ export class SubstratRoutesDoor extends WorkerEntrypoint {
  */
 export class SubstratRoutesEgress extends WorkerEntrypoint {
   override async fetch(request: Request): Promise<Response> {
-    const gate = (this.env as Record<string, Fetcher | undefined>)[EGRESS_GATE_BINDING];
+    const gate = (this.env as unknown as Record<string, Fetcher | undefined>)[EGRESS_GATE_BINDING];
     if (!gate) {
       return Response.json(
         { type: 'about:blank', title: 'egress refused', status: 403, code: 'no-gate', detail: 'this deployment binds no egress gate, so the routes have no network and nothing is sent' },
