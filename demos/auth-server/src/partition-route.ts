@@ -10,7 +10,9 @@
  *   - A row's own id, its owner's user id, its session's id and a session token are minted by
  *     the partitioned adapter, and each carries its partition's bucket in its first characters
  *     (`carriedBucket`). Better Auth's `create` accepts an id it is handed (`forceAllowId`), so
- *     the adapter is the one place an id is chosen.
+ *     the adapter is the one place an id is chosen. The one exception is a verification Better
+ *     Auth's `reserveVerificationValue` writes under an id of its own, found through a claim
+ *     below; a caller-chosen id on any other new row carrying no partition is `unroutable`.
  *   - A new user is placed by the hash of their normalized email, and a verification row by the
  *     hash of its identifier.
  *   - Four lookups key on a value nothing can carry a bucket in, and go through a claim, a small
@@ -213,6 +215,13 @@ export function routeQuery(query: Query): Route {
   if (strayJoin !== undefined) return { to: 'unroutable', reason: `${model} joins ${strayJoin}, which is not kept beside it` };
 
   if (method === 'create') {
+    // An id is chosen below this table, by the partitioned adapter, so a create that already holds
+    // one had it chosen by its caller. Only Better Auth's `reserveVerificationValue` does, and its
+    // reads back by that id go through the `reservation` claim; any other such id names no partition.
+    const id = query.data?.id;
+    if (typeof id === 'string' && id !== '' && model !== 'verification' && carriedBucket(id) === undefined) {
+      return { to: 'unroutable', reason: `a new ${model}'s id is chosen by its caller and carries no partition` };
+    }
     const place = PLACEMENT[model]!;
     const value = query.data?.[place.field];
     if (typeof value === 'string' && value !== '') return { to: 'partition', from: place.from, field: place.field, value };
