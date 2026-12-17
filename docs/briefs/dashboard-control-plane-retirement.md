@@ -148,7 +148,7 @@ Exit check: **14 days** with no fallback and no difference in either direction; 
 
 ### Phase 7a — remove the binding, keep the data
 
-Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
+Starts only once the owner has decided where the dashboard's later permission writes go (Decisions). Code: remove the fallback, the reverse copy, the mirror (`identity-mirror.ts`'s write half, the `/api/me` background call, the per-team mirror route), the embedded-mode arms, and the dashboard's `CONTROL_PLANE` binding. **Keep the `ControlPlaneDO` export and change no migration**, so the local data is retained and reachable again by restoring the binding. Rollback: restore the binding and the variable; first reverse-copy any write made since 7a, from code still in history.
 
 ### Phase 7b — delete the class
 
@@ -220,5 +220,10 @@ Reopened, for the owner:
   - The connection stays with the dashboard scope, sealed under the dashboard's key, the way its permission rows do, and never enters the shared directory.
 
   Until this is decided, phase 4 copies no connection.
+- **Where the dashboard's later permission writes go once the local directory is gone.** Phase 2b moves only where they are read; the writes (the owner seat, an invite accepted, a member removed or leaving, a role reconcile) still land in the local directory, which projects them into the dashboard scope, and after 7a nothing receives them. The options:
+  - They are written in the dashboard scope itself, through its bounded role doors, with the removal fence the membership executor keeps today moved there: a scope-level membership executor, the decision record the phase-2b question asks for. Role definitions and the two entitlements are constants of the dashboard's code, so the dashboard's host can seat them itself; only the tuples need the executor.
+  - The local directory stays as a store for these rows alone, and 7a removes only its identity and team-record half. The binding and the class then stay.
+
+  Recommended: the first, decided with the phase-2b record. Until one is decided, 7a does not start.
 
 [#1343]: https://github.com/substrat-run/substrat/issues/1343
