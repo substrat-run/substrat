@@ -10,6 +10,7 @@ import { managementApiApp } from '../src/management-api.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
+import { peopleScimStore, ScimConflict } from '../src/scim-store.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
@@ -457,6 +458,35 @@ describe('SCIM on a partitioned issuer', () => {
     expect((res.body.Operations as { status: string }[]).map((o) => o.status)).toEqual(['201', '409', '200']);
     expect(everyone()).toBe(before);
     expect(await claimOf('email', 'eve@people.test')).toBeUndefined();
+  });
+
+  /**
+   * Two creates for one person (a master retrying a slow POST): both judge the address and the
+   * userName free, and both land in the partition the address hashes to, so the second finds the
+   * first's claims already naming it. Its write then fails on the partition's own unique index, and
+   * it must give back nothing it did not take, or the first person is no longer found by either.
+   */
+  it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {
+    const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'gus', emails: [{ value: 'gus@people.test' }] } });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const write = {
+      name: 'Gus',
+      email: 'gus@people.test',
+      emailChanged: true,
+      user_name: 'gus',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      active: 'keep' as const,
+      now: Date.now(),
+    };
+
+    await expect(peopleScimStore(people, { sql: sqlOver(configDb), transaction: (fn) => configDb.transaction(fn)() }).apply(write)).rejects.toBeInstanceOf(ScimConflict);
+    expect(await claimOf('email', 'gus@people.test')).toBe(carriedBucket(id));
+    expect(await claimOf('scim-user-name', 'gus')).toBe(carriedBucket(id));
+    expect((await scim('/Users?filter=userName%20eq%20%22gus%22')).body.Resources?.map((r) => r.id)).toEqual([id]);
   });
 
   it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {

@@ -224,15 +224,22 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
       if (!before || write.emailChanged) wanted.push(['email', write.email]);
       if (!before || before.user_name !== write.user_name) wanted.push(['scim-user-name', write.user_name]);
       if (write.personalNumber !== undefined) wanted.push(['provider-account', `bankid:${write.personalNumber}`]);
+      // Only a claim this write wrote is its to give back: one already naming the partition may be
+      // a concurrent create's for the same address, which lands in the same partition.
       const taken: [Claim, string][] = [];
       try {
         for (const [kind, value] of wanted) {
-          if (!(await people.claim(kind, value, id))) throw new ScimConflict(`${kind} is held by another account`);
-          taken.push([kind, value]);
+          const answer = await people.claim(kind, value, id);
+          if (!answer) throw new ScimConflict(`${kind} is held by another account`);
+          if (answer === 'taken') taken.push([kind, value]);
         }
         await people.ofUser(id, 'scimApply', write, id);
       } catch (error) {
         for (const [kind, value] of taken) await people.release(kind, value, id);
+        // The partition's own unique index refused a value a concurrent write took after both judged it free.
+        if (!(error instanceof ScimConflict) && /UNIQUE constraint failed/.test(String((error as Error)?.message))) {
+          throw new ScimConflict('a value is held by another account');
+        }
         throw error;
       }
       if (before && write.emailChanged) await people.release('email', before.email, id);

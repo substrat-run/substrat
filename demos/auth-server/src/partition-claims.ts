@@ -45,8 +45,16 @@ export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBuck
 }
 
 /**
+ * What `putClaim` did: `'taken'` when this call wrote the claim, `'held'` when it already named the
+ * bucket (another writer's, perhaps, so not this caller's to give back), `false` when a unique
+ * claim is held for another bucket. Both answers that hold the claim are truthy.
+ */
+export type ClaimAnswer = 'taken' | 'held' | false;
+
+/**
  * Claim `value` for `bucket`. A unique claim (`email`, `scim-user-name`) already held for another bucket is refused
- * (`false`); held for the same bucket it is kept (`true`). A pointer is written over.
+ * (`false`); held for the same bucket it is kept (`'held'`). A pointer is written over. One
+ * synchronous call, so the answer is the claim's state at the write, not a separate read's.
  */
 export function putClaim(
   sql: SqlExec,
@@ -54,9 +62,10 @@ export function putClaim(
   value: string,
   bucket: ClaimedBucket,
   expiresAt?: number,
-): boolean {
+): ClaimAnswer {
   const key = claimKey(kind, value);
   if (!UNIQUE.has(kind)) {
+    const before = findClaim(sql, kind, value);
     sql.exec(
       'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, ?)',
       kind,
@@ -64,15 +73,18 @@ export function putClaim(
       bucket,
       expiresAt ?? null,
     );
-    return true;
+    return before === bucket ? 'held' : 'taken';
   }
-  sql.exec(
-    'INSERT INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, NULL) ON CONFLICT (kind, key) DO NOTHING',
-    kind,
-    key,
-    bucket,
-  );
-  return findClaim(sql, kind, value) === bucket;
+  const inserted = sql
+    .exec(
+      'INSERT INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, NULL) ON CONFLICT (kind, key) DO NOTHING RETURNING kind',
+      kind,
+      key,
+      bucket,
+    )
+    .toArray().length;
+  if (inserted) return 'taken';
+  return findClaim(sql, kind, value) === bucket ? 'held' : false;
 }
 
 /** Release `value`'s claim, only if it still names `bucket`: a newer claim elsewhere is kept. */
@@ -88,7 +100,7 @@ export function releaseClaim(sql: SqlExec, kind: Claim, value: string, bucket: C
 /** A partition's claims, as the partitioned adapter asks them (`src/partitioned-adapter.ts`). */
 export interface PartitionClaims {
   find(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
-  put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean>;
+  put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<ClaimAnswer>;
   release(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void>;
 }
 

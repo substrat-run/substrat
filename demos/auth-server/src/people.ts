@@ -1,5 +1,5 @@
 import type { SqlExec } from './introspect.js';
-import type { PartitionClaims } from './partition-claims.js';
+import type { ClaimAnswer, PartitionClaims } from './partition-claims.js';
 import { carriedBucket, hashedBucket, partitionOf, type Claim } from './partition-route.js';
 import { runPersonOp, type PersonOpName, type PersonOps } from './person-ops.js';
 
@@ -32,10 +32,12 @@ export interface People {
   ofClaim<K extends PersonOpName>(kind: Claim, value: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
   /**
    * Claim `value` for the person `ownerId`, before the issuer's own code writes the row that holds
-   * it. `false` when a unique claim is held for somebody else. One object keeps no claims, and its
-   * own unique indexes refuse a duplicate, so there it is always `true`.
+   * it: `'taken'` when this call wrote the claim, `'held'` when it already named their partition
+   * (so it is not this caller's to give back on a failure), `false` when a unique claim is held for
+   * somebody else. One object keeps no claims, and its own unique indexes refuse a duplicate, so
+   * there it is always `'held'`.
    */
-  claim(kind: Claim, value: string, ownerId: string): Promise<boolean>;
+  claim(kind: Claim, value: string, ownerId: string): Promise<ClaimAnswer>;
   /**
    * Give back the claim a row of `ownerId` held, once the issuer's own code has deleted the row
    * (an account's, by provider). One object keeps no claims, so there it is nothing.
@@ -89,7 +91,7 @@ export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn(
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
     ofClaim: (_kind, _value, op, ...args) => run(op, args),
-    claim: async () => true,
+    claim: async () => 'held',
     release: async () => undefined,
     everywhere: async (op, ...args) => [await run(op, args)],
     inOneObject: true,
