@@ -291,12 +291,19 @@ export {
   type TransitionTally,
 } from './transition-notes.js';
 export {
+  appDeclarations,
+  appDeclarationsOf,
+  APP_DECLARATIONS_FORMAT,
+  declaredApp,
   declaredModuleRegistration,
   moduleDeclaration,
   moduleDeclarationOf,
   MODULE_DECLARATION_FORMAT,
+  type AppDeclarations,
+  type DeclaredApp,
   type JobFacts,
   type ModuleDeclaration,
+  type ProvisionData,
 } from './module-declaration.js';
 export {
   assertBoundOperations,
@@ -820,6 +827,16 @@ export {
   type FindingChange,
   type FindingObservation,
 } from './findings.js';
+export {
+  SUPPORT_GRANTS_DDL,
+  SUPPORT_GRANT_LIVE_MAX,
+  assertSupportGrantWindow,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
+} from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';
 export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } from './entity-grant.js';
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
@@ -911,7 +928,12 @@ export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
 // #3691: the event contract, built at run time too, for the reference a vertical's `/api/docs` serves.
-export { declaredPayloadsOf, deliveryContractOf } from './delivery-contract.js';
+export {
+  declaredPayloadsOf,
+  deliveryContractOf,
+  type ModulePayloads,
+  type StatedPayload,
+} from './delivery-contract.js';
 export type { ContractManifest, DeclaredPayloads } from './delivery-contract.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.
 export {
@@ -1199,6 +1221,7 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,
   admitPeer,
@@ -1214,6 +1237,7 @@ export {
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
+  delegationThroughBindings,
   contractsToInstalls,
   peerBindingOf,
   peopleColumnAfter,
@@ -2022,7 +2046,21 @@ export {
   type DirectoryLakeSink,
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
+  type DirectoryOutboxReadOptions,
 } from './directory-lake.js';
+// K-70: the admin log's whole archive in the lake, sealed per owner (`DIRECTORY_LAKE_ADMIN_ARCHIVE`).
+export {
+  ADMIN_ARCHIVE_KEYS_DDL,
+  DIRECTORY_LAKE_ARCHIVED,
+  DIRECTORY_LAKE_ARCHIVE_VERSION,
+  adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
+  isAdminArchiveOwner,
+  sealAdminArchive,
+  type AdminArchiveKeyRecords,
+  type AdminArchiveSealItem,
+  type DirectoryLakeArchiveCell,
+} from './directory-lake-archive.js';
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
 export {
   REGISTRY_TENANTS_DDL,

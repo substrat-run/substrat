@@ -226,3 +226,57 @@ describe("the person's own keys as a declaration (#3360)", () => {
     expect(hasRegistryChange(diffRegistries(own, reg('own')))).toBe(false);
   });
 });
+
+// D-89 (row 14): a delegation that names a contract this app offers instead of an app.
+describe('a delegation through a contract', () => {
+  const C = '@acme/notes.board@1';
+  const peerOnly = { contract: C, permissions: ['notes:read'], channels: ['peer'] as ('mcp' | 'peer')[] };
+
+  it('names one contract in its canonical spelling, a key list and the peer channel alone', () => {
+    expect(manifestDelegation.safeParse(peerOnly).success).toBe(true);
+    for (const bad of [
+      { ...peerOnly, actor: 'todo' },
+      { permissions: ['notes:read'], channels: ['peer'] },
+      { ...peerOnly, contract: 'notes.board@1' },
+      { ...peerOnly, channels: ['mcp', 'peer'] },
+      { ...peerOnly, channels: undefined },
+      { ...peerOnly, permissions: 'own' },
+    ]) {
+      expect(manifestDelegation.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('builds a row of its own beside an app of any name, which the push boundary matches by the contract', () => {
+    const reg = buildPermissionRegistry(
+      surface([{ id: '@fixture/notes', delegations: [peerOnly as never, { actor: 'todo', permissions: ['notes:read'], channels: ['peer'] }] }]),
+    );
+    expect(reg.delegations).toEqual([
+      { contract: C, permissions: ['notes:read'], channels: ['peer'], declaredBy: ['@fixture/notes'] },
+      { actor: 'todo', permissions: ['notes:read'], channels: ['peer'], declaredBy: ['@fixture/notes'] },
+    ]);
+    const modules = [{ id: '@fixture/notes', permissions: [], delegations: [peerOnly] }] as never;
+    expect(pushedDelegationProblems(modules, { delegations: [reg.delegations![0]!] })).toEqual([]);
+    // Another contract's row is not this one's, though neither names an app.
+    const other = { ...reg.delegations![0]!, contract: '@acme/other@1' };
+    expect(pushedDelegationProblems(modules, { delegations: [other] })).toEqual([
+      "delegations '@acme/other@1': registry lists a delegation no module declares",
+      `delegations '${C}': module declaration is absent from registry`,
+    ]);
+  });
+
+  it('is refused at the push boundary unless the registry offers the contract', () => {
+    const base = { permissions: KEYS.map((k) => ({ ...k, declaredBy: ['@fixture/notes'] })), roles: [], entityGrants: [] };
+    const row = { contract: C, permissions: ['notes:read'], channels: ['peer'], declaredBy: ['@fixture/notes'] };
+    expect(pushedPermissionRegistry.safeParse({ ...base, delegations: [row] }).success).toBe(false);
+    const offers = [{ contract: C, operations: [], permissions: [], declaredBy: ['@fixture/notes'] }];
+    expect(pushedPermissionRegistry.safeParse({ ...base, offers, delegations: [row] }).success).toBe(true);
+  });
+
+  it('reads in the promote diff as the install a binding makes', () => {
+    const reg = (delegations: RegistryLike['delegations']): RegistryLike => ({ permissions: KEYS, roles: [], entityGrants: [], ...(delegations ? { delegations } : {}) });
+    const [change] = diffRegistries(reg(undefined), reg([peerOnly])).delegationChanges;
+    expect(change).toMatchObject({ actor: C, isNew: true, added: ['notes:read'] });
+    expect(delegationNote(change!)).toMatch(/^an install bound here for @acme\/notes\.board@1 may now act for a person here with notes:read over peer/);
+  });
+});
+

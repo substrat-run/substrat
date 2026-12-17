@@ -172,6 +172,8 @@ export interface PeerCallEntry {
   caller_held_until?: string;
   /** D-96: the registry says one owner holds the caller's app and the target's. Present only when it does. */
   one_owner?: true;
+  /** D-96: the target installation's live people binding named the caller when this entry was published. */
+  bound_host?: true;
   target: {
     scope_id: string;
     tenant_id: string;
@@ -258,6 +260,7 @@ export function assemblePeerCallRow(
     count: 0,
     // Only `true` widens a person's call: any other value in an entry is no answer.
     ...(entry.one_owner === true ? { oneOwner: true as const } : {}),
+    ...(entry.bound_host === true ? { boundHost: true as const } : {}),
     target: {
       scope_id: entry.target.scope_id,
       tenant_id: entry.target.tenant_id,
@@ -341,6 +344,8 @@ export interface RouteKvReader {
  * an unknown name probed in a loop reaches the directory.
  */
 export const ROUTE_MEMORY_TTL_MS = 180_000;
+/** D-96: keep hot person calls off KV briefly and limit the extra delay after a rebind. */
+export const PERSON_PEER_MEMORY_TTL_MS = 10_000;
 export const ROUTE_NEGATIVE_TTL_MS = 60_000;
 /** KV's edge cache for a read (seconds): its default. 30 is the minimum KV accepts. */
 export const ROUTE_KV_CACHE_TTL_S = 60;
@@ -504,7 +509,7 @@ export function readModelPeerCallReader(opts: ReadModelRouteReaderOptions) {
  * isolate's memory: `PEER_READ_MODEL=compare` reports it, so a window's comparisons say how many
  * a warm isolate answered and how many a cold read of KV did.
  */
-export function readModelPeerCallLookup(opts: ReadModelRouteReaderOptions) {
+export function readModelPeerCallLookup(opts: ReadModelRouteReaderOptions, memoryPrefix = '') {
   const now = opts.now ?? Date.now;
   const ttl = opts.memoryTtlMs ?? ROUTE_MEMORY_TTL_MS;
   const cacheTtl = opts.kvCacheTtlSeconds ?? ROUTE_KV_CACHE_TTL_S;
@@ -512,11 +517,12 @@ export function readModelPeerCallLookup(opts: ReadModelRouteReaderOptions) {
     let fromKv = false;
     const entry = async (k: string): Promise<unknown> => {
       const at = now();
-      const hit = opts.cache.get(k, at);
+      const memoryKey = memoryPrefix + k;
+      const hit = opts.cache.get(memoryKey, at);
       if (hit) return hit.value;
       fromKv = true;
       const value = (await opts.kv.get(k, { type: 'json', cacheTtl })) ?? null;
-      if (value !== null) opts.cache.set(k, value, at + ttl);
+      if (value !== null) opts.cache.set(memoryKey, value, at + ttl);
       return value;
     };
     const row = await (async (): Promise<PeerCallTargetRowLike | 'miss'> => {

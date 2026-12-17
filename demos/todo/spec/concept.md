@@ -312,3 +312,8 @@ _No lifecycle is declared: nothing here moves through stages._
   Notes pushed pinned to its tenant is still read as `notes`, the name its bindings and any switch-off
   are recorded under; it goes once the platform names a bound install by its binding (#4631). No key,
   role or offer changed.
+- 2026-12-12: Todo's delegation to Notes names `@todo/lists@1` instead of Notes (D-89). An install bound
+  to this Todo for that contract may still read a list or an item as the person signed in to it, with
+  `list:contribute` alone, on a peer call; an install not bound for it may not. Todo now grants no app
+  anything by name, in its `peers` or its `delegations`. PERMISSIONS.md's Delegations row names the
+  contract. No key, role or offer changed.

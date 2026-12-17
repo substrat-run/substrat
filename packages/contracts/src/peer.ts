@@ -126,9 +126,20 @@ export const offerSpec = z.object({
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
   copied: z.array(eventType).min(1).optional(),
   events: z.array(eventType).min(1).optional(),
+  /**
+   * D-89 (row 14 step 3-3): per operation this offer serves, the output fields that are a person's
+   * data, which a bound install whose use does not receive personal data is answered without.
+   * `paged`: the answer is a page, and the fields are each entry's.
+   */
+  personal: z
+    .array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1), paged: z.literal(true).optional() }).strict())
+    .optional(),
 }).refine((o) => o.operations.length > 0 || (o.events?.length ?? 0) > 0, {
   message: 'an offer entry names at least one operation or event',
   path: ['operations'],
+}).refine((o) => (o.personal ?? []).every((p) => o.operations.includes(p.operation)), {
+  message: 'an offer names personal fields only of an operation it serves',
+  path: ['personal'],
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 
@@ -232,6 +243,12 @@ export const contractBindingTo = z.object({
   /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
   tenantSlug: z.string().min(1).optional(),
   contracts: z.array(z.string().min(1)).min(1),
+  /**
+   * D-89 (row 14 step 3-3): of `contracts`, those the caller's running version uses with personal data.
+   * The target marks each beside its bound marker; an offered operation's personal fields reach a bound
+   * caller only for a contract marked so. Absent from an older platform: none is.
+   */
+  personal: z.array(z.string().min(1)).optional(),
 });
 
 /** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */

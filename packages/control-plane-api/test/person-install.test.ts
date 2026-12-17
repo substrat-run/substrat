@@ -149,6 +149,23 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     },
   );
 
+  it('directs issuer setup to the dashboard before creating a scope or requesting credentials', async () => {
+    const slug = TODO.replace('/todo', '/auth-server');
+    const envSpec = ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({
+      key, description: key, required: true, secret: key === 'ADMIN_PASSWORD',
+    }));
+    await registerApp(slug, { provides: ['oidc-issuer'], envSpec });
+    await host.admin.promoteVersion(staff, slug, 'prod', await publish(slug, { envSpec }));
+    for (const config of [{}, { ADMIN_EMAIL: as.person!.verifiedEmail, ADMIN_PASSWORD: 'test-password' }]) {
+      const res = await install({ vertical: 'auth-server', config });
+      expect(res.status).toBe(409);
+      expect((await res.json() as { detail: string }).detail).toContain('install this issuer from the dashboard');
+      expect(await host.admin.listScopes(staff, { tenantId: tenant, vertical: slug })).toEqual([]);
+      expect(provisioned).toEqual([]);
+      expect(configured).toEqual([]);
+    }
+  });
+
   it('installs the app the workspace owns at its prod version, with the owner seat reserved for the person’s verified address', async () => {
     const v = await publish(TODO);
     await host.admin.promoteVersion(staff, TODO, 'prod', v);
