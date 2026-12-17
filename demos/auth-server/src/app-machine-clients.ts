@@ -192,12 +192,17 @@ export async function ensureMachineClient(
   }
 }
 
+/** The client `removeMachineClient` would remove, read the same way, so a caller can act on it first. */
+export function machineClientTarget(sql: SqlExec, input: MachineClientRemove): string | null {
+  return recordedClient(sql, input.appScopeId);
+}
+
 /**
  * Remove an app's machine client. Reads its target from `app_machine_client` alone. Synchronous
  * from first read to last write; the caller supplies the transaction.
  */
 export function removeMachineClient(sql: SqlExec, input: MachineClientRemove): RemovedMachineClient {
-  const clientId = recordedClient(sql, input.appScopeId);
+  const clientId = machineClientTarget(sql, input);
   if (!clientId) return { removed: null };
   deleteClient(sql, clientId);
   return { removed: clientId };
