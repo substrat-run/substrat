@@ -238,7 +238,7 @@ import {
 } from '@substrat-run/contracts';
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
-import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
+import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -424,6 +424,7 @@ import {
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
+  pushedOfferProblems,
   pushedUseProblems,
   pushedPermissionRegistry,
   delegationsOf,
@@ -546,7 +547,7 @@ import {
   scriptFamiliesOfScopes,
   type QueryReader,
 } from './tenant-request-query.js';
-import type { PlatformRuntime } from './platform-runtime.js';
+import type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 import type { DirectoryCopyByReference } from '@substrat-run/contracts';
 import { namespacesForScript, type DoNamespaceReader } from './do-namespaces.js';
 import type {
@@ -645,8 +646,8 @@ import {
   type LakeQueryEngine,
   type LakeTraceDelivery,
 } from './lake-gateway.js';
-import { assembleTrace, invocationIdsOf, traceWindow, type BrokerTracePoint } from './trace-view.js';
-import { OBSERVABILITY_RETENTION_DAYS, traceIdSchema, type LakeEvent, type TraceSource } from '@substrat-run/contracts';
+import { assembleTrace, invocationIdsOf, narrowTraceToScopes, traceWindow, type BrokerTracePoint } from './trace-view.js';
+import { OBSERVABILITY_RETENTION_DAYS, supportGrantInput, traceIdSchema, type LakeEvent, type TraceSource, type TraceView } from '@substrat-run/contracts';
 import { LakeQueryError } from './r2-sql-engine.js';
 import {
   hostnameIssuanceStep,
@@ -1517,6 +1518,8 @@ export interface ControlPlaneApiOptions {
    * exactly the self-host / pure-adapter shape (no provider console to point at).
    */
   platformRuntime?: PlatformRuntime;
+  /** The retention windows the host's sweep runs with. Absent: `GET /platform/retention` answers `null`. */
+  platformRetention?: PlatformRetention;
   /**
    * Resolves a script's Durable Object namespaces to the ids the provider's dashboard
    * addresses them by (`do-namespaces.ts`) — what turns "your DO is named `<scopeId>`,
@@ -2012,7 +2015,10 @@ const addSiblingScopeBody = z.object({
  * not: the version declares no such setting, or it is a model choice, which is priced and judged against
  * the platform's catalogue where an install's is set.
  */
-export function environmentSettingKind(manifestJson: string | null, key: string): 'plain' | 'secret' | { refused: string } {
+export function environmentSettingKind(manifestJson: string | null, key: string, issuer: boolean): 'plain' | 'secret' | { refused: string } {
+  if (issuer && key === 'ADMIN_PASSWORD') {
+    return { refused: 'Set ADMIN_PASSWORD through the installed app’s administrator setup.' };
+  }
   let specs: EnvVarSpec[] = [];
   try {
     const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
@@ -2027,6 +2033,8 @@ export function environmentSettingKind(manifestJson: string | null, key: string)
 }
 
 const configureInstanceBody = z.object({
+  installer: principalIdSchema.optional(),
+  predecessor: principalIdSchema.optional(),
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
 
@@ -2878,11 +2886,18 @@ export const REVIEW_USAGE_READ_MAX = 500;
 //             by ownership — `confinedTenant`, the same check a builder gets — and
 //             a route is listed here only once that check is in it.
 //
+//   'grantee' D-92 Q3: the one route that reads ANOTHER tenant's data, under a support grant
+//             that tenant gave this credential's. Nothing in the request is pinned: the handler
+//             hands the credential's OWN tenant to `openSupportRead` as the grantee, which refuses
+//             every grant that tenant does not hold, so the granting tenant the request names
+//             (`?grantorTenantId=`, which the sweep below does not read, on purpose) opens nothing
+//             by being named. Every read it opens is a row in the granting tenant's admin log.
+//
 // Whatever the mechanism, the `namedTenants` sweep below ALSO refuses any request
 // that names some OTHER tenant anywhere the middleware can see it. Defence in depth:
 // the pin check is what each entry rests on, and the sweep is what catches a second
 // tenant id riding along in a place the entry did not think about.
-type TenantPin = 'path' | 'query' | 'catalog' | 'body' | 'owner';
+type TenantPin = 'path' | 'query' | 'catalog' | 'body' | 'owner' | 'grantee';
 const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] = [
   { method: 'GET', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
   { method: 'POST', re: /\/verticals\/[^/]+\/email-sender$/, pin: 'owner' },
@@ -2977,6 +2992,12 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // Findings (#1748): the tenant's inbox, its verdicts and its suppress rules. The dashboard
   // checks WHO inside the tenant may read or act (its findings permissions) before calling.
   { method: 'PUT', re: /\/tenants\/[^/]+\/findings\/[^/]+\/status$/, pin: 'path' },
+  // D-92 Q3: the tenant's support grants, given, listed and revoked by the tenant; and a read
+  // made under one a tenant gave this credential's (`grantee`, above).
+  { method: 'GET', re: /\/tenants\/[^/]+\/support-grants$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/support-grants$/, pin: 'path' },
+  { method: 'DELETE', re: /\/tenants\/[^/]+\/support-grants\/[^/]+$/, pin: 'path' },
+  { method: 'GET', re: /\/observability\/support-trace$/, pin: 'grantee' },
   { method: 'GET', re: /\/tenants\/[^/]+\/finding-rules$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/finding-rules$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/finding-rules\/[^/]+$/, pin: 'path' },
@@ -3016,6 +3037,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
   // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
   { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
+  // D-89 (row 14): the installs bound to this one for contracts, which a delegation through a contract reaches.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings-to$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9845,6 +9868,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const memberPerson = (p: Principal): PrincipalId | null =>
     p.kind === 'tenant' && p.onBehalfOf ? p.onBehalfOf.principal : null;
 
+  // The dashboard checked the original creator on a settings save. Bind its statement to
+  // the signed tenant credential and the addressed scope, outside user-authored config.
+  const installerSetup = (p: Principal, scopeId: ScopeId, installer?: string, predecessor?: PrincipalId) => {
+    if (p.kind !== 'tenant' || !p.issuerConfig || !p.onBehalfOf || p.onBehalfOf.impersonation ||
+        p.onBehalfOf.principal !== installer) return {};
+    return { installerSetup: { scopeId, principal: p.onBehalfOf.principal, ...(predecessor ? { predecessor } : {}), expiresAt: Date.now() + 60_000 } };
+  };
+
   /** The scope, its vertical and the acting person, or the answer that refuses the request. */
   const memberTarget = async (c: Context<{ Variables: Vars }>) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -10050,7 +10081,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
+        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -10087,6 +10118,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const installs = await boundToThis(c, scope);
     return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
+  // D-89 (row 14): the installs bound to this one for contracts, with the contracts. The dashboard delivers a
+  // delegation through a contract to each of them; a read, recorded as `contractBindingsTo` is.
+  app.get('/tenants/:tenantId/scopes/:scopeId/contract-bindings-to', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (!(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
+    const bindings = await c.var.admin.contractBindingsTo(c.get('actor'), tenantId, scopeId);
+    return c.json({ bindings: bindings.map((b) => ({ callerScopeId: b.callerScopeId, contracts: [...b.contracts] })) });
   });
 
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
@@ -13513,6 +13554,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const instance = await retryTransient(() =>
         vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
+          ...(usesInstallerSetup(slug, registered?.provides, registered?.envSpec)
+            ? installerSetup(c.get('principal'), input.scopeId, input.owner) : {}),
           entitlements,
           identityLinks,
           connectionGrants,
@@ -14030,6 +14073,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #3161: the digest-covered copy of the delegations says what the modules declare.
         const delegationProblems = pushedDelegationProblems(checked.data.modules, registry.data);
         if (delegationProblems.length > 0) return refuseManifest({ path: ['registry', 'delegations'], message: delegationProblems.join('; ') });
+        // D-89 (row 14 step 3-2): and the copy of the offers says what the modules offer.
+        const offerProblems = pushedOfferProblems(checked.data.modules, registry.data);
+        if (offerProblems.length > 0) return refuseManifest({ path: ['registry', 'offers'], message: offerProblems.join('; ') });
       }
       const useProblems = pushedUseProblems(checked.data);
       if (useProblems.length > 0) return refuseManifest({ path: ['registry', 'uses'], message: useProblems.join('; ') });
@@ -16308,6 +16354,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (landingProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.connections: ${landingProblems.join('; ')}`);
     const delegationProblems = pushedDelegationProblems(manifest.modules, manifest.registry);
     if (delegationProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.delegations: ${delegationProblems.join('; ')}`);
+    const offerProblems = pushedOfferProblems(manifest.modules, manifest.registry);
+    if (offerProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.offers: ${offerProblems.join('; ')}`);
     const useProblems = pushedUseProblems(manifest);
     if (useProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.uses: ${useProblems.join('; ')}`);
     // #2430: an owner grant is a person's, so it holds no key the registry reserves.
@@ -16974,6 +17022,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // unconfigured runtime is the ordinary self-host shape, and the console degrades to
   // plain identifiers rather than treating it as a failure. No credential crosses here.
   app.get('/platform/runtime', (c) => c.json(options.platformRuntime ?? null));
+  // The two windows a delete is judged by. `null` when the host did not say, which a surface must
+  // tell from "no window set": one is unknown, the other is kept until somebody erases it.
+  app.get('/platform/retention', (c) => c.json(options.platformRetention ?? null));
 
   // Which Durable Object namespaces one script defines — the id the dashboard addresses a
   // namespace by, which nothing else in the platform record carries. Narrowed to the asked-
@@ -17269,25 +17320,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Logs' retention says `expired` for both rather than reading as a trace with nothing in it. With
   // it (target §11), the events carrying the trace id are read too, so the lake answers a trace whose
   // lines are gone, and says which events that cannot find.
-  app.get('/observability/trace', async (c) => {
-    const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
-    if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
-    const parsed = z
-      .object({
-        tenantId: tenantIdSchema,
-        traceId: traceIdSchema,
-        at: z.string().datetime({ offset: true }),
-        events: z.literal('lake').optional(),
-      })
-      .safeParse({ tenantId, traceId: c.req.query('traceId'), at: c.req.query('at'), events: c.req.query('events') || undefined });
-    if (!parsed.success) {
-      return refuse(c, 'validation_failed', 'invalid trace query', { errors: validationIssuesFrom(parsed.error) });
-    }
-    const input = parsed.data;
-    const now = Date.now();
-    const atMs = Date.parse(input.at);
-    if (atMs > now + 5 * 60_000) return refuse(c, 'validation_failed', 'at may not be more than 5 minutes in the future');
-    const window = traceWindow(atMs, now);
+  /**
+   * The trace read behind both trace routes: every source over one tenant, inside `window`. The
+   * caller has judged who may read and over which tenant; this reads, records each lake read (K-24)
+   * and assembles. `input.events` asks for the lake's events.
+   */
+  const readTrace = async (
+    c: Context<{ Variables: Vars }>,
+    input: { tenantId: TenantId; traceId: string; events?: 'lake' | undefined },
+    window: { since: string; until: string },
+    now: number,
+  ): Promise<TraceView> => {
     const failed = (e: unknown): TraceSource => ({ state: 'failed', detail: e instanceof Error ? e.message.slice(0, 200) : 'the read failed' });
 
     // The tenant's apps, once: the scripts its log lines are read from, and the apps its broker
@@ -17434,7 +17477,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
     }
 
-    return c.json(assembleTrace({
+    return assembleTrace({
       traceId: input.traceId,
       ...window,
       lines,
@@ -17444,7 +17487,119 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(deliveries ? { deliveries: deliveryRecords } : {}),
       sources: { logs, lake, broker, ...(deliveries ? { deliveries } : {}) },
       ...(scopeApps ? { scopeApps } : {}),
-    }));
+    });
+  };
+
+  app.get('/observability/trace', async (c) => {
+    const tenantId = confinedTenant(c.get('principal')) ?? c.req.query('tenantId');
+    if (!tenantId) throw new ControlPlaneError(400, 'tenantId is required');
+    const parsed = z
+      .object({
+        tenantId: tenantIdSchema,
+        traceId: traceIdSchema,
+        at: z.string().datetime({ offset: true }),
+        events: z.literal('lake').optional(),
+      })
+      .safeParse({ tenantId, traceId: c.req.query('traceId'), at: c.req.query('at'), events: c.req.query('events') || undefined });
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid trace query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const input = parsed.data;
+    const now = Date.now();
+    const atMs = Date.parse(input.at);
+    if (atMs > now + 5 * 60_000) return refuse(c, 'validation_failed', 'at may not be more than 5 minutes in the future');
+    return c.json(await readTrace(c, input, traceWindow(atMs, now), now));
+  });
+
+  // D-92 Q3: a tenant's support grants. The dashboard checks WHO inside the tenant may give or
+  // revoke one (its permission) before calling; the tenant is the path's.
+  app.get('/tenants/:tenantId/support-grants', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!c.var.admin.listSupportGrants) return refuseStatus(c, 501, 'support grants are not supported by this control plane');
+    const filter = z
+      .object({ active: z.enum(['true', 'false']).optional(), limit: z.coerce.number().int().min(1).max(100).optional() })
+      .parse({ active: c.req.query('active'), limit: c.req.query('limit') });
+    const entries = await c.var.admin.listSupportGrants(c.get('actor'), tenantId, {
+      active: filter.active === 'true',
+      ...(filter.limit !== undefined ? { limit: filter.limit } : {}),
+    });
+    return c.json({ entries });
+  });
+
+  app.post('/tenants/:tenantId/support-grants', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!c.var.admin.giveSupportGrant) return refuseStatus(c, 501, 'support grants are not supported by this control plane');
+    const input = supportGrantInput.parse(await c.req.json());
+    return c.json(await c.var.admin.giveSupportGrant(c.get('actor'), tenantId, input), 201);
+  });
+
+  app.delete('/tenants/:tenantId/support-grants/:grantId', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!c.var.admin.revokeSupportGrant) return refuseStatus(c, 501, 'support grants are not supported by this control plane');
+    const revoked = await c.var.admin.revokeSupportGrant(c.get('actor'), tenantId, c.req.param('grantId'));
+    if (!revoked) return refuse(c, 'not_found', 'unknown support grant');
+    return c.json(revoked);
+  });
+
+  // D-92 Q3: one trace of ANOTHER tenant, read by an app's developer under a support grant that
+  // tenant gave. The reader's team is the credential's own tenant, never one the request names, and
+  // `openSupportRead` judges the grant and writes the read's row in the granting tenant's admin log
+  // before anything is read. The window is the trace's, cut to the grant's; the answer keeps only the
+  // hops in the granted app's scopes in that tenant (`narrowTraceToScopes`).
+  app.get('/observability/support-trace', async (c) => {
+    const grantee = confinedTenant(c.get('principal'));
+    if (!grantee) return refuse(c, 'forbidden', 'a read under a support grant is made with a team’s own credential');
+    const admin = c.var.admin;
+    if (!admin.openSupportRead) return refuseStatus(c, 501, 'support grants are not supported by this control plane');
+    const parsed = z
+      .object({
+        tenantId: tenantIdSchema,
+        grantId: z.string().min(1).max(64),
+        traceId: traceIdSchema,
+        at: instant,
+        events: z.literal('lake').optional(),
+      })
+      .safeParse({
+        tenantId: c.req.query('grantorTenantId'),
+        grantId: c.req.query('grantId'),
+        traceId: c.req.query('traceId'),
+        at: c.req.query('at'),
+        events: c.req.query('events') || undefined,
+      });
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'invalid support trace query', { errors: validationIssuesFrom(parsed.error) });
+    }
+    const input = parsed.data;
+    if (input.tenantId === grantee) return refuse(c, 'validation_failed', 'a team reads its own traces at /observability/trace');
+    const now = Date.now();
+    const atMs = Date.parse(input.at);
+    if (atMs > now + 5 * 60_000) return refuse(c, 'validation_failed', 'at may not be more than 5 minutes in the future');
+    const opening = await admin.openSupportRead(c.get('actor'), {
+      tenantId: input.tenantId,
+      grantId: input.grantId,
+      granteeTenantId: tenantIdSchema.parse(grantee),
+      traceId: input.traceId,
+      at: input.at,
+    });
+    if (!opening.ok) {
+      return refuse(c, 'forbidden', `no support grant opens this read (${opening.refusal})`, { refusal: opening.refusal });
+    }
+    const { grant } = opening;
+    const around = traceWindow(atMs, now);
+    const since = around.since > grant.readsFrom ? around.since : grant.readsFrom;
+    const cut = around.until < grant.expiresAt ? around.until : grant.expiresAt;
+    const until = cut > since ? cut : new Date(Date.parse(since) + 1).toISOString();
+    const scopes = (await admin.listScopes(c.get('actor'), { tenantId: input.tenantId }))
+      .filter((s) => s.vertical === grant.vertical)
+      .map((s) => s.id as string);
+    const view = await readTrace(c, { tenantId: input.tenantId, traceId: input.traceId, events: input.events }, { since, until }, now);
+    return c.json({
+      grant: { id: grant.id, tenantId: grant.tenantId, vertical: grant.vertical, readsFrom: grant.readsFrom, expiresAt: grant.expiresAt },
+      trace: narrowTraceToScopes(view, new Set(scopes)),
+    });
   });
 
   // #1331: one app's sampled field reports, joined to the router's own request lines.
@@ -18533,10 +18688,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const secretKeys = environment?.secrets ?? [];
       if (own.length === 0 && secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
-      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key) === 'string');
+      const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
+      const issuer = usesInstallerSetup(slug, declaration?.provides, declaration?.envSpec);
+      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key, issuer) === 'string');
       const opened = opening.length === 0 ? {}
         : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
-      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key) === 'plain'), ...Object.entries(opened)]
+      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key, issuer) === 'plain'), ...Object.entries(opened)]
         .map(([key, value]) => ({ key, value }));
       if (entries.length === 0) return;
       const deliverTo = target;
@@ -19806,7 +19963,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope?.verticalVersionId) {
       return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
     }
-    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
+    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key,
+      usesInstallerSetup(slug, declaration?.provides, declaration?.envSpec));
     if (typeof kind === 'object') return refuse(c, 'validation_failed', kind.refused);
     const secret = kind === 'secret';
     if (secret && parsed.data.secret === false) {
