@@ -23,6 +23,8 @@ tracking: []
 > [D-72](./D-072-a-managed-tenant-signs-in-at-its-provisioner-s-team-auth-server-and-the-platform-registers-its-client-and-place-there.md)
 > comes to. New issuers go first, and migrating an existing one is a person's step. The first step is
 > [#4762](https://github.com/substrat-run/substrat/pull/4762), open on this date.
+> The Durable Object class migration for the partitions does not go into wrangler config until the owner
+> says go.
 
 **An issuer that serves many tenants' people keeps them in partitions, not in one object.** The
 hosted auth server (`demos/auth-server`) keeps one Durable Object per issuer today, holding every
