@@ -1174,13 +1174,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   OUTSIDE_CONNECTOR_RELEASES?: string;
   /**
    * #2614 (RFC Q1): the dispatch namespace an approved release is put up in, as its own script per
-   * digest, and nothing else is. Unset (every environment today), an approval deploys nothing and the
+   * digest, and nothing else is. Unset (production), an approval deploys nothing and the
    * deploy route answers 501. Its outbound worker is the relay (`vertical-egress`'s
    * `outside-connector-egress` entry), named on the `OUTSIDE_CONNECTORS` binding with the
    * `OUTSIDE_CONNECTOR` parameter.
    */
   OUTSIDE_CONNECTOR_NAMESPACE?: string;
-  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound nowhere yet. */
+  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound in TEST only. */
   OUTSIDE_CONNECTORS?: OutsideConnectorNamespace;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
