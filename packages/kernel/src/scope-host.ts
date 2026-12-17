@@ -1,3 +1,4 @@
+import type { ScopeMembershipChange, ScopeMembershipResult } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
@@ -1582,6 +1583,13 @@ export interface ExecutorScope {
    * not define.
    */
   covers(principal: PrincipalId, roleKey: string, level: 'scope' | 'tenant'): Promise<Coverage>;
+  /**
+   * K-82: effect a scope-level add or removal in this scope, as ONE task of it
+   * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. Answers
+   * `{ notOwn: true }` and writes nothing at a scope whose roles are not its own. Absent on a host
+   * from before K-82.
+   */
+  applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
 }
 
 /**
@@ -6983,6 +6991,12 @@ export interface ScopeHost {
 
   /** Register a module: validates the manifest, applies migrations lazily per scope. */
   registerModule(registration: ModuleRegistration): void;
+
+  /**
+   * K-82: whether this host's scopes declare their roles their own, so a membership executor may be
+   * mounted at `level: 'scope'` on it. Absent, or false, on a host that does not.
+   */
+  declaresOwnRoles?(): boolean;
 
   /**
    * Register an executor for an event type (K-22 §4.2). Host code, not module code:

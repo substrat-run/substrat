@@ -568,6 +568,11 @@ export const membershipRolesChangedPayload = z.object({
   revoked: z.array(z.string().min(1)),
   /** Whether the write was a take, which raises the person's removal fence to this event's id. */
   take: z.boolean(),
+  /**
+   * The event that caused the write, when one did: a membership executor's request. A retry of
+   * that delivery finds this record and changes nothing, so its fence stays the first one.
+   */
+  causedBy: z.string().min(1).optional(),
 });
 export type MembershipRolesChangedPayload = z.infer<typeof membershipRolesChangedPayload>;
 

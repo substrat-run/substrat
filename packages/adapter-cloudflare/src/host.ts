@@ -504,6 +504,8 @@ import {
   type ExecutorOutcome,
   type MembershipChange,
   type MembershipChangeResult,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
   type ScopeRoleWriter,
   type ExecutorScope,
   type ExecutorRetryPolicy,
@@ -2246,6 +2248,8 @@ interface ScopeStubRpc {
   revokeScopeRolesBoundedFor(
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
+  /** K-82: a scope-level membership executor's add or removal, as one task of the scope. */
+  applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
   /** Every module this scope holds or has held system authority for, and where each
    *  stands (#1674) — the kernel's `systemGrantsStatus`, run in the scope's own storage. */
   systemGrantsStatus(): Promise<SystemGrantsEntry[]>;
@@ -3412,6 +3416,13 @@ export interface EventDrainDelegation {
 
 export interface CloudflareScopeHostOptions {
   /**
+   * K-82: the scope class this host reaches declares its scopes' roles their own
+   * (`defineScopeDO`'s `ownRoles`), so a membership executor may be mounted on this host at
+   * `level: 'scope'`. Say it here only where the class says it too: the scope refuses the
+   * executor's write (`notOwn`) when its class does not, whatever this host believes. Default off.
+   */
+  ownRoles?: boolean;
+  /**
    * K-68: this host reads a login's teams from the routing read model's KV entry first
    * (`readLoginTeams`), so each `listIdentityMemberships` it makes asks the directory to publish
    * that login (`identityMemberships(…, { publish: true })`). Off by default: nothing is published.
@@ -4240,6 +4251,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly onBehalfOf: OnBehalfOf | null = null;
   /** `CloudflareScopeHostOptions.publishLoginTeams`. */
   private readonly publishLoginTeams: boolean;
+  /** K-82: `CloudflareScopeHostOptions.ownRoles`. */
+  private readonly ownRoles: boolean;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
   private readonly accessSummary: { current: AccessSummary | null } = { current: null };
   private readonly withdrawn = new Map<string, string>(); // operation → module
@@ -4289,6 +4302,7 @@ export class CloudflareScopeHost implements ScopeHost {
   constructor(options: CloudflareScopeHostOptions) {
     this.servicePrincipals = options.servicePrincipals;
     this.publishLoginTeams = options.publishLoginTeams === true;
+    this.ownRoles = options.ownRoles === true;
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
@@ -4489,7 +4503,14 @@ export class CloudflareScopeHost implements ScopeHost {
         if (!bound) throw unknownRoleError(roleKey);
         return coverage.parse(bound);
       },
+      // K-82: the scope's own task; the scope answers `notOwn` when its class does not declare it.
+      applyScopeMembership: (change) => stub.applyScopeMembershipFor(tenantId, scopeId, change),
     };
+  }
+
+  /** K-82: whether a membership executor may be mounted here at `level: 'scope'` (`ownRoles`). */
+  declaresOwnRoles(): boolean {
+    return this.ownRoles;
   }
 
   /**
