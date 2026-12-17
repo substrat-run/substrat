@@ -22,13 +22,18 @@
 	// signing secret is generated and persisted inside each DO, so there is no shared
 	// `wrangler secret` to manage.
 	"durable_objects": {
-		"bindings": [{ "name": "AUTH", "class_name": "AuthServerDO" }]
+		"bindings": [
+			{ "name": "AUTH", "class_name": "AuthServerDO" }
+		]
 	},
 	"migrations": [
 		{
 			"tag": "v1",
 			"new_sqlite_classes": ["AuthServerDO"]
 		}
+		// K-71's partition class (`AuthPartitionDO`, `src/auth-do.ts`) is not bound or migrated
+		// here yet: a class migration is permanent once deployed, so it lands on its own, when a
+		// shared issuer is switched onto its partitions. The workerd suite binds it for itself.
 	]
 	// Config on deploy (secrets / vars). A Durable Object reads these off `this.env` exactly
 	// like the worker does, so the AuthServerDO seeds the first admin from ADMIN_* on init:

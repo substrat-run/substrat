@@ -121,7 +121,7 @@ describe('provision reconcile follows the served version (#1653)', () => {
         reached.push(id);
         // These versions retire nothing and hold nobody by a table, so every caller records their
         // retirements finished (#2185) and nothing bound (#2184).
-        return { retirementsFinished: true, boundShapes: [] };
+        return { retirementsFinished: true, boundShapes: [], entitlements: [] };
       },
     });
     return reached.sort();
@@ -147,7 +147,7 @@ describe('provision reconcile follows the served version (#1653)', () => {
     await scopeAt(host, A, s.forkOfA, LISTED, v1, { forkedFrom: s.installA });
     await scopeAt(host, A, s.cleanRoom, LISTED, v2, { kind: 'preview' });
     for (const [t, id] of [[A, s.installA], [B, s.installB], [A, s.forkOfA]] as const) {
-      await host.admin.markScopeProvisioned(staff, t, id, v1, { retirementsFinished: true, boundShapes: [] });
+      await host.admin.markScopeProvisioned(staff, t, id, v1, { retirementsFinished: true, boundShapes: [], entitlements: [] });
     }
 
     // A private vertical whose promote already moved its scope along, as it does today.
@@ -155,7 +155,7 @@ describe('provision reconcile follows the served version (#1653)', () => {
     const p1 = await publish(host, PRIVATE, '1.0.0');
     await host.admin.setVerticalServing(staff, PRIVATE, { ref: PRIVATE_REF, versionId: p1, doClasses: ['ScopeDO'], migrationTag: 'v1' });
     await scopeAt(host, OWNER, s.ownScope, PRIVATE, p1);
-    await host.admin.markScopeProvisioned(staff, OWNER, s.ownScope, p1, { retirementsFinished: true, boundShapes: [] });
+    await host.admin.markScopeProvisioned(staff, OWNER, s.ownScope, p1, { retirementsFinished: true, boundShapes: [], entitlements: [] });
     await host.close();
   });
 
@@ -555,12 +555,12 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       const outcome = (extra: object, entityGrants?: typeof retiring) =>
         reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, answering(extra) as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
       // These shapes hold nobody by a table, so nothing can be bound through them (#2184): [].
-      expect(await outcome({ retirementsLeftOpen: 0 }, retiring)).toEqual({ retirementsFinished: true, boundShapes: [] });
-      expect(await outcome({ retirementsLeftOpen: 1 }, retiring)).toEqual({ retirementsFinished: false, boundShapes: [] });
+      expect(await outcome({ retirementsLeftOpen: 0 }, retiring)).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
+      expect(await outcome({ retirementsLeftOpen: 1 }, retiring)).toEqual({ retirementsFinished: false, boundShapes: [], entitlements: [] });
       // A deployment that predates the report says nothing: not finished, so the sweep asks again.
-      expect(await outcome({}, retiring)).toEqual({ retirementsFinished: false, boundShapes: [] });
+      expect(await outcome({}, retiring)).toEqual({ retirementsFinished: false, boundShapes: [], entitlements: [] });
       // Shapes that retire nothing have nothing to finish.
-      expect(await outcome({})).toEqual({ retirementsFinished: true, boundShapes: [] });
+      expect(await outcome({})).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
     });
 
     /**
@@ -580,8 +580,8 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       };
       const outcome = (entityGrants?: typeof retiring) =>
         reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, ownerless as never, { ...payload, ...(entityGrants ? { entityGrants } : {}) } as never);
-      expect(await outcome(retiring)).toEqual({ retirementsFinished: false, boundShapes: [] });
-      expect(await outcome()).toEqual({ retirementsFinished: true, boundShapes: [] });
+      expect(await outcome(retiring)).toEqual({ retirementsFinished: false, boundShapes: [], entitlements: [] });
+      expect(await outcome()).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       expect(asked).toEqual(['seat', 'seat']);
     });
 
@@ -596,10 +596,10 @@ describe('hosted provision and reconcile paths re-assert the schedule switch (#1
       });
       const outcome = (extra: object) =>
         reconcileReachedScope(host.admin, { tenantId: t, scopeId: s }, answering(extra) as never, { ...payload, entityGrants: held } as never);
-      expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: ['contact', 'other'] })).toEqual({ retirementsFinished: true, boundShapes: ['contact'] });
-      expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: [] })).toEqual({ retirementsFinished: true, boundShapes: [] });
+      expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: ['contact', 'other'] })).toEqual({ retirementsFinished: true, boundShapes: ['contact'], entitlements: [] });
+      expect(await outcome({ retirementsLeftOpen: 0, boundShapeTypes: [] })).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       // A deployment that predates the report: unknown, so the gate counts the shape bound and the sweep asks again.
-      expect(await outcome({ retirementsLeftOpen: 0 })).toEqual({ retirementsFinished: true });
+      expect(await outcome({ retirementsLeftOpen: 0 })).toEqual({ retirementsFinished: true, entitlements: [] });
     });
 
     const rewound = async (switchedOff: boolean) => {

@@ -5753,6 +5753,13 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  /** #4795: every tenant's entitlements, from the directory's own rows (a cut-over tenant's copy included). */
+  fleetEntitlements(): (EntitlementRow & { tenant_id: string })[] {
+    return this.sql
+      .exec(`SELECT tenant_id, entitlement_key, expires_at, quota, plan, granted_at, granted_by FROM _substrat_entitlements`)
+      .toArray() as unknown as (EntitlementRow & { tenant_id: string })[];
+  }
+
   contractBindingTargets(): ContractBindingsOfTarget[] {
     return withPersonalUsesOfTargets(this.kernelSql, contractBindingTargetsIn(this.kernelSql));
   }
@@ -7710,7 +7717,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -7727,12 +7734,13 @@ export class ControlPlaneDO extends DurableObject {
         const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
+          entitlements: entitlements ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 

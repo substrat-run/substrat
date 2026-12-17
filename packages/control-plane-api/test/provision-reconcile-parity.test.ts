@@ -39,10 +39,10 @@ function seed(): Row[] {
       verticalVersionId: 'v1',
       provisionedVersionId: 'v4',
       retirementsFinishedVersionId: 'v4',
-      boundShapes: { versionId: 'v4', types: [] },
+      boundShapes: { versionId: 'v4', types: [], entitlements: [] },
       ...over,
     }) as unknown as Row;
-  const done = (v: string) => ({ provisionedVersionId: v, retirementsFinishedVersionId: v, boundShapes: { versionId: v, types: [] } });
+  const done = (v: string) => ({ provisionedVersionId: v, retirementsFinishedVersionId: v, boundShapes: { versionId: v, types: [], entitlements: [] } });
   return [
     row('serving, receipt behind', {}),
     row('earlier major', { servingRef: 'acme-m1', ...done('v2') }),
@@ -66,6 +66,8 @@ function directory(rows: Row[]) {
     getScopeRecord: async (_a: unknown, _t: unknown, s: string) => rows.find((r) => r.id === s) ?? null,
     listVerticals: async () => [VERTICAL],
     contractBindingsTo: async () => [],
+    listEntitlements: async () => [],
+    fleetEntitlements: async () => [],
     verticalServing: async () => ({ ref: VERTICAL.servingRef, versionId: VERTICAL.servingVersionId, doClasses: [], migrationTag: 't', earlier: VERTICAL.earlierMajors }),
     listConnections: async () => [],
     markScopeProvisioned: async (actor: string, _t: unknown, s: string, versionId: string, outcome?: { retirementsFinished?: boolean; boundShapes?: string[] }) => {
@@ -74,7 +76,7 @@ function directory(rows: Row[]) {
       Object.assign(r, {
         provisionedVersionId: versionId,
         retirementsFinishedVersionId: outcome?.retirementsFinished ? versionId : null,
-        boundShapes: outcome?.boundShapes ? { versionId, types: outcome.boundShapes } : null,
+        boundShapes: outcome?.boundShapes ? { versionId, types: outcome.boundShapes, entitlements: [] } : null,
       });
     },
   };
