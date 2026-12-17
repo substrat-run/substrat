@@ -95,6 +95,16 @@ export const DASHBOARD_PERM = {
    * content is the tenant's data in the app's own words, and a resend re-runs a delivery.
    */
   manageDeadLetters: dashboardKey('dashboard:manage-dead-letters'),
+  /**
+   * D-92 Q3: give one app's developer a time-bound read of the team's traces, and revoke it. Owner
+   * and admin only: the grant lets people outside the team see how the team's requests ran.
+   */
+  giveSupportAccess: dashboardKey('dashboard:give-support-access'),
+  /**
+   * D-92 Q3: read another team's trace under a support grant that team gave one of this team's apps.
+   * Owner, admin and member: a member runs the apps, so supporting their users is theirs too.
+   */
+  readSupportTraces: dashboardKey('dashboard:read-support-traces'),
 };
 
 /**
@@ -110,10 +120,10 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
-  member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
+  member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.readSupportTraces],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
 };
 
@@ -156,6 +166,14 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:manage-dead-letters',
       description: 'Read an app’s undelivered messages with their content, and resend or discard them',
+    },
+    {
+      key: 'dashboard:give-support-access',
+      description: 'Give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    },
+    {
+      key: 'dashboard:read-support-traces',
+      description: 'Read another team’s trace under a support grant that team gave one of this team’s apps',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -868,6 +886,12 @@ const authorizeSubjectAccessOp = checkOnly(DASHBOARD_PERM.subjectAccess);
 
 /** Whether the caller may see an app's dead letter with content and move it (#3474). The read and the move are the plane's. */
 const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
+
+/** D-92 Q3: whether the caller may give and revoke the team's support grants. The grant and its admin row are the plane's. */
+const authorizeSupportGrantsOp = checkOnly(DASHBOARD_PERM.giveSupportAccess);
+
+/** D-92 Q3: whether the caller may read another team's trace under a support grant. The grant is judged by the plane. */
+const authorizeSupportTraceReadOp = checkOnly(DASHBOARD_PERM.readSupportTraces);
 
 /** Whether the caller may read the team's lake events (#1334). The read is the plane's. */
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
@@ -1980,6 +2004,8 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.readEventLake,
   DASHBOARD_PERM.subjectAccess,
   DASHBOARD_PERM.manageDeadLetters,
+  DASHBOARD_PERM.giveSupportAccess,
+  DASHBOARD_PERM.readSupportTraces,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
@@ -2082,6 +2108,16 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
   'dashboard/authorize-dead-letters': {
     summary: 'Answer whether the caller may see an app’s undelivered messages with content, and resend or discard them',
     permission: DASHBOARD_PERM.manageDeadLetters,
+    output: ok,
+  },
+  'dashboard/authorize-support-grants': {
+    summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    permission: DASHBOARD_PERM.giveSupportAccess,
+    output: ok,
+  },
+  'dashboard/authorize-support-trace-read': {
+    summary: 'Answer whether the caller may read another team’s trace under a support grant',
+    permission: DASHBOARD_PERM.readSupportTraces,
     output: ok,
   },
   'dashboard/authorize-rewind': {
@@ -2347,6 +2383,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-restore': authorizeRestoreOp,
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
+    'dashboard/authorize-support-grants': authorizeSupportGrantsOp,
+    'dashboard/authorize-support-trace-read': authorizeSupportTraceReadOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/mark-app-failed': markAppFailedOp,
     'dashboard/record-install-step': recordInstallStepOp,

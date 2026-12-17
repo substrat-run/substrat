@@ -5519,7 +5519,9 @@ async function assertMay(
     | 'dashboard/authorize-findings-read'
     | 'dashboard/authorize-findings-change'
     | 'dashboard/authorize-event-lake-read'
-    | 'dashboard/authorize-dead-letters',
+    | 'dashboard/authorize-dead-letters'
+    | 'dashboard/authorize-support-grants'
+    | 'dashboard/authorize-support-trace-read',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   await dash.invoke(gate, {});
@@ -6834,6 +6836,34 @@ const routeHandlers = {
   }),
   'dashboard/create-finding-rule': async (ctx, rule) => (await findingsPlane(ctx, 'manage')).createFindingRule(rule),
   'dashboard/revoke-finding-rule': async (ctx, { ruleId }) => (await findingsPlane(ctx, 'manage')).revokeFindingRule(ruleId),
+  // D-92 Q3: the team's support grants are given, listed and revoked by whoever may give one; the
+  // grant, its window and its admin rows are the plane's.
+  'dashboard/list-support-grants': async (ctx, { active }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return { entries: await teamPlane(ctx).listSupportGrants(active === 'true') };
+  },
+  'dashboard/give-support-grant': async (ctx, input) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return teamPlane(ctx).giveSupportGrant(input);
+  },
+  'dashboard/revoke-support-grant': async (ctx, { grantId }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return teamPlane(ctx).revokeSupportGrant(grantId);
+  },
+  // D-92 Q3: a member of the app's developer team reads another team's trace under a grant that team
+  // gave. The plane takes this team as the reader from its credential and judges the grant; the events
+  // come from the lake only for a caller who may read this team's own lake events.
+  'dashboard/get-support-trace': async (ctx, { traceId, grantorTeamId, grantId, at }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-trace-read');
+    let lake = true;
+    try {
+      await assertMay(ctx.host, ctx.node, 'dashboard/authorize-event-lake-read');
+    } catch (e) {
+      if (!isPermissionDenial(e)) throw e;
+      lake = false;
+    }
+    return cpObservability(() => teamPlane(ctx).supportTrace({ grantorTenantId: grantorTeamId, grantId, traceId, at, lake }));
+  },
   'dashboard/ask': async (ctx, input) => askIn(ctx, input),
   'dashboard/explanations-status': async (ctx) => explanationsStatusIn(ctx),
   'dashboard/get-finding-explanation': async (ctx, input) => findingExplanationIn(ctx, input, false),
