@@ -1,3 +1,4 @@
+import { localPeople, type People } from './people.js';
 import { DELEGATION_ASSERTION_AUDIENCE, OWN_KEYS, TOKEN_EXCHANGE_GRANT_TYPE, TOKEN_TYPE, type OwnKeys } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 import { grantFor } from './delegations.js';
@@ -99,6 +100,8 @@ const HOST_SUBJECT_TYPES: ReadonlySet<string> = new Set([TOKEN_TYPE.idToken, TOK
 
 export interface TokenExchangeDeps {
   sql: SqlExec;
+  /** Where a person's rows are (K-71); the issuer's own SQLite when absent. */
+  people?: People;
   /**
    * Whether C's MCP form, the person exchange (#3360), is served: the issuer's
    * `MCP_PERSON_EXCHANGE` setting is `on`. Absent or false refuses it as a form this issuer
@@ -322,10 +325,8 @@ async function verifiedSubject(deps: TokenExchangeDeps, token: string): Promise<
  * kept refresh token after a ban would otherwise still act for the person. A ban whose
  * `ban_expires` (epoch ms) has passed is no ban, as the `admin` plugin reads it.
  */
-function userAddressOf(deps: TokenExchangeDeps, sub: string): { email?: string; email_verified?: boolean } | null {
-  const row = deps.sql.exec('SELECT email, email_verified, banned, ban_expires FROM user WHERE id = ?', sub).toArray()[0] as
-    | { email: string; email_verified: number; banned: number | null; ban_expires: number | null }
-    | undefined;
+async function userAddressOf(deps: TokenExchangeDeps, sub: string): Promise<{ email?: string; email_verified?: boolean } | null> {
+  const row = await (deps.people ?? localPeople(deps.sql)).ofUser(sub, 'userAddress', sub);
   if (!row) return null;
   if (row.banned && !(row.ban_expires !== null && row.ban_expires < deps.nowSeconds * 1000)) return null;
   if (isPlaceholderAddress(row.email)) return {};
@@ -482,7 +483,7 @@ async function assertionFor(
         audiencesOf(subject['aud']).some((a) => isResourceOf(deps.sql, a, host.appScopeId));
   if (!boundToHost) return refuse('invalid_grant', 'the subject token was not issued to this client');
   // A person banned at this issuer is acted for by nobody, as at C.
-  if (!userAddressOf(deps, subject['sub'] as string)) return refuse('invalid_grant', 'the subject is not a user of this issuer');
+  if (!(await userAddressOf(deps, subject['sub'] as string))) return refuse('invalid_grant', 'the subject is not a user of this issuer');
 
   const actor = registrationOfClient(deps.sql, actorClientId);
   if (!actor || actor.tenantId !== host.tenantId) {
@@ -654,7 +655,7 @@ async function peerFor(
   const issuedToActor = parties.length > 0 ? parties.every((p) => p === actorClientId) : soleAudience(subject['aud']) === actorClientId;
   if (!issuedToActor) return refuse('invalid_grant', 'the subject token was not issued to this client');
   // One text for no user and a banned one, so a refusal says nothing about why.
-  const address = userAddressOf(deps, subject['sub'] as string);
+  const address = await userAddressOf(deps, subject['sub'] as string);
   if (!address) return refuse('invalid_grant', 'the subject is not a user of this issuer');
 
   const host = registrationOfClient(deps.sql, hostClientId);
@@ -753,7 +754,7 @@ async function personFor(
   const client = soleParty(subject);
   if (client === null) return refuse('invalid_grant', 'the subject token names no single client');
   // One text for no user and a banned one, as at C.
-  if (!userAddressOf(deps, subject['sub'] as string)) return refuse('invalid_grant', 'the subject is not a user of this issuer');
+  if (!(await userAddressOf(deps, subject['sub'] as string))) return refuse('invalid_grant', 'the subject is not a user of this issuer');
 
   const host = appOfResource(deps.sql, resource);
   if (!host || host.tenantId !== actor.tenantId || host.appScopeId === actor.appScopeId) {

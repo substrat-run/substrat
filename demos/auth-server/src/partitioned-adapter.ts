@@ -4,6 +4,7 @@ import {
   carriedBucket,
   carryingBucket,
   hashedBucket,
+  MAY_BELONG_TO_NOBODY,
   partitionOf,
   routeQuery,
   type Claim,
@@ -27,6 +28,9 @@ import {
  *     "no such row". Changing or deleting a user's email, or deleting an account, releases the
  *     claim AFTER the row is gone.
  *   - The admin plugin's user list and count ask every partition and merge the answers.
+ *   - Deleting a client first deletes its tokens and consents in every partition and in the
+ *     configuration object, as the foreign key from them to the client did on one object. A
+ *     token's claim is left to expire with it: it now leads to a partition with no such row.
  *
  * Better Auth runs its callbacks without a transaction on the issuer's SQLite (the drizzle
  * adapter's `transaction` is off), and this adapter does the same: each single query is as
@@ -98,6 +102,13 @@ function claimOf(model: string, row: Record<string, unknown>): { kind: Claim; va
   }
   return undefined;
 }
+
+/**
+ * What names a client and lives beside a person, so no foreign key reaches it from the client:
+ * deleted with the client, in every partition. An access token goes before the refresh token it
+ * names.
+ */
+const HELD_FOR_A_CLIENT = ['oauthAccessToken', 'oauthRefreshToken', 'oauthConsent'] as const;
 
 /** Released when the row goes; a token's claim instead expires with the token. */
 const RELEASED_WITH_ROW: ReadonlySet<string> = new Set(['user', 'account']);
@@ -190,8 +201,14 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
     }
 
     /** Every partition's answer to a read, merged: concatenated, sorted, then paged. */
-    async function fanOut(method: 'findMany' | 'count', args: Args): Promise<unknown> {
+    async function fanOut(method: 'findMany' | 'count' | 'deleteMany', args: Args): Promise<unknown> {
       const indexes = Array.from({ length: layout.count }, (_, i) => i);
+      if (method === 'deleteMany') {
+        // A client's rows: in every partition, and a token belonging to nobody in the configuration.
+        const counts = await Promise.all(indexes.map((i) => partition(i).adapter.deleteMany(args as never)));
+        const nobody = MAY_BELONG_TO_NOBODY.has(args.model) ? await config.deleteMany(args as never) : 0;
+        return counts.reduce((a, b) => a + b, nobody);
+      }
       if (method === 'count') {
         const counts = await Promise.all(indexes.map((i) => partition(i).adapter.count(args as never)));
         return counts.reduce((a, b) => a + b, 0);
@@ -212,6 +229,11 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       return rows.slice(offset, limit === undefined ? undefined : offset + limit);
     }
 
+    /** A client's tokens and consents, each model a fan-out (`routeQuery`). */
+    async function deleteHeldFor(clientId: string): Promise<void> {
+      for (const model of HELD_FOR_A_CLIENT) await run('deleteMany', { model, where: [{ field: 'clientId', value: clientId }] });
+    }
+
     async function run(method: Exclude<QueryMethod, 'create'>, args: Args): Promise<unknown> {
       const { model } = args;
       const route = routeQuery({
@@ -222,7 +244,7 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       });
       if (route.to === 'unroutable') throw new PartitionRouteError(route.reason);
       if (route.to === 'own-sweep') return NOTHING[method];
-      if (route.to === 'fan-out') return fanOut(method as 'findMany' | 'count', args);
+      if (route.to === 'fan-out') return fanOut(method as 'findMany' | 'count' | 'deleteMany', args);
       const target = await resolve(route);
       if (target === 'nowhere') return NOTHING[method];
       const adapter = target === 'config' ? config : target.adapter;
@@ -245,6 +267,10 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       if (newEmail !== undefined) {
         took = (await (await claimsFor(newEmail)).find('email', newEmail)) === undefined;
         await put('email', newEmail, bucket);
+      }
+      if (model === 'oauthClient' && (method === 'delete' || method === 'deleteMany')) {
+        const clients = (await call('findMany', { model, where: args.where })) as { clientId?: unknown }[];
+        for (const { clientId } of clients) if (typeof clientId === 'string') await deleteHeldFor(clientId);
       }
       let result: unknown;
       try {

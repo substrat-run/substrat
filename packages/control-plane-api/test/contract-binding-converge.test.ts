@@ -67,7 +67,8 @@ describe('a contract binding the offering install was not told of is delivered b
       reconcileScopeFn: async (tenant, scope) => {
         due.push(scope);
         const node = { tenantId: tenant, scopeId: scope };
-        return reconcileOutcomeOf(undefined, await deployment.reconcileInstance({ ...node, ...(await switchCarryFor(host.admin, staff, node)) }));
+        const answer = await deployment.reconcileInstance({ ...node, ...(await switchCarryFor(host.admin, staff, node)) });
+        return reconcileOutcomeOf(undefined, answer, await host.admin.listEntitlements(staff, tenant));
       },
     });
     return due;
