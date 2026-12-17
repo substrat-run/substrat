@@ -11,15 +11,13 @@ import { normalizedKey, type Claim } from './partition-route.js';
  *
  * - `email` is unique: claiming an address another person holds is refused, which is what keeps
  *   an address unique across partitions after an email change has left a person in the partition
- *   their first address chose. It holds until released. A second claim for the same bucket is
- *   kept rather than refused: that row lands in the same partition, whose `user.email UNIQUE`
- *   refuses a duplicate itself.
+ *   their first address chose. It holds until released.
  * - `scim-user-name` is unique in the same way: the `userName` a SCIM master provisioned a person
  *   under, which `scim_user.user_name UNIQUE` holds only within one partition.
  * - A BankID's `provider-account` claim (`bankid:<personal number>`) is unique in the same way: a
  *   personal number belongs to one person, and `account (provider_id, account_id) UNIQUE` holds
  *   only within one partition, so two people placed in different partitions could otherwise both
- *   link it, and a failed write could give back the other's.
+ *   link it.
  * - Every other `provider-account`, and `oauth-token`, is a pointer, overwritten by the newest row. A token's
  *   claim carries the token's expiry and is pruned with it; a stale pointer only ever leads to a
  *   partition that answers "no such row".
@@ -27,94 +25,107 @@ import { normalizedKey, type Claim } from './partition-route.js';
  *   under a deterministic id that carries no bucket. It carries the row's expiry and is pruned with
  *   it, not released with the row: the id is derived from the identifier, as the row's partition
  *   is, so a claim left behind still names the partition a re-reservation lands in.
+ *
+ * A claim carries its **owner**: the id of the person whose row holds the value, or `null` when
+ * nobody's does (a reservation, a machine client's token). The bucket alone cannot tell two people
+ * in one partition apart, so without the owner a second create of a held address read the first
+ * person's claim as its own, and a failed write gave it back. Now a claim is kept only for the
+ * owner it names and released only by it.
  */
 
 /** The bucket a claim names: a number, `null` for the configuration object. */
 export type ClaimedBucket = number | null;
+
+/** Whose row holds a claimed value: a person's id, or `null` when nobody's does. */
+export type ClaimOwner = string | null;
 
 /** The key a value is claimed under: an email in its normal form, any other value as it is. */
 export function claimKey(kind: Claim, value: string): string {
   return kind === 'email' ? normalizedKey(value) : value;
 }
 
-/** The claims refused when another bucket holds them; the others are pointers, written over. */
-const UNIQUE: ReadonlySet<Claim> = new Set(['email', 'scim-user-name']);
-const isUnique = (kind: Claim, value: string): boolean => UNIQUE.has(kind) || (kind === 'provider-account' && value.startsWith('bankid:'));
+/** Whether a claim is refused while another owner holds it; the others are pointers, written over. */
+function isUnique(kind: Claim, value: string): boolean {
+  return kind === 'email' || kind === 'scim-user-name' || (kind === 'provider-account' && value.startsWith('bankid:'));
+}
 
 /** Where `value` is, or `undefined` when nothing claims it. */
 export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBucket | undefined {
-  const row = sql
-    .exec('SELECT bucket FROM partition_claim WHERE kind = ? AND key = ?', kind, claimKey(kind, value))
-    .toArray()[0] as { bucket: number | null } | undefined;
-  return row === undefined ? undefined : row.bucket;
+  return heldBy(sql, kind, claimKey(kind, value))?.bucket;
+}
+
+function heldBy(sql: SqlExec, kind: Claim, key: string): { bucket: ClaimedBucket; owner: ClaimOwner } | undefined {
+  return sql.exec('SELECT bucket, owner FROM partition_claim WHERE kind = ? AND key = ?', kind, key).toArray()[0] as
+    | { bucket: ClaimedBucket; owner: ClaimOwner }
+    | undefined;
 }
 
 /**
- * What `putClaim` did: `'taken'` when this call wrote the claim, `'held'` when it already named the
- * bucket (another writer's, perhaps, so not this caller's to give back), `false` when a unique
- * claim is held for another bucket. Both answers that hold the claim are truthy.
+ * What `putClaim` did: `'taken'` when this call wrote the claim, so it is the caller's to give back
+ * if its write fails; `'held'` when the same owner already held it in the same bucket, so it is not;
+ * `false` when a unique claim is held by another owner. Both answers that hold the claim are truthy.
  */
 export type ClaimAnswer = 'taken' | 'held' | false;
 
 /**
- * Claim `value` for `bucket`. A unique claim (`email`, `scim-user-name`, a BankID's) already held for another bucket is refused
- * (`false`); held for the same bucket it is kept (`'held'`). A pointer is written over. One
- * synchronous call, so the answer is the claim's state at the write, not a separate read's.
+ * Claim `value` for `owner`'s row in `bucket`. A unique claim held by another owner is refused,
+ * whatever bucket it names: two people in one partition are two owners. A pointer is written over.
+ * One synchronous call, so the answer is the claim's state at the write, not a separate read's.
  */
 export function putClaim(
   sql: SqlExec,
   kind: Claim,
   value: string,
   bucket: ClaimedBucket,
+  owner: ClaimOwner,
   expiresAt?: number,
 ): ClaimAnswer {
   const key = claimKey(kind, value);
+  const before = heldBy(sql, kind, key);
+  const same = before !== undefined && before.bucket === bucket && before.owner === owner;
   if (!isUnique(kind, value)) {
-    const before = findClaim(sql, kind, value);
     sql.exec(
-      'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, ?)',
+      'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, owner, expires_at) VALUES (?, ?, ?, ?, ?)',
       kind,
       key,
       bucket,
+      owner,
       expiresAt ?? null,
     );
-    return before === bucket ? 'held' : 'taken';
+    return same ? 'held' : 'taken';
   }
-  const inserted = sql
-    .exec(
-      'INSERT INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, NULL) ON CONFLICT (kind, key) DO NOTHING RETURNING kind',
-      kind,
-      key,
-      bucket,
-    )
-    .toArray().length;
-  if (inserted) return 'taken';
-  return findClaim(sql, kind, value) === bucket ? 'held' : false;
+  if (before !== undefined) return same ? 'held' : false;
+  sql.exec('INSERT INTO partition_claim (kind, key, bucket, owner, expires_at) VALUES (?, ?, ?, ?, NULL)', kind, key, bucket, owner);
+  return 'taken';
 }
 
-/** Release `value`'s claim, only if it still names `bucket`: a newer claim elsewhere is kept. */
-export function releaseClaim(sql: SqlExec, kind: Claim, value: string, bucket: ClaimedBucket): void {
+/**
+ * Release `value`'s claim, only if it still names `bucket` and `owner`: a claim another person
+ * holds, in this partition or another, is kept.
+ */
+export function releaseClaim(sql: SqlExec, kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): void {
   sql.exec(
-    'DELETE FROM partition_claim WHERE kind = ? AND key = ? AND bucket IS ?',
+    'DELETE FROM partition_claim WHERE kind = ? AND key = ? AND bucket IS ? AND owner IS ?',
     kind,
     claimKey(kind, value),
     bucket,
+    owner,
   );
 }
 
 /** A partition's claims, as the partitioned adapter asks them (`src/partitioned-adapter.ts`). */
 export interface PartitionClaims {
   find(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
-  put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<ClaimAnswer>;
-  release(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void>;
+  put(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner, expiresAt?: number): Promise<ClaimAnswer>;
+  release(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): Promise<void>;
 }
 
 /** The claims of a partition whose SQLite is in this process. */
 export function claimsOver(sql: SqlExec): PartitionClaims {
   return {
     find: async (kind, value) => findClaim(sql, kind, value),
-    put: async (kind, value, bucket, expiresAt) => putClaim(sql, kind, value, bucket, expiresAt),
-    release: async (kind, value, bucket) => releaseClaim(sql, kind, value, bucket),
+    put: async (kind, value, bucket, owner, expiresAt) => putClaim(sql, kind, value, bucket, owner, expiresAt),
+    release: async (kind, value, bucket, owner) => releaseClaim(sql, kind, value, bucket, owner),
   };
 }
 

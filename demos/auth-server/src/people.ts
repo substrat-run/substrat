@@ -32,15 +32,16 @@ export interface People {
   ofClaim<K extends PersonOpName>(kind: Claim, value: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
   /**
    * Claim `value` for the person `ownerId`, before the issuer's own code writes the row that holds
-   * it: `'taken'` when this call wrote the claim, `'held'` when it already named their partition
-   * (so it is not this caller's to give back on a failure), `false` when a unique claim is held for
-   * somebody else. One object keeps no claims, and its own unique indexes refuse a duplicate, so
+   * it: `'taken'` when this call wrote the claim, `'held'` when they already held it (so it is
+   * not this caller's to give back on a failure), `false` when a unique claim is held by somebody
+   * else, in their partition or this one. One object keeps no claims, and its own unique indexes refuse a duplicate, so
    * there it is always `'held'`.
    */
   claim(kind: Claim, value: string, ownerId: string): Promise<ClaimAnswer>;
   /**
    * Give back the claim a row of `ownerId` held, once the issuer's own code has deleted the row
-   * (an account's, by provider). One object keeps no claims, so there it is nothing.
+   * (an account's, by provider). Only a claim naming `ownerId` goes: one another person holds is
+   * kept. One object keeps no claims, so there it is nothing.
    */
   release(kind: Claim, value: string, ownerId: string): Promise<void>;
   /** `op` over every store that holds people: the issuer's own SQLite, or each partition. Each store's answer. */
@@ -123,12 +124,12 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
     async claim(kind, value, ownerId) {
       const bucket = carriedBucket(ownerId);
       if (bucket === undefined) throw new RangeError(`'${ownerId}' carries no partition`);
-      return inBucket(await hashedBucket(value)).claims.put(kind, value, bucket);
+      return inBucket(await hashedBucket(value)).claims.put(kind, value, bucket, ownerId);
     },
     async release(kind, value, ownerId) {
       const bucket = carriedBucket(ownerId);
       if (bucket === undefined) return;
-      await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket);
+      await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket, ownerId);
     },
     async everywhere(op, ...args) {
       return (await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)))) as never;
