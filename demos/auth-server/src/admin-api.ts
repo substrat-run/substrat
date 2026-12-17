@@ -1207,7 +1207,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * the right revocation — `userinfo` authenticates a bearer token against its own row, so a
    * token outliving its client would keep reading user data.
    */
-  app.delete('/clients/:clientId', (c) => {
+  app.delete('/clients/:clientId', async (c) => {
     const clientId = c.req.param('clientId');
     if (!readClientRow(deps.sql, clientId)) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
     /**
@@ -1221,6 +1221,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         message: `'${CONSOLE_CLIENT_ID}' is the ${CONSOLE_CLIENT_NAME.toLowerCase()}, not a registered application — disable it instead, which restores this issuer's plain sign-in screen`,
       });
     }
+    // What its people hold of it first, wherever each is (K-71), so a forget that throws leaves
+    // the client here and a retry reaches it again (`forgetThenRemove`); on one object this is
+    // the delete below, done early.
+    await people.everywhere('forgetClient', clientId);
     for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent']) {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
