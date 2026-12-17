@@ -20,6 +20,12 @@ describe('routeQuery', () => {
     ['a new user is placed by their email', { method: 'create', model: 'user', data: { email: 'a@b.c' } }, 'partition', { from: 'hashed', field: 'email' }],
     ['a new session goes with its user', { method: 'create', model: 'session', data: { userId: 'u' } }, 'partition', { from: 'carried', field: 'userId' }],
     ['a machine token belongs to nobody', { method: 'create', model: 'oauthAccessToken', data: { clientId: 'c', userId: null } }, 'config'],
+    [
+      "Better Auth's reservation keeps the id it chose, and is placed by its identifier",
+      { method: 'create', model: 'verification', data: { id: 'xZ3-reservation_id', identifier: 'cooldown:a@b.c' } },
+      'partition',
+      { from: 'hashed', field: 'identifier' },
+    ],
     ['a session by its token', { method: 'findOne', model: 'session', where: [eq('token')], join: ['user'] }, 'partition', { from: 'carried', field: 'token' }],
     ['a user by email, through the claim', { method: 'findOne', model: 'user', where: [eq('email')], join: ['account'] }, 'claim', { claim: 'email' }],
     [
@@ -54,6 +60,7 @@ describe('routeQuery', () => {
     ],
     ['a session joined to a client', { method: 'findOne', model: 'session', where: [eq('token')], join: ['oauthClient'] }, 'unroutable'],
     ['a new session with no user', { method: 'create', model: 'session', data: { token: 't' } }, 'unroutable'],
+    ['a new user under an id its caller chose, which carries no partition', { method: 'create', model: 'user', data: { id: 'chosen', email: 'a@b.c' } }, 'unroutable'],
   ];
   it.each(cases)('%s', (_, query, to, rest) => {
     const route = routeQuery(query);
