@@ -22,7 +22,9 @@
  * classes: its own two classes under bindings of their own, reached as `https://both.test`. And the
  * declaration with `routesFacet` on too (25d A, scope-facets.md §9), reached as `https://routes.test`:
  * an entry that imports no routes, whose routes run in the facet `bundleRoutesFacet` packages (bound
- * as `ROUTES_FACET`), loaded through the same loader, as a local run loads it.
+ * as `ROUTES_FACET`), loaded through the same loader, as a local run loads it. With every scope in its
+ * facet too, that entry holds Todo's modules as their declarations (`appDeclarationsFor`, as `substrat
+ * entry` makes them) and imports no provision module, so its script runs none of their code.
  *
  * Everything is written to `.workerd-uploaded/supervised/` (gitignored), the directory a vertical's
  * worker as the platform would upload it is written to (tools/workerd-as-uploaded.mjs). Built
@@ -33,6 +35,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { resolveWranglerConfig } from '@substrat-run/cli/dist/push.js';
+import { appDeclarationsFor } from '@substrat-run/cli/dist/entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from '@substrat-run/cli/dist/scope-facet.js';
 import { renderEntry, type EntryConfig } from '@substrat-run/model-emit';
 import { defineConfig } from 'vitest/config';
@@ -109,8 +112,13 @@ const entry = join(out, 'worker.generated.ts');
 writeFileSync(entry, renderEntry({ ...configAt(out, facts), supervisor: { app: slug } }));
 // The entry of an app that runs both classes, under the names a push binds (`SCOPE`, `SCOPE_SUPERVISED`).
 writeFileSync(join(out, 'both.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, newScopesOnly: true } }));
-// The entry whose routes run in their facet (25d A): it shares the scope class above.
-writeFileSync(join(out, 'routes.generated.ts'), renderEntry({ ...configAt(out, facts), supervisor: { app: slug, routesFacet: true } }));
+// The entry whose routes run in their facet (25d A): it shares the scope class above. Every scope runs as a
+// facet too, so it holds Todo's modules as the declarations `substrat entry` makes with Todo's kernel, and
+// imports no provision module: its host registers them and runs none of their code (scope-facets.md §9).
+const declarations = await appDeclarationsFor(here, permissions, { envSpec: facts.envSpec, serviceRoles: false });
+const routesEntry = renderEntry({ ...configAt(out, facts), supervisor: { app: slug, routesFacet: true }, declarations });
+if (routesEntry.includes(specifier(out, permissions))) throw new Error('vitest.supervised.config.ts: the routes-facet entry imports the provision module');
+writeFileSync(join(out, 'routes.generated.ts'), routesEntry);
 // The packaged facet, as a push would carry it; the probe below is bundled on top of it.
 writeFileSync(join(out, 'scope-facet.js'), await bundleScopeFacet(here));
 writeFileSync(
