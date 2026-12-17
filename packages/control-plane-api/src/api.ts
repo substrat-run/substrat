@@ -2,6 +2,7 @@ import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformAc
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
+import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
 import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
@@ -5848,14 +5849,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * #2614 (RFC §3, §4): a connection that runs an outside connector's release is probed by that release,
    * in its own script, as the connection: the relay adds the credential, the release is handed none.
-   * A failure to reach it is an inconclusive probe, never a refusal of the credential.
+   * A failure to reach it is an inconclusive probe, never a refusal of the credential. Its bindings are
+   * the platform's, written through the release's own `bind` (`outside-connector-bindings.ts`).
    */
   const outsideInspectorOf = (row: Connection): ConnectionInspector | undefined => {
     const outside = options.outsideConnectorReleases;
     const digest = row.releaseDigest;
     if (!outside?.namespace || !digest) return undefined;
     const namespace = outside.namespace;
+    const run = (host: ScopeHost) => ({
+      host,
+      actor: OUTSIDE_CONNECTOR_PROBE_ACTOR,
+      bytes: outside.bytes,
+      transport: (target: { tenantId: string; vertical: string; connectionId: string }) => outsideConnectorWorkerTransport(namespace, target),
+      now: () => new Date().toISOString(),
+    });
     return {
+      bindings: outsideConnectorBindings,
+      bindScope: (host, connection, target) => bindOutsideConnectorScope(run(host), host, connection, target as unknown as OutsideBindTarget),
+      unbindScope: unbindOutside,
       probe: async (host, connection) => {
         const inconclusive = (error: string): ConnectionProbe => ({ ok: false, refused: false, accountRef: null, accountLabel: null, facts: [], error: error.slice(0, 500) });
         try {
@@ -5953,7 +5965,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (target.status !== 'active' || !target.vertical || target.vertical !== row.vertical) {
       return refuseStatus(c, 409, 'connection and target must share an active app scope');
     }
-    const schema = connectionBindingOptions(row.provider).extend({
+    const schema = connectionBindingOptions(row.provider, row).extend({
       operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/),
       permission: permissionKey,
     });

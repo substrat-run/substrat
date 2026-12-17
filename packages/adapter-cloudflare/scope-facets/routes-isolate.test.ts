@@ -1,0 +1,109 @@
+/**
+ * 25d, alternative A: a live read's WebSocket through an app's routes in an isolate the platform
+ * loads (`fixture/routes-isolate.ts`). The request comes in at the script's main module, which is
+ * the platform's; the app's routes run loaded, with no network, holding only a handle pinned to the
+ * asserted tenant; the socket is the scope supervisor's.
+ *
+ * What it holds:
+ *   - through the handle's `fetch`, the `101` and its socket come back out through both hops;
+ *   - through an RPC method returning the same `101`, they do not: workerd cannot serialize a
+ *     WebSocket across RPC, so a live handle in a loaded isolate is a fetcher;
+ *   - a write in the scope reaches the reader, and the reader's `ping` reaches the supervisor;
+ *   - the loaded isolate is loaded once, and a second socket through it works as the first;
+ *   - the loaded routes have no network and no binding but the handle.
+ */
+import { env, SELF } from 'cloudflare:test';
+import { describe, expect, it } from 'vitest';
+import { principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { CloudflareScopeHost } from '../src/host.js';
+import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
+import { ASSERTED_TENANT_HEADER, ROUTES_PREFIX, routesLoads } from './fixture/routes-isolate.js';
+import type { FixtureEnv } from './fixture/worker.js';
+
+const e = env as unknown as FixtureEnv;
+const owner = principalId.parse(ulid());
+const host = new CloudflareScopeHost({ scope: e.SCOPE, permissions });
+for (const m of MODULES) host.registerModule(m);
+
+async function freshScope(): Promise<{ t: TenantId; s: ScopeId }> {
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  await host.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+  return { t, s };
+}
+
+async function until(done: () => boolean, ms = 2_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!done() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+/** Open a live read through the dispatcher, and hold it two ways. */
+async function openThrough(route: string, t: TenantId, s: ScopeId) {
+  const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}${route}?scope=${s}&principal=${owner}`, {
+    headers: { upgrade: 'websocket', connection: 'Upgrade', [ASSERTED_TENANT_HEADER]: t },
+  });
+  expect(response.status).toBe(101);
+  const ws = response.webSocket!;
+  expect(ws).toBeTruthy();
+  const received: string[] = [];
+  const closes: number[] = [];
+  ws.accept();
+  ws.addEventListener('message', (event) => {
+    received.push(String((event as MessageEvent).data));
+  });
+  ws.addEventListener('close', (event) => {
+    closes.push((event as CloseEvent).code);
+  });
+  return { ws, received, closes };
+}
+
+describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d A)", () => {
+  // The handle as a fetcher: the only way a socket crosses into the loaded isolate and back.
+  for (const route of ['/api/live-fetch']) {
+    it(`opens, pushes, answers and closes through ${route}, and a second socket through the same isolate`, async () => {
+      const { t, s } = await freshScope();
+      const first = await openThrough(route, t, s);
+
+      // Server to client: a write in the scope is pushed to the reader.
+      await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'n1' });
+      await until(() => first.received.some((m) => m !== 'pong'));
+      const frames = first.received.filter((m) => m !== 'pong').map((m) => JSON.parse(m) as { entityId: string });
+      expect(frames).toEqual([expect.objectContaining({ entityId: 'n1' })]);
+
+      // Client to server: the reader's ping reaches the supervisor, and its answer comes back.
+      first.ws.send('ping');
+      await until(() => first.received.includes('pong'));
+      expect(first.received).toContain('pong');
+
+      // The routes isolate is the tenant's, loaded once; a second socket goes through the same one.
+      const second = await openThrough(route, t, s);
+      expect(routesLoads.filter((id) => id.includes(t))).toHaveLength(1);
+      await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'n2' });
+      await until(() => second.received.length > 0 && first.received.filter((m) => m !== 'pong').length > 1);
+      expect(second.received.map((m) => (JSON.parse(m) as { entityId: string }).entityId)).toEqual(['n2']);
+
+      first.ws.close(1000, 'reader left');
+      second.ws.close(1000, 'reader left');
+      await until(() => first.closes.length > 0 && second.closes.length > 0);
+      expect([...first.closes, ...second.closes]).toEqual([1000, 1000]);
+    });
+  }
+
+  it('does not carry a socket across an RPC method, so the live handle has to be a fetcher', async () => {
+    const { t, s } = await freshScope();
+    await expect(
+      SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/live?scope=${s}&principal=${owner}`, {
+        headers: { upgrade: 'websocket', connection: 'Upgrade', [ASSERTED_TENANT_HEADER]: t },
+      }),
+    ).rejects.toThrow(/Could not serialize object of type "WebSocket"/);
+  });
+
+  it('gives the loaded routes no network and no binding but the handle', async () => {
+    const t = tenantId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/reach`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
+    const body = (await response.json()) as { reached: string; envKeys: string[] };
+    expect(body.reached).toMatch(/not permitted to access the internet/);
+    expect(body.envKeys).toEqual(['LIVE']);
+  });
+});

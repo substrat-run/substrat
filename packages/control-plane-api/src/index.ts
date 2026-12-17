@@ -408,6 +408,16 @@ export {
   outsideConnectorDispatchHandler,
   type OutsideConnectorDispatchDeps,
 } from './outside-connector-dispatch.js';
+// #2614 (RFC §3, §5): an outside connection bound and polled by the release it runs.
+export {
+  bindOutsideConnectorScope,
+  outsideConnectorBinder,
+  outsideConnectorBindings,
+  outsideConnectorSweeper,
+  unbindOutside,
+  type OutsideBindTarget,
+  type OutsideConnectorRunDeps,
+} from './outside-connector-bindings.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {

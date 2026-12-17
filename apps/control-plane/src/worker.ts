@@ -133,6 +133,7 @@ import {
   type CrossVerticalOptions,
   type PlatformSweepReport,
   type ReconcileOutcome,
+  type ConnectionBinder,
   type ScopeHost,
   type SecretBox,
   type SweepRunInput,
@@ -300,7 +301,11 @@ import {
   resolveInjectedCredential,
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
+  outsideConnectorBinder,
+  outsideConnectorBindings,
   outsideConnectorDispatchHandler,
+  outsideConnectorSweeper,
+  type OutsideConnectorRunDeps,
   outsideConnectorWorkerTransport,
   type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
@@ -2594,6 +2599,41 @@ function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRe
   });
 }
 
+/**
+ * #2614 (outside-connectors.md §3, §5): what binding and polling an outside connection reads, or none
+ * when the connection runs no release, its provider is compiled in, or releases are not deployed to
+ * their namespace. Such a connection is then bound and swept by nothing, as before.
+ */
+function outsideRunDepsFor(env: Env, host: ScopeHost, actor: PlatformActorId, connection: Connection): OutsideConnectorRunDeps | undefined {
+  if (!connection.releaseDigest || isVerticalConnectorProvider(connection.provider)) return undefined;
+  if (CONNECTORS.some((c) => c.provider === connection.provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return {
+    host,
+    actor,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+    now: () => new Date().toISOString(),
+  };
+}
+
+/**
+ * The `binderFor` every connection-landings read takes: a vertical-defined provider's binder
+ * (`verticalConnectorBinderFor`), else an outside connection's, through the release it runs. One
+ * function, so the sweep and the relay doors cannot disagree on which connections are found bound.
+ */
+function connectionBinderFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId): (connection: Connection) => ConnectionBinder | undefined {
+  const vertical = verticalConnectorBinderFor(env, host, actor);
+  return (connection) => {
+    const own = vertical(connection);
+    if (own) return own;
+    const deps = outsideRunDepsFor(env, host, actor, connection);
+    return deps ? outsideConnectorBinder(deps) : undefined;
+  };
+}
+
 /** #2614: the upsert relay's `outsideRelease` on a vertical's doors, when this control plane keeps releases. */
 function outsideReleaseOptionFor(env: Env): { outsideRelease?: OutsideConnectorReleaseOf } {
   const releases = outsideConnectorReleasesFor(env);
@@ -3106,7 +3146,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
   const landings = {
     read: (slug: string, versionId: string) => host.versionConnectionLandings(slug, versionId),
     binders: connectionBindersFor(env),
-    binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+    binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
     bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
@@ -6089,10 +6129,12 @@ function connectorSweepOptionsFor(
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
     // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
     // connector that declares it, one for the whole connection, landed here in each scope (#3376).
-    sweeperFor: (c) =>
-      isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
-        : undefined,
+    // An outside connection (#2614) is swept, and bound below, by the release it runs, in its own script.
+    sweeperFor: (c) => {
+      if (isVerticalConnectorProvider(c.provider)) return verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c);
+      const outside = outsideRunDepsFor(env, host, SWEEP_ACTOR, c);
+      return outside ? outsideConnectorSweeper(outside, c) : undefined;
+    },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
@@ -6100,7 +6142,7 @@ function connectorSweepOptionsFor(
     connectionLandings: {
       read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
       binders: connectionBindersFor(env),
-      binderFor: verticalConnectorBinderFor(env, host, SWEEP_ACTOR),
+      binderFor: connectionBinderFor(env, host, SWEEP_ACTOR),
     },
     recordSweepRun,
     recordFailure,
@@ -7383,7 +7425,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
         });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
@@ -7398,7 +7440,7 @@ export default {
             // A vertical-defined provider's bindings are its own (vertical-connectors.md §6.1), as
             // the bind and unbind routes above read them: without this its connection is never
             // found bound, and the poll below would answer that nothing is.
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           // A first-party connector's own scope poll, or a vertical-defined provider's: the call its
           // pass makes for the one binding. Only a provider that is neither answers 501.
@@ -7423,7 +7465,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
@@ -7447,7 +7489,10 @@ export default {
                     scopeId: null,
                   })
                 : undefined)
-            )?.bindings?.(h, conn),
+            )?.bindings?.(h, conn) ??
+            // #2614: an outside connection's, on the condition its bind and unbind doors use, so a
+            // binding the vertical made through them reads back.
+            (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
         { read: true },
       ),
@@ -8173,7 +8218,7 @@ export default {
         connectionLandings: {
           read: (slug, versionId) => apiHost.versionConnectionLandings(slug, versionId),
           binders: connectionBindersFor(env),
-          binderFor: verticalConnectorBinderFor(env, apiHost, SERVICE_ACTOR),
+          binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),

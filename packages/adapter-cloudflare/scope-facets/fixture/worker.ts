@@ -17,6 +17,7 @@ import { defineScopeDO, type ScopeDoEnv } from '../../src/scope-do.js';
 import { MODULES, permissions, typedPermissions } from './module.js';
 import { defineScopeSweeperDO } from '../../src/scope-sweeper-do.js';
 import { PLATFORM_MODULES, platformPermissions } from './platform-module.js';
+import { routesDispatch } from './routes-isolate.js';
 
 export interface FixtureEnv extends ScopeSupervisorEnv {
   /** The inert facet bundle (`facet.ts`, bundled), as text. */
@@ -380,8 +381,14 @@ export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
   }
 }
 
-/** No routes: the suite reaches the scope through the host, the way the platform does. */
-export default {};
+/**
+ * The suite reaches the scope through the host, the way the platform does. The one route is 25d's
+ * dispatcher (`routes-isolate.ts`): the platform's main module in front of an app's loaded routes.
+ */
+export default {
+  fetch: (request: Request, env: FixtureEnv, ctx: ExecutionContext) => routesDispatch(request, env, ctx),
+};
+export { LiveDoor } from './routes-isolate.js';
 
 /**
  * #3476, owner decision 2026-12-08: the facet's exit to the gate, exported under the name the
