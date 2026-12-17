@@ -842,7 +842,7 @@ export { delegatedRevokeSql, shapeProtectedTypesQuery, writeExplicitTupleIn } fr
 export { SHAPE_MARKER_INDEX_DDL, SHAPE_MARKER_READS_PER_ROW, grantEntityShapeIn, grantEntityShapeOnceIn, grantEntityShapeUnheldIn, shapeTopUpBatch, topUpEntityGrantShapes } from './entity-grant-shape.js';
 export type { ShapeCursor, ShapePass } from './entity-grant-shape.js';
 export { ENTITY_UNBIND_OPERATION, unbindEntityHolderBounded } from './entity-binding.js';
-export { applyScopeRoleChange, changeScopeRole, revokeScopeRoles, scopeRoleHolders, type Atomically, type RoleBound, type ScopeRoleHolder } from './scope-role-admin.js';
+export { applyScopeRoleChange, changeScopeRole, revokeScopeRoles, scopeRoleHolders, type Atomically, type RecordRoleChange, type RoleBound, type ScopeRoleHolder } from './scope-role-admin.js';
 export {
   assertModuleDeclared,
   noteDeclaredKeys,
@@ -1042,9 +1042,11 @@ export {
   fencedOut,
   raiseScopeMembershipFence,
   recordScopeAdmin,
+  recordScopeMembership,
   scopeMembershipFence,
+  scopeRoleTupleOf,
 } from './scope-membership.js';
-export type { ScopeAdminRow } from './scope-membership.js';
+export type { ScopeAdminRow, ScopeMembershipWrite, ScopeRoleWriter } from './scope-membership.js';
 export {
   SYSTEM_SWITCH_OFF_QUERY,
   SWITCH_FENCES_DDL,
@@ -1176,6 +1178,9 @@ export {
 } from './vertical-scope-stores.js';
 export {
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
+  type WireDownChannelRecord,
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
@@ -1232,6 +1237,15 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export {
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsOf,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  OUTSIDE_CONNECTOR_RELEASE_READ_MAX,
+  readOutsideConnectorReleases,
+  type OutsideConnectorReleaseFilter,
+  type OutsideConnectorReleaseRecord,
+} from './outside-connector-release-record.js';
 export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,

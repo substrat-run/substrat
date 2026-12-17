@@ -1,6 +1,6 @@
 /**
  * RFC wire-signing follow-on 7, the flip: the pure halves of its gate. How the down-channel setting is
- * read, how the cutover counts are tallied and judged (RFC §8), which walk row admits the flip, and what
+ * read, how the cutover counts are tallied and judged (RFC §8), what admits the flip, and what
  * a script's own bundle must carry. The walk and the upload over a real fleet are in
  * `wire-readiness.test.ts`, beside the report that shows the same gate.
  */
@@ -19,6 +19,7 @@ import {
   type WireCounts,
 } from '../src/wire-down-channel.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { PlatformActorId } from '@substrat-run/contracts';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
@@ -130,15 +131,15 @@ describe('the cutover counts (RFC §8)', () => {
 });
 
 describe('the flip admitted by a walk', () => {
-  const pass = (after: unknown) => ({ after });
-  it('is the newest applied pass’s, dry runs passed over; it fails closed', () => {
-    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(true);
-    expect(wireDownChannelAdmitted([pass({ apply: true, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
+  const record = (downChannel: 'dual' | 'signed-only' | null) => ({ wireDownChannel: async () => ({ downChannel, adminId: '01JA01', at: '2026-12-01T00:00:00.000Z' }) });
+  it('is the down channel’s own record, never the admin log; it fails closed', async () => {
+    const actor = 'staff' as PlatformActorId;
+    expect(await wireDownChannelAdmitted(record('signed-only'), actor)).toBe(true);
+    expect(await wireDownChannelAdmitted(record('dual'), actor)).toBe(false);
     // A refused pass, or one written before the flip existed, names no state.
-    expect(wireDownChannelAdmitted([pass({ apply: true }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([pass({ apply: 'yes' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([])).toBe(false);
+    expect(await wireDownChannelAdmitted(record(null), actor)).toBe(false);
+    expect(await wireDownChannelAdmitted({ wireDownChannel: async () => null }, actor)).toBe(false);
+    expect(await wireDownChannelAdmitted({}, actor)).toBe(false);
   });
 });
 

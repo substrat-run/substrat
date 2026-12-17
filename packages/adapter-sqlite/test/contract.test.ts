@@ -17,6 +17,7 @@ import {
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
+  scopeMembershipContractSuite,
   findingsContractSuite,
   supportGrantContractSuite,
   supportGrantExpirySuite,
@@ -404,6 +405,19 @@ membershipExecutorContractSuite('adapter-sqlite', async () => {
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// K-82: every scope-role door's write recorded at a scope whose roles are its own, and nowhere else.
+scopeMembershipContractSuite('adapter-sqlite', async ({ ownRoles }) => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-scope-membership-'));
+  const host = new SqliteScopeHost({ dir, ownRoles });
   return {
     host,
     cleanup: async () => {
