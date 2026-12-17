@@ -873,7 +873,9 @@ tenant the routes name. The same `101` returned from an RPC method is refused.
 **The upload, behind its switch.** A release whose scopes are supervised may carry its routes as a Text
 module (`substrat-routes-facet.txt`). The control plane takes one only with its own switch on
 (`routesFacets`, the `ROUTES_FACETS` var, set in no environment), lists `routes-facet` in its features
-then, and refuses one beside unsupervised scopes or from an adapter that registers no routes door
+then, and refuses one beside unsupervised scopes, from an adapter that registers no routes door, or
+declaring `disable_ctx_exports` or `disallow_importable_env`, which take away the module's loopback handles
+and the env its hooks loader reads
 (`platformRoutesFacetDecision`, read again on every later upload of the version). For such a release the
 uploader puts the platform's routes module (`substrat-platform-routes.js`, built by
 `tools/platform-entry-emit.mts` from adapter-cloudflare's `supplied-routes.ts`, 9 KB) between the
