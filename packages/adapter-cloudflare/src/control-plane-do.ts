@@ -5985,7 +5985,7 @@ export class ControlPlaneDO extends DurableObject {
     callerScopeId: string,
     callerVertical: string,
     vertical: string,
-    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean },
+    opts?: { publish?: boolean; environments?: boolean; explain?: boolean; recorded?: boolean; scopeId?: string; serving?: string },
   ): PeerCallTargetRow {
     const read = readPeerCallTarget(this.sql, tenantId, callerScopeId, callerVertical, vertical, {
       ...(this.peopleMasterEnforced ? { peopleMaster: true } : {}),
@@ -5993,7 +5993,6 @@ export class ControlPlaneDO extends DurableObject {
       recorded: opts?.recorded === true,
       ...(opts?.scopeId === undefined ? {} : { scopeId: opts.scopeId }),
       ...(opts?.serving === undefined ? {} : { serving: opts.serving }),
-      ...(opts?.personCall === true ? { personCall: true } : {}),
     });
     // D-96: an answer for the install a caller serves belongs to that one call, so it is never published.
     if (opts?.publish === true && opts.serving === undefined && this.routePublisher) {

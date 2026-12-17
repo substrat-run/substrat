@@ -96,7 +96,7 @@ export interface PeerCallTargetRow {
    * deleted only once nothing runs it), so a published answer cannot outlive it.
    */
   oneOwner?: true;
-  /** D-96: the resolved plugin's live people binding names the calling install. Never published. */
+  /** D-96: the resolved plugin's people binding names the calling install, as read by the publisher. */
   boundHost?: true;
 }
 
@@ -247,8 +247,8 @@ export function readPeerCallTarget(
      * read model publishes under it too, so a router answering from KV meets the same rule.
      */
     peopleMaster?: boolean;
-    /** D-96: read the target's people binding for a call carrying a person's token. */
-    personCall?: boolean;
+    /** D-96: extra write facts for the peer read model, computed off the person call's path. */
+    publishWriteFacts?: boolean;
   },
 ): { row: PeerCallTargetRow; source: PeerCallTargetSource } {
   const caller = sql
@@ -408,7 +408,7 @@ export function readPeerCallTarget(
     : null;
   // The receiving install chose its people master. A binding from the caller to the target, a
   // same-named install, or a stale binding is insufficient. Environment pairs are not installs.
-  const boundHost = opts?.personCall === true && resolved !== null && callerState === 'ok' &&
+  const boundHost = opts?.publishWriteFacts === true && resolved !== null && callerState === 'ok' &&
     callerEnvironment === null && resolution.outcome === 'resolved' && resolution.via !== 'serving' &&
     sql.exec<{ vertical: string }>(
       `SELECT vertical FROM peer_bindings

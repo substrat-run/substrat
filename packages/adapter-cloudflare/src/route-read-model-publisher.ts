@@ -155,12 +155,10 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
 ];
 
 /**
- * Peer-call answers (`c:<tenant>/…`, #3395 follow-up) are published only once a router asked for
- * one, so their capture re-dirties only the answers of the changed tenant that are published or
- * queued: a range of keys, since the tenant leads the key. With no peer answer requested (every
- * router's `PEER_READ_MODEL` off) these find nothing and append nothing. A queued key counts as well
- * as a published one, because a flush computes a key, awaits, and only then records it in the
- * ledger: a change landing in between still finds the key's outbox row and queues it again.
+ * Peer-call answers (`c:<tenant>/…`, #3395 follow-up) are discovered by app calls or seeded for
+ * marked people bindings. These triggers re-dirty the changed tenant's published and queued
+ * answers. A queued key counts because a flush awaits before recording its result in the ledger.
+ * A concurrent change still finds the outbox row and queues the key again.
  *
  * A peer call is answered inside one tenant (the caller's), so every input of the answer is a row
  * of that tenant: its scopes (the caller and every candidate), the tenant itself (status, and the
@@ -270,6 +268,42 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
+
+/**
+ * D-96: a marked people binding seeds its two peer routes without a request to the directory.
+ * Queue both by-name and exact-scope keys. The normal route resolver still determines whether
+ * each spelling reaches an install and whether its answer may be published.
+ */
+const peoplePeerKeys = (where: string) => append(`
+  SELECT DISTINCT 'c:' || tenant_id || '/' || caller_scope || '/' || replace(caller_app, '/', '%2F') || '/' ||
+    replace(CASE WHEN bare AND instr(target_app, '/') > 0 AND target_app LIKE tenant_slug || '/%'
+      THEN substr(target_app, length(tenant_slug) + 2) ELSE target_app END, '/', '%2F') ||
+    CASE WHEN named THEN '/' || target_scope ELSE '' END
+  FROM (
+    SELECT b.tenant_id, t.slug AS tenant_slug,
+      CASE WHEN reverse THEN plugin.scope_id ELSE host.scope_id END AS caller_scope,
+      CASE WHEN reverse THEN plugin.vertical ELSE host.vertical END AS caller_app,
+      CASE WHEN reverse THEN host.scope_id ELSE plugin.scope_id END AS target_scope,
+      CASE WHEN reverse THEN host.vertical ELSE plugin.vertical END AS target_app
+    FROM peer_bindings b
+    JOIN tenants t ON t.tenant_id = b.tenant_id
+    JOIN scopes plugin ON plugin.scope_id = b.caller_scope_id AND plugin.tenant_id = b.tenant_id
+    JOIN scopes host ON host.scope_id = b.target_scope_id AND host.tenant_id = b.tenant_id
+    CROSS JOIN (SELECT 0 AS reverse UNION ALL SELECT 1)
+    WHERE b.people = 1 AND b.invalidated = 0 AND plugin.vertical IS NOT NULL AND host.vertical IS NOT NULL AND (${where})
+  )
+  CROSS JOIN (SELECT 0 AS bare UNION ALL SELECT 1)
+  CROSS JOIN (SELECT 0 AS named UNION ALL SELECT 1)`);
+
+const peoplePeersOfBinding = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND b.caller_scope_id = NEW.caller_scope_id AND b.vertical = NEW.vertical');
+const peoplePeersOfScope = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND (b.caller_scope_id = NEW.scope_id OR b.target_scope_id = NEW.scope_id)');
+const PEOPLE_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_people_peers_binding_ai', `AFTER INSERT ON peer_bindings WHEN NEW.people = 1 BEGIN ${peoplePeersOfBinding} END`],
+  ['rrm_people_peers_binding_au', `AFTER UPDATE ON peer_bindings WHEN NEW.people = 1 BEGIN ${peoplePeersOfBinding} END`],
+  ['rrm_people_peers_scope_au', `AFTER UPDATE OF status, serving_ref, vertical_version_id, vertical, jurisdiction ON scopes
+    BEGIN ${peoplePeersOfScope} END`],
+];
+
 /** Every published or queued login key (`login-teams-read-model.ts`). */
 const ALL_LOGIN_KEYS = `key >= 'm:' AND key < 'm;'`;
 
@@ -573,6 +607,7 @@ export function peerCallEntryOf(
     caller_tenant_slug: row.caller.tenantSlug,
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
     ...(row.oneOwner ? { one_owner: true as const } : {}),
+    ...(row.boundHost ? { bound_host: true as const } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -732,6 +767,7 @@ export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteRe
     const peer = peerCallKeyOf(key);
     if (!peer) return null;
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
+      publishWriteFacts: true,
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
       ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
@@ -901,6 +937,16 @@ export class RouteReadModelPublisher {
       peerFresh = true;
     }
     if (peerFresh && !fresh) this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
+    let peoplePeersFresh = false;
+    for (const [name, ddl] of PEOPLE_PEER_TRIGGERS) {
+      if (present.has(name)) continue;
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      peoplePeersFresh = true;
+    }
+    if (peoplePeersFresh && !fresh) {
+      this.sql.exec(peoplePeerKeys('1'));
+      this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
+    }
     // K-65 (#3539 part 2): no vertical held an earlier major before this trigger existed, so its
     // arrival re-marks nothing.
     for (const [name, ddl] of MAJOR_TRIGGERS) {
@@ -930,6 +976,7 @@ export class RouteReadModelPublisher {
   markAll(): void {
     this.sql.exec(append(`SELECT 'h:' || hostname FROM hostnames WHERE status = 'active'`));
     this.sql.exec(append(`SELECT 'v:' || slug FROM verticals`));
+    this.sql.exec(peoplePeerKeys('1'));
     this.sql.exec(append(`SELECT key FROM route_read_model_published`));
   }
 

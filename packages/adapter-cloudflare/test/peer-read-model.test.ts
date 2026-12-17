@@ -276,6 +276,50 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
     });
   });
 
+  it('prepublishes both routes of a marked people binding and moves write authority to the new host (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const secondHost = ulid();
+      sql.exec(
+        `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
+         VALUES (?, ?, 's-second', 'install', 'S', ?, ?, ?, ?)`,
+        secondHost, w.tenant, w.from, `${w.from}-v1`, `${w.from}-serving`, LATER,
+      );
+      const reverse = { tenantId: w.tenant, callerScopeId: w.target, callerVertical: w.to, vertical: w.from };
+      const second = { ...w.key, callerScopeId: secondHost };
+      const kv = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      sql.exec(
+        'INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id) VALUES (?, ?, ?, ?)',
+        w.tenant, w.target, w.from, w.caller,
+      );
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).toBeNull();
+      sql.exec('UPDATE peer_bindings SET people = 1 WHERE caller_scope_id = ?', w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).toMatchObject({ bound_host: true, target: { scope_id: w.target } });
+      expect(await kv({ ...w.key, scopeId: w.target })).toMatchObject({ bound_host: true });
+      expect(await kv(reverse)).toMatchObject({ target: { scope_id: w.caller } });
+      expect(await kv(reverse)).not.toHaveProperty('bound_host');
+      expect(await kv({ ...reverse, scopeId: w.caller })).toMatchObject({ target: { scope_id: w.caller } });
+      expect(await kv(second)).toBeNull();
+
+      sql.exec('UPDATE peer_bindings SET target_scope_id = ? WHERE caller_scope_id = ?', secondHost, w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).not.toHaveProperty('bound_host');
+      expect(await kv({ ...w.key, scopeId: w.target })).not.toHaveProperty('bound_host');
+      expect(await kv(second)).toMatchObject({ bound_host: true });
+      expect(await kv(reverse)).toMatchObject({ target: { scope_id: secondHost } });
+      expect(await kv({ ...reverse, scopeId: w.caller })).toBeNull();
+
+      sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE caller_scope_id = ?', w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(second)).toMatchObject({ target: { scope_id: w.target } });
+      expect(await kv(second)).not.toHaveProperty('bound_host');
+    });
+  });
+
   it('a call the router misses is published on its first ask, across requests', async () => {
     const w = await runInDurableObject(stub(), async (instance, state) => {
       const world = seed(state.storage.sql);

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { handlePeerCall, type Env } from '../src/worker.js';
 import { namedScopeRefusedMessage, SERVING_HELD_DETAIL } from '@substrat-run/contracts';
 
@@ -18,6 +18,20 @@ const TENANT = '01JZ0000000000000000TENANT';
 const CALLER_SCOPE = '01JZ0000000000000000CA11R2';
 const TARGET_SCOPE = '01JZ0000000000000000TARGET';
 const SECRET = 'platform-shhh';
+let testTime = Date.now();
+beforeEach(() => {
+  // The actual router shares an isolate cache across peer requests.
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(testTime += 300_000);
+});
+afterEach(() => vi.useRealTimers());
+
+const published = (facts: { bound_host?: true; one_owner?: true } = {}) => ({
+  v: 1, peer: true, caller_tenant_slug: null, ...facts,
+  target: { scope_id: TARGET_SCOPE, tenant_id: TENANT, vertical: 'acme/crm',
+    dispatch: { kind: 'version', ref: 'crm-01jz', outbound_json: '[]', calls_json: null } },
+});
+const routes = (facts?: Parameters<typeof published>[0]) => ({ get: async () => published(facts) }) as unknown as KVNamespace;
 
 type CallerState = 'ok' | 'unknown' | 'not-primary' | 'inactive';
 
@@ -52,7 +66,7 @@ interface DirectoryShape {
 
 /** A control-plane namespace answering one `peerCallTarget`, recording what it was asked. */
 function directory(shape: DirectoryShape = {}) {
-  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean }[] = [];
+  const asked: { tenantId: string; callerScopeId: string; callerVertical: string; vertical: string; recorded?: boolean; scopeId?: string; serving?: string }[] = [];
   const outcome = shape.outcome ?? 'resolved';
   const ns = {
     idFromName: () => 'id',
@@ -62,13 +76,12 @@ function directory(shape: DirectoryShape = {}) {
         callerScopeId: string,
         callerVertical: string,
         vertical: string,
-        opts?: { recorded?: boolean; scopeId?: string; serving?: string; personCall?: boolean },
+        opts?: { recorded?: boolean; scopeId?: string; serving?: string },
       ) => {
         asked.push({
           tenantId, callerScopeId, callerVertical, vertical,
           ...(opts?.recorded ? { recorded: true } : {}), ...(opts?.scopeId ? { scopeId: opts.scopeId } : {}),
           ...(opts?.serving ? { serving: opts.serving } : {}),
-          ...(opts?.personCall ? { personCall: true } : {}),
         });
         return {
           caller: {
@@ -236,7 +249,7 @@ describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-
     ['on, a queued call the control plane places', HELD, {}, { queued: true }, null],
   ])('%s', async (_name, env, over, context, mark) => {
     const d = dispatch();
-    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env, ...('onBehalf' in over ? { ROUTES: routes() } : {}) }).invoke(caller(), request(over), context);
     expect(outcome).toMatchObject({ ok: true });
     const headers = d.seen()[0]!.request!.headers;
     expect(headers.get('x-substrat-peer-hold')).toBe(mark);
@@ -253,7 +266,8 @@ describe('a call for a person between two apps of one owner is marked so, and no
     ['not one owner, a person’s token', {}, { onBehalf: { token: 't' } }, null],
   ])('%s', async (_name, shape, over, mark) => {
     const d = dispatch();
-    expect(await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never }).invoke(caller(), request(over))).toMatchObject({ ok: true });
+    const kv = 'onBehalf' in over ? { ROUTES: routes('oneOwner' in shape ? { one_owner: true } : {}) } : {};
+    expect(await entrypoint({ CONTROL_PLANE: directory(shape), DISPATCH: d as never, ...kv }).invoke(caller(), request(over))).toMatchObject({ ok: true });
     expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-owner')).toBe(mark);
     const body = await d.seen()[0]!.request!.json();
     if (mark === 'one') expect(body).toHaveProperty('caller.personWrite', { oneOwner: true });
@@ -262,21 +276,42 @@ describe('a call for a person between two apps of one owner is marked so, and no
 });
 
 describe('the router’s peer entrypoint (#1706)', () => {
-  it('marks a bound host’s person call from the live directory, even with the read model bound', async () => {
-    const shape: DirectoryShape = { boundHost: true };
-    const cp = directory(shape);
+  it('uses the published bound host for at most ten seconds of isolate time across requests', async () => {
+    const cp = directory({ boundHost: true });
     const d = dispatch();
-    const get = vi.fn(async () => null);
+    let entry = published({ bound_host: true });
+    const get = vi.fn(async () => entry);
     const invoke = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ROUTES: { get } as never });
     const forPerson = request({ onBehalf: { token: 't' } });
+    // Prime the regular cache as well. Its three-minute entry cannot extend a person's authority.
+    expect(await invoke.invoke(caller(), request())).toMatchObject({ ok: true });
     expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
-    delete shape.boundHost;
+    entry = published();
+    vi.setSystemTime(testTime + 9_999);
     expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
-    expect(get).not.toHaveBeenCalled();
-    expect(cp.asked()).toEqual([expect.objectContaining({ personCall: true }), expect.objectContaining({ personCall: true })]);
-    const [bound, unbound] = await Promise.all(d.seen().map((s) => s.request!.json()));
+    expect(get).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(testTime + 10_000);
+    expect(await invoke.invoke(caller(), forPerson)).toMatchObject({ ok: true });
+    expect(get).toHaveBeenCalledTimes(3);
+    expect(cp.asked()).toEqual([]);
+    const [app, bound, cached, unbound] = await Promise.all(d.seen().map((s) => s.request!.json()));
+    expect(app).not.toHaveProperty('caller.personWrite');
     expect(bound).toHaveProperty('caller.personWrite', { boundHost: true });
+    expect(cached).toHaveProperty('caller.personWrite', { boundHost: true });
     expect(unbound).not.toHaveProperty('caller.personWrite');
+  });
+
+  it.each([
+    ['unbound KV', undefined],
+    ['empty KV', async (): Promise<null> => null],
+    ['failed KV', async (): Promise<never> => { throw new Error('KV unavailable'); }],
+  ] as const)('refuses a person call with %s without asking the directory', async (_, get) => {
+    const cp = directory({ boundHost: true });
+    const d = dispatch();
+    const invoke = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ...(get ? { ROUTES: { get } as never } : {}) });
+    expect(await invoke.invoke(caller(), request({ onBehalf: { token: 't' } }))).toMatchObject({ ok: false, status: 503 });
+    expect(cp.asked()).toEqual([]);
+    expect(d.seen()).toEqual([]);
   });
 
   it('does not stamp the bound-host marker on a call made as the app', async () => {
@@ -370,7 +405,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
     const spies = (['log', 'warn', 'error', 'info', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
     try {
       const d = dispatch();
-      const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never }).invoke(
+      const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ROUTES: routes() }).invoke(
         caller(),
         request({ onBehalf: { token: TOKEN } }),
       );
@@ -385,7 +420,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
       // The path that does log: a target that never answers.
       const never = flakyDispatch(2);
       expect(
-        await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: never as never }).invoke(caller(), request({ onBehalf: { token: TOKEN } })),
+        await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: never as never, ROUTES: routes() }).invoke(caller(), request({ onBehalf: { token: TOKEN } })),
       ).toMatchObject({ ok: false, status: 503 });
       expect(spies[2]!.mock.calls.length).toBeGreaterThan(0);
       expect(spies.flatMap((s) => s.mock.calls).map((c) => JSON.stringify(c)).join('\n')).not.toContain('person-token');
@@ -559,10 +594,10 @@ describe('the router’s peer entrypoint (#1706)', () => {
         expect(missing).toMatchObject({ ok: false, status: 404, code: 'not_found' });
         expect((missing as { message: string }).message).toContain('holds no call');
         const forPerson = await peer.invoke(caller(), request({ input: { page: 1 }, onBehalf: { token: 'tok-secret' } }));
-        expect(forPerson).toMatchObject({ ok: false, status: 403, code: 'forbidden' });
-        // One line per call, naming the outcome; never an input, a result or a token.
+        expect(forPerson).toMatchObject({ ok: false, status: 503, code: 'unavailable' });
+        // Only app calls reached the recording lookup. Its line names no input, result or token.
         const lines = log.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('peer-recorded'));
-        expect(lines.map((l) => JSON.parse(l).answered)).toEqual([true, false, false]);
+        expect(lines.map((l) => JSON.parse(l).answered)).toEqual([true, false]);
         expect(lines.join('')).not.toMatch(/listed|page|tok-secret/);
       } finally {
         log.mockRestore();
@@ -598,7 +633,7 @@ describe('the router’s peer entrypoint (#1706)', () => {
 
   it('a call for a person makes its target serve the calling install, which that target may then ask who the person is (D-96)', async () => {
     const d = dispatch();
-    await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never }).invoke(caller(), request({ onBehalf: { token: 't' } }));
+    await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ROUTES: routes() }).invoke(caller(), request({ onBehalf: { token: 't' } }));
     await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never }).invoke(caller(), request());
     const policies = d.seen().map((s) => (s.args as { OUTBOUND_POLICY: { serving?: unknown } }).OUTBOUND_POLICY.serving);
     expect(policies).toEqual([{ vertical: 'acme/board-room', scopeId: CALLER_SCOPE }, undefined]);
@@ -607,11 +642,11 @@ describe('the router’s peer entrypoint (#1706)', () => {
     const ask = async (over: Record<string, unknown>, scopeId: string | null = TARGET_SCOPE, name = 'acme/crm', req: Record<string, unknown> = {}) => {
       const cp = directory({ asks: true });
       const sent = dispatch();
-      await entrypoint({ CONTROL_PLANE: cp, DISPATCH: sent as never }).invoke(caller({ calls: [name], ...over }), request({ vertical: name, ...(scopeId === null ? {} : { scopeId }), ...req }));
+      await entrypoint({ CONTROL_PLANE: cp, DISPATCH: sent as never, ...('onBehalf' in req ? { ROUTES: routes() } : {}) }).invoke(caller({ calls: [name], ...over }), request({ vertical: name, ...(scopeId === null ? {} : { scopeId }), ...req }));
       // A field of the strict body, so a door from before it refuses the call whole; never inside `caller`.
       const body = (await sent.seen()[0]!.request!.json()) as { asks?: string; caller: { asks?: string } };
       expect(body.caller.asks).toBeUndefined();
-      return { serving: cp.asked()[0]!.serving, asks: body.asks };
+      return { serving: cp.asked()[0]?.serving, asks: body.asks };
     };
     expect(await ask({ serving })).toEqual({ serving: TARGET_SCOPE, asks: 'person' });
     // A pinned app serves under `<tenant>/<slug>` and is named by its bare slug, as every peer name is.

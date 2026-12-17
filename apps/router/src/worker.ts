@@ -584,10 +584,9 @@ const resolverFor = (
 };
 
 /**
- * The peer resolver's read-model options (#3395 follow-up, K-72): memory → KV → the directory, which
- * answers every key not published yet and is asked to publish it. None when `ROUTES` is unbound, so
- * the directory answers every call. Shares the routes' memory: a vertical's serving policy read for
- * a route serves its peer calls too.
+ * The peer resolver's read-model options (#3395 follow-up, K-72). App calls can fill missing keys
+ * from the directory and share cached serving policies with routes. Person calls use published
+ * entries and a separate, shorter cache, and fail closed when `ROUTES` is unbound.
  */
 const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
   env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
