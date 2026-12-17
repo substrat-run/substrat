@@ -396,3 +396,22 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX IF NOT EXISTS oauth_refresh_token_rotation_replay_idx ON oauth_refresh_token (rotation_replay_expires_at)`,
   `CREATE INDEX IF NOT EXISTS oauth_client_assertion_expires_at_idx ON oauth_client_assertion (expires_at)`,
 ];
+
+/**
+ * K-71's claims (`src/partition-claims.ts`), created in each partition of an issuer that keeps
+ * its people in partitions (`src/partition-schema.ts`), and in no object of one that does not.
+ * A claim is the row a lookup by a value nothing can carry a bucket in goes through: kept in the
+ * partition the value hashes to, naming the bucket of the partition the row is in, or NULL for
+ * the configuration object (a machine client's token). `expires_at` (epoch ms) is a token's own
+ * expiry; NULL holds until released (an email, a provider account).
+ */
+export const PARTITION_CLAIM_STATEMENTS: string[] = [
+  `CREATE TABLE IF NOT EXISTS partition_claim (
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    bucket INTEGER,
+    expires_at INTEGER,
+    PRIMARY KEY (kind, key)
+  ) WITHOUT ROWID`,
+  `CREATE INDEX IF NOT EXISTS partition_claim_expires_at_idx ON partition_claim (expires_at) WHERE expires_at IS NOT NULL`,
+];
