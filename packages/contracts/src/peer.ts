@@ -120,9 +120,20 @@ export const offerSpec = z.object({
     .refine(noDuplicates, { message: 'an offer lists each permission at most once' }),
   copied: z.array(eventType).min(1).optional(),
   events: z.array(eventType).min(1).optional(),
+  /**
+   * D-89 (row 14 step 3-3): per operation this offer serves, the output fields that are a person's
+   * data, which a bound install whose use does not receive personal data is answered without.
+   * `paged`: the answer is a page, and the fields are each entry's.
+   */
+  personal: z
+    .array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1), paged: z.literal(true).optional() }).strict())
+    .optional(),
 }).refine((o) => o.operations.length > 0 || (o.events?.length ?? 0) > 0, {
   message: 'an offer entry names at least one operation or event',
   path: ['operations'],
+}).refine((o) => (o.personal ?? []).every((p) => o.operations.includes(p.operation)), {
+  message: 'an offer names personal fields only of an operation it serves',
+  path: ['personal'],
 });
 export type OfferSpec = z.infer<typeof offerSpec>;
 
