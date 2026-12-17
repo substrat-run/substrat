@@ -21,12 +21,27 @@ export function contractChoiceComplete(choices: ContractChoices | null | undefin
   return choices.uses.every((u) => u.optional || u.candidates.length <= 1 || !!value.uses?.[u.contract]);
 }
 
-/** What the install posts: only the choices made, and none when none was owed. */
+/**
+ * What the install posts: only the choices made, and none when none was owed. With them, every other install's
+ * optional use the form showed (D-89): installing on the form is what binds them.
+ */
 export function contractChoiceSent(choices: ContractChoices | null | undefined, value: ContractChoice): ContractChoice | undefined {
+  const own = ownChoiceSent(choices, value);
+  const hostUses = choices && choices.refusal === null ? choices.hostUses.map(({ scopeId, contract }) => ({ scopeId, contract })) : [];
+  return hostUses.length > 0 ? { ...own, hostUses } : own;
+}
+
+function ownChoiceSent(choices: ContractChoices | null | undefined, value: ContractChoice): ContractChoice | undefined {
   if (!contractChoiceOwed(choices)) return undefined;
   if (choices.plugin) return value.host ? { host: value.host } : undefined;
   const uses = Object.fromEntries(Object.entries(value.uses ?? {}).filter(([, v]) => v));
   return Object.keys(uses).length > 0 ? { uses } : undefined;
+}
+
+/** One other install's optional use, as the form says the install binds it: whose, which contract, and how it calls. */
+export function hostUseText(use: ContractChoices['hostUses'][number]): string {
+  const how = [use.as === 'person' ? 'calls as the signed-in person' : null, use.personalData ? 'receives personal data' : null].filter(Boolean);
+  return `${use.name} uses ${use.contract} when an install offers it${how.length > 0 ? `, and ${how.join(' and ')}` : ''}: this install is bound for it.`;
 }
 
 /**
@@ -77,10 +92,21 @@ export function ContractPicker({
       </div>
     );
   }
-  if (!contractChoiceOwed(choices)) return null;
+  const hostUses = choices.hostUses.length > 0 && (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+      {choices.hostUses.map((u) => (
+        <div key={`${u.scopeId} ${u.contract}`} style={{ fontSize: 12.5 }}>
+          {hostUseText(u)}
+        </div>
+      ))}
+      {hint('Remove a binding on that app\'s Peers panel.')}
+    </div>
+  );
+  if (!contractChoiceOwed(choices)) return hostUses || null;
   if (choices.plugin) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {hostUses}
         <Select
           label="Host"
           options={optionsOf(choices.hosts)}
@@ -94,6 +120,7 @@ export function ContractPicker({
   }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {hostUses}
       {choices.uses
         .filter((u) => u.candidates.length > 1)
         .map((u) => (
