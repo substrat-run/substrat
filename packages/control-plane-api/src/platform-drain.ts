@@ -87,6 +87,8 @@ import { connectionGrantsForScope, type VerticalClient } from './vertical-client
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
+import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
 import { collectBlobStoreHandles, collectTenantStoreHandles } from './tenant-stores.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
@@ -163,7 +165,7 @@ export interface PlatformDrainContext extends PlatformRequestContext {
    * auth-server's intent journal, which has no scope wake to be told on. A kernel scope ignores it.
    * Absent, the read names none, and the deployment keeps whatever it was last told.
    */
-  broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string };
+  broker?: { mode: 'off' | 'live'; environment?: string };
 }
 
 /**
@@ -1316,6 +1318,12 @@ export interface PeerInvokeDeps {
    * from any scope that is not an install is refused, as it always was.
    */
   placeEnvironmentCall?: (caller: PeerCaller, request: PeerCallRequest) => Promise<EnvironmentPeerCallOutcome>;
+  /**
+   * K-63: `PEOPLE_MASTER_BINDING=enforce` on the control plane. A queued call from an install to its
+   * people master is refused unless the tenant bound that master as one, as the router refuses a call
+   * it places (`peopleMasterUnboundFor`). Absent, such a call is placed as before.
+   */
+  peopleMasterBinding?: 'enforce';
   /** The clock a followed process's age is read against (K-77 step 3); injectable for a test. */
   now?: () => Date;
 }
@@ -1606,6 +1614,23 @@ function peerInvokeDelivery(
     }
     // 3. The target's own deployment.
     const target = await admin.getScopeRecord(deps.actor, ctx.tenantId, resolution.instance.scopeId);
+    // K-63: the people-master refusal the router applies to a call it places, for a call queued here.
+    if (deps.peopleMasterBinding === 'enforce' && target && caller) {
+      let unbound: Awaited<ReturnType<typeof peopleMasterUnboundFor>>;
+      try {
+        const versionId = ctx.versionId ?? (await runningVersionOf(admin, deps.actor, caller)).versionId;
+        unbound = await peopleMasterUnboundFor(admin, deps.actor, {
+          tenant: { id: ctx.tenantId, slug: tenant.slug },
+          caller,
+          versionId: versionId ?? null,
+          vertical: payload.vertical,
+          target,
+        });
+      } catch (error) {
+        return { status: 'pending', error: `could not read whether '${payload.vertical}' is this app's people master: ${String(error)}` };
+      }
+      if (unbound) return peerRefused('precondition_failed', peopleMasterUnboundMessage(ctx.vertical, payload.vertical));
+    }
     const client = target ? await deps.resolveVerticalForScope(target) : undefined;
     if (!client) {
       return peerRefused('not_found', `no deployment serves '${payload.vertical}' in this tenant`);

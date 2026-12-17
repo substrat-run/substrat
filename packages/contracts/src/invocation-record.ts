@@ -75,6 +75,17 @@ export const PEER_CALL_HOLD_QUERY = 'query';
 export const PEER_CALL_OWNER_HEADER = 'x-substrat-peer-owner';
 export const PEER_CALL_ONE_OWNER = 'one';
 
+/**
+ * Set as `queue` on a call the platform places from a scope's queue (D-90): by the control plane on
+ * the call it delivers, and by the router on a named environment's queued call it carries. Read by
+ * the target's door for its line alone (`peerQueued`), so the read of which apps make a synchronous
+ * call that writes counts a queued one apart. It grants nothing: a process start still asks for
+ * `PEER_CALL_QUEUED_HEADER`, which the router never sends. So it is listed as a header the envelope
+ * does not sign, as the parent request id is, and survives the platform entry on a signed call.
+ */
+export const PEER_CALL_PLACED_HEADER = 'x-substrat-peer-placed';
+export const PEER_CALL_PLACED_QUEUE = 'queue';
+
 const REQUEST_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**

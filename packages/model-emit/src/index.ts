@@ -34,6 +34,7 @@ export {
 } from './client-source.js';
 export {
   renderEntry,
+  renderRoutesFacet,
   renderScopeFacet,
   EntryEmitError,
   type EntryConfig,
@@ -41,6 +42,7 @@ export {
   type EntryPeople,
   type EntrySignUp,
   type EntrySupervisor,
+  type RoutesFacetConfig,
   type ScopeFacetConfig,
 } from './emit-entry.js';
 export {

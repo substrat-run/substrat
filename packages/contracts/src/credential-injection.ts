@@ -124,6 +124,19 @@ export const credentialResolutionCaller = z.union([
   z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), scopeId: z.string().min(1).max(200) }).strict(),
   z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), connectionId: z.string().min(1).max(200) }).strict(),
   z.object({ vertical: z.string().min(1).max(200), tenantId: z.string().min(1).max(200), candidate: credentialCandidateToken }).strict(),
+  /**
+   * #2614: a call an outside connector's release makes for one connection, as the control plane named
+   * it on the dispatch (`outsideConnectorEgressCall`): the release's provider and digest beside it, so
+   * the resolver answers only while that connection still selects that release.
+   */
+  z
+    .object({
+      outsideConnector: z.object({ provider: connectionProvider, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
+      vertical: z.string().min(1).max(200),
+      tenantId: z.string().min(1).max(200),
+      connectionId: z.string().min(1).max(200),
+    })
+    .strict(),
 ]);
 export type CredentialResolutionCaller = z.infer<typeof credentialResolutionCaller>;
 

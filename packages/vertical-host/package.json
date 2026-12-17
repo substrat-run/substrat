@@ -32,6 +32,14 @@
     "./node": {
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
+    },
+    "./routes-door": {
+      "types": "./dist/routes-door.d.ts",
+      "default": "./dist/routes-door.js"
+    },
+    "./routes-facet": {
+      "types": "./dist/routes-facet.d.ts",
+      "default": "./dist/routes-facet.js"
     }
   },
   "files": [

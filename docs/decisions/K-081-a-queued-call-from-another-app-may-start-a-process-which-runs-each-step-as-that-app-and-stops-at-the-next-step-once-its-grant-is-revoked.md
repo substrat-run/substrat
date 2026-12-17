@@ -83,7 +83,7 @@ a process may hold, up to 14 days.
 
 ## Questions the owner answered
 
-The owner ratified the record as proposed, taking each recommendation as the answer, on 2026-12-16.
+The owner ratified the record on 2026-12-16, which answers Q1 as recommended, and confirmed Q2 and Q3 as recommended on 2026-12-17.
 
 | | Question | Answer |
 |---|---|---|

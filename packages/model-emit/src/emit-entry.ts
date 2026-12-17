@@ -176,6 +176,16 @@ export interface EntrySupervisor {
    * the supervisor, for an app with no scopes yet.
    */
   readonly newScopesOnly?: boolean;
+  /**
+   * Run the app's own routes in an isolate of their own (25d, alternative A,
+   * `substrat.entry.routesFacet`; scope-facets.md §9): the entry no longer imports the routes module.
+   * The release carries it as the routes facet (`renderRoutesFacet`), which the platform's routes
+   * module loads per (release, tenant, app) with no network and an env holding two handles, and which
+   * this entry loads itself in a local run (`ROUTES_FACET`). The entry exports the handles' classes,
+   * registers them for the platform's routes module, builds its door over `pinnedNodeFor`, and runs the
+   * door module's hooks in the facet. Needs `routes`.
+   */
+  readonly routesFacet?: boolean;
 }
 
 /** An open sign-up, as `renderEntry` writes it into the door (#3378). */
@@ -226,6 +236,11 @@ const RESERVED = new Set([
   'EntityRef', 'PrincipalId', 'PermissionsInput', 'substratError', 'configureHost', 'SERVICE_ROLES',
   'rolesFromMaster', 'defineScopeSupervisorDO', 'scopeFacetCodeFrom',
   'SupervisedScopeDO', 'DeliveryBrokerDO', 'brokerFacetCodeFrom', 'defineDeliveryBrokerSupervisorDO',
+  'registerSupervisedDeliveryBroker', 'defineRoutesDoor', 'defineRoutesLiveDoor', 'localRoutesFacet',
+  'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',
+  'routesDoorHooks', 'routesFacetDispatch', 'bridgedDoorOptions', 'RoutesFacetEnv', 'RoutesFacetRoutes',
+  'routedNodeFor', 'RoutesEnv', 'RoutesLiveDoor', 'RoutesDoorHandle', 'ROUTES_HOOKS', 'LOCAL_ROUTES',
+  'dispatchRoutes',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -292,6 +307,9 @@ export function renderEntry(config: EntryConfig): string {
   if (supervisor !== undefined && people?.profile !== undefined) {
     fail('people: a supervised scope cannot read the profile copy yet (its facet reaches no store); declare no profile with supervisor');
   }
+  // 25d A: the routes facet is loaded through the supervisor's loader, and holds the app's routes.
+  const routesFacet = supervisor?.routesFacet === true;
+  if (routesFacet && config.routes === undefined) fail('supervisor: routesFacet runs the app\'s routes in their facet, and it declares no routes');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -345,6 +363,15 @@ export function renderEntry(config: EntryConfig): string {
   if (supervisor?.broker) {
     line('  brokerFacetCodeFrom,');
     line('  defineDeliveryBrokerSupervisorDO,');
+    line('  registerSupervisedDeliveryBroker,');
+  }
+  if (routesFacet) {
+    line('  defineRoutesDoor,');
+    line('  defineRoutesLiveDoor,');
+    line('  localRoutesFacet,');
+    line('  registerRoutesDoor,');
+    line('  routesFacetHooksFrom,');
+    line('  routesScopeTarget,');
   }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
@@ -370,7 +397,14 @@ export function renderEntry(config: EntryConfig): string {
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
-  if (config.routes !== undefined) line(`import { mountRoutes } from ${lit(config.routes)};`);
+  if (routesFacet) {
+    line(
+      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch } from '@substrat-run/vertical-host/routes-door';`,
+    );
+    line("import type { RoutesFacetEnv, RoutesFacetRoutes } from '@substrat-run/vertical-host/routes-facet';");
+  } else if (config.routes !== undefined) {
+    line(`import { mountRoutes } from ${lit(config.routes)};`);
+  }
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
@@ -412,9 +446,15 @@ export function renderEntry(config: EntryConfig): string {
     line('/**');
     line(' * The delivery broker, served through the platform\'s supervisor too (#3466): it holds the alarm and');
     line(' * the platform\'s bindings, and runs the packaged broker as its facet, with no network and an empty');
-    line(' * env. Bound as SUBSTRAT_DELIVERY_BROKER by a local run only; nothing uploads it yet.');
+    line(' * env. A local run binds it as SUBSTRAT_DELIVERY_BROKER; an upload supplies the platform\'s broker');
+    line(' * class, which forwards to it once registered. The relay\'s scope ends run over this app\'s modules.');
     line(' */');
-    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: ${lit(supervisor.app)} });`);
+    line(`export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({`);
+    line(`  code: brokerFacetCodeFrom,`);
+    line(`  app: ${lit(supervisor.app)},`);
+    line(`  relayHost: { modules: MODULES, permissions },`);
+    line(`});`);
+    line('registerSupervisedDeliveryBroker(DeliveryBrokerDO);');
   }
   line();
   line('/** The tenant\'s identity directory. Re-exported: workerd reads a class from the entry\'s exports. */');
@@ -445,6 +485,10 @@ export function renderEntry(config: EntryConfig): string {
     line('  /** The facet bundle as text: the scope class over this app\'s modules, never imported here. */');
     line('  SCOPE_FACET?: string;');
   }
+  if (routesFacet) {
+    line('  /** The routes facet\'s bundle as text, in a local run only: an upload carries it as a module of the release. */');
+    line('  ROUTES_FACET?: string;');
+  }
   if (supervisor?.broker) {
     line('  /** The packaged broker facet as text, never imported here (#3466). */');
     line('  SUBSTRAT_BROKER_FACET?: string;');
@@ -467,7 +511,17 @@ export function renderEntry(config: EntryConfig): string {
   line('  scopeId: ScopeId;');
   line('}');
   line();
-  if (config.routes !== undefined) {
+  if (routesFacet) {
+    line('/** The env a route has in its facet (25d A): the platform\'s two handles, and no binding of this script\'s. */');
+    line('export type RoutesEnv = RoutesFacetEnv;');
+    line();
+    line('/**');
+    line(' * What the routes this app declares are handed in their facet (25d A): the door, the caller\'s stub, the');
+    line(' * routed node and `grantDeclaredShape`, each a call to the platform\'s door through its handle.');
+    line(' */');
+    line('export type EntryRoutes = RoutesFacetRoutes<RoutesEnv>;');
+    line();
+  } else if (config.routes !== undefined) {
     line('/** What the routes this app declares are handed (#3523): the same door the declared operations go through. */');
     line('export interface EntryRoutes {');
     line('  /** Sign-in and the caller: their scope, their files, the scope\'s settings, a call to another app as them. */');
@@ -489,7 +543,8 @@ export function renderEntry(config: EntryConfig): string {
     const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'delegations', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
     // Who a route's store call is for follows the platform's switch, never a module (K-67).
-    if (config.storeCalls) omitted.push('storeCalls');
+    // And under the routes facet a module hands the door no code but its hooks, which run in the facet (25d A).
+    if (config.storeCalls || routesFacet) omitted.push('storeCalls');
     line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
@@ -504,7 +559,7 @@ export function renderEntry(config: EntryConfig): string {
   line(`const OWNER_ROLE_KEY = ${lit(config.ownerRole)};`);
   line();
   line('/** The routed (tenant, scope): from a verified router assertion, or the dev node. */');
-  line('function nodeFor(req: Request, env: Env): Node {');
+  line(`function ${routesFacet ? 'routedNodeFor' : 'nodeFor'}(req: Request, env: Env): Node {`);
   line('  let routed;');
   line('  try {');
   line("    routed = readRoutedNode(req.headers, { expectedSecret: env.ROUTER_SECRET, allowUnsigned: env.ALLOW_DEV_NODE === 'true' });");
@@ -517,6 +572,11 @@ export function renderEntry(config: EntryConfig): string {
   line("  throw new HTTPException(503, { message: 'no scope was asserted for this request (missing router assertion)' });");
   line('}');
   line();
+  if (routesFacet) {
+    line('/** The routed node, or the one the door handle pinned on a request it made for the routes facet (25d A). */');
+    line('const nodeFor = pinnedNodeFor<Env>(routedNodeFor);');
+    line();
+  }
   line('/** The host every route, the sweeper and the platform surface build. Exported for a workerd suite. */');
   line('export function hostFor(env: Env): CloudflareScopeHost {');
   if (config.services !== undefined) {
@@ -551,9 +611,27 @@ export function renderEntry(config: EntryConfig): string {
   line('  return env.SWEEPER.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as DurableObjectStub & ScopeSweeperDo;');
   line('}');
   line();
+  if (routesFacet) {
+    line('/**');
+    line(' * The routes facet a local run loads itself (25d A): an upload\'s platform routes module loads it instead,');
+    line(' * and publishes the door hooks\' way in (`routesFacetHooksFrom`), which is how this entry tells the two apart.');
+    line(' */');
+    line(`const LOCAL_ROUTES = localRoutesFacet({ app: ${lit(supervisor!.app)}, live: 'RoutesLiveDoor', door: 'RoutesDoorHandle' });`);
+    line();
+    if (config.door !== undefined) {
+      line('/** The door module\'s hooks, run in the routes facet over the scope the door opened for the caller. */');
+      line('const ROUTES_HOOKS = routesDoorHooks({');
+      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant),');
+      line('  target: routesScopeTarget,');
+      line('});');
+      line();
+    }
+  }
   line('const door = workerDoor<Env>({');
   // Beneath what the entry writes, so the module adds options and replaces none.
-  if (config.door !== undefined) line('  ...(DOOR satisfies EntryDoor),');
+  if (config.door !== undefined) {
+    line(routesFacet ? '  ...bridgedDoorOptions(DOOR satisfies EntryDoor, ROUTES_HOOKS),' : '  ...(DOOR satisfies EntryDoor),');
+  }
   line('  directory: (env, node) => env.AUTH.get(env.AUTH.idFromName(node.tenantId)),');
   line('  nodeFor,');
   line('  hostFor,');
@@ -630,6 +708,20 @@ export function renderEntry(config: EntryConfig): string {
     line('}');
     line();
   }
+  if (routesFacet) {
+    line('/** The routes facet\'s live-read handle (25d A): a fetcher, pinned to the tenant by its props. */');
+    line('export const RoutesLiveDoor = defineRoutesLiveDoor<Env>((env) => hostFor(env).liveReads);');
+    line();
+    line('/** The routes facet\'s door handle (25d A): this door, on requests whose node it pins to the tenant in its props. */');
+    line('export const RoutesDoorHandle = defineRoutesDoor<Env>((env, tenant, ctx) => new RoutesDoorCalls(door, env, tenant, ctx, { grantDeclaredShape }));');
+    line();
+    line('// The platform\'s routes module forwards the handles it makes to these.');
+    line('registerRoutesDoor({ live: RoutesLiveDoor, door: RoutesDoorHandle });');
+    line();
+    line('/** A local run\'s dispatch to the routes facet; deployed, the platform\'s routes module has dispatched already. */');
+    line('const dispatchRoutes = routesFacetDispatch<Env>({ nodeFor, facet: (_c, node) => LOCAL_ROUTES.fetcher(node.tenantId) });');
+    line();
+  }
   line('const app = new Hono<{ Bindings: Env }>();');
   line();
   line('// FIRST: Hono composes in registration order, so a route above this line would go unlogged.');
@@ -643,8 +735,15 @@ export function renderEntry(config: EntryConfig): string {
   line();
   line('door.mount(app);');
   line();
+  if (routesFacet) {
+    // Behind the door, as `mountRoutes` is: the door's own paths are never the routes' (#4743 review).
+    line('// The app\'s own routes, in their facet: behind the door, ahead of the declared operations. Deployed,');
+    line('// the platform\'s routes module has asked them already, before this script\'s code ran.');
+    line('app.use(\'*\', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));');
+    line();
+  }
   line('app.onError((err, c) => problemResponse(c, err));');
-  if (config.routes !== undefined) {
+  if (config.routes !== undefined && !routesFacet) {
     line('// The app\'s own routes: behind the door, ahead of the declared operations and the catch-alls.');
     line('mountRoutes(app, { door, stub, nodeFor, grantDeclaredShape });');
   }
@@ -706,6 +805,56 @@ export function renderScopeFacet(config: ScopeFacetConfig): string {
     '',
     '/** The scope class over this app\'s modules, built for a facet: what the supervisor loads. */',
     'export const ScopeFacet = defineScopeFacet(MODULES, {}, { permissions });',
+    '',
+  ].join('\n');
+}
+
+/** What `renderRoutesFacet` needs: the app's routes and door modules, relative to the facet module. */
+export interface RoutesFacetConfig {
+  /** The vertical's display name, for the module's header. */
+  readonly name: string;
+  /** The routes module (`substrat.entry.routes`), exporting `mountRoutes`. */
+  readonly routes: string;
+  /** The door module (`substrat.entry.door`), exporting `DOOR`, whose hooks the facet serves. */
+  readonly door?: string;
+}
+
+/**
+ * The routes facet a `routesFacet` entry's release carries (25d, alternative A, scope-facets.md §9):
+ * the app's routes module mounted over vertical-host's `routesFacetApp`, each door call a call through
+ * the door handle, and the door module's hooks as the `RoutesHooks` entrypoint, which the platform's
+ * door calls with the scope it opened for the caller.
+ *
+ * Derived at bundle time from the declaration the entry is rendered from, and never checked in, as
+ * `renderScopeFacet`'s module is: it holds nothing the routes and door modules do not.
+ */
+export function renderRoutesFacet(config: RoutesFacetConfig): string {
+  specifier('routes', config.routes);
+  if (config.door !== undefined) specifier('door', config.door);
+  const door = config.door !== undefined;
+  return [
+    `// ${config.name}'s routes facet (25d A): derived at bundle time by renderRoutesFacet, never checked in.`,
+    "import { defineRoutesHooks, liveReadsThrough, type RoutesLiveHandle } from '@substrat-run/adapter-cloudflare/routes-facet';",
+    "import { routesFacetApp, routesFacetHooks, type RoutesFacetEnv } from '@substrat-run/vertical-host/routes-facet';",
+    `import { mountRoutes } from ${lit(config.routes)};`,
+    ...(door ? [`import { DOOR } from ${lit(config.door!)};`] : []),
+    '',
+    '/** The facet\'s env: the platform\'s two handles, and nothing else. */',
+    'interface RoutesEnv extends RoutesFacetEnv {',
+    '  readonly SUBSTRAT_LIVE: RoutesLiveHandle;',
+    '}',
+    '',
+    '/** The app\'s routes, each door call a call through the door handle. A request none matches goes back marked. */',
+    'const app = routesFacetApp<RoutesEnv>(mountRoutes as never, { liveReads: (env) => liveReadsThrough(env.SUBSTRAT_LIVE) });',
+    '',
+    'export default { fetch: (request: Request, env: RoutesEnv, ctx: ExecutionContext) => app.fetch(request, env, ctx) };',
+    '',
+    door
+      ? '/** The door module\'s hooks, which the platform\'s door calls with the scope it opened for the caller. */'
+      : '/** The door hooks: this app names none, so each answers as the door does without one. */',
+    door
+      ? 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({ me: DOOR.me, admits: DOOR.inviteLinks?.admits, onClaimed: DOOR.ownerClaim?.onClaimed, send: DOOR.invites?.send, cancel: DOOR.invites?.cancel } as never));'
+      : 'export const RoutesHooks = defineRoutesHooks(routesFacetHooks({}));',
     '',
   ].join('\n');
 }

@@ -1681,11 +1681,9 @@ platformContractSuite('adapter-sqlite', async () => {
 // addresses, and runs each step as the starter, re-checked before the step.
 processContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-process-'));
-  // Process v1's resume checks on, as the workerd suite's `SUBSTRAT_PROCESS_RESUME` has them.
   const host = new SqliteScopeHost({
     dir,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
-    processResume: true,
   });
   return {
     host,

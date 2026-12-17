@@ -53,6 +53,10 @@
       "types": "./dist/wire-headers.d.ts",
       "default": "./dist/wire-headers.js"
     },
+    "./routes-dispatch": {
+      "types": "./dist/routes-dispatch.d.ts",
+      "default": "./dist/routes-dispatch.js"
+    },
     "./wire-auth": {
       "types": "./dist/wire-auth.d.ts",
       "default": "./dist/wire-auth.js"

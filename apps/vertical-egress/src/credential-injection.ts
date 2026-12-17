@@ -49,7 +49,7 @@ export interface InjectionCaller {
 }
 
 /** The caller the resolver is asked with: the dispatch's scope, else the one connection or typed credential it was made for. */
-function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
+export function resolutionCallerOf(caller: InjectionCaller | undefined): CredentialResolutionCaller | null {
   if (!caller?.slug || !caller.tenant) return null;
   const app = { vertical: caller.slug, tenantId: caller.tenant };
   if (caller.scope) return { ...app, scopeId: caller.scope };
@@ -76,7 +76,7 @@ export async function inject(
   request: Request,
   hostname: string,
   reference: string,
-  caller: InjectionCaller | undefined,
+  asking: CredentialResolutionCaller | null,
   env: InjectionEnv,
 ): Promise<Injection> {
   const ref = parseCredentialRef(reference);
@@ -96,7 +96,6 @@ export async function inject(
       detail: 'credential injection is not available in this environment: the egress worker has no CREDENTIALS binding to a credential resolver (#3476)',
     };
   }
-  const asking = resolutionCallerOf(caller);
   if (asking === null) {
     return {
       ok: false,

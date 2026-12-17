@@ -57,6 +57,7 @@ import type {
   CopyMarkAudit,
   OrphanSweepAudit,
   DeliveryRedriveAudit,
+  FacetMoveAudit,
   BrokerDeadLetterAudit,
   BrokerQueueMoveAudit,
   BindHostnameInput,
@@ -234,6 +235,10 @@ import type {
   VerticalTraceSampling,
   StoreProof,
   OutsideConnectorReleaseAudit,
+  OutsideConnectorSelection,
+  OutsideConnectorStart,
+  OutsideConnectorStartAsk,
+  OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -3154,6 +3159,42 @@ export interface HostAdmin {
    */
   recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
   /**
+   * A normal revoke of an outside connector release (RFC §3): the same row
+   * {@link recordOutsideConnectorRelease} writes, written only while no live connection of that provider
+   * holds the digest and no delivery is stamped with it ({@link beginOutsideConnectorStart}), read and
+   * written in one directory unit. Answers what holds it, at most {@link OUTSIDE_RELEASE_HOLDERS_MAX} of
+   * each; an answer naming nothing is a revoke that was written. An emergency revoke is not asked here.
+   */
+  revokeOutsideConnectorReleaseUnlessSelected?(
+    actor: PlatformActorId,
+    entry: Extract<OutsideConnectorReleaseAudit, { action: 'revoke' }>,
+  ): Promise<OutsideReleaseHolders>;
+  /**
+   * Write a start of a call into an outside connector release (RFC §3, the provider's shared hold): a
+   * lease row, ending `leaseMs` from now. A start that names a delivery stamps `digest` on that delivery
+   * if it carries none, and runs the one it carries otherwise: the answer's `digest` is the release the
+   * call runs. Expired leases are cleared on the way. Fleet machinery, no actor and not audited, as the
+   * drain is; the approval is the caller's to read AFTER this, so a revoke written first is seen.
+   */
+  beginOutsideConnectorStart?(ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart>;
+  /** A start's call has returned, whatever it answered: its lease row goes. Unknown ids are no-ops. */
+  endOutsideConnectorStart?(startId: string): Promise<void>;
+  /** A delivery settled (done, failed, or given up): its stamp goes, and with it what it held. */
+  settleOutsideConnectorDelivery?(key: string): Promise<void>;
+  /**
+   * The latest lease end among the starts of `(provider, digest)` not ended and not run out, or null:
+   * what a revoke, once written, waits for (the provider's exclusive hold).
+   */
+  outsideConnectorStartsPending?(provider: string, digest: string): Promise<string | null>;
+  /**
+   * Move a connection to an outside connector release (RFC §3, Q2), audited as
+   * `selectOutsideConnectorRelease` in the unit that writes it. A compare-and-set: `false`, and nothing
+   * written, when the connection is not live or does not hold `from`. Whether the release is approved
+   * and compatible is the caller's, judged before it asks (`control-plane-api`'s `outside-connectors.ts`);
+   * every use of the release asks again.
+   */
+  selectOutsideConnectorRelease?(actor: PlatformActorId, selection: OutsideConnectorSelection): Promise<boolean>;
+  /**
    * Point a scope's ROUTING at the serving script its data now lives in. Per-scope
    * truth, deliberately not derived from the vertical: rerouting a scope whose DOs
    * still sit in a per-version script would resolve empty storage. Set at provision
@@ -5728,6 +5769,12 @@ export interface HostAdmin {
    * moved. `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordDeliveryRedrive(actor: PlatformActorId, entry: DeliveryRedriveAudit): Promise<void>;
+  /**
+   * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
+   * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
+   * when the row cannot be written.
+   */
+  recordFacetMove(actor: PlatformActorId, entry: FacetMoveAudit): Promise<void>;
   /**
    * #3474: one resend or discard of a message an app's delivery broker gave up on (K-74), written
    * after the broker's own move, whether or not a delivery moved. The broker lives in the app's

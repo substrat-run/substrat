@@ -124,6 +124,7 @@ export * from './issuer-mail-broker.js';
 export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
+export * from './scope-facet-move.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';
 export * from './relay-caller.js';
