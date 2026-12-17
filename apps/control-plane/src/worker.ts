@@ -5053,7 +5053,7 @@ export async function reconcileReachedScope(
     ),
   );
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
-  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome);
+  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }
 
 /**

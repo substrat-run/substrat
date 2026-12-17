@@ -62,24 +62,40 @@ export function provisionedVersionsParams(vertical: string, serving: ServingPoin
  *
  * App contracts step 5b: `contracts` is the contract bindings the reconcile delivered
  * (`seatedContractsOf`), in the same value for the same reason; left out when there were none.
+ *
+ * #4795: `entitlements` is the list it delivered (`seatedEntitlementsOf`). Kept when empty: an absent
+ * one reads as unknown, and the install as behind.
  */
 export function boundShapesColumn(
   versionId: string | null,
   types: readonly string[] | undefined,
   contracts?: readonly string[] | null,
+  entitlements?: readonly string[] | null,
 ): string | null {
   if (versionId === null || !types) return null;
-  return JSON.stringify({ version: versionId, types: [...new Set(types)].sort(), ...(contracts?.length ? { contracts: [...contracts].sort() } : {}) });
+  return JSON.stringify({
+    version: versionId,
+    types: [...new Set(types)].sort(),
+    ...(contracts?.length ? { contracts: [...contracts].sort() } : {}),
+    ...(entitlements ? { entitlements: [...entitlements].sort() } : {}),
+  });
 }
 
 /** #2184: `Scope.boundShapes` from the directory's `bound_shapes` value; null for null or anything unreadable. */
-export function boundShapesOfColumn(raw: string | null | undefined): { versionId: string; types: string[]; contracts?: string[] } | null {
+export function boundShapesOfColumn(
+  raw: string | null | undefined,
+): { versionId: string; types: string[]; contracts?: string[]; entitlements?: string[] } | null {
   if (!raw) return null;
   const strings = (v: unknown): v is string[] => Array.isArray(v) && v.every((t) => typeof t === 'string');
   try {
-    const v = JSON.parse(raw) as { version?: unknown; types?: unknown; contracts?: unknown };
+    const v = JSON.parse(raw) as { version?: unknown; types?: unknown; contracts?: unknown; entitlements?: unknown };
     if (typeof v.version !== 'string' || !strings(v.types)) return null;
-    return { versionId: v.version, types: v.types, ...(strings(v.contracts) && v.contracts.length > 0 ? { contracts: v.contracts } : {}) };
+    return {
+      versionId: v.version,
+      types: v.types,
+      ...(strings(v.contracts) && v.contracts.length > 0 ? { contracts: v.contracts } : {}),
+      ...(strings(v.entitlements) ? { entitlements: v.entitlements } : {}),
+    };
   } catch {
     return null;
   }

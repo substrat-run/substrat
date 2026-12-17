@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -272,6 +272,7 @@ import {
   type NoticeVersionFacts,
   isExportBreakUnjudged,
   isPrimaryScope,
+  seatedEntitlementsOf,
   environmentOfPreviewSlug,
   promoteReviewDigest,
   assertPromoteReviewCurrent,
@@ -350,6 +351,7 @@ import {
   type ContractBindingTarget, type ContractBindingWrite, type HeldBinding,
 } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
+import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -4261,6 +4263,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- entitlements (§4.3) ---------------------------------------------------
+  /**
+   * #4795: the tenant's list after a write, delivered to its installs past the response when the write
+   * moved it. The sweep compares every receipt with the list, so this only spares the wait for a pass.
+   */
+  const deliveredIfChanged = async (
+    c: ReqCtx & Parameters<typeof afterResponse>[0],
+    tenantId: TenantId,
+    before: EntitlementGrant[],
+  ) => {
+    const after = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    if (seatedEntitlementsOf(before).join('\n') !== seatedEntitlementsOf(after).join('\n')) {
+      const actor = c.get('actor');
+      afterResponse(c, deliverEntitlements({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, tenantId));
+    }
+    return after;
+  };
 
   app.get('/tenants/:tenantId/entitlements', async (c) =>
     c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantIdSchema.parse(c.req.param('tenantId')))),
@@ -4597,15 +4615,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', `entitlement '${key}' is not declared by an app this tenant can install`);
       }
     }
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.grantEntitlement(c.get('actor'), tenantId, key, plan);
     if (key === PAYMENT_METHOD_ENTITLEMENT) await releaseServingHoldOnCard(c.var.admin, c.get('actor'), tenantId);
-    return c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantId));
+    return c.json(await deliveredIfChanged(c, tenantId, before));
   });
 
   app.delete('/tenants/:tenantId/entitlements/:key', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.revokeEntitlement(c.get('actor'), tenantId, c.req.param('key'));
-    return c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantId));
+    return c.json(await deliveredIfChanged(c, tenantId, before));
   });
 
   // -- the meters (§5, #38) --------------------------------------------------
@@ -8884,7 +8904,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // `versionReachedAt`, from the deployment each actually reached.
       // #2185: with whether it finished the version's retirements, from the deployment's answer.
       if (ranAs) {
-        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, reconcileOutcomeOf(entityGrants, result));
+        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, reconcileOutcomeOf(entityGrants, result, entitlements));
       }
       // The reconcile succeeded; a store that did not mint rides back as a diagnosis
       // (`substrat scope provision` prints it, and `/health` keeps reporting the gap
@@ -13591,10 +13611,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const delivered = { seatedContracts: instance.seatedContracts };
         const outcome = provisioned.vertical
           ? await reviewedEntityGrants(c.var.admin, c.get('actor'), provisioned.vertical, provisioned.verticalVersionId).then(
-              (shapes) => reconcileOutcomeOf(shapes, delivered),
+              (shapes) => reconcileOutcomeOf(shapes, delivered, entitlements),
               () => ({ retirementsFinished: false }),
             )
-          : reconcileOutcomeOf(undefined, delivered);
+          : reconcileOutcomeOf(undefined, delivered, entitlements);
         await c.var.admin.markScopeProvisioned(
           c.get('actor'),
           input.tenantId,
