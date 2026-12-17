@@ -5,7 +5,7 @@
  * before, so its digest does not move.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPermissionRegistry, pushedPermissionRegistry, type PermissionsInput } from '../src/deploy.js';
+import { buildPermissionRegistry, pushedOfferProblems, pushedPermissionRegistry, type DeployModuleDeclaration, type PermissionRegistryOffer, type PermissionsInput } from '../src/deploy.js';
 import { offerSpec } from '../src/peer.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
@@ -115,5 +115,24 @@ describe('the promote diff itemises an offer', () => {
     const moved = reg([{ contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'], declaredBy: ['@fixture/items'] }]);
     expect(hasRegistryChange(diffRegistries(narrow, moved))).toBe(false);
     expect(unitemisedRegistryChanges(narrow, moved)).toEqual(['offers']);
+  });
+});
+
+describe('pushedOfferProblems holds registry.offers to the module declarations (D-89 row 14 step 3-2)', () => {
+  const offer = { contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'] };
+  const modules = (offers?: Offer[]) => [{ id: '@fixture/lists', permissions: [], ...(offers ? { offers } : {}) }] as unknown as DeployModuleDeclaration[];
+  const row = { ...offer, declaredBy: ['@fixture/lists'] } as unknown as PermissionRegistryOffer;
+
+  it('names a row no module declares, one that disagrees, and a declared offer the registry lacks', () => {
+    expect(pushedOfferProblems(modules([offer]), { offers: [row] })).toEqual([]);
+    expect(pushedOfferProblems(modules([]), { offers: [row] })).toEqual(["offers '@todo/lists@1': registry lists an offer no module declares"]);
+    expect(pushedOfferProblems(modules([{ ...offer, permissions: [] }]), { offers: [row] })).toEqual([
+      "offers '@todo/lists@1': registry row disagrees with module declarations",
+    ]);
+    expect(pushedOfferProblems(modules([offer]), {})).toEqual(["offers '@todo/lists@1': module declaration is absent from registry"]);
+  });
+
+  it('cannot cross-check a push from a CLI that sends no module offers', () => {
+    expect(pushedOfferProblems(modules(), { offers: [row] })).toEqual([]);
   });
 });

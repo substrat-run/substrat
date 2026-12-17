@@ -720,6 +720,12 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
         // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
         permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
       })),
+      // D-89 (row 14 step 3-2): the offers, so the control plane can hold registry.offers to them and
+      // read the keys each opens. Sent on every module, empty when it offers nothing.
+      offers: (manifest.offers ?? []).map(({ contract, operations, permissions, copied, events }) => ({
+        contract, operations: [...operations], permissions: [...permissions],
+        ...(copied ? { copied: [...copied] } : {}), ...(events ? { events: [...events] } : {}),
+      })),
     })),
     envSpec: spec,
     // #1232: the same import that yields the permission surface already holds every
