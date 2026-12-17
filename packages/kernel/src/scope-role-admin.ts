@@ -104,6 +104,13 @@ export type RoleBound = (roleKey: string) => Promise<Coverage | null>;
 export type Atomically = <T>(run: () => T) => T;
 
 /**
+ * K-82: what a change wrote, handed to the adapter inside the same transaction so a scope whose
+ * roles are its own records it there (`recordScopeMembership`). Called after the writes, and only
+ * when the bound covered them.
+ */
+export type RecordRoleChange = (change: { granted: string[]; revoked: string[] }) => void;
+
+/**
  * Move `principal` from `from` to `to` (#1150) — the whole decision, for an adapter to run in
  * ONE scope task: `from` must be held, `to` must be defined, the caller's bound over both, then
  * the tombstone and the grant together, in one transaction. `not-held` and `unknown-to` wrote nothing; neither does
@@ -112,13 +119,19 @@ export type Atomically = <T>(run: () => T) => T;
 export async function changeScopeRole(
   sql: SwitchSql, scopeId: string, principal: PrincipalId, from: string, to: string, now: string, bound: RoleBound,
   atomically: Atomically,
+  record?: RecordRoleChange,
 ): Promise<Coverage | 'not-held' | 'unknown-to'> {
   if (!scopeRoleHolders(sql, scopeId, now, principal).some((h) => h.roleKey === from)) return 'not-held';
   const grant = await bound(to);
   if (!grant) return 'unknown-to';
   const covered = combineCoverage([await bound(from), grant]);
   // One transaction: a grant that fails leaves `from` held, never neither role (Codex #2057 r1).
-  if (covered.covered) atomically(() => applyScopeRoleChange(sql, scopeId, principal, { revoke: [from], grant: to }, now));
+  if (covered.covered) {
+    atomically(() => {
+      applyScopeRoleChange(sql, scopeId, principal, { revoke: [from], grant: to }, now);
+      record?.({ granted: from === to ? [] : [to], revoked: from === to ? [] : [from] });
+    });
+  }
   return covered;
 }
 
@@ -129,10 +142,16 @@ export async function changeScopeRole(
  */
 export async function revokeScopeRoles(
   sql: SwitchSql, scopeId: string, principal: PrincipalId, now: string, bound: RoleBound, atomically: Atomically,
+  record?: RecordRoleChange,
 ): Promise<{ coverage: Coverage; revoked: string[] }> {
   const held = scopeRoleHolders(sql, scopeId, now, principal).map((h) => h.roleKey);
   const covered = combineCoverage(await Promise.all(held.map(bound)));
   if (!covered.covered) return { coverage: covered, revoked: [] };
-  atomically(() => applyScopeRoleChange(sql, scopeId, principal, { revoke: held, grant: null }, now));
+  // `record` runs even when nothing was held: at a scope whose roles are its own, a take that took
+  // nothing still raises the person's fence (K-82).
+  atomically(() => {
+    applyScopeRoleChange(sql, scopeId, principal, { revoke: held, grant: null }, now);
+    record?.({ granted: [], revoked: held });
+  });
   return { coverage: covered, revoked: held };
 }
