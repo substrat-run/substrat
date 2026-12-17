@@ -7,6 +7,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   readWireCounts,
+  wireCountsCache,
+  WIRE_COUNTS_TTL_MS,
   wireCutoverHolds,
   wireScriptCutoverHolds,
   wireCutoverTally,
@@ -126,6 +128,37 @@ describe('the cutover counts (RFC §8)', () => {
     const hour = await readWireCounts(async (w) => counts([], w), now, 1);
     expect(hour).toMatchObject({ since: new Date(now.getTime() - 3_600_000).toISOString() });
     expect(wireScriptCutoverHolds(counts([row('signed-accepted', 'valid', 1), row('legacy-accepted', 'valid', 2)]), SCRIPT, 1)).toEqual(['2 legacy acceptances in the last 1 hour']);
+  });
+});
+
+describe('the counts an isolate keeps', () => {
+  it('are read once a window within five minutes, again after, a failed read every time, and each window apart', async () => {
+    let at = 0;
+    let reads = 0;
+    const cache = wireCountsCache({ now: () => at });
+    const load = <T extends object>(value: T) => async () => (reads++, value);
+    const first = counts([row('signed-accepted', 'valid', 1)]);
+    expect(await cache.read(['fleet', 24], load(first))).toBe(first);
+    at = WIRE_COUNTS_TTL_MS - 1;
+    expect(await cache.read(['fleet', 24], load(counts([])))).toBe(first);
+    expect(reads).toBe(1);
+    // Another window is its own read.
+    expect(await cache.read(['fleet', 1], load(counts([])))).not.toBe(first);
+    at = WIRE_COUNTS_TTL_MS;
+    const fresh = counts([]);
+    expect(await cache.read(['fleet', 24], load(fresh))).toBe(fresh);
+    expect(reads).toBe(3);
+    // The log store busy is not kept: the next pass reads again.
+    const unread = { unread: `${H.unread}: the log store was busy` };
+    expect(await cache.read(['traffic', 24, ['acme']], load(unread))).toBe(unread);
+    expect(await cache.read(['traffic', 24, ['acme']], load(first))).toBe(first);
+    expect(reads).toBe(5);
+    expect(WIRE_COUNTS_TTL_MS).toBe(300_000);
+    // Past its size, the oldest window goes first.
+    const one = wireCountsCache({ max: 1, now: () => 0 });
+    await one.read(['fleet', 1], load(first));
+    await one.read(['fleet', 2], load(first));
+    expect(await one.read(['fleet', 1], load(fresh))).toBe(fresh);
   });
 });
 

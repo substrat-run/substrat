@@ -31,7 +31,7 @@ import {
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
-import { wireScriptWindow, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
+import { wireCountsCache, wireScriptWindow, WIRE_COUNTS_TTL_MS, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow, type WireCountsCache } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
@@ -170,9 +170,10 @@ describe('the readiness report', () => {
       scripts.set(script, [...body.bindings.map((b) => ({ ...b })), ...kept]);
     },
   };
-  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader) =>
+  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader, wireCountsCache?: WireCountsCache) =>
     createControlPlaneApi({
       ...(observability ? { observability } : {}),
+      ...(wireCountsCache ? { wireCountsCache } : {}),
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
@@ -719,6 +720,37 @@ describe('the readiness report', () => {
     // A stored manifest that does not parse holds its scripts by name, and fails no page.
     vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
     expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
+  });
+
+  it('the walk and the report read the window’s counts once within five minutes, through the isolate’s cache', async () => {
+    let at = 0;
+    const read = { fleet: 0, traffic: 0 };
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => (read.fleet++, {
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+      wireDeploymentCounts: async ({ since, until }: { since: string; until: string }) => (read.traffic++, { since, until, rows: [], sampled: false, complete: true }),
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => at }));
+    await vertical(app, 'flip-cached');
+    read.fleet = read.traffic = 0;
+    const pass = async () => {
+      expect((await post(app, '/wire-auth/walk', { limit: 50 })).status).toBe(200);
+      expect((await post(app, '/wire-auth/readiness', { limit: 50 })).status).toBe(200);
+    };
+    await pass();
+    // The window's two hours, read once; the page's scripts, once.
+    expect(read).toEqual({ fleet: 2, traffic: 1 });
+    at = WIRE_COUNTS_TTL_MS - 1;
+    await pass();
+    expect(read).toEqual({ fleet: 2, traffic: 1 });
+    at = WIRE_COUNTS_TTL_MS;
+    await pass();
+    expect(read).toEqual({ fleet: 4, traffic: 2 });
   });
 
   it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {
