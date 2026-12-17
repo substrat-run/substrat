@@ -41,6 +41,12 @@ export interface PassPublicReadsEnv {
 
 const refused = (status: 400 | 503, detail: string): PassPublicReadAdmission => ({ ok: false, status, detail });
 
+/**
+ * The line written when a binding names no app: its props are absent, which an upload never leaves them,
+ * so the script's bindings were written without them since. Every read is refused until it is pushed again.
+ */
+export const PASS_READ_NO_APP = 'pass-public-reads refused a read: its binding names no app (no props); push the script again';
+
 /** The app the binding names, or null when the binding carries no props an upload wrote. */
 function appOf(rawProps: unknown): string | null {
   const props = passPublicReadsProps.safeParse(rawProps);
@@ -57,7 +63,12 @@ export async function admitPassRead(
 ): Promise<PassPublicReadAdmission> {
   const app = appOf(rawProps);
   // Fails closed: a binding with no app an upload wrote counts against nobody, so nothing is sent.
-  if (app === null) return refused(503, 'this binding names no app, so the public read cannot be counted and none is sent (D-86)');
+  if (app === null) {
+    // One line, so a binding that lost its props is seen: the run's tenant and scope, never anything else.
+    const ids = passPublicReadClaim.safeParse(rawClaim);
+    console.warn(JSON.stringify({ message: PASS_READ_NO_APP, tenantId: ids.success ? ids.data.tenantId : null, scopeId: ids.success ? ids.data.scopeId : null }));
+    return refused(503, 'this binding names no app, so the public read cannot be counted and none is sent (D-86)');
+  }
   const claim = passPublicReadClaim.safeParse(rawClaim);
   if (!claim.success) return refused(400, 'a public read is counted against the tenant and scope of the run it is for, named as { tenantId, scopeId } and nothing else (D-86)');
   const request = passPublicReadAdmit.safeParse(rawRequest);

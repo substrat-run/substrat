@@ -394,12 +394,13 @@ export const peopleMasterChoices = z.object({
  * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
  * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
  * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
- * `plugin: false` and nothing to choose.
+ * `plugin: false` and nothing to choose. An `optional` use (D-89) owes no choice: left unchosen, the
+ * install leaves it unbound.
  */
 export const contractChoices = z.object({
   plugin: z.boolean(),
   hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
-  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  uses: z.array(z.object({ contract: z.string(), optional: z.boolean().optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
   refusal: z.string().nullable(),
 });
 

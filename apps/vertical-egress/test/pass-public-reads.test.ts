@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { type Env } from '../src/worker.js';
 import { PublicReadBudget, type BudgetDay } from '../src/public-read-budget.js';
-import { admitPassRead, settlePassRead } from '../src/pass-public-reads.js';
+import { admitPassRead, PASS_READ_NO_APP, settlePassRead } from '../src/pass-public-reads.js';
 
 /**
  * D-86, owner decision 2026-12-09 (option b): a container pass's public reads are admitted and settled
@@ -94,11 +94,14 @@ describe("a container pass's public reads, through the egress worker's entrypoin
     // A claim that names an app is not read past: it is refused, and nothing is counted.
     expect(await admitPassRead(env, { app: 'feeds' }, { ...claim, app: 'billing' }, { maxBytes: 8 })).toMatchObject({ ok: false, status: 400 });
     expect(await settlePassRead(env, { app: 'feeds' }, { ...claim, app: 'billing' }, { day: '2026-12-09', hold: 'h', bytes: 0 })).toBe(false);
-    // A binding with no props an upload wrote counts against nobody, and sends nothing.
+    // A binding with no props an upload wrote counts against nobody, and sends nothing; each says so in one line.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     for (const props of [undefined, {}, { app: 'feeds', tenant: TENANT }, { app: 'Not A Slug' }]) {
       expect(await admitPassRead(env, props, claim, { maxBytes: 8 })).toMatchObject({ ok: false, status: 503 });
     }
     expect(b.names()).toEqual([]);
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual(Array(4).fill({ message: PASS_READ_NO_APP, tenantId: TENANT, scopeId: SCOPE }));
+    warn.mockRestore();
 
     expect(await admitPassRead(env, { app: 'feeds' }, claim, { maxBytes: 8 })).toMatchObject({ ok: true });
     expect(b.names()).toEqual([`${TENANT}/feeds`]);
