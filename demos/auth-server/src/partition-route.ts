@@ -57,7 +57,8 @@ export const PERSON_MODELS: ReadonlySet<string> = new Set([
   'oauthConsent',
 ]);
 
-export type Claim = 'email' | 'provider-account' | 'oauth-token';
+/** `scim-user-name` is the `userName` a SCIM master provisioned a person under (`scim-store.ts`), lowercased. */
+export type Claim = 'email' | 'provider-account' | 'oauth-token' | 'scim-user-name';
 
 /**
  * Where a query goes.

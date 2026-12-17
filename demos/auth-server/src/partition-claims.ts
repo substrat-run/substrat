@@ -14,6 +14,8 @@ import { normalizedKey, type Claim } from './partition-route.js';
  *   their first address chose. It holds until released. A second claim for the same bucket is
  *   kept rather than refused: that row lands in the same partition, whose `user.email UNIQUE`
  *   refuses a duplicate itself.
+ * - `scim-user-name` is unique in the same way: the `userName` a SCIM master provisioned a person
+ *   under, which `scim_user.user_name UNIQUE` holds only within one partition.
  * - `provider-account` and `oauth-token` are pointers, overwritten by the newest row. A token's
  *   claim carries the token's expiry and is pruned with it; a stale pointer only ever leads to a
  *   partition that answers "no such row".
@@ -27,6 +29,9 @@ export function claimKey(kind: Claim, value: string): string {
   return kind === 'email' ? normalizedKey(value) : value;
 }
 
+/** The claims refused when another bucket holds them; the others are pointers, written over. */
+const UNIQUE: ReadonlySet<Claim> = new Set(['email', 'scim-user-name']);
+
 /** Where `value` is, or `undefined` when nothing claims it. */
 export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBucket | undefined {
   const row = sql
@@ -36,7 +41,7 @@ export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBuck
 }
 
 /**
- * Claim `value` for `bucket`. A unique claim (`email`) already held for another bucket is refused
+ * Claim `value` for `bucket`. A unique claim (`email`, `scim-user-name`) already held for another bucket is refused
  * (`false`); held for the same bucket it is kept (`true`). A pointer is written over.
  */
 export function putClaim(
@@ -47,7 +52,7 @@ export function putClaim(
   expiresAt?: number,
 ): boolean {
   const key = claimKey(kind, value);
-  if (kind !== 'email') {
+  if (!UNIQUE.has(kind)) {
     sql.exec(
       'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, ?)',
       kind,

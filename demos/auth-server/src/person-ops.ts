@@ -1,5 +1,6 @@
 import type { SqlExec } from './introspect.js';
 import { applyPlaceReportHere, dropMembers, membershipsOf } from './places.js';
+import { scimApply, scimByEmail, scimByExternalId, scimByPersonalNumber, scimByUserName, scimPage, scimPerson, userCount } from './scim-store.js';
 import { adminsOtherThan, erasePersonRows, erasureSubject, eraseVerifications, roleOf, verificationsOf } from './user-erasure.js';
 import { clientActivityRows, readActivity, recordClientToken, recordLogin, type UserActivity } from './user-activity.js';
 
@@ -149,6 +150,14 @@ export const PERSON_OPS = {
   erasePersonRows,
   roleOf,
   adminsOtherThan,
+  scimPerson,
+  scimByUserName,
+  scimByEmail,
+  scimByExternalId,
+  scimByPersonalNumber,
+  userCount,
+  scimPage,
+  scimApply,
 } as const;
 
 export type PersonOps = typeof PERSON_OPS;

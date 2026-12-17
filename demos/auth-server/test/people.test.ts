@@ -16,6 +16,8 @@ import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
 import { applyReport, placesWhere, registerPlace } from '../src/places.js';
 import { adminErasePerson } from '../src/user-erasure.js';
+import { normalizePersonalNumber } from '../src/personal-number.js';
+import { BANKID_SCHEMA, scimApp } from '../src/scim.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
 /**
@@ -309,5 +311,111 @@ describe('erasing a person whose rows are spread across partitions', () => {
     const other = partitionDbs.find((db) => db !== home && (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n)!;
     other.prepare("UPDATE user SET role = 'admin' WHERE id = (SELECT id FROM user LIMIT 1)").run();
     expect(await adminErasePerson(issuer, people, ada, 'some-administrator')).toEqual({ erased: ada });
+  });
+});
+
+describe('SCIM on a partitioned issuer', () => {
+  const PROVISIONER = 'people-scim';
+  const USER = 'urn:ietf:params:scim:schemas:core:2.0:User';
+  const PATCH = 'urn:ietf:params:scim:api:messages:2.0:PatchOp';
+  const BULK = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest';
+  const pnr = (() => {
+    for (let c = 0; c <= 9; c++) if (!('refused' in normalizePersonalNumber(`19800101238${c}`))) return `19800101238${c}`;
+    throw new Error('unreachable');
+  })();
+  const app = () =>
+    scimApp({
+      sql: sqlOver(configDb),
+      verify: async () => ({ azp: PROVISIONER, sub: PROVISIONER, scope: 'users:provision' }),
+      machineScopes: () => ['users:provision'],
+      issuer: ORIGIN,
+      transaction: (fn) => configDb.transaction(fn)(),
+      people,
+    });
+  const scim = async (path: string, init: { method?: string; body?: unknown } = {}) => {
+    const res = await app().request(`${ORIGIN}/scim/v2${path}`, {
+      method: init.method ?? 'GET',
+      headers: { authorization: 'Bearer machine', 'content-type': 'application/scim+json' },
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    return { status: res.status, body: (res.status === 204 ? null : await res.json()) as Record<string, unknown> & { Resources?: { id: string }[] } };
+  };
+  const claimOf = async (kind: Parameters<typeof findClaim>[1], value: string) => findClaim(sqlOver(await homeOf(value)), kind, value);
+  const everyone = () => partitionDbs.reduce((n, db) => n + (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n, 0);
+
+  beforeAll(() => {
+    configDb
+      .prepare(
+        `INSERT INTO oauth_client (id, client_id, name, redirect_uris, grant_types, client_credentials_scopes, created_at, updated_at)
+         VALUES (?, ?, 'Provisioner', '[]', '["client_credentials"]', '["users:provision"]', 0, 0)`,
+      )
+      .run(PROVISIONER, PROVISIONER);
+  });
+
+  it('places a provisioned person by their address, finds them by every key, and moves their claims with a change', async () => {
+    const created = await scim('/Users', {
+      method: 'POST',
+      body: { schemas: [USER, BANKID_SCHEMA], userName: 'Dee-1', externalId: 'ext-dee', emails: [{ value: 'dee@people.test' }], [BANKID_SCHEMA]: { personalNumber: pnr } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const home = await homeOf('dee@people.test');
+    expect(home.prepare('SELECT user_name, client_id FROM scim_user WHERE user_id = ?').get(id)).toEqual({ user_name: 'dee-1', client_id: PROVISIONER });
+    expect(await claimOf('scim-user-name', 'dee-1')).toBe(await claimOf('email', 'dee@people.test'));
+
+    const ids = async (filter: string) => ((await scim(`/Users?filter=${encodeURIComponent(filter)}`)).body.Resources ?? []).map((r) => r.id);
+    expect(await ids('userName eq "DEE-1"')).toEqual([id]);
+    expect(await ids('emails.value eq "dee@people.test"')).toEqual([id]);
+    expect(await ids('externalId eq "ext-dee"')).toEqual([id]);
+    expect((await scim('/Users')).body.totalResults).toBe(everyone());
+
+    // Another account may not take the userName or the personal number, wherever it would be placed.
+    expect((await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'dee-1', emails: [{ value: 'other@people.test' }] } })).status).toBe(409);
+    expect(
+      (await scim('/Users', { method: 'POST', body: { schemas: [USER, BANKID_SCHEMA], userName: 'other', [BANKID_SCHEMA]: { personalNumber: pnr } } })).status,
+    ).toBe(409);
+
+    const patched = await scim(`/Users/${id}`, {
+      method: 'PATCH',
+      body: { schemas: [PATCH], Operations: [{ op: 'replace', value: { userName: 'dee-2', emails: [{ value: 'dee2@people.test' }] } }] },
+    });
+    expect(patched.status).toBe(200);
+    expect(await ids('userName eq "dee-1"')).toEqual([]);
+    expect(await ids('userName eq "dee-2"')).toEqual([id]);
+    expect(await claimOf('scim-user-name', 'dee-1')).toBeUndefined();
+    expect(await claimOf('email', 'dee@people.test')).toBeUndefined();
+
+    expect((await scim(`/Users/${id}`, { method: 'DELETE' })).status).toBe(204);
+    expect(await claimOf('scim-user-name', 'dee-2')).toBeUndefined();
+    expect(await claimOf('email', 'dee2@people.test')).toBeUndefined();
+    expect(await claimOf('provider-account', `bankid:${pnr}`)).toBeUndefined();
+    expect((await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'dee-2', emails: [{ value: 'dee2@people.test' }] } })).status).toBe(201);
+  });
+
+  it('answers a dry-run Bulk from what its earlier operations would have written, and writes nothing', async () => {
+    const before = everyone();
+    const res = await scim('/Bulk?dryRun=true', {
+      method: 'POST',
+      body: {
+        schemas: [BULK],
+        Operations: [
+          { method: 'POST', bulkId: 'eve', path: '/Users', data: { schemas: [USER], userName: 'eve', emails: [{ value: 'eve@people.test' }] } },
+          { method: 'POST', bulkId: 'dup', path: '/Users', data: { schemas: [USER], userName: 'eve-again', emails: [{ value: 'eve@people.test' }] } },
+          { method: 'PATCH', path: '/Users/bulkId:eve', data: { schemas: [PATCH], Operations: [{ op: 'replace', path: 'displayName', value: 'Eve E.' }] } },
+        ],
+      },
+    });
+    expect((res.body.Operations as { status: string }[]).map((o) => o.status)).toEqual(['201', '409', '200']);
+    expect(everyone()).toBe(before);
+    expect(await claimOf('email', 'eve@people.test')).toBeUndefined();
+  });
+
+  it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {
+    // A claim with no row behind it reads as free, and is still held: the race, frozen.
+    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'));
+    const res = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'fay', emails: [{ value: 'fay@people.test' }] } });
+    expect(res).toMatchObject({ status: 409, body: { scimType: 'uniqueness' } });
+    expect(await claimOf('email', 'fay@people.test')).toBeUndefined();
+    expect(partitionDbs.some((db) => db.prepare("SELECT 1 FROM user WHERE email = 'fay@people.test'").get())).toBe(false);
   });
 });

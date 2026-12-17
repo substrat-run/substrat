@@ -28,6 +28,14 @@ export interface People {
   ofUser<K extends PersonOpName>(userId: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
   /** `op` over the store holding the person this address is claimed for. */
   ofEmail<K extends PersonOpName>(email: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
+  /** `op` over the store holding the person `value` is claimed for, as `kind`. */
+  ofClaim<K extends PersonOpName>(kind: Claim, value: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
+  /**
+   * Claim `value` for the person `ownerId`, before the issuer's own code writes the row that holds
+   * it. `false` when a unique claim is held for somebody else. One object keeps no claims, and its
+   * own unique indexes refuse a duplicate, so there it is always `true`.
+   */
+  claim(kind: Claim, value: string, ownerId: string): Promise<boolean>;
   /**
    * Give back the claim a row of `ownerId` held, once the issuer's own code has deleted the row
    * (an account's, by provider). One object keeps no claims, so there it is nothing.
@@ -57,6 +65,8 @@ export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn(
   return {
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
+    ofClaim: (_kind, _value, op, ...args) => run(op, args),
+    claim: async () => true,
     release: async () => undefined,
     everywhere: async (op, ...args) => [await run(op, args)],
     inOneObject: true,
@@ -73,16 +83,22 @@ export interface PersonStore {
 export function partitionedPeople(count: number, store: (index: number) => PersonStore): People {
   partitionOf(0, count); // refuses a count that is not a power of two, at construction
   const inBucket = (bucket: number) => store(partitionOf(bucket, count));
-  return {
+  const people: People = {
     async ofUser(userId, op, ...args) {
       const bucket = carriedBucket(userId);
       if (bucket === undefined) return undefined;
       return (await inBucket(bucket).run(op, args)) as never;
     },
-    async ofEmail(email, op, ...args) {
-      const bucket = await inBucket(await hashedBucket(email)).claims.find('email', email);
+    ofEmail: (email, op, ...args) => people.ofClaim('email', email, op, ...args),
+    async ofClaim(kind, value, op, ...args) {
+      const bucket = await inBucket(await hashedBucket(value)).claims.find(kind, value);
       if (bucket === undefined || bucket === null) return undefined;
       return (await inBucket(bucket).run(op, args)) as never;
+    },
+    async claim(kind, value, ownerId) {
+      const bucket = carriedBucket(ownerId);
+      if (bucket === undefined) throw new RangeError(`'${ownerId}' carries no partition`);
+      return inBucket(await hashedBucket(value)).claims.put(kind, value, bucket);
     },
     async release(kind, value, ownerId) {
       const bucket = carriedBucket(ownerId);
@@ -94,4 +110,5 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
     },
     inOneObject: false,
   };
+  return people;
 }

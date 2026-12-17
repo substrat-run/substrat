@@ -1233,6 +1233,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         machineScopes,
         issuer: issuer(),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
+        people: this.people(),
       }).fetch(request);
     }
     // The install's page template and this request's variables (#3350, `page-template-data.ts`).
