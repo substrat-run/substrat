@@ -90,6 +90,13 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const receipts = await host.admin.auditLog(staff, { action: 'shredAdminArchive', actor: staff });
         expect(receipts.map((r) => r.after)).toEqual([{ owner, keyDestroyed: true, tombstoned: true }]);
         await expect(host.admin.shredAdminArchive!(staff, t)).rejects.toThrow('not an archive owner');
+
+        // The owner's rule (2026-12-17): a tenant's archive lives as long as the tenant, and goes with its reap.
+        const gone = await newTenant(host, staff);
+        expect(await host.admin.sealAdminArchive!(staff, [{ owner: `tenant:${gone}`, plaintext: '{}' }])).not.toEqual([null]);
+        await host.admin.setTenantStatus(staff, gone, 'deleting');
+        await host.admin.reapTenant(staff, gone);
+        expect(await host.admin.sealAdminArchive!(staff, [{ owner: `tenant:${gone}`, plaintext: '{}' }])).toEqual([null]);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
         await cleanup();
