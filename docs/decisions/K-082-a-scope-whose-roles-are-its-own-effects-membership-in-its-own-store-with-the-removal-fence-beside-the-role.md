@@ -1,0 +1,111 @@
+---
+id: K-82
+date: 2026-12-17
+layer: kernel
+title: "A scope whose roles are its own effects membership in its own store, with the removal fence beside the role"
+status: proposed
+aliases: []
+amends: ["K-22"]
+tracking: ["#1343"]
+---
+
+# K-82 — A scope whose roles are its own effects membership in its own store, with the removal fence beside the role
+
+> **Proposed 2026-12-17.** The owner decided on 2026-12-17 that the dashboard's later permission
+> writes are made in the dashboard scope itself, by a scope-level membership executor, and asked
+> for this record before any of its code
+> ([dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md), phase 2b).
+> Nothing in it is built. What is built is in [target-architecture.md](../target-architecture.md),
+> and only there.
+
+**The membership executor gains a second level, `scope`, for a scope whose roles are its own.** K-22
+put membership in the directory and refused it in the scope, because membership there is a
+tenant-wide fact and the scope would hold one of N copies of it. Some scopes' roles are not tenant-wide
+facts: the dashboard's role definitions, its members' tuples and its two entitlements decide only
+inside the dashboard scope, and as tenant rows the control plane's host would project them into every
+app scope of the team. For such a scope, there is exactly one copy, and it is the scope's. A host may
+mount the executor at `level: 'scope'` for it, and the executor then effects `member.add-requested` and
+`member.remove-requested` in that scope's own store instead of the directory.
+
+**The scope is the one the request was emitted in, and no other.** A request names no scope; the
+executor writes where the emitting operation ran. A module cannot point it at another scope, and a
+scope whose roles the tenant projects refuses a scope-level mount: two writers of one role would be
+the hazard K-22 rejected.
+
+**One scope task holds the fence, the bound, the role and its trail.** An add reads the person's
+removal fence, asks the inviter's bound (K-21's set comparison, at the scope node, as
+`assignScopeRoleBounded` asks it) and writes the role, in one task of the scope's object. A removal
+asks the remover's bound, takes every scope role the person holds (`revokeScopeRolesBounded`'s rule)
+and raises the fence, in one task too, and a removal that took nothing still raises it. Today the
+executor refuses a scope level because the role would sit in the scope while the fence sits in the
+directory, so an add could always land between a removal's two writes. With both in the scope's own
+store, that interleave cannot happen.
+
+**Removal wins by order alone.** The request and the fence share the scope's clock and its outbox
+order, so a removal emitted after the add was requested refuses it, and the five-minute skew the
+tenant level keeps for two unordered clocks (`MEMBERSHIP_REMOVAL_SKEW_MS`) is not applied. Someone
+removed and invited again a minute later joins.
+
+**The rest of the executor holds unchanged.** A refusal is terminal and journaled, a delivered event
+never reaches its handler again, every write is idempotent, the inviter and remover are the kernel's
+stamped actors, and one invitation admits one join. A role carrying a key reserved to a system
+principal is refused at every door, as #2430 and #2447 decided.
+
+**What the executor does not write.** Role definitions and entitlements are constants of the host's
+code: the host seats them in its scope when it provisions the scope and again when its code changes,
+through the scope's own role door, which judges reserved keys. The first owner's seat is made by the
+host at provisioning through a person's door, as today. An org is a directory record, so `orgs: 'join'`
+is refused at scope level. The person's identity link belongs to the team's record in the tenant's
+directory (K-68) and is written there. A person with a link and no role in the scope holds nothing in
+it.
+
+## Why
+
+**The dashboard's permission rows must not become tenant rows.** As rows in the shared tenant, the
+dashboard's role definitions and tuples would be projected into every app scope the team runs, and
+`invites` is the invites module's own entitlement key, so it would entitle that module in the team's
+apps. The owner decided on 2026-12-17 that they stay with the dashboard scope.
+
+**Once they stay there, the writes must go there too.** The dashboard's local directory is to be
+retired (K-68). After its binding is removed, the owner seat, an invite accepted, a member removed or
+leaving and a role reconcile would have nowhere to land. Writing them where they are read keeps one
+store for each fact.
+
+**The kernel already has the atomic half.** The bounded scope doors (`assignScopeRoleBounded`,
+`changeScopeRoleBounded`, `revokeScopeRolesBounded`) each check and write in one scope task. What was
+missing is the fence beside them, and the executor's journal, retries and refusal reports in front of
+them. This record adds the first and reuses the second.
+
+## Alternatives rejected
+
+- **Tenant-level rows in the shared directory.** They are projected into every app scope of the team
+  (above).
+- **Keep the local directory as a store for these rows alone.** The owner chose against it on
+  2026-12-17: the binding and the class would stay, and K-68's retirement would stop half done.
+- **The role in the scope, the fence in a directory.** That is the interleave the executor refuses
+  today.
+- **The module grants the role itself, with `ctx.grant`.** A membership is a role at the scope node,
+  not a grant on one entity, and `ctx.grant` requires an entity. The executor also keeps the trail and
+  the retry that a module's own transaction does not have.
+
+## What it changes in the build
+
+- The kernel: `MembershipExecutorOptions.level` admits `'scope'`. The executor resolves the scope from
+  the delivery's own scope, and reads and raises a removal fence held in that scope's store, beside its
+  tuples. The fence is a new spine table in the scope, so the pull request that adds it is a migration
+  checkpoint.
+- Both hosts: a scope-level add and removal each run as one task of the scope's object; a scope-level
+  mount on a scope whose roles the tenant projects is refused at registration.
+- The dashboard: `registerDashboardMembership` mounts at scope level behind phase 2b's switch, which is
+  off by default. While it is on, each write is also made in the local directory, so switching it off
+  decides exactly as before. That pull request is a permission checkpoint.
+- A contract suite both adapters run: an add after a removal is refused, an add and a removal raced in
+  either order end with the removal winning, and a scope-level mount on a projected scope is refused.
+
+## Questions for the owner
+
+| | Question | Recommended |
+|---|---|---|
+| Q1 | Does a removal at scope level drop the five-minute skew, so someone removed can be invited back at once? | Yes: one store, one order, so the skew protects nothing there |
+| Q2 | Where are a scope-level write's admin rows kept: in the scope, beside the role, or in the tenant's directory, as the tenant level keeps them? | In the scope, beside the role, written in the same task, with the same `actor`, `onBehalfOf` and `causedBy` |
+| Q3 | Which scopes may mount it? | Only a scope whose roles its own host declares, which is the dashboard's today. Another host opts in by declaring its roles its own |
