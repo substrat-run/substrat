@@ -2390,6 +2390,17 @@ const listRolesQuery = z.object({
   source: z.string().optional(),
 });
 
+/**
+ * The version the serving record says `ref` runs: the newest major's when it is that script, else the earlier
+ * major served from it (K-65). Null when no record names the script.
+ */
+async function servedOn(admin: HostAdmin, actor: PlatformActorId, slug: string, ref: string): Promise<{ versionId: string; earlierMajor?: number } | null> {
+  const serving = await admin.verticalServing(actor, slug);
+  if (serving?.ref === ref) return { versionId: serving.versionId };
+  const major = (await admin.listVerticals(actor)).find((x) => x.slug === slug)?.earlierMajors?.find((m) => m.ref === ref);
+  return major ? { versionId: major.versionId, earlierMajor: major.major } : null;
+}
+
 /** Every tenant's store bindings for an app, from the ledger, in the shape an upload sends them (#301, #473). */
 async function ledgerStoreBindings(admin: HostAdmin, actor: PlatformActorId, slug: string) {
   return [
@@ -14938,7 +14949,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     actor: PlatformActorId,
     slug: string,
     versionId: string,
-    opts: { earlierMajorEndsAt?: string; earlierMajor?: number; ownLegacyValues?: VerticalBundle['ownLegacyValues'] } = {},
+    opts: {
+      earlierMajorEndsAt?: string;
+      earlierMajor?: number;
+      ownLegacyValues?: VerticalBundle['ownLegacyValues'];
+      /**
+       * A re-serve of the version the record names for this script, which moves nothing: a store attach's
+       * fallback (`reuploadForStores`). Nothing orders its upload against a promote's upload to the same
+       * script, so it is held three ways. Refused (409, nothing uploaded) once the record names another
+       * version, or when it would add a class. It writes no record: there is nothing to change, and the
+       * record's compare-and-set does not compare the version, so a write could move it back over a serve
+       * recorded meanwhile. And after the upload it reads the record again: one naming another version
+       * now is served again, since the script may run this older code while the record names that one, and
+       * if that fails too the step fails loudly (500, `SERVE_SUPERSEDED_ON_SCRIPT`) naming the script.
+       */
+      whileServed?: true;
+      /** That repair itself, which does not repair again. */
+      repairing?: true;
+    } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
     const version = await admin.getVersion(actor, versionId, slug);
@@ -14970,6 +14998,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       : (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.major === opts.earlierMajor) ?? null;
     if (opts.earlierMajor !== undefined && !target) {
       throw new ControlPlaneError(409, `major ${opts.earlierMajor} of '${slug}' is not an earlier major still served`);
+    }
+    if (opts.whileServed) {
+      const runs = target ? target.versionId : serving?.versionId;
+      if (runs !== versionId) {
+        throw new ControlPlaneError(
+          409,
+          `${target ? `major ${target.major} of '${slug}'` : `'${slug}'`} is served at ${runs ? `version ${runs}` : 'no version'} now, not ${versionId}: nothing was uploaded; try again`,
+        );
+      }
     }
     const earlierBase = target
       ? { ref: target.ref, versionId: target.versionId, doClasses: target.doClasses, migrationTag: target.migrationTag }
@@ -15004,6 +15041,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
+    if (opts.whileServed && (!prior || doClasses.some((cls) => !prior.doClasses.includes(cls)))) {
+      throw new ControlPlaneError(409, `serving version ${versionId} of '${slug}' again would add a Durable Object class to '${ref}': nothing was uploaded; promote it instead`);
+    }
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
     // replaces the script's set, so deriving from the ledger (not from what the script
@@ -15098,6 +15138,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         : undefined,
     );
     await recordWireUpload(admin, actor, versionId, wire);
+    if (opts.whileServed) {
+      const now = await servedOn(admin, actor, slug, ref);
+      if (now?.versionId === versionId) return;
+      const loud = (detail: string): never => {
+        console.error(JSON.stringify({ message: SERVE_SUPERSEDED_ON_SCRIPT, vertical: slug, script: ref, uploaded: versionId, recorded: now?.versionId ?? null, detail }));
+        throw new ControlPlaneError(
+          500,
+          `the script '${ref}' of '${slug}' may run version ${versionId}, which its serving record no longer names ` +
+            `(${now ? `it names ${now.versionId}` : 'it names no version on that script'}): ${detail}; serve the recorded version again`,
+        );
+      };
+      if (!now || opts.repairing) return loud('a serve was recorded while this upload ran');
+      console.warn(JSON.stringify({ message: SERVE_MOVED_DURING_RESERVE, vertical: slug, script: ref, uploaded: versionId, recorded: now.versionId }));
+      try {
+        return await serveVersionInPlace(admin, actor, slug, now.versionId, {
+          whileServed: true,
+          repairing: true,
+          ...(now.earlierMajor !== undefined ? { earlierMajor: now.earlierMajor } : {}),
+          // Values of its own are given again by name, as the upload this repairs gave them.
+          ...(opts.ownLegacyValues ? { ownLegacyValues: { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } } : {}),
+        });
+      } catch (e) {
+        if (e instanceof ControlPlaneError && e.status === 500) throw e;
+        return loud(`serving it again failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
     const addedClasses = prior ? doClasses.some((cls) => !prior.doClasses.includes(cls)) : false;
     // #2577: `serving`'s class set and tag are what the upload's migration was diffed from, so the
     // record lands only while the row still holds them; a serve that moved only the ref and version
@@ -21841,7 +21907,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * the store was for, uploaded again from its stored modules as the upload that serves it did. The
    * ledger's store bindings ride along (the new one with them) and every door keeps its props, which a
    * settings write cannot (#4792). A serving script, the newest major's or an earlier one's, is served
-   * again running the version it runs; a version's own script is uploaded again as its push did, stores
+   * again running the version it runs, never another: refused once a promote or a release into that major
+   * has moved the record, and served again at what the record names when one lands during the upload
+   * (`serveVersionInPlace`'s `whileServed`); a version's own script is uploaded again as its push did, stores
    * added. It mints only what any upload of the app mints: values of its own where the shared-credential
    * withdrawal names the app, as its push and promote did. Where it does not, a script holding values of
    * its own (a re-wrap) is refused instead, since the upload would give it the shared ones back (re-wrap
@@ -21864,9 +21932,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // them refuses (409, nothing uploaded) rather than carrying the shared ones onto it.
       const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
       const serving = await admin.verticalServing(actor, slug);
-      if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId, own ? { ownLegacyValues: own } : {});
+      // A re-serve of what runs, held against a serve recorded meanwhile (`whileServed`).
+      if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId, { whileServed: true, ...(own ? { ownLegacyValues: own } : {}) });
       const major = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.ref === scriptRef);
-      if (major) return serveVersionInPlace(admin, actor, slug, major.versionId, { earlierMajor: major.major, ...(own ? { ownLegacyValues: own } : {}) });
+      if (major) return serveVersionInPlace(admin, actor, slug, major.versionId, { earlierMajor: major.major, whileServed: true, ...(own ? { ownLegacyValues: own } : {}) });
       const version = (await admin.listVersions(actor, slug)).find((v) => v.deploymentRef === scriptRef);
       if (version) return uploadVersionScriptAgain(admin, actor, slug, version.id, own, scriptRef, true);
       throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': it is no script of '${slug}' this plane uploads`);
@@ -22203,10 +22272,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   return app;
 }
 
-/** Why the version script re-upload leaves a script alone: it holds values of its own, which it mints none of. */
 /** Why a store attach does not upload a script holding values of its own (`reuploadForStores`). */
 const STORE_ATTACH_OWN_VALUES =
   'it holds values of its own, and an upload that mints nothing would give it the shared ones back; re-wrap it, or push its app again';
+/** A re-serve that moves nothing (`whileServed`) found the record naming another version after its upload, and serves that one again. */
+const SERVE_MOVED_DURING_RESERVE = 'a serve was recorded while a store attach uploaded the script again; serving the recorded version again';
+/** A script may run a version its serving record no longer names: the re-serve's repair failed. A person serves the recorded one again. */
+const SERVE_SUPERSEDED_ON_SCRIPT = 'a script may run a version its serving record no longer names';
+/** Why the version script re-upload leaves a script alone: it holds values of its own, which it mints none of. */
 const VERSION_SCRIPT_OWN_VALUES =
   'it holds values of its own, and an upload that mints nothing would give it the shared ones back: not uploaded; re-wrap it, or push its app again';
 

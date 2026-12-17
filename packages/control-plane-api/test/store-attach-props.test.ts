@@ -245,6 +245,148 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     await attachedByUpload(m2, mover, slug, uploadsBefore);
   });
 
+  /** The version a script's last upload says it runs. */
+  const runs = (script: string) => (scripts.get(script) ?? []).find((b) => b.name === 'SUBSTRAT_VERSION_ID')?.text;
+  const promote = async (app: ReturnType<typeof appOf>, slug: string, versionId: string) => {
+    const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId }),
+    });
+    expect(res.status, await res.clone().text()).toBe(200);
+  };
+  const install = (app: ReturnType<typeof appOf>, slug: string, t: TenantId) =>
+    app.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'main', name: 'Main' }),
+    });
+  /**
+   * A plane whose uploader runs `during` ahead of the first upload of `versionId` to `script` once armed, so a
+   * promote's upload and record land while the store attach's upload is in flight and the attach's lands last.
+   */
+  const racing = () => {
+    const real = createWfpUploader({ accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' } });
+    const hooks: { script: string; versionId: string; during: () => Promise<void> }[] = [];
+    const app = appOf({
+      deployVertical: async (ref, bundle, inPlace) => {
+        const at = hooks.findIndex((h) => h.script === ref && h.versionId === bundle.versionId);
+        if (at >= 0) await hooks.splice(at, 1)[0]!.during();
+        return real(ref, bundle, inPlace);
+      },
+    });
+    return { app, hooks };
+  };
+
+  it('a store attach never serves a version the record no longer names: refused before its upload once a promote has moved it', async () => {
+    let stale: Awaited<ReturnType<typeof host.admin.verticalServing>> | undefined;
+    const app = appOf({ patchScriptBindings: async (...a) => { stale = staleRecord; return patcher(...a); } });
+    const t = await tenant('stale-co');
+    const { slug, stem } = await served(app, 'stale-co', '0.1.0', true);
+    const staleRecord = await host.admin.verticalServing(staff, slug);
+    const v2 = await pushed(app, 'stale-co', '0.2.0', true);
+    await promote(app, slug, v2.id);
+    // The fallback read the record before the promote's write: it names the version served before.
+    const read = host.admin.verticalServing.bind(host.admin);
+    vi.spyOn(host.admin, 'verticalServing').mockImplementation(async (...a) => {
+      const once = stale;
+      stale = undefined;
+      return once ?? read(...a);
+    });
+    const held = structuredClone(scripts.get(stem));
+    const before = uploads.length;
+    const res = await install(app, slug, t);
+    expect(res.status).toBe(409);
+    expect(await res.text()).toContain(`is served at version ${v2.id} now, not ${staleRecord!.versionId}: nothing was uploaded`);
+    expect(uploads.length).toBe(before);
+    expect(settingsWrites).toEqual([]);
+    expect(scripts.get(stem)).toEqual(held);
+    expect(runs(stem)).toBe(v2.id);
+  });
+
+  it('on an earlier major\'s script, likewise refused once a release into that major has moved its entry (K-65)', async () => {
+    let stale: Awaited<ReturnType<typeof host.admin.listVerticals>> | undefined;
+    const app = appOf({ patchScriptBindings: async (...a) => { stale = staleList; return patcher(...a); } });
+    const t = await tenant('older-co');
+    const v1 = await pushed(app, 'older-co', '1.0.0', true);
+    const v2 = await pushed(app, 'older-co', '2.0.0', true);
+    const v1b = await pushed(app, 'older-co', '1.1.0', true);
+    const slug = v1.verticalSlug;
+    const stem = stableDeploymentRefFor(slug);
+    await host.admin.setVerticalListed(staff, slug, true);
+    const major1 = { ref: stem, versionId: v1.id, doClasses: ['ScopeDO'], migrationTag: 'v1' };
+    await host.admin.setVerticalServing(staff, slug, major1);
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug } as never);
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.bindScopeVersion(staff, t, s, v1.id);
+    await host.admin.setVerticalServing(
+      staff, slug, { ref: majorServingRefFor(slug, 2), versionId: v2.id, doClasses: ['ScopeDO'], migrationTag: 'v1' }, major1,
+      { supersede: supersedeMajor(1, new Date().toISOString(), '2099-01-01T00:00:00.000Z') },
+    );
+    // The fallback read major 1's entry before a release into that major moved it.
+    const staleList = await host.admin.listVerticals(staff);
+    await host.admin.setVerticalServing(staff, slug, { ...major1, versionId: v1b.id }, major1, { earlierMajor: 1 });
+    const list = host.admin.listVerticals.bind(host.admin);
+    vi.spyOn(host.admin, 'listVerticals').mockImplementation(async (...a) => {
+      const once = stale;
+      stale = undefined;
+      return once ?? list(...a);
+    });
+    scripts.set(stem, [{ type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: slug } }]);
+    const held = structuredClone(scripts.get(stem));
+    const before = uploads.length;
+    const res = await app.request(`/tenants/${t}/scopes/${s}/provision`, { method: 'POST', headers: auth });
+    // The repair answers what the store step met beside the provision, which itself stands.
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(((await res.json()) as { storeError?: string }).storeError).toContain(
+      `major 1 of '${slug}' is served at version ${v1b.id} now, not ${v1.id}: nothing was uploaded`,
+    );
+    expect(uploads.length).toBe(before);
+    expect(settingsWrites).toEqual([]);
+    expect(scripts.get(stem)).toEqual(held);
+  });
+
+  it('a promote recorded while the store attach uploads: the script is served the recorded version again, and the record keeps it', async () => {
+    const { app, hooks } = racing();
+    const t = await tenant('race-co');
+    const { slug, stem } = await served(app, 'race-co', '0.1.0', true);
+    const v1 = (await host.admin.verticalServing(staff, slug))!.versionId;
+    const v2 = await pushed(app, 'race-co', '0.2.0', true);
+    hooks.push({ script: stem, versionId: v1, during: () => promote(app, slug, v2.id) });
+    const warn = vi.spyOn(console, 'warn');
+    const res = await install(app, slug, t);
+    expect(res.status, await res.clone().text()).toBe(201);
+    expect(hooks).toEqual([]);
+    // The record names what the promote served, and so does the script, with the store and the door's props.
+    expect((await host.admin.verticalServing(staff, slug))?.versionId).toBe(v2.id);
+    expect(runs(stem)).toBe(v2.id);
+    expect(scripts.get(stem)).toContainEqual(await storeBinding(t, slug));
+    expect(door(stem)).toMatchObject({ props: { app: slug } });
+    expect(settingsWrites).toEqual([]);
+    expect(warn.mock.calls.flat().join('\n')).toContain('serving the recorded version again');
+  });
+
+  it('a serve recorded during that repair too fails the step loudly, naming the script and both versions', async () => {
+    const { app, hooks } = racing();
+    const t = await tenant('loud-co');
+    const { slug, stem } = await served(app, 'loud-co', '0.1.0', true);
+    const v1 = (await host.admin.verticalServing(staff, slug))!.versionId;
+    const v2 = await pushed(app, 'loud-co', '0.2.0', true);
+    const v3 = await pushed(app, 'loud-co', '0.3.0', true);
+    hooks.push({
+      script: stem,
+      versionId: v1,
+      during: async () => {
+        await promote(app, slug, v2.id);
+        // The next upload of v2 is the repair's.
+        hooks.push({ script: stem, versionId: v2.id, during: () => promote(app, slug, v3.id) });
+      },
+    });
+    const error = vi.spyOn(console, 'error');
+    const res = await install(app, slug, t);
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain(`the script '${stem}' of '${slug}' may run version ${v2.id}, which its serving record no longer names (it names ${v3.id})`);
+    expect(error.mock.calls.flat().join('\n')).toContain('a script may run a version its serving record no longer names');
+  });
+
   it('the drain, which has no upload to fall back to, fails the sibling provision and writes nothing', async () => {
     const app = appOf();
     const t = await tenant('drain-co');
