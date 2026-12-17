@@ -1,4 +1,5 @@
 import type { SqlExec } from './introspect.js';
+import { applyPlaceReportHere, dropMembers, membershipsOf } from './places.js';
 import { clientActivityRows, readActivity, recordClientToken, recordLogin, type UserActivity } from './user-activity.js';
 
 /**
@@ -159,6 +160,9 @@ export const PERSON_OPS = {
   userAddress,
   userImage,
   forgetClient,
+  membershipsOf,
+  applyPlaceReportHere,
+  dropMembers,
 } as const;
 
 export type PersonOps = typeof PERSON_OPS;
