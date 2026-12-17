@@ -51,10 +51,11 @@ describe('compareShadow', () => {
     ['identityMemberships', memberships(['t1', 'p1'], ['t2', 'p2']), memberships(['t2', 'p3']), 'conflicting'],
     ['identityTenants', ['t1', 't2'], ['t2', 't1'], 'same'],
     ['identityTenants', ['t1'], [], 'missing'],
-    ['scopeAccessRefusal', null, active, 'same'],
-    ['scopeAccessRefusal', { code: 'forbidden', message: 'tenant is deleting' }, { ...active, status: 'deleting' }, 'same'],
-    ['scopeAccessRefusal', { code: 'forbidden', message: 'tenant is deleting' }, active, 'conflicting'],
-    ['scopeAccessRefusal', null, undefined, 'missing'],
+    // Scope admission: the tenant row on both sides, by presence and status.
+    ['scopeAccessRefusal', active, { ...active, name: 'Renamed' }, 'same'],
+    ['scopeAccessRefusal', { ...active, status: 'deleting' }, active, 'conflicting'],
+    ['scopeAccessRefusal', active, undefined, 'missing'],
+    ['scopeAccessRefusal', undefined, active, 'extra'],
   ];
   it.each(cases)('%s: local %j against shared %j is %s', (read, local, shared, outcome) => {
     expect(compareShadow(read, local, shared)).toBe(outcome);
@@ -80,14 +81,21 @@ describe('the shadowed directory', () => {
 
   it('asks the shared side only the sampled shadowed reads, and never to publish a login', async () => {
     const shared = { identityMemberships: vi.fn(async () => ({ topology: 'central', memberships: [] })), defineRole: vi.fn(), getTenant: vi.fn(async () => active) };
-    const local = { identityMemberships: async () => ({ topology: 'central', memberships: [] }), defineRole: vi.fn(async () => 'local'), scopeAccessRefusal: async () => null };
+    // The local refusal is about the scope itself (not active yet); the tenant is active on both sides.
+    const refusal = { code: 'forbidden', message: 'scope is provisioning', reason: 'scope_not_active' };
+    const local = {
+      identityMemberships: async () => ({ topology: 'central', memberships: [] }),
+      defineRole: vi.fn(async () => 'local'),
+      scopeAccessRefusal: async () => refusal,
+      getTenant: async () => active,
+    };
     const { stub, lines } = shadowed(local, shared);
     await stub.identityMemberships!('idp', 'sub', { id: 'a1', actor: 'x', at: 'now', publish: true });
     expect(shared.identityMemberships).toHaveBeenCalledWith('idp', 'sub', { id: 'a1', actor: 'x', at: 'now', publish: false });
     expect(await stub.defineRole!('t1', { key: 'owner' })).toBe('local');
     expect(shared.defineRole).not.toHaveBeenCalled();
     // Scope admission is compared as the shared side's rule: the team's tenant status.
-    await stub.scopeAccessRefusal!('t1', 's1');
+    expect(await stub.scopeAccessRefusal!('t1', 's1')).toBe(refusal);
     expect(shared.getTenant).toHaveBeenCalledWith('t1');
     expect(lines.map((l) => [l.read, l.outcome])).toEqual([['identityMemberships', 'same'], ['scopeAccessRefusal', 'same']]);
 

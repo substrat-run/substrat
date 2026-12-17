@@ -80,9 +80,11 @@ function presence(local: unknown, shared: unknown): ShadowOutcome | null {
 }
 
 /**
- * Compare one read's local and shared answers. For `scopeAccessRefusal` the shared answer is the
- * team's shared tenant row (the rule the shared side admits by): admitted locally (a null refusal)
- * agrees with an active shared tenant, refused agrees with any other status.
+ * Compare one read's local and shared answers. For `scopeAccessRefusal` both answers are the team's
+ * tenant row, the local one and the shared one, compared by presence and status only: the shared side
+ * will admit the dashboard scope on its tenant status, and a local refusal about the scope itself (an
+ * unknown scope, one under another tenant, a failed migration, a scope not active yet) is something
+ * the shared tenant row cannot speak to, so it is never compared.
  */
 export function compareShadow(read: ShadowedRead, local: unknown, shared: unknown): ShadowOutcome {
   switch (read) {
@@ -107,9 +109,9 @@ export function compareShadow(read: ShadowedRead, local: unknown, shared: unknow
       return compareKeyed(of(local), of(shared));
     }
     case 'scopeAccessRefusal': {
-      const tenant = shared as Tenantish;
-      if (!tenant) return 'missing';
-      return (local === null) === (tenant.status === 'active') ? 'same' : 'conflicting';
+      const p = presence(local, shared);
+      if (p) return p;
+      return (local as NonNullable<Tenantish>).status === (shared as NonNullable<Tenantish>).status ? 'same' : 'conflicting';
     }
   }
 }
@@ -185,13 +187,20 @@ function shadowedStub(
           (value) => ({ value }),
           () => ({ failed: true as const }),
         );
+        // Scope admission is compared as the tenant row on both sides, so the local row is read beside it.
+        const localTenant = read === 'scopeAccessRefusal'
+          ? Promise.resolve(target.getTenant!(args[0])).then((value) => ({ value }), () => ({ failed: true as const }))
+          : null;
         const answer = await target[key]!(...args);
+        const compared = localTenant ? await localTenant : { value: answer };
+        // The local tenant read failed: there is nothing to compare, and the request keeps its answer.
+        if ('failed' in compared) return answer;
         let timer: ReturnType<typeof setTimeout> | undefined;
         const bound = new Promise<{ slow: true }>((resolve) => { timer = setTimeout(() => resolve({ slow: true }), opts.timeoutMs); });
         const got = await Promise.race([asked, bound]);
         if (timer !== undefined) clearTimeout(timer);
         const outcome: ShadowOutcome =
-          'slow' in got ? 'slow' : 'failed' in got ? 'unreachable' : compareShadow(read, answer, got.value);
+          'slow' in got ? 'slow' : 'failed' in got ? 'unreachable' : compareShadow(read, compared.value, got.value);
         opts.log({ event: 'dashboard.directory-shadow', read, outcome });
         return answer;
       };
