@@ -28,7 +28,7 @@ export type ShadowedRead = (typeof SHADOWED_READS)[number];
 
 /**
  * One compared read. `missing`: local has it, shared does not. `extra`: shared has it, local does not.
- * `conflicting`: both have it and disagree (a different principal, status, name or slug).
+ * `conflicting`: both have it and disagree (a different principal, status or name).
  * `unreachable`: the shared read failed. `slow`: it did not answer within the bound.
  */
 export type ShadowOutcome = 'same' | 'missing' | 'extra' | 'conflicting' | 'unreachable' | 'slow';
@@ -54,7 +54,7 @@ export interface ShadowDeps {
 }
 
 type Membership = { tenant: { id: string }; principal: string };
-type Tenantish = { status: string; name: string; slug: string } | undefined | null;
+type Tenantish = { status: string; name: string } | undefined | null;
 
 /** A set comparison by key, with a value that must agree. */
 function compareKeyed(local: Map<string, string>, shared: Map<string, string>): ShadowOutcome {
@@ -89,10 +89,13 @@ function presence(local: unknown, shared: unknown): ShadowOutcome | null {
 export function compareShadow(read: ShadowedRead, local: unknown, shared: unknown): ShadowOutcome {
   switch (read) {
     case 'getTenant': {
+      // The team's record is its status and name. The slug is not compared: the first writer of the
+      // shared row picks it (an app install writes `t-<id tail>`, the mirror the team's own slug), and
+      // nothing re-syncs it, so it differs by construction and says nothing about drift.
       const p = presence(local, shared);
       if (p) return p;
       const [l, s] = [local as NonNullable<Tenantish>, shared as NonNullable<Tenantish>];
-      return l.status === s.status && l.name === s.name && l.slug === s.slug ? 'same' : 'conflicting';
+      return l.status === s.status && l.name === s.name ? 'same' : 'conflicting';
     }
     case 'resolveIdentity': {
       // The landing scope is not compared: the same principal sends the person to the same place.

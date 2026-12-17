@@ -40,6 +40,8 @@ describe('compareShadow', () => {
   const cases: [ShadowedRead, unknown, unknown, ShadowOutcome][] = [
     ['getTenant', active, { ...active }, 'same'],
     ['getTenant', { ...active, status: 'deleting' }, active, 'conflicting'],
+    ['getTenant', active, { ...active, name: 'Renamed' }, 'conflicting'],
+    ['getTenant', active, { ...active, slug: 't-0000000001' }, 'same'],
     ['getTenant', active, undefined, 'missing'],
     ['getTenant', undefined, active, 'extra'],
     ['resolveIdentity', { principal: 'p1', scopeId: 's1' }, { principal: 'p1', scopeId: null }, 'same'],
