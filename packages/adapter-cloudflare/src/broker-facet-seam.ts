@@ -18,17 +18,22 @@
  *   construct on storage carrying it. Rolling back would otherwise start an empty broker beside the
  *   facet's rows, and the scopes would hand off their whole outbox to it again.
  */
+import type { RelayAnswer, RelayEnvelope, RelayHandoff } from '@substrat-run/contracts';
 import type {
   BrokerDeliveryEventRecord,
   BrokerLakeRow,
   BrokerPoint,
   BrokerStateReport,
-  DeliveryWitness,
   DriveAnswer,
   EventLakeState,
+  ExportOutcome,
   HandoffMarks,
   IntentState,
   LakeShipAnswer,
+  RelayExports,
+  RelayResume,
+  RelayRouter,
+  RelaySubscription,
 } from '@substrat-run/kernel';
 import { servedBySupervisor } from './scope-facets.js';
 import { SubstratDeliveryBrokerDO } from './supplied-delivery-broker.js';
@@ -104,8 +109,6 @@ export type BrokerScopeRead = (typeof BROKER_SCOPE_READS)[number];
 export interface BrokerPlatformHandle {
   /** A5, A6: one primary-key read of a scope's intent or event state, for a receiver. */
   scopeState(scopeId: string, read: BrokerScopeRead, id: string): Promise<IntentState | EventLakeState>;
-  /** A5: a scope's own witness of what its drain did, for the staff comparison. */
-  witness(scopeId: string, after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
   /** A5: ask the control plane to drain one scope's intents now (`askControlPlaneToDrain`). */
   drain(message: { tenantId: string; scopeId: string }): Promise<BrokerAsk<DriveAnswer>>;
   /** A6: ask the control plane to ship one scope's events to the lake now (`askControlPlaneToShip`). */
@@ -126,14 +129,33 @@ export interface BrokerPlatformHandle {
    * script binds. Resolves once the stream has them. Each must name this broker's tenant, app and environment.
    */
   shipDeliveryEvents(records: BrokerDeliveryEventRecord[]): Promise<void>;
+  /**
+   * #3469, #3491: the relay's router, which the supervisor's script reaches through the binding the
+   * uploader gives it (`SUPERVISOR_RELAY_BINDING`). Pinned to this broker's tenant; the router holds the
+   * sending scope to its directory. Only where the facet is told the relay is carried.
+   */
+  relaySubscribers(input: Parameters<RelayRouter['subscribers']>[0]): Promise<BrokerAsk<readonly RelaySubscription[]>>;
+  /** #3469: carry one message to one app's broker, through the router. Pinned to this broker's tenant. */
+  relayForward(tenantId: string, handoff: RelayHandoff): Promise<BrokerAsk<RelayAnswer>>;
+  /**
+   * #3469: the relay's scope ends, run in the supervisor on the app's own host over its scopes, the
+   * doors the object form's relay goes through: the producer's export read, the delivery into this app's
+   * scope, and a request's outcome handed to its waiting scope. Each pinned to this broker's tenant; the
+   * host's door holds the scope to the tenant.
+   */
+  relayExportOne(input: Parameters<RelayExports['exportOne']>[0]): Promise<BrokerAsk<ExportOutcome>>;
+  relayDeliver(envelope: RelayEnvelope): Promise<BrokerAsk<null>>;
+  relayResume(input: Parameters<RelayResume['resume']>[0]): Promise<BrokerAsk<null>>;
 }
 
 /**
- * What of the supervisor's observability a facet's broker writes through its handle: one per binding
- * the supervisor's script holds (#3474, #3472). The facet's env holds none of the bindings, so the
- * supervisor tells it which it has, in `BROKER_CARRIED_KEY`, a constant compiled into the facet's entry.
+ * What a facet's broker reaches through its handle that the supervisor's script may or may not have:
+ * one per binding the script holds for the broker's observability (#3474, #3472), and the relay
+ * (#3469), carried where the script binds the relay's transport and the supervisor was given the app's
+ * modules to run its scope ends over. The facet's env holds none of the bindings, so the supervisor
+ * tells it which it has, in `BROKER_CARRIED_KEY`, a constant compiled into the facet's entry.
  */
-export const BROKER_CARRIED = ['telemetry', 'counts', 'delivery-events'] as const;
+export const BROKER_CARRIED = ['telemetry', 'counts', 'delivery-events', 'relay'] as const;
 export type BrokerCarried = (typeof BROKER_CARRIED)[number];
 
 /** The facet's env key naming what is carried, comma-separated; absent when nothing is. */
@@ -181,7 +203,6 @@ export const BROKER_READ_METHODS: ReadonlySet<string> = new Set([
   'counts',
   'deadLetters',
   'deliveryQueue',
-  'deliveryComparison',
   'waitOf',
   'relayHops',
 ]);

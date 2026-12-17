@@ -136,6 +136,15 @@ describe('one mail, two drains at once', () => {
     });
     return {
       t, s, vertical, switches, journal, sends, holdSend: (wait: () => Promise<void>) => (answerSend = wait),
+      /** K-74: serve a version not recorded as handing a sweeper's report to the broker, so the app is no longer live. */
+      serveWithoutHandOff: async () => {
+        const id = ulid();
+        await h.admin.publishVersion(actor, {
+          id, verticalSlug: vertical, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: ref, manifestJson: JSON.stringify({ platformBroker: true }),
+        });
+        await h.admin.setVerticalServing(actor, vertical, { versionId: id, ref, doClasses: [], migrationTag: 'v1' });
+      },
       pass: () => worker.scheduled({} as ScheduledController, bindings() as never),
       /** The drain a router kick, a scope wake or a broker asks for, run from the scope's own object. */
       kicked: (wants = ['intents']) => runInDurableObject(objectOf(t, s), async (_i, state) => {
@@ -176,7 +185,7 @@ describe('one mail, two drains at once', () => {
 
   it('K-74: a pending intent of a quiet, retired scope outlives the broker’s eight attempts, and the scope’s own object still runs it', async () => {
     const w = await world();
-    Object.assign(w.switches, { DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}`, DELIVERY_DRAIN_RETIRED: 'all' });
+    Object.assign(w.switches, { DELIVERY_DRAIN_RETIRED: 'all' });
     let up = false;
     w.holdSend(async () => { if (!up) throw new Error('the mail service is down'); });
     // The broker asks once. Nobody does after that: the scope raises nothing more, and the pass leaves it alone.
@@ -199,7 +208,6 @@ describe('one mail, two drains at once', () => {
 
   it('K-74: while the pass still runs an app’s old intents, the fifteen-minute returns spend none of their attempts', async () => {
     const w = await world();
-    Object.assign(w.switches, { DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}` });
     w.holdSend(async () => { throw new Error('the mail service is down'); });
     await w.kicked(['intents', 'broker']);
     const tried = [w.sends.length];
@@ -222,7 +230,7 @@ describe('one mail, two drains at once', () => {
     const w = await world();
     const handed: string[][] = [];
     Object.assign(w.switches, {
-      DELIVERY_BROKER_LIVE: `${w.t}:${w.vertical}`, DELIVERY_DRAIN_RETIRED: 'all',
+      DELIVERY_DRAIN_RETIRED: 'all',
       PLATFORM_DRAIN_KICK: {
         idFromName: (n: string) => n,
         get: () => ({
@@ -253,6 +261,7 @@ describe('one mail, two drains at once', () => {
     expect(w.journal.settles).toEqual([expect.objectContaining({ status: 'pending' })]);
     expect(await w.kept()).toBeUndefined();
     // Nor does one asked for by the broker of an app that is not live any more.
+    await w.serveWithoutHandOff();
     await w.kicked(['intents', 'broker']);
     expect(await w.kept()).toBeUndefined();
   });

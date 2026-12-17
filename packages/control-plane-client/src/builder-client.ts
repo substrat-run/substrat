@@ -1,4 +1,4 @@
-import type { EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -322,6 +322,16 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   bindScopeVersion(tenantId: string, scopeId: string, body: BindScopeVersionBody): Promise<BoundScopeVersion> {
     const path = `${this.scopePath(tenantId, scopeId)}/version`;
     return this.read(path, this.write('POST', body));
+  }
+
+  /** #4599: install an app the workspace owns, as the signed-in person. Refused, before anything is made, for a choice it was not given. */
+  installApp(tenantId: string, body: AppInstallRequest): Promise<AppInstallAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs`, this.write('POST', body));
+  }
+
+  /** #4599: move an install to its app's current prod version. Refused with the export-break listing when it needs an acknowledgement. */
+  updateInstall(tenantId: string, scopeId: string, body: AppUpdateRequest): Promise<AppUpdateAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs/${encodeURIComponent(scopeId)}/update`, this.write('POST', body));
   }
 
   rebindScopeVertical(tenantId: string, scopeId: string, body: RebindScopeBody): Promise<RebindVerticalResult> {

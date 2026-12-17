@@ -237,8 +237,8 @@
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
 			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
-			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
+			// K-69's safety net (#3540): one index of the tenants' earliest due rows, which the tenants'
+			// due-work objects note into and the pass reads.
 			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
 			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.
@@ -345,6 +345,7 @@
 	// non-primary. Same deploy order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
+		{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
@@ -523,6 +524,12 @@
 				"VERTICAL_TRACE_SAMPLING": "1",
 				// Must match the test `dispatch_namespaces` binding below — see its hazard note.
 				"DISPATCH_NAMESPACE": "substrat-verticals-test",
+				// #2614, TEST only (owner decision 2026-12-17): a person may upload and approve an outside
+				// connector release, and an approved one goes up as its own script in the namespace named here,
+				// which must be the `OUTSIDE_CONNECTORS` binding's below and never the verticals'. Production
+				// leaves both unset (off). Off again: remove both lines and the binding.
+				"OUTSIDE_CONNECTOR_RELEASES": "on", // differs
+				"OUTSIDE_CONNECTOR_NAMESPACE": "substrat-outside-connectors-test", // differs
 				"SOCIAL_RELAY_ORIGIN": "https://id-test.substrat.net", // differs
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
@@ -591,10 +598,6 @@
 				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
 				// it uses either. Production leaves it unset. Off again: remove the line.
 				"CREDENTIAL_RESOLVER": "on", // differs
-				// D-91 (#3476), TEST only: a person types a connection's credential into the platform's own form, which
-				// an app opens with a `connect-credential` intent; without this each intent is refused with its event.
-				// Production leaves it unset. Off again: remove the line.
-				"CONNECT_CREDENTIAL_FORM": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
 				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
@@ -645,9 +648,21 @@
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test
-			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
+			"dispatch_namespaces": [
+				{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" },
+				// #2614: the outside connectors' own namespace, through which the control plane alone calls a
+				// release. Every request a release makes goes to the relay (apps/vertical-egress's
+				// wrangler.outside-connector.jsonc) with the call's `OUTSIDE_CONNECTOR` parameter. Create:
+				// wrangler dispatch-namespace create substrat-outside-connectors-test
+				{
+					"binding": "OUTSIDE_CONNECTORS",
+					"namespace": "substrat-outside-connectors-test",
+					"outbound": { "service": "substrat-outside-connector-egress-test", "parameters": ["OUTSIDE_CONNECTOR"] }
+				}
+			], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
+				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },

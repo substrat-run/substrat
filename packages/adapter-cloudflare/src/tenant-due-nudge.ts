@@ -8,8 +8,8 @@ import type { TenantDueRecheck, TenantDueWorkDo } from './tenant-due-work-do.js'
  * never the number of tenants.
  *
  * When it runs and how overdue a row must be before it is kicked are the caller's (`now`,
- * `overdueAfterMs`). The control plane runs it at the head of its `*\/15` pass behind
- * `TENANT_DUE_INDEX_NOTES`, off by default, with the index's hour as the bound.
+ * `overdueAfterMs`). The control plane runs it at the head of its `*\/15` pass wherever the index
+ * is bound, with the index's hour as the bound.
  *
  * - **Bounded.** One run reads the selection a page at a time, oldest first, and stops at `maxTenants`
  *   (`truncated`); the next run starts from the oldest again.
