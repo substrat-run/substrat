@@ -36,8 +36,8 @@ tracking: ["#3535", "#3611", "#3977", "#4170"]
 > - **Personal data (step 3-3), option A.** A personal output field is derived from the entity where
 >   possible and declared otherwise. The receiving app's entry strips it for a caller not bound for personal
 >   data. The people contract, `@substrat/identity.person@1`, is exempt. The declaration
->   ([#4754](https://github.com/substrat-run/substrat/pull/4754)) is open on this date, the binding
->   ([#4758](https://github.com/substrat-run/substrat/pull/4758)) is built, and the strip is not.
+>   ([#4754](https://github.com/substrat-run/substrat/pull/4754)) and the binding
+>   ([#4758](https://github.com/substrat-run/substrat/pull/4758)) are built, and the strip is not.
 
 **Between two apps of a tenant there is one dependency, and nothing else.** An app that uses another
 declares one entry for it, in place of `calls`, consumed events with `from`, `delegations` and where it
