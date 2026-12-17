@@ -12,8 +12,9 @@ tracking: []
 # K-82 — A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only
 
 > **Decided 2026-12-17 by the owner**, as K-71's third question: where Better Auth runs once a shared
-> issuer keeps its people in partitions. Five choices it leads to are still the owner's, below. What
-> is built is in [target-architecture.md](../target-architecture.md), and only there.
+> issuer keeps its people in partitions. Of the five choices it leads to, the owner decided rate
+> limiting the same day (Q9); the other four are still the owner's, below. What is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
 
 **Better Auth leaves the issuer's Durable Object and runs in the issuer's stateless worker.**
 [K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) splits a
@@ -22,6 +23,11 @@ about where Better Auth itself runs. Today it runs inside the issuer's one objec
 SQLite, and the worker only forwards to it. Under this record the worker builds Better Auth for each
 request, over the partitioned adapter: the configuration models are read and written by a call to
 the configuration object, and a person's rows in the partition object that holds them.
+
+**Better Auth moves only inside the auth server.** The worker it moves to is the auth server's own
+entry, in the same script as the objects it leaves, and nothing else runs it. An app never runs
+Better Auth and never reads the issuer's tables: it signs people in over OIDC, as it does today, and
+whether the issuer answers from an object or from its worker is invisible to it.
 
 **The configuration object keeps configuration only**: clients, resources, signing keys, identity
 providers, branding, templates, the definitions of places, and the platform's calls that change them
@@ -50,18 +56,20 @@ request to the issuer, from every tenant it serves.
 
 - **Q7 — An issuer that is one object**: a tenant's own install, self-host, the local server. Either
   it keeps Better Auth in its object, so the server has two shapes, or the worker runs Better Auth for
-  every issuer and reaches the one object by a call, one shape with a call for every query.
-  Recommended: the first, until Q11's measurement says otherwise.
+  every issuer and reaches the one object by a call, one shape with a call for every query. Either
+  way Better Auth stays inside the auth server, and apps speak only OIDC to it. Recommended: the
+  first, until Q11's measurement says otherwise.
 - **Q8 — The signing key and Better Auth's secret in the worker's memory.** The worker reads them from
   the configuration object and keeps them for a short time in each isolate. The alternative signs in
   the object behind a call, so the private key never leaves it, and replaces the JWT plugin's own
   signing. Recommended: keep them in the worker, for a short time.
-- **Q9 — Rate limiting.** Better Auth counts in memory, which in one object counts the issuer and in
-  a worker counts one isolate, so in effect nothing. The choices: Cloudflare's rate limiting binding
-  (approximate, per location, no writes), Better Auth's database limiter with its rows in partitions
-  (exact, a write for every limited request), or KV (eventually consistent). Recommended: the binding.
-  The counters already kept per person as verification rows (code attempts, email sends) stay as
-  they are.
+- **Q9 — Rate limiting. Decided by the owner, 2026-12-17: Cloudflare's rate limiting binding, behind
+  an adapter.** Better Auth counts in memory, which in one object counts the issuer and in a worker
+  counts one isolate, so in effect nothing. The binding is approximate and per location, and writes
+  nothing; the adapter keeps the limiter replaceable, and lets the local server and the node suites
+  count in memory. The counters already kept per person as verification rows (code attempts, email
+  sends) stay as they are. Not taken: Better Auth's database limiter with its rows in partitions
+  (exact, a write for every limited request), and KV (eventually consistent).
 - **Q10 — The sign-in log.** It stays in the configuration object (a write there for every sign-in),
   moves to partitions by the address tried (the overview then asks every partition), or leaves SQLite
   for the analytics store or the logs. Recommended: it stays, written after the answer, and is
