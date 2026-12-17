@@ -138,14 +138,31 @@ export interface ClientActivity {
   lastTokenAt: number;
 }
 
-export function readClientActivity(sql: SqlExec, userId: string): ClientActivity[] {
+/** One person's per-application rows, newest first, as their own store holds them (no names). */
+export function clientActivityRows(sql: SqlExec, userId: string): { clientId: string; lastTokenAt: number }[] {
   const rows = sql
-    .exec(
-      `SELECT a.client_id, c.name, a.last_token_at FROM user_client_activity a
-       JOIN oauth_client c ON c.client_id = a.client_id
-       WHERE a.user_id = ? ORDER BY a.last_token_at DESC`,
-      userId,
-    )
-    .toArray() as { client_id: string; name: string | null; last_token_at: number }[];
-  return rows.map((r) => ({ clientId: r.client_id, name: r.name, lastTokenAt: r.last_token_at }));
+    .exec('SELECT client_id, last_token_at FROM user_client_activity WHERE user_id = ? ORDER BY last_token_at DESC', userId)
+    .toArray() as { client_id: string; last_token_at: number }[];
+  return rows.map((r) => ({ clientId: r.client_id, lastTokenAt: r.last_token_at }));
 }
+
+/**
+ * Those rows with each application's name, read from the issuer's clients (`config`), which on a
+ * partitioned issuer is another object than the person's. A client that no longer exists is left
+ * out, as the join it replaces left it out.
+ */
+export function namedClientActivity(config: SqlExec, rows: readonly { clientId: string; lastTokenAt: number }[]): ClientActivity[] {
+  if (rows.length === 0) return [];
+  const names = new Map(
+    (
+      config
+        .exec(
+          'SELECT client_id, name FROM oauth_client WHERE client_id IN (SELECT value FROM json_each(?))',
+          JSON.stringify(rows.map((r) => r.clientId)),
+        )
+        .toArray() as { client_id: string; name: string | null }[]
+    ).map((c) => [c.client_id, c.name]),
+  );
+  return rows.filter((r) => names.has(r.clientId)).map((r) => ({ ...r, name: names.get(r.clientId) ?? null }));
+}
+

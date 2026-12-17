@@ -1,0 +1,134 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { drizzleAdapter } from 'better-auth/adapters/drizzle';
+import { MockEmailTransport } from '@substrat-run/adapter-email';
+import { schema } from '../src/auth-schema.generated.js';
+import { buildAuth, type Auth } from '../src/auth.js';
+import type { SqlExec } from '../src/introspect.js';
+import { managementApiApp } from '../src/management-api.js';
+import { claimsOver } from '../src/partition-claims.js';
+import { partitionedAdapter } from '../src/partitioned-adapter.js';
+import { hashedBucket, partitionOf } from '../src/partition-route.js';
+import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
+import { partitionedPeople } from '../src/people.js';
+import { runPersonOp } from '../src/person-ops.js';
+import { signInLoggerFor } from '../src/sign-in-log.js';
+
+/**
+ * K-71: the issuer's own reads and writes of a person, where the person is. A configuration store
+ * and four partition stores; the sign-in log stays in the configuration, a person's login and
+ * per-application activity go to their partition, and the Management API reads them back there.
+ */
+
+const ORIGIN = 'http://localhost:8877';
+const COUNT = 4;
+const PERSON = { email: 'ada@people.test', password: 'people-pass-1', name: 'Ada' };
+const MACHINE = 'people-m2m';
+
+function sqlOver(db: Database.Database): SqlExec {
+  return {
+    exec(query: string, ...bindings: unknown[]) {
+      const stmt = db.prepare(query);
+      if (!stmt.reader) {
+        stmt.run(...(bindings as []));
+        return { columnNames: [], toArray: () => [], raw: () => [][Symbol.iterator]() };
+      }
+      const rows = stmt.all(...(bindings as [])) as Record<string, unknown>[];
+      return { columnNames: stmt.columns().map((c) => c.name), toArray: () => rows, raw: () => [][Symbol.iterator]() };
+    },
+  };
+}
+
+function store(statements: readonly string[]): Database.Database {
+  const db = new Database(':memory:');
+  for (const stmt of statements) db.exec(stmt);
+  return db;
+}
+
+const configDb = store(CONFIG_STATEMENTS);
+const partitionDbs = Array.from({ length: COUNT }, () => store(PARTITION_STATEMENTS));
+const people = partitionedPeople(COUNT, (i) => ({
+  run: async (op, args) => runPersonOp(sqlOver(partitionDbs[i]!), op, args),
+  claims: claimsOver(sqlOver(partitionDbs[i]!)),
+}));
+let auth: Auth;
+
+const homeOf = async (email: string) => partitionDbs[partitionOf(await hashedBucket(email), COUNT)]!;
+const call = (path: string, init?: RequestInit) => auth.handler(new Request(`${ORIGIN}${path}`, init) as never);
+const json = { 'content-type': 'application/json' } as const;
+
+/** The Management API over the configuration store and `people`, for a machine client holding `read:users`. */
+function management(path: string): Promise<Response> {
+  const app = managementApiApp({
+    sql: sqlOver(configDb),
+    people,
+    verify: async () => ({ azp: MACHINE, sub: MACHINE, scope: 'read:users' }),
+    machineScopes: () => ['read:users'],
+  });
+  return Promise.resolve(app.request(`${ORIGIN}/api/v2${path}`, { headers: { authorization: 'Bearer machine' } }));
+}
+
+beforeAll(async () => {
+  const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
+  auth = buildAuth({
+    database: partitionedAdapter({
+      count: COUNT,
+      config: byDb(configDb),
+      partition: (i) => ({ adapter: byDb(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)) }),
+    }),
+    secret: 'test-secret-000000000000000000000000',
+    baseURL: ORIGIN,
+    trustedOrigins: [ORIGIN],
+    transport: new MockEmailTransport(),
+    sender: { email: 'no-reply@send.substrat.test', name: 'Substrat Auth' },
+    allowSignup: true,
+    recordSignIn: signInLoggerFor(sqlOver(configDb), people),
+    recordToken: async (userId, clientId) => {
+      await people.ofUser(userId, 'recordClientToken', userId, clientId);
+    },
+  });
+  await auth.api.signUpEmail({ body: PERSON });
+  configDb
+    .prepare(
+      `INSERT INTO oauth_client (id, client_id, name, redirect_uris, grant_types, client_credentials_scopes, created_at, updated_at)
+       VALUES (?, ?, 'Machine', '[]', '["client_credentials"]', '["read:users"]', 0, 0)`,
+    )
+    .run(MACHINE, MACHINE);
+});
+
+describe("a partitioned issuer's own person rows", () => {
+  it('counts a sign-in where the person is, and the Management API reads it there', async () => {
+    const res = await call('/api/auth/sign-in/email', { method: 'POST', headers: json, body: JSON.stringify(PERSON) });
+    expect(res.status).toBe(200);
+    // The attempt in the issuer's log; the login with the person.
+    expect((configDb.prepare("SELECT count(*) AS n FROM sign_in_attempt WHERE outcome = 'succeeded'").get() as { n: number }).n).toBeGreaterThan(0);
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    // Two: the sign-up signed them in too.
+    expect(home.prepare('SELECT logins_count FROM user_activity WHERE user_id = ?').get(id)).toEqual({ logins_count: 2 });
+
+    const byId = await management(`/users/${id}`);
+    expect(byId.status).toBe(200);
+    expect(await byId.json()).toMatchObject({ user_id: id, email: PERSON.email, logins_count: 2, identities: [{ provider: 'auth0' }] });
+    const byEmail = await management(`/users-by-email?email=${encodeURIComponent(PERSON.email)}`);
+    expect(((await byEmail.json()) as { user_id: string }[]).map((u) => u.user_id)).toEqual([id]);
+  });
+
+  it("names each application that had a token for the person, from the issuer's clients", async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    await people.ofUser(id, 'recordClientToken', id, MACHINE);
+    await people.ofUser(id, 'recordClientToken', id, 'a-client-since-removed');
+    const res = await management(`/users/${id}/x-client-activity`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { clients: { client_id: string; name?: string }[] }).clients).toEqual([
+      expect.objectContaining({ client_id: MACHINE, name: 'Machine' }),
+    ]);
+  });
+
+  it('answers 404 for an id that carries no partition, and nothing for an address nobody holds', async () => {
+    expect((await management('/users/Abcdefghijklmnopqrstuvwxyz012345')).status).toBe(404);
+    expect(await (await management('/users-by-email?email=nobody%40people.test')).json()).toEqual([]);
+  });
+});

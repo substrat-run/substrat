@@ -152,13 +152,26 @@ describe('a partitioned issuer', () => {
       [...tables(db)].flatMap((t) => (db.prepare(`PRAGMA foreign_key_list(${t})`).all() as { table: string }[]).map((k) => k.table));
     const partition = tables(partitionDbs[0]!);
     expect([...partition].sort()).toEqual(
-      ['account', 'oauth_access_token', 'oauth_consent', 'oauth_refresh_token', 'partition_claim', 'session', 'user', 'verification'],
+      [
+        'account',
+        'oauth_access_token',
+        'oauth_consent',
+        'oauth_refresh_token',
+        'partition_claim',
+        'session',
+        'user',
+        'user_activity',
+        'user_client_activity',
+        'verification',
+      ],
     );
     for (const table of keysTo(partitionDbs[0]!)) expect(partition).toContain(table);
     const config = tables(configDb);
     // Clients, and the tokens that belong to nobody; no person and no claim.
     for (const table of ['oauth_client', 'oauth_access_token', 'oauth_refresh_token']) expect(config).toContain(table);
-    for (const table of ['user', 'session', 'account', 'oauth_consent', 'partition_claim']) expect(config).not.toContain(table);
+    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'partition_claim']) {
+      expect(config).not.toContain(table);
+    }
     for (const table of keysTo(configDb)) expect(config).toContain(table);
   });
 
