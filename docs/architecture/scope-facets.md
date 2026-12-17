@@ -903,9 +903,45 @@ invokes back through the scope it is handed. What still runs in the script's iso
 entry, which builds the door: until the script's host is built from the version's declarations, the
 app's code is still evaluated there.
 
-Still to build: the split in `renderEntry` (the routes and door modules out of the entry, the entry
-registering the handles, and push refusing an entry `renderEntry` did not render) and the CLI's packing;
-the script's host from the version's declarations, so the app's entry no longer runs in the script; the
-egress gate as the routes' way out; then a workerd proof that a route reaches no other tenant's scope
-through them, that the network is closed and that only the exit writes the tenant claim, and after it
-TEST.
+**The entry, split.** An app opts in with `substrat.entry.routesFacet: true`, which `substrat entry`
+reads only beside supervised scopes and declared `routes`. `renderEntry` (`supervisor.routesFacet`) then
+writes an entry that:
+
+- imports no routes module. The release carries the routes as the routes facet: `renderRoutesFacet`'s
+  module, the routes module mounted over vertical-host's `routesFacetApp` and the door module's hooks
+  as `RoutesHooks`, bundled by the CLI's `bundleRoutesFacet` from the versions the app pins.
+- exports the two handle classes (`RoutesLiveDoor`, `RoutesDoorHandle`) and registers them, and builds
+  its door over `pinnedNodeFor`, so the door the handle answers through reads the node the handle pinned.
+- hands its door the door module's data and runs each hook the module names in the facet
+  (`bridgedDoorOptions` over `routesDoorHooks`). Any other code in the door module would run in the
+  script, so it is refused as the worker starts, and `storeCalls` is the entry's own to write.
+- asks the facet first when no platform routes module stands in front of it, as in a local run: through
+  the same loader, from the `ROUTES_FACET` text `substrat serve` binds (`localRoutesFacet`, over the
+  script's own env and loopback exports). Deployed, the platform's routes module has dispatched before
+  the entry is asked, and the entry tells the two apart by the hooks the module publishes.
+- types the routes against `EntryRoutes`, the routes side's `door`, `stub`, `nodeFor` and
+  `grantDeclaredShape`, and `RoutesEnv`, the two handles: a route reading one of the script's bindings
+  (manyfold's reads `AUTH`) does not compile, and has to go through the door instead.
+
+A refusal the facet answers carries the path it answers for and the request's id, as the script's
+`problemResponse` does: the dispatcher hands the facet the id, the router's or the one the entry's log
+line minted.
+
+A release of such an entry carries the facet as `substrat-routes-facet.txt`, only to a plane that lists
+`routes-facet` (`assertPlaneShipsRoutesFacet`). `substrat push --check` refuses it, and so does a
+platform build not told the plane ships it (`entryVerdict`'s `routesFacets`, which no build is told
+yet). The entry is generated, so every push holds it to what `renderEntry` renders from the
+declaration: an entry that imports the routes after all is a drifted entry, refused as one.
+
+Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's own declaration rendered
+with `routesFacet`, its routes facet as the CLI packages it. Todo's export route answers from the facet,
+through the door handle on the pinned node, with the same status and document as the entry that mounts
+it in the script; a request no route matched reaches the entry; an unrouted request and a forged
+assertion are refused as the entry refuses them. No app declares it yet. The door module is still
+imported by the entry for its data, so it is evaluated in the script, as the provision module and the
+operations are.
+
+Still to build: the script's host from the version's declarations, so the app's code is no longer
+evaluated in the script; the egress gate as the routes' way out; then a workerd proof that a route
+reaches no other tenant's scope through them, that the network is closed and that only the exit writes
+the tenant claim, and after it TEST.

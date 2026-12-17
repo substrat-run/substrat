@@ -141,7 +141,8 @@ export {
   type FacetEgressProps,
 } from './facet-egress.js';
 // 25d, alternative A (scope-facets.md §9): the platform's side of an app's routes in a loaded isolate.
-// Nothing calls it yet. The routes side (`liveReadsThrough`) is the `./routes-facet` subpath.
+// The generated entry calls it under `supervisor.routesFacet`. The routes side (`liveReadsThrough`) is the
+// `./routes-facet` subpath.
 export {
   defineRoutesDoor,
   defineRoutesLiveDoor,
@@ -150,12 +151,17 @@ export {
   loadRoutesFacet,
   loadRoutesFacetHooks,
   registerRoutesDoor,
+  localRoutesFacet,
+  routesFacetCodeFrom,
   routesFacetHooksFrom,
+  ROUTES_FACET_VAR,
   routesFacetId,
   routesScopeTarget,
   ROUTES_FACET_DOOR_BINDING,
   ROUTES_FACET_LIVE_BINDING,
   type RoutesDoorCallsLike,
+  type LocalRoutesFacet,
+  type LocalRoutesFacetOptions,
   type RoutesDoorProps,
   type RoutesScopeCallsLike,
   type RoutesFacetCode,

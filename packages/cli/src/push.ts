@@ -43,6 +43,8 @@ import {
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
   PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   SUPERVISED_SCOPE_CLASS,
@@ -1704,6 +1706,42 @@ export function declaresSupervisedBroker(dir: string): boolean {
 }
 
 /**
+ * 25d A: whether the project at `dir` runs its routes in their facet (`substrat.entry.routesFacet`), so
+ * its release carries the routes facet. Read here rather than through entry.ts, which imports this
+ * module; whether the declaration holds together is `substrat entry`'s to refuse.
+ */
+export function declaresRoutesFacet(dir: string): boolean {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { routesFacet?: unknown } } }).substrat;
+  return s?.entry?.routesFacet !== undefined;
+}
+
+/**
+ * Does the target control plane put its routes module in front of an app's routes facet (25d A,
+ * scope-facets.md §9)? A release whose entry declares `substrat.entry.routesFacet` no longer imports
+ * its routes: a plane that does not load the facet would deploy a script whose own routes answer
+ * nothing. A plane says so with `PLATFORM_FEATURE_ROUTES_FACET`, behind a switch of its own. Silence is
+ * a refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsRoutesFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_ROUTES_FACET)) return;
+  throw new Error(
+    `substrat.entry.routesFacet runs the app's routes in their facet, and the control plane at ${opts.controlPlaneUrl} does not say it ` +
+      `ships one (no '${PLATFORM_FEATURE_ROUTES_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      "Without it the release would deploy and the app's own routes would answer nothing (scope-facets.md §9).\n\n" +
+      '  Remove substrat.entry.routesFacet, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+  );
+}
+
+/**
  * Does the target control plane upload a supervised broker's facet (#3466, scope-facets.md §8)? A
  * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
  * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
@@ -2331,6 +2369,8 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // a supervised broker only to one that says it uploads the broker's facet too.
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
   if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
+  // 25d A: and routes run in their facet only on a plane that says it loads them.
+  if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2418,6 +2458,15 @@ export async function buildRelease(
     const facet = new TextEncoder().encode(await bundleBrokerFacet(opts.dir));
     modules.push({ name: PLATFORM_BROKER_FACET_MODULE, content: facet, type: 'text/plain' });
     console.log(`packaged the broker facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the broker's supervisor`);
+  }
+  // 25d A (scope-facets.md §9): the app's routes, bundled from the versions the vertical pins, as a Text
+  // module the script never imports. The platform's routes module loads it per (release, tenant, app).
+  // Part of the bundle, so part of its digest.
+  if (declaresRoutesFacet(opts.dir)) {
+    const { bundleRoutesFacet } = await import('./scope-facet.js');
+    const facet = new TextEncoder().encode(await bundleRoutesFacet(opts.dir));
+    modules.push({ name: PLATFORM_ROUTES_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the routes facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's routes module`);
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 

@@ -11,7 +11,16 @@
  */
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type EntityRef, type PrincipalId, type Problem, type ScopeId } from '@substrat-run/contracts';
+import {
+  PROBLEM_CONTENT_TYPE,
+  problemForStatus,
+  REQUEST_ID_HEADER,
+  toProblem,
+  type EntityRef,
+  type PrincipalId,
+  type Problem,
+  type ScopeId,
+} from '@substrat-run/contracts';
 import type { InvokeOptions, LiveReadSurface, ScopeAttachments, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
 import { kickFlags } from './kick-flags.js';
 import {
@@ -303,6 +312,12 @@ export function routesFacetApp<E extends RoutesFacetEnv>(
   // No route of the app's: the request's body goes back unread, for the platform's routes to read. Not
   // a refusal, so no problem document: the dispatcher reads the marker and nothing else of it.
   app.notFound((c) => new Response(c.req.raw.body, { headers: { [ROUTES_UNMATCHED_HEADER]: '1' } }));
-  app.onError((err) => (err instanceof HTTPException ? problemAnswer(problemForStatus(err.status, err.message)) : problemAnswer(toProblem(err))));
+  // As the script's `problemResponse` answers: the path it answers for, and the request's id, which the
+  // dispatcher hands on (`REQUEST_ID_HEADER`), so a caller can quote the request the dashboard opens.
+  app.onError((err, c) => {
+    const problem = err instanceof HTTPException ? problemForStatus(err.status, err.message) : toProblem(err);
+    const requestId = c.req.header(REQUEST_ID_HEADER);
+    return problemAnswer({ ...problem, instance: c.req.path, ...(requestId ? { requestId } : {}) });
+  });
   return app;
 }
