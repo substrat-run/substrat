@@ -68,7 +68,7 @@ import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
-import { isPlacesEntry, parsePlacesEntry, syncPlaceRegistrations } from './places.js';
+import { isPlacesEntry, parsePlacesEntry, syncPlaceRegistrations, type DropMembers } from './places.js';
 import { isClientRedirectsEntry, parseClientRedirectsEntry, syncClientRedirects } from './client-redirects.js';
 import { authenticateClient, servePlaces, serveReport } from './places-http.js';
 import { isDelegationsEntry, parseDelegationsEntry, syncDelegations } from './delegations.js';
@@ -383,7 +383,20 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * is one object.
    */
   private people(): People {
-    return localPeople(this.ctx.storage.sql);
+    return localPeople(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn));
+  }
+
+  /**
+   * How a write removing an app drops its entries (`places.ts`): in the same transaction when the
+   * people are in this object; otherwise collected, for `dropPlaceMembers` once it has committed.
+   */
+  private placeDrops(): { drop: DropMembers | undefined; dropped: string[] } {
+    const dropped: string[] = [];
+    return { drop: this.people().inOneObject ? undefined : (appScopeId) => void dropped.push(appScopeId), dropped };
+  }
+
+  private async dropPlaceMembers(appScopeIds: readonly string[]): Promise<void> {
+    for (const appScopeId of new Set(appScopeIds)) await this.people().everywhere('dropMembers', appScopeId);
   }
 
   private bankidTransportKind(): BankIdTransportKind {
@@ -728,15 +741,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * it while its app is archived, or remove it with its place and redirect record. Addressed and refused like the machine client.
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
-    return this.previewCall(input, () =>
-      ensureManagedClient(
+    return this.previewCall(input, async () => {
+      const { drop, dropped } = this.placeDrops();
+      const ensured = await ensureManagedClient(
         this.ctx.storage.sql,
         this.registerClient("the managed tenant's client"),
         input,
         (fn) => this.ctx.storage.transactionSync(fn),
         Date.now(),
-      ),
-    );
+        drop,
+      );
+      await this.dropPlaceMembers(dropped);
+      return ensured;
+    });
   }
 
   async pauseManagedClient(input: ManagedClientPause): Promise<PreviewClientOutcome<PausedManagedClient>> {
@@ -746,12 +763,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
     return this.previewCall(input, async () => {
       const sql = this.ctx.storage.sql;
-      return forgetThenRemove(
+      const { drop, dropped } = this.placeDrops();
+      const removed = await forgetThenRemove(
         this.people(),
         [managedClientTarget(sql, input)],
-        () => this.ctx.storage.transactionSync(() => removeManagedClient(sql, input, Date.now())),
-        (removed) => [removed.removed],
+        () => this.ctx.storage.transactionSync(() => removeManagedClient(sql, input, Date.now(), drop)),
+        (result) => [result.removed],
       );
+      await this.dropPlaceMembers(dropped);
+      return removed;
     });
   }
 
@@ -832,7 +852,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       try {
         const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
         await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
-        return this.applyConfig(entries);
+        return await this.applyConfig(entries);
       } catch {
         return 'Could not create the administrator. Check the email and password and save again.';
       }
@@ -841,7 +861,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return result;
   }
 
-  private applyConfig(entries: ConfigEntry[]) {
+  private async applyConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
     // `substrat:resources:<scope>` is not config but the platform's registration of a
     // vertical's MCP endpoint (#1619, `resources.ts`). It becomes rows in `oauth_resource`,
     // which is the registry the plugin reads, and is NOT also kept as a `cfg:` row: one
@@ -881,6 +901,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // reconcile to finish the job. `transactionSync` rolls every write back on a throw.
     // It is synchronous, which is why the admin seed, which awaits, stays outside it.
     const now = Date.now();
+    const { drop, dropped } = this.placeDrops();
     const synced = this.ctx.storage.transactionSync(() => {
       const results = resources.map((delivery) => ({
         app: delivery.appScopeId,
@@ -888,7 +909,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }));
       const placeResults = places.map((delivery) => ({
         tenant: delivery.tenantId,
-        ...syncPlaceRegistrations(this.ctx.storage.sql, delivery, now),
+        ...syncPlaceRegistrations(this.ctx.storage.sql, delivery, now, drop),
       }));
       const delegationResults = delegations.map((delivery) => ({
         host: delivery.hostAppScopeId,
@@ -899,6 +920,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
+    await this.dropPlaceMembers(dropped);
     for (const sync of synced.redirectResults) {
       if (sync.added.length || sync.removed.length) log.info('client redirects synced', { sync });
     }
@@ -1171,7 +1193,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // A login's places (#1670, `places.ts`). The read takes its subject from the session and
     // nothing else; the report is a vertical's, held to the checks `places.ts` describes.
     if (url.pathname === '/__places' && request.method === 'GET') {
-      return servePlaces(this.ctx.storage.sql, session, request.headers);
+      return servePlaces(this.ctx.storage.sql, session, request.headers, this.people());
     }
     if (url.pathname === '/__places/report' && request.method === 'POST') {
       return serveReport({
@@ -1180,6 +1202,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         origin: url.origin,
         body: await request.json().catch(() => null),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
+        people: this.people(),
         log: (line) => log.info(line),
       });
     }
@@ -1457,6 +1480,7 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   }
 
   async personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown> {
-    return runPersonOp(this.ctx.storage.sql, op, args);
+    // One transaction, so an operation writing several rows lands entirely or not at all.
+    return this.ctx.storage.transactionSync(() => runPersonOp(this.ctx.storage.sql, op, args));
   }
 }

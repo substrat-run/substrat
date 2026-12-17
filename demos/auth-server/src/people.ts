@@ -14,6 +14,10 @@ import { runPersonOp, type PersonOpName, type PersonOps } from './person-ops.js'
  * Both answer `undefined` when nobody is there: an id carrying no partition, or an address no
  * partition holds. On one object an operation runs on the issuer's SQLite before the promise is
  * returned, so a caller that does not wait still sees it done.
+ *
+ * Each operation is one transaction in the store it runs in, so one that writes several rows
+ * (a whole-set place report) lands entirely or not at all THERE. `everywhere` is one transaction
+ * per store and none across them: what it runs is written to be repeated.
  */
 
 type Rest<F> = F extends (sql: SqlExec, ...rest: infer A) => unknown ? A : never;
@@ -30,8 +34,13 @@ export interface People {
    * kept. One object keeps no claims, so there it is nothing.
    */
   release(kind: Claim, value: string, ownerId: string): Promise<void>;
-  /** `op` over every store that holds people: the issuer's own SQLite, or each partition. */
-  everywhere<K extends PersonOpName>(op: K, ...args: Rest<PersonOps[K]>): Promise<void>;
+  /** `op` over every store that holds people: the issuer's own SQLite, or each partition. Each store's answer. */
+  everywhere<K extends PersonOpName>(op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]>[]>;
+  /**
+   * Whether the people are in the issuer's own SQLite, where a write to them can join the issuer's
+   * own transaction. A partitioned issuer's cannot, so it does them after its own commits.
+   */
+  readonly inOneObject: boolean;
 }
 
 /**
@@ -57,16 +66,24 @@ export async function forgetThenRemove<T>(
   return result;
 }
 
-/** Everyone in the issuer's own SQLite. */
-export function localPeople(sql: SqlExec): People {
-  const run = (op: string, args: readonly unknown[]) => Promise.resolve(runPersonOp(sql, op, args) as never);
+/** A store's transaction: the DO's `storage.transactionSync`, better-sqlite3's `transaction`. */
+export type Transaction = <T>(fn: () => T) => T;
+
+/** Everyone in the issuer's own SQLite. `transaction` makes each operation one. */
+export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn()): People {
+  const run = (op: string, args: readonly unknown[]) => {
+    try {
+      return Promise.resolve(transaction(() => runPersonOp(sql, op, args)) as never);
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  };
   return {
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
     release: async () => undefined,
-    everywhere: async (op, ...args) => {
-      runPersonOp(sql, op, args);
-    },
+    everywhere: async (op, ...args) => [await run(op, args)],
+    inOneObject: true,
   };
 }
 
@@ -97,7 +114,8 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
       await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket, ownerId);
     },
     async everywhere(op, ...args) {
-      await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)));
+      return (await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)))) as never;
     },
+    inOneObject: false,
   };
 }
