@@ -42,6 +42,29 @@ export interface People {
   readonly inOneObject: boolean;
 }
 
+/**
+ * Remove clients and forget them where their people are (K-71), forgetting FIRST. `targets` are
+ * the clients `remove` is about to delete, read the way it reads them. A forget that throws (one
+ * partition of 256 reset or overloaded) then leaves the client and the record it is found by in
+ * place, so a retry finds it and does both steps again; deleting first would leave that
+ * partition's tokens unreachable for good. A client `remove` deletes that was not among `targets`
+ * (recorded while the forget awaited) is forgotten after, which is the only order left for it.
+ */
+export async function forgetThenRemove<T>(
+  people: People,
+  targets: readonly (string | null)[],
+  remove: () => T,
+  removedOf: (result: T) => readonly (string | null)[],
+): Promise<T> {
+  const forgotten = new Set(targets.filter((id): id is string => Boolean(id)));
+  for (const clientId of forgotten) await people.everywhere('forgetClient', clientId);
+  const result = remove();
+  for (const clientId of removedOf(result)) {
+    if (clientId && !forgotten.has(clientId)) await people.everywhere('forgetClient', clientId);
+  }
+  return result;
+}
+
 /** A store's transaction: the DO's `storage.transactionSync`, better-sqlite3's `transaction`. */
 export type Transaction = <T>(fn: () => T) => T;
 

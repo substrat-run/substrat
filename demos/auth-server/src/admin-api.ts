@@ -1221,12 +1221,14 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         message: `'${CONSOLE_CLIENT_ID}' is the ${CONSOLE_CLIENT_NAME.toLowerCase()}, not a registered application — disable it instead, which restores this issuer's plain sign-in screen`,
       });
     }
+    // What its people hold of it first, wherever each is (K-71), so a forget that throws leaves
+    // the client here and a retry reaches it again (`forgetThenRemove`); on one object this is
+    // the delete below, done early.
+    await people.everywhere('forgetClient', clientId);
     for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent']) {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
     deps.sql.exec('DELETE FROM oauth_client WHERE client_id = ?', clientId);
-    // And what its people hold of it, wherever each is (K-71); on one object, nothing is left.
-    await people.everywhere('forgetClient', clientId);
     return c.json({ deleted: clientId });
   });
 
