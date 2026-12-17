@@ -307,6 +307,12 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
+  // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
+  // answered and the class serving it after. No data: the move copies within the app's deployment.
+  'requestScopeFacetMove',
+  'withdrawScopeFacetMove',
+  'rollBackScopeFacet',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -420,6 +426,22 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+/**
+ * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
+ * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
+ * the refusal it named); `class` is the class serving the scope after, where the answer said.
+ */
+export const facetMoveAudit = z
+  .object({
+    tenantId,
+    scopeId,
+    action: z.enum(['request', 'withdraw', 'rollback']),
+    outcome: z.string().min(1).max(64),
+    class: z.enum(['object', 'supervised']).optional(),
+  })
+  .strict();
+export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
 
 export const orphanSweepAudit = z
   .object({

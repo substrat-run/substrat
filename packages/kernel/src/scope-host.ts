@@ -57,6 +57,7 @@ import type {
   CopyMarkAudit,
   OrphanSweepAudit,
   DeliveryRedriveAudit,
+  FacetMoveAudit,
   BrokerDeadLetterAudit,
   BrokerQueueMoveAudit,
   BindHostnameInput,
@@ -5748,6 +5749,12 @@ export interface HostAdmin {
    * moved. `recordCopyMark`'s shape. Throws when the row cannot be written.
    */
   recordDeliveryRedrive(actor: PlatformActorId, entry: DeliveryRedriveAudit): Promise<void>;
+  /**
+   * Track B (scope-facets.md §6): one staff move on a scope's place (a move registered, withdrawn, or a
+   * rollback), written after the scope's own answer, whatever it was. `recordCopyMark`'s shape. Throws
+   * when the row cannot be written.
+   */
+  recordFacetMove(actor: PlatformActorId, entry: FacetMoveAudit): Promise<void>;
   /**
    * #3474: one resend or discard of a message an app's delivery broker gave up on (K-74), written
    * after the broker's own move, whether or not a delivery moved. The broker lives in the app's
