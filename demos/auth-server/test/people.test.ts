@@ -9,10 +9,12 @@ import type { SqlExec } from '../src/introspect.js';
 import { managementApiApp } from '../src/management-api.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
-import { hashedBucket, partitionOf } from '../src/partition-route.js';
+import { carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
+import { placeReport, scopeId } from '@substrat-run/contracts';
+import { applyReport, placesWhere, registerPlace } from '../src/places.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
 /**
@@ -223,5 +225,65 @@ describe("a partitioned issuer's own person rows", () => {
     expect(await forgetThenRemove(flaky, ['a'], remove(['a', 'b']), (r) => r.deleted)).toEqual({ deleted: ['a', 'b'] });
     expect(removed).toEqual([['a', 'b']]);
     expect(forgot).toEqual(['a', 'b']);
+  });
+});
+
+describe("a login's places, where its people are", () => {
+  const APP = scopeId.parse('01J00000000000000000000APP');
+  const CLIENT = 'place-client';
+  const report = (op: object) => placeReport.parse({ client_id: CLIENT, client_secret: 'unused-in-this-test', scope_id: APP, ...op });
+  let ada: string;
+  let bea: string;
+  const memberIn = (sub: string) => partitionDbs.map((db, i) => (db.prepare('SELECT 1 FROM place_member WHERE sub = ? AND app_scope_id = ?').get(sub, APP) ? i : -1)).filter((i) => i >= 0);
+  const placesFor = (sub: string) => placesWhere(people, sqlOver(configDb), sub);
+
+  beforeAll(async () => {
+    const homeIndex = async (email: string) => partitionOf(await hashedBucket(email), COUNT);
+    // A second person in another partition than Ada, so a whole-set report spans two.
+    let other = '';
+    for (let n = 0; !other; n += 1) if ((await homeIndex(`bea${n}@people.test`)) !== (await homeIndex(PERSON.email))) other = `bea${n}@people.test`;
+    await auth.api.signUpEmail({ body: { email: other, password: 'people-pass-2', name: 'Bea' } });
+    const idOf = async (email: string) => ((await homeOf(email)).prepare('SELECT id FROM user WHERE email = ?').get(email) as { id: string }).id;
+    ada = await idOf(PERSON.email);
+    bea = await idOf(other);
+    // The issuer issued to the place's client for both: a consent, with each person.
+    for (const [email, id] of [[PERSON.email, ada], [other, bea]] as const) {
+      (await homeOf(email))
+        .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+        .run(`place-consent-${id}`, CLIENT, id);
+    }
+    const drops: string[] = [];
+    registerPlace(sqlOver(configDb), '01J0000000000000000000TEAM', { appScopeId: APP, clientId: CLIENT, hostname: 'shop.people.test', name: 'Shop' }, 0, (id) => drops.push(id));
+    // A fresh registration clears what a failed drop may have left under the scope.
+    expect(drops).toEqual([APP]);
+  });
+
+  it('keeps each entry with its person, and reads a login’s places from them and the registry', async () => {
+    // An id carrying a partition, with nothing issued for it there.
+    const stranger = carryingBucket(await hashedBucket('nobody@people.test'), 'Stranger'.padEnd(32, '0'));
+    expect(await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea, stranger] }))).toEqual({ added: 2, removed: 0, dropped: 1 });
+    expect(memberIn(ada)).toEqual([partitionOf(await hashedBucket(PERSON.email), COUNT)]);
+    expect(memberIn(bea)).toHaveLength(1);
+    expect(memberIn(bea)).not.toEqual(memberIn(ada));
+    expect(await placesFor(ada)).toEqual([expect.objectContaining({ scopeId: APP, name: 'Shop' })]);
+
+    expect(await applyReport(people, APP, report({ op: 'absent', sub: bea }))).toEqual({ added: 0, removed: 1, dropped: 0 });
+    expect(await placesFor(bea)).toEqual([]);
+    expect(await applyReport(people, APP, report({ op: 'present', sub: bea }))).toEqual({ added: 1, removed: 0, dropped: 0 });
+    expect(await applyReport(people, APP, report({ op: 'present', sub: 'Abcdefghijklmnopqrstuvwxyz012345' }))).toEqual({ added: 0, removed: 0, dropped: 1 });
+    // The repair, across both partitions: Bea is no longer named.
+    expect(await applyReport(people, APP, report({ op: 'replace', subs: [ada] }))).toEqual({ added: 0, removed: 1, dropped: 0 });
+    expect(memberIn(bea)).toEqual([]);
+  });
+
+  it("drops an app's entries in every partition when the issuer hands the app to another client", async () => {
+    await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea] }));
+    const drops: string[] = [];
+    // The configuration holds no entries, so the change must hand the drop on.
+    registerPlace(sqlOver(configDb), '01J0000000000000000000TEAM', { appScopeId: APP, clientId: 'another-client', hostname: 'shop.people.test', name: 'Shop' }, 1, (id) => drops.push(id));
+    expect(drops).toEqual([APP]);
+    for (const id of drops) await people.everywhere('dropMembers', id);
+    expect([...memberIn(ada), ...memberIn(bea)]).toEqual([]);
+    expect(await placesFor(ada)).toEqual([]);
   });
 });
