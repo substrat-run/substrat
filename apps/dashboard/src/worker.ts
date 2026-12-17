@@ -778,12 +778,18 @@ function secretBoxFor(env: Env): SecretBox | undefined {
  * `membership` mounts the membership executor (#1184), which only the accept route and the
  * sweeper need. A host with any executor drains on every write it makes, so mounting it on
  * every request would add that drain to every route for an event only the accept emits.
+ *
+ * `directory: 'local'` hands the host the dashboard's own directory whatever `DASHBOARD_DIRECTORY`
+ * says (#1343 phase 3). The platform-initiated paths take it, the sweeper's pass and the serving
+ * notices: they admit every team scope on each pass, so shadowing them would make up most of the
+ * shadow's traffic against the shared directory and say nothing about who a login is.
  */
-function hostFor(env: Env, opts: { membership?: boolean } = {}): CloudflareScopeHost {
+function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } = {}): CloudflareScopeHost {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
-    // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts).
-    controlPlane: directoryFor(env),
+    // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts),
+    // and always for the platform-initiated paths.
+    controlPlane: opts.directory === 'local' ? env.CONTROL_PLANE : directoryFor(env),
     secretBox: secretBoxFor(env),
     // See the Env field: off is today's behaviour exactly, and on takes every
     // permission check off the single shared control-plane DO as each scope is
@@ -824,7 +830,7 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
  */
 export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
-    return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+    return sendServingNotice({ host: hostFor(this.env, { directory: 'local' }), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
   }
 }
 
@@ -857,7 +863,7 @@ export class StudioAccess extends WorkerEntrypoint<Env> {
   }
 }
 
-export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
+export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true, directory: 'local' }) });
 
 /**
  * Put a team scope on the sweeper's roster. Idempotent, and best-effort: a missed enroll
