@@ -98,7 +98,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'recordLifecycleReceipt', 'recordLifecycleFailure', 'recordOpsFailure', 'settleUnrecordedOutcome',
   'auditedOperations', 'redactSubjectText', 'listOpsFailures', 'recordSweepRun', 'listSweepRuns',
   'pruneTelemetry', 'pruneFindings', 'listFindings', 'setFindingStatus', 'createFindingRule',
-  'revokeFindingRule', 'listFindingRules', 'listIssues', 'setIssueStatus', 'recordModelUsage',
+  'revokeFindingRule', 'listFindingRules', 'giveSupportGrant', 'revokeSupportGrant', 'listSupportGrants', 'openSupportRead', 'listIssues', 'setIssueStatus', 'recordModelUsage',
   'recordBuildUsage', 'listTenantBuildUsage', 'listModelUsage', 'insertMarkupRowAndAudit', 'listMarkupRows',
   'listTenantModelUsageMeter',
 ] as const;

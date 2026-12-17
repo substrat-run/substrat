@@ -49,6 +49,13 @@ import {
   issueEntry,
   findingEntry,
   findingRuleEntry,
+  supportGrantEntry,
+  supportGrantInput,
+  supportReadInput,
+  type SupportGrantEntry,
+  type SupportGrantInput,
+  type SupportReadInput,
+  type SupportReadOpening,
   type FindingEntry,
   type FindingFilter,
   type FindingRuleEntry,
@@ -1766,6 +1773,11 @@ export interface ControlPlaneStub {
     audit: AdminEntry,
   ): Promise<{ before: FindingRuleEntry; after: FindingRuleEntry } | undefined>;
   listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): Promise<FindingRuleEntry[]>;
+  // D-92 Q3 — support grants; audited in the DO's unit, as the findings rules are.
+  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntry): Promise<SupportGrantEntry>;
+  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntry): Promise<SupportGrantEntry | undefined>;
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): Promise<SupportGrantEntry[]>;
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntry): Promise<SupportReadOpening>;
   setIssueStatus(
     fingerprint: string,
     status: 'new' | 'resolved' | 'ignored',
@@ -13790,6 +13802,29 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         await this.recordAccess(actor, 'listFindingRules', { tenantId }, filter, rows.length);
         return rows.map((r) => findingRuleEntry.parse(r));
+      },
+      // D-92 Q3: each change and each opened read writes its admin row in the DO's own unit, from the
+      // row minted here (actor, attribution), so a failed audit write takes the change with it.
+      giveSupportGrant: async (actor, tenantId, input) => {
+        const parsed = supportGrantInput.parse(input);
+        const audit = this.adminEntry(actor, 'giveSupportGrant', { tenantId, vertical: parsed.vertical }, null, null);
+        return supportGrantEntry.parse(await this.directory('giveSupportGrant', tenantId, parsed, actor, new Date().toISOString(), audit));
+      },
+      revokeSupportGrant: async (actor, tenantId, grantId) => {
+        const audit = this.adminEntry(actor, 'revokeSupportGrant', { tenantId }, null, null);
+        const grant = await this.cp.revokeSupportGrant(tenantId, grantId, actor, new Date().toISOString(), audit);
+        return grant ? supportGrantEntry.parse(grant) : undefined;
+      },
+      listSupportGrants: async (actor, tenantId, filter) => {
+        const rows = await this.cp.listSupportGrants(tenantId, filter?.active ? new Date().toISOString() : undefined, filter?.limit);
+        await this.recordAccess(actor, 'listSupportGrants', { tenantId }, filter, rows.length);
+        return rows.map((r) => supportGrantEntry.parse(r));
+      },
+      openSupportRead: async (actor, input) => {
+        const parsed = supportReadInput.parse(input);
+        const audit = this.adminEntry(actor, 'readUnderSupportGrant', { tenantId: parsed.tenantId }, null, null);
+        const opening = await this.cp.openSupportRead(parsed, new Date().toISOString(), audit);
+        return opening.ok ? { ok: true, grant: supportGrantEntry.parse(opening.grant) } : opening;
       },
       recordScopeStorage: async (_actor, readings: readonly ScopeStorageReadingInput[]) =>
         this.cp.recordScopeStorage(readings),

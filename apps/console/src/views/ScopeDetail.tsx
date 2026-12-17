@@ -1,4 +1,7 @@
 import { useEffect, useState } from 'react';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import type { ScopeRuns } from '../lib/use-scope-run';
+import { BackupsCard } from '../patterns/BackupsCard';
 import type { HostnameBinding, Scope, Tenant, TenantId } from '@substrat-run/contracts';
 import { Badge, Button, Card, Dialog, Input, KeyValue } from '../components';
 import {
@@ -34,6 +37,9 @@ import { BrokerDeadLettersCard } from '../patterns/BrokerDeadLettersCard';
 export interface ScopeDetailProps {
   api: Api;
   scope: Scope;
+  scopes: Scope[];
+  retention: PlatformRetention | null;
+  runs: ScopeRuns;
   tenants: Map<TenantId, Tenant>;
   hostnames: HostnameBinding[];
   /** Where this platform runs — turns the refs below into dashboard links. Null = none. */
@@ -81,7 +87,7 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
  * where a scope is acted on. Reap is the one irreversible lever, so it opens a
  * type-the-slug gate rather than acting on click.
  */
-export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
+export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   const [confirmArchive, setConfirmArchive] = useState(false);
@@ -383,6 +389,8 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
           </p>
         )}
       </Card>
+
+      <BackupsCard api={api} scope={scope} scopes={scopes} retention={retention} runs={runs} tenants={tenants} />
 
       {/* Where this scope physically lives. Every value here is a ref the console already
           knew; what it adds is the door — the script page carries the bindings and logs,

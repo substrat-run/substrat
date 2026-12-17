@@ -278,6 +278,12 @@ export const adminAction = z.enum([
   'createFindingRule',
   'revokeFindingRule',
   'resolveStaleFinding',
+  // D-92 Q3 — a tenant's admin gave one app's developer a time-bound read of the tenant's traces,
+  // or ended it early; and each read the developer made under it. Every row names the granting
+  // tenant and the app, so the tenant's own log says who read what, and when. Ids only, no content.
+  'giveSupportGrant',
+  'revokeSupportGrant',
+  'readUnderSupportGrant',
   // #1150 — an installed vertical's member invited, moved between roles or removed from the
   // dashboard. The change happens in the vertical's own deployment, bounded there by the person
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
@@ -1106,7 +1112,7 @@ export const ACCESS_LOG_METHODS = [
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',

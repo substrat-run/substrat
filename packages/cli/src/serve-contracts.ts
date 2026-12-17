@@ -74,7 +74,12 @@ export function localContractBindings(served: readonly ServedContracts[], scopeI
         notes.push(`${caller.slug}: a plugin has one host, and no app served here offers everything it uses; not bound`);
       }
     }
-    for (const [app, contracts] of bound) to.get(app)!.push({ callerScopeId: scopeId, vertical: caller.slug, contracts });
+    // D-89 (row 14 step 3-3): the uses that take personal data, as a hosted binding carries them.
+    const personalOf = (contracts: string[]) => contracts.filter((c) => caller.contracts.uses![c]!.personalData === true);
+    for (const [app, contracts] of bound) {
+      const personal = personalOf(contracts);
+      to.get(app)!.push({ callerScopeId: scopeId, vertical: caller.slug, contracts, ...(personal.length > 0 ? { personal } : {}) });
+    }
   }
   return { to, notes };
 }

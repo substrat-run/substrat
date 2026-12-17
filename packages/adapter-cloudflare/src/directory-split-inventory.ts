@@ -191,6 +191,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
 export const AUDITED_CALLERS: readonly SiteRow[] = [
   'insertConnectLink', 'revokeConnectLink', 'consumeConnectLink', 'restoreConnectLink',
   'pruneFindings', 'setFindingStatus', 'createFindingRule', 'revokeFindingRule',
+  // D-92 Q3: support grants, and the read under one, which judges and records in one unit.
+  'giveSupportGrant', 'revokeSupportGrant', 'openSupportRead',
 ].map((m) => row(m, 'audited / auditedConnectLink', 'tenant'));
 
 /**
