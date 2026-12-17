@@ -2,13 +2,14 @@ import { useState } from 'react';
 import { Button, Dialog, Input, Tabs } from '@substrat-run/ui/wa';
 import { Page } from '../components/layout';
 import { card } from '../components/ui';
-import { isApiError, teamApi } from '../lib/api';
+import { isApiError, teamApi, type AppRow } from '../lib/api';
 import { DEV_MOCK } from '../lib/mock';
 import { APP_SHA, APP_VERSION } from '../lib/version';
 import { Entitlements } from './Entitlements';
+import { SupportAccess } from './SupportAccess';
 
-/** Account settings: session identity, stored team details, entitlements, and organization deletion. */
-export function Settings({ org, teamId, slug, name, email, isTeamAdmin }: { org: string; teamId: string; slug: string; name?: string | null; email?: string | null; isTeamAdmin: boolean }) {
+/** Account settings: session identity, stored team details, entitlements, support access, and organization deletion. */
+export function Settings({ org, teamId, slug, name, email, isTeamAdmin, apps = [] }: { org: string; teamId: string; slug: string; name?: string | null; email?: string | null; isTeamAdmin: boolean; apps?: readonly AppRow[] }) {
   const [tab, setTab] = useState('organization');
   return (
     <Page maxWidth={720}>
@@ -18,6 +19,7 @@ export function Settings({ org, teamId, slug, name, email, isTeamAdmin }: { org:
           { value: 'profile', label: 'Profile' },
           { value: 'organization', label: 'Organization' },
           { value: 'entitlements', label: 'Entitlements' },
+          { value: 'support', label: 'Support access' },
           { value: 'about', label: 'About' },
           { value: 'danger', label: 'Danger zone' },
         ]}
@@ -57,6 +59,8 @@ export function Settings({ org, teamId, slug, name, email, isTeamAdmin }: { org:
           <Entitlements teamId={teamId} canRead={isTeamAdmin} />
         </>
       )}
+
+      {tab === 'support' && <SupportAccess teamId={teamId} apps={apps} canManage={isTeamAdmin} />}
 
       {tab === 'about' && <AboutCard />}
 

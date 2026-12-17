@@ -1096,6 +1096,13 @@ export interface DashboardClient {
   getPromotionReview(input: { slug: string; versionId: string }): Promise<PromotionReviewRow>;
 
   /**
+   * One trace of another team, read under a support grant that team gave one of this team's apps: only the app's own hops, inside the grant's window, and recorded in that team's admin log
+   *
+   * `GET /support-traces/{traceId}` — `dashboard/get-support-trace`
+   */
+  getSupportTrace(input: { traceId: string; grantorTeamId: string; grantId: string; at: string }): Promise<{ grant: { id: string; tenantId: string; vertical: string; readsFrom: string; expiresAt: string }; trace: { traceId: string; since: string; until: string; hops: ({ kind: string; at: string; app: string | null; scopeId: string | null; name: string | null; result: string; outcome: string | null; status: number | null; durationMs: number | null; invocationId: string | null; parentInvocationId: string | null; eventId?: string | null; causedBy?: string | null })[]; awaiting: ({ kind: string; app: string | null; scopeId: string | null; invocationId: string | null; expected: number | null; received: number; reason: string })[]; sources: { logs: { state: string; detail: string | null }; lake: { state: string; detail: string | null }; broker: { state: string; detail: string | null }; deliveries?: { state: string; detail: string | null } }; incomplete: boolean } }>;
+
+  /**
    * This team's id, name and the slug its dashboard pages are addressed by
    *
    * `GET /about` — `dashboard/get-team`
@@ -1129,6 +1136,13 @@ export interface DashboardClient {
    * `GET /github/workflow-preview` — `dashboard/github-workflow-preview`
    */
   githubWorkflowPreview(input: { repo?: string; branch?: string; path?: string; previews?: "every-pr" | "on-request" }): Promise<{ workflowPath: string; workflow: string }>;
+
+  /**
+   * Give the developer of one of this team's apps a read of the team's traces, from `readsFrom` until `expiresAt` (at most 7 days): owners and admins only
+   *
+   * `POST /support-grants` — `dashboard/give-support-grant`
+   */
+  giveSupportGrant(input: { vertical: string; readsFrom: string; expiresAt: string; reason: string }): Promise<{ id: string; tenantId: string; vertical: string; granteeTenantId: string; readsFrom: string; expiresAt: string; reason: string; grantedBy: string; grantedAt: string; revokedAt: string | null; revokedBy: string | null }>;
 
   /**
    * Whether this team's identity links in the dashboard and the shared directory agree
@@ -1360,6 +1374,13 @@ export interface DashboardClient {
    * `GET /studio-approvals` — `dashboard/list-studio-approvals`
    */
   listStudioApprovals(): Promise<{ slug: string; name: string; entitlements: string[] }[]>;
+
+  /**
+   * This team's support grants, newest first: each lets one app's developer read the team's traces until it ends
+   *
+   * `GET /support-grants` — `dashboard/list-support-grants`
+   */
+  listSupportGrants(input: { active?: "true" | "false" }): Promise<{ entries: ({ id: string; tenantId: string; vertical: string; granteeTenantId: string; readsFrom: string; expiresAt: string; reason: string; grantedBy: string; grantedAt: string; revokedAt: string | null; revokedBy: string | null })[] }>;
 
   /**
    * One page of this team's whole admin log, or one app's with `scopeId`, newest first
@@ -1665,6 +1686,13 @@ export interface DashboardClient {
   revokeInvite(input: { invitationId: string }): Promise<{ revoked: true }>;
 
   /**
+   * End one of this team's support grants now: owners and admins only
+   *
+   * `DELETE /support-grants/{grantId}` — `dashboard/revoke-support-grant`
+   */
+  revokeSupportGrant(input: { grantId: string }): Promise<{ id: string; tenantId: string; vertical: string; granteeTenantId: string; readsFrom: string; expiresAt: string; reason: string; grantedBy: string; grantedAt: string; revokedAt: string | null; revokedBy: string | null }>;
+
+  /**
    * Rewind this app to a pre-migration bookmark
    *
    * `POST /apps/{scopeId}/rewind` — `dashboard/rewind-app`
@@ -1943,6 +1971,8 @@ export const reads = {
   getProcessNote: read("dashboard/get-process-note", "getProcessNote"),
   /** What promoting a version to prod would change in the permission surface and the SQL, read before the acknowledgement is given */
   getPromotionReview: read("dashboard/get-promotion-review", "getPromotionReview"),
+  /** One trace of another team, read under a support grant that team gave one of this team's apps: only the app's own hops, inside the grant's window, and recorded in that team's admin log */
+  getSupportTrace: read("dashboard/get-support-trace", "getSupportTrace"),
   /** This team's id, name and the slug its dashboard pages are addressed by */
   getTeam: read("dashboard/get-team", "getTeam"),
   /** One trace through every hop it has in this team's apps: the request, each app's operation, the calls between apps, the calls each made, the events they emitted and the broker's deliveries, in order, with no payload. `at` is the request's time, which the trace is read around. Each source says whether it was read, and a hop not received yet is listed as awaited */
@@ -2011,6 +2041,8 @@ export const reads = {
   listPreviews: read("dashboard/list-previews", "listPreviews"),
   /** The plugins built in the studio for this team's apps that need an entitlement the team does not have (owner) */
   listStudioApprovals: read("dashboard/list-studio-approvals", "listStudioApprovals"),
+  /** This team's support grants, newest first: each lets one app's developer read the team's traces until it ends */
+  listSupportGrants: read("dashboard/list-support-grants", "listSupportGrants"),
   /** One page of this team's whole admin log, or one app's with `scopeId`, newest first */
   listTeamAudit: read("dashboard/list-team-audit", "listTeamAudit"),
   /** Every first-party provider with this team's connections and the team's apps that can connect it */
@@ -2286,6 +2318,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/processes/note`, "GET", undefined, omit(input, ["scopeId"])),
     getPromotionReview: (input: Args) =>
       send(`/deployments/${encodeURIComponent(String(input.slug))}/promote-review`, "GET", undefined, omit(input, ["slug"])),
+    getSupportTrace: (input: Args) =>
+      send(`/support-traces/${encodeURIComponent(String(input.traceId))}`, "GET", undefined, omit(input, ["traceId"])),
     getTeam: (input: Args) =>
       send("/about", "GET", undefined, input),
     getTrace: (input: Args) =>
@@ -2296,6 +2330,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send("/github/repo-link", "GET", undefined, input),
     githubWorkflowPreview: (input: Args) =>
       send("/github/workflow-preview", "GET", undefined, input),
+    giveSupportGrant: (input: Args) =>
+      send("/support-grants", "POST", input, undefined),
     identityMirror: () =>
       send("/identity-mirror", "GET", undefined, undefined),
     installApp: (input: Args) =>
@@ -2362,6 +2398,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/deployments/${encodeURIComponent(String(input.slug))}/previews`, "GET", undefined, omit(input, ["slug"])),
     listStudioApprovals: () =>
       send("/studio-approvals", "GET", undefined, undefined),
+    listSupportGrants: (input: Args) =>
+      send("/support-grants", "GET", undefined, input),
     listTeamAudit: (input: Args) =>
       send("/audit", "GET", undefined, input),
     listTeamIntegrations: () =>
@@ -2448,6 +2486,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/findings/rules/${encodeURIComponent(String(input.ruleId))}`, "DELETE", undefined, omit(input, ["ruleId"])),
     revokeInvite: (input: Args) =>
       send(`/members/invites/${encodeURIComponent(String(input.invitationId))}`, "DELETE", undefined, omit(input, ["invitationId"])),
+    revokeSupportGrant: (input: Args) =>
+      send(`/support-grants/${encodeURIComponent(String(input.grantId))}`, "DELETE", undefined, omit(input, ["grantId"])),
     rewindApp: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/rewind`, "POST", omit(input, ["scopeId"]), undefined),
     sendAppBrokerMessageNow: (input: Args) =>

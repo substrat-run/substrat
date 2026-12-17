@@ -52,6 +52,8 @@ import {
   traceHop,
   traceIdSchema,
   traceView,
+  supportGrantEntry,
+  SUPPORT_GRANT_MAX_DAYS,
   LIST_PAGE_MAX,
   MAIL_IN_MAX_ALLOWLIST,
   mailInAddress,
@@ -1463,6 +1465,45 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ traceId: traceIdSchema, at: z.string().datetime({ offset: true }) }),
     output: dashboardTraceView,
     http: { method: 'GET', path: '/traces/{traceId}' },
+  },
+  // D-92 Q3: the team's support grants, each a time-bound read of its traces for one app's developer.
+  'dashboard/list-support-grants': {
+    summary: "This team's support grants, newest first: each lets one app's developer read the team's traces until it ends",
+    input: z.object({ active: z.enum(['true', 'false']).optional() }),
+    output: z.object({ entries: z.array(supportGrantEntry) }),
+    http: { method: 'GET', path: '/support-grants' },
+  },
+  'dashboard/give-support-grant': {
+    summary: `Give the developer of one of this team's apps a read of the team's traces, from \`readsFrom\` until \`expiresAt\` (at most ${SUPPORT_GRANT_MAX_DAYS} days): owners and admins only`,
+    input: z.object({
+      vertical: z.string().min(1).max(200),
+      readsFrom: z.string().datetime({ offset: true }),
+      expiresAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(1).max(500),
+    }),
+    output: supportGrantEntry,
+    http: { method: 'POST', path: '/support-grants' },
+  },
+  'dashboard/revoke-support-grant': {
+    summary: "End one of this team's support grants now: owners and admins only",
+    input: z.object({ grantId: z.string().min(1).max(64) }),
+    output: supportGrantEntry,
+    http: { method: 'DELETE', path: '/support-grants/{grantId}' },
+  },
+  'dashboard/get-support-trace': {
+    summary:
+      "One trace of another team, read under a support grant that team gave one of this team's apps: only the app's own hops, inside the grant's window, and recorded in that team's admin log",
+    input: z.object({
+      traceId: traceIdSchema,
+      grantorTeamId: z.string().min(1).max(64),
+      grantId: z.string().min(1).max(64),
+      at: z.string().datetime({ offset: true }),
+    }),
+    output: z.object({
+      grant: z.object({ id: z.string(), tenantId: z.string(), vertical: z.string(), readsFrom: z.string(), expiresAt: z.string() }),
+      trace: dashboardTraceView,
+    }),
+    http: { method: 'GET', path: '/support-traces/{traceId}' },
   },
   'dashboard/fleet-health': {
     summary: "Every app of this team with its health verdict, worst first",
