@@ -11,6 +11,9 @@
  *   Its props pin the tenant the router asserted; the ask it reads (`routes-live.ts`) names the scope,
  *   the principal and the narrowing, and the platform's own host opens the subscription, refusing a
  *   scope that is not the pinned tenant's as it refuses any other.
+ * - `defineRoutesDoor` is the door handle: RPC, its props pin the tenant too. What it answers is the
+ *   platform's door, run by vertical-host's `RoutesDoorCalls` (`@substrat-run/vertical-host/routes-door`)
+ *   on a request whose node is pinned. This package knows the calls by their names only.
  */
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import {
@@ -28,6 +31,9 @@ import { readRoutesLiveAsk } from './routes-live.js';
 
 /** The name the live-read handle has in a routes facet's env. */
 export const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
+
+/** The name the door handle has in a routes facet's env: vertical-host's `ROUTES_FACET_DOOR_BINDING`. */
+export const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
 
 /** Which routes facet: one isolate per (release, tenant, app), as a scope facet is (§2). */
 export interface RoutesFacetPin {
@@ -103,6 +109,83 @@ export function defineRoutesLiveDoor<Env>(
   };
 }
 
+/** The props a door handle is made with: the tenant the router asserted. */
+export interface RoutesDoorProps {
+  readonly tenantId: string;
+}
+
+/**
+ * What the door handle answers, for the pinned tenant: vertical-host's `RoutesDoorCalls`. Each call takes
+ * what the routes sent and answers a `RoutesAnswer`; the routes' arguments are parsed there.
+ */
+export interface RoutesDoorCallsLike {
+  scope(request: unknown): Promise<unknown>;
+  invoke(request: unknown, operation: string, input: unknown, options: unknown): Promise<unknown>;
+  caller(request: unknown): Promise<unknown>;
+  subject(request: unknown): Promise<unknown>;
+  settings(scope: unknown): Promise<unknown>;
+}
+
+/**
+ * The door handle: RPC, pinned to a tenant by its props. Made by `defineRoutesDoor`, which says what
+ * answers its calls; this base answers each with a refusal in `RoutesAnswer`'s shape.
+ */
+export class RoutesDoorEntrypoint extends WorkerEntrypoint<unknown, RoutesDoorProps> {
+  /** What answers the calls, for `tenant`; undefined where this handle serves no door. */
+  protected callsFor(_tenant: TenantId): RoutesDoorCallsLike | undefined {
+    return undefined;
+  }
+
+  #calls(): RoutesDoorCallsLike | { ok: false; failure: { name: string; message: string; code: string }; status: number } {
+    const pinned = tenantId.safeParse(this.ctx.props?.tenantId);
+    if (!pinned.success) return { ok: false, failure: { name: 'SubstratError', message: 'routes door handle: made without a tenant', code: 'internal' }, status: 500 };
+    return (
+      this.callsFor(pinned.data) ?? { ok: false, failure: { name: 'SubstratError', message: 'routes door handle: serves no door', code: 'internal' }, status: 501 }
+    );
+  }
+
+  async scope(request: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.scope(request);
+  }
+
+  async invoke(request: unknown, operation: string, input: unknown, options: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.invoke(request, operation, input, options);
+  }
+
+  async caller(request: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.caller(request);
+  }
+
+  async subject(request: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.subject(request);
+  }
+
+  async settings(scope: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.settings(scope);
+  }
+}
+
+/**
+ * The door handle's class. Export it from the main module and hand `ctx.exports.<name>({ props: {
+ * tenantId } })` to `loadRoutesFacet` as `door`. `callsFor` is the platform's door for that tenant:
+ * `(env, tenant, ctx) => new RoutesDoorCalls(door, env, tenant, ctx)`, with the door built over
+ * `pinnedNodeFor` around the entry's own `nodeFor`.
+ */
+export function defineRoutesDoor<Env>(
+  callsFor: (env: Env, tenant: TenantId, ctx: ExecutionContext) => RoutesDoorCallsLike,
+): typeof RoutesDoorEntrypoint {
+  return class RoutesDoor extends RoutesDoorEntrypoint {
+    protected override callsFor(tenant: TenantId): RoutesDoorCallsLike {
+      return callsFor(this.env as Env, tenant, this.ctx);
+    }
+  };
+}
+
 /** The code a routes facet is loaded from: the app's routes, as the release carries them in text. */
 export type RoutesFacetCode = Omit<WorkerLoaderWorkerCode, 'env' | 'globalOutbound'>;
 
@@ -114,10 +197,10 @@ export function loadRoutesFacet(
   loader: WorkerLoader,
   pin: RoutesFacetPin,
   code: () => RoutesFacetCode,
-  handles: { readonly live: Fetcher },
+  handles: { readonly live: Fetcher; readonly door?: Fetcher },
   globalOutbound: Fetcher | null,
 ): Fetcher {
-  return loader
-    .get(routesFacetId(pin), () => ({ ...code(), env: { [ROUTES_FACET_LIVE_BINDING]: handles.live }, globalOutbound }))
-    .getEntrypoint();
+  const env: Record<string, Fetcher> = { [ROUTES_FACET_LIVE_BINDING]: handles.live };
+  if (handles.door !== undefined) env[ROUTES_FACET_DOOR_BINDING] = handles.door;
+  return loader.get(routesFacetId(pin), () => ({ ...code(), env, globalOutbound })).getEntrypoint();
 }

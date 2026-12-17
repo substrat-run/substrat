@@ -4,14 +4,15 @@
  *
  * The script's main module is the platform's (`routesDispatch`). It loads the app's routes facet
  * (`routes-facet.ts`, bundled into `ROUTES_FACET_BUNDLE`) with `loadRoutesFacet`: no network, and an
- * env holding one handle, `LiveDoor`, made with the tenant the router asserted. The routes ask it
- * through `liveReadsThrough`, the platform's own host opens the subscription against the scope's
- * supervisor, and the `101` goes back out through both hops.
+ * env holding the handles, `LiveDoor` and `DoorHandle`, made with the tenant the router asserted. The
+ * routes ask the first through `liveReadsThrough`, the platform's own host opens the subscription
+ * against the scope's supervisor, and the `101` goes back out through both hops. The second answers
+ * RPC with the tenant its props pin.
  */
 import { env as ambient } from 'cloudflare:workers';
 import { PROBLEM_CONTENT_TYPE, principalId, problemForStatus, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '../../src/host.js';
-import { defineRoutesLiveDoor, loadRoutesFacet, type RoutesLiveProps } from '../../src/routes-facet.js';
+import { defineRoutesDoor, defineRoutesLiveDoor, loadRoutesFacet, type RoutesDoorProps, type RoutesLiveProps } from '../../src/routes-facet.js';
 import { MODULES, permissions } from './module.js';
 
 /** The path prefix the dispatcher answers under; everything after it is the app's route. */
@@ -43,6 +44,18 @@ export class LiveDoor extends defineRoutesLiveDoor(() => platformHost().liveRead
   }
 }
 
+/**
+ * The door handle, answering each call with what it was asked and the tenant it is pinned to: the
+ * platform's door (`RoutesDoorCalls` in vertical-host) stood in for, so what is shown is the hop.
+ */
+export class DoorHandle extends defineRoutesDoor((_env, tenant) => ({
+  scope: async (request) => ({ ok: true, value: { tenant, request } }),
+  invoke: async (request, operation, input, options) => ({ ok: true, value: { tenant, request, operation, input, options } }),
+  caller: async (request) => ({ ok: true, value: { tenant, request } }),
+  subject: async (request) => ({ ok: true, value: { tenant, request } }),
+  settings: async (scope) => ({ ok: true, value: { tenant, scope } }),
+})) {}
+
 /** How many times the loader asked for the routes facet's code: once per loaded isolate. */
 export const routesLoads: string[] = [];
 
@@ -58,7 +71,11 @@ export async function routesDispatch(request: Request, env: DispatchEnv, ctx: Ex
     return Response.json(problemForStatus(404, 'not a fixture route'), { status: 404, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
   }
   const tenant: TenantId = tenantId.parse(request.headers.get(ASSERTED_TENANT_HEADER));
-  const exports = (ctx as ExecutionContext & { exports: { LiveDoor(options: { props: RoutesLiveProps }): Fetcher } }).exports;
+  const exports = (
+    ctx as ExecutionContext & {
+      exports: { LiveDoor(options: { props: RoutesLiveProps }): Fetcher; DoorHandle(options: { props: RoutesDoorProps }): Fetcher };
+    }
+  ).exports;
   const pin = { release: 'fixture-release', tenantId: tenant, app: 'fixture-app' };
   const routes = loadRoutesFacet(
     env.SCOPE_LOADER,
@@ -67,7 +84,7 @@ export async function routesDispatch(request: Request, env: DispatchEnv, ctx: Ex
       routesLoads.push(`${pin.release}:${pin.tenantId}:${pin.app}`);
       return { compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'], mainModule: 'routes.js', modules: { 'routes.js': env.ROUTES_FACET_BUNDLE } };
     },
-    { live: exports.LiveDoor({ props: { tenantId: tenant } }) },
+    { live: exports.LiveDoor({ props: { tenantId: tenant } }), door: exports.DoorHandle({ props: { tenantId: tenant } }) },
     null,
   );
   const inner = new URL(url);

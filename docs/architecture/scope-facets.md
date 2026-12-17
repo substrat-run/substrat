@@ -767,12 +767,47 @@ host. It is the app's `live.subscribe(…)` over the handle: the upgrade as it c
 principal, the expiry and the narrowing in one header. A vouched or checked root travels with its kind
 named and is branded again by the kernel's own constructors, and the tenant is not sent.
 
+The door, its first part, in `@substrat-run/vertical-host`, called by nothing yet:
+
+- `routesFacetDispatch` (`./routes-door`) stands where the generated entry mounts the app's routes. It
+  reads the node from the router's verified assertion, and hands the routes facet a copy of the request
+  with that node in `x-substrat-routes-node` and without the platform's `x-substrat-*` headers, but the
+  request id and the geography: the router's assertion carries the secret it is checked with. A facet
+  answer marked `x-substrat-routes-unmatched` is no route of the app's, and the request goes on to the
+  platform's own routes with its body unread. Any other answer is the route's, and of the platform's
+  response headers it keeps only the two drain kicks `stub(c)` flags.
+- `RoutesDoorCalls` (`./routes-door`) is what the door handle answers. A route sends the request's facts
+  (URL, method, headers) and the scope it names, never a tenant. The platform runs its real door on a
+  request it makes from them, whose node `pinnedNodeFor` pins to the handle's tenant and the named
+  scope: a header the routes send names no node, since the node is read from a map of the requests the
+  handle made. Whether the scope is the tenant's is the host's to say, as for the live handle. Its
+  calls are `scope` (the door's `scope(c)`, so a person arriving is admitted as today), `invoke`,
+  `caller`, `subject` and `settings`. An answer is data; a refusal travels as `toWireFailure` with the
+  HTTP status the door raised, and the stub's observers' notes (the drain kicks, the entity version, a
+  replay) come back with the value.
+- The adapter's `defineRoutesDoor` is the handle's entrypoint, RPC, its props pinning the tenant, bound
+  as `SUBSTRAT_DOOR` beside `SUBSTRAT_LIVE` by `loadRoutesFacet`.
+- `routesThrough` and `routesFacetApp` (`./routes-facet`, no host, no door, nothing of
+  `cloudflare:workers`) are the routes side: `door.scope`, `caller`, `subject`, `settings` and
+  `liveReads`, `stub` flagged as the entry's is, and `nodeFor` reading the dispatcher's node. The app's
+  routes module is mounted over them, a request none of its routes matches answers `404` marked
+  unmatched, and a throw answers its problem document.
+
+Shown in node (`vertical-host/test/routes-facet.test.ts`): through the dispatcher, a route reads the
+routed node and the caller, invokes as the caller on the pinned tenant with the drain kick flagged on
+its answer, reads the settings, and gets a `401` for nobody and the operation's refusal as it was
+raised; another of the platform's response headers is dropped, a request no route matched reaches the
+platform's route with its body, a forged tenant in the routes' facts names nothing, and a request that
+did not come through the dispatcher is `503`. In local workerd, the door handle answers RPC from the
+loaded routes for the tenant its props pin, whatever tenant the routes name.
+
 Shown in local workerd (`scope-facets/routes-isolate.test.ts`): the fixture's main module loads an app's
 routes facet, bundled as a release would carry it, with no network. Through the handle a live read
 reaches the scope's supervisor. The reader gets the scope's pushes, its `ping` is answered, a second
 socket goes through the same cached isolate, and both close. Another tenant's scope is `404` whatever
 tenant the routes name. The same `101` returned from an RPC method is refused. Still to build: the
-uploader's main module with the app's code as text, behind the switch; the split in `renderEntry` and
-the CLI's packing; the dispatcher and the other handles (`door`, `stub`, `nodeFor`, the door hooks);
-then a workerd proof that a route reaches no other tenant's scope through them, that the network is
-closed and that only the exit writes the tenant claim, and after it TEST.
+rest of the door through the handle (`child`, `attachments`, `storeCall`, `peerAs`, `service`,
+`services`, `inviteDesk`, `grantDeclaredShape`) and the door hooks; the uploader's main module with the
+app's code as text, behind the switch; the split in `renderEntry` and the CLI's packing; then a workerd
+proof that a route reaches no other tenant's scope through them, that the network is closed and that
+only the exit writes the tenant claim, and after it TEST.

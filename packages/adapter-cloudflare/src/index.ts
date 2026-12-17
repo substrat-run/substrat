@@ -137,11 +137,16 @@ export {
 // 25d, alternative A (scope-facets.md §9): the platform's side of an app's routes in a loaded isolate.
 // Nothing calls it yet. The routes side (`liveReadsThrough`) is the `./routes-facet` subpath.
 export {
+  defineRoutesDoor,
   defineRoutesLiveDoor,
+  RoutesDoorEntrypoint,
   RoutesLiveDoorEntrypoint,
   loadRoutesFacet,
   routesFacetId,
+  ROUTES_FACET_DOOR_BINDING,
   ROUTES_FACET_LIVE_BINDING,
+  type RoutesDoorCallsLike,
+  type RoutesDoorProps,
   type RoutesFacetCode,
   type RoutesFacetPin,
   type RoutesLiveProps,
