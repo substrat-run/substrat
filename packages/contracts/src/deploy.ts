@@ -2592,8 +2592,12 @@ export function pushedOfferProblems(
   if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return [];
   const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
   const rows = registry.offers ?? [];
+  // `personal` too: a row dropping a field the modules mark would let a door hand it to a use without
+  // personal data (D-89 row 14 step 3-3).
+  const personal = (o: PermissionRegistryOffer) =>
+    (o.personal ?? []).map((p) => [p.operation, [...p.fields].sort()] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const shape = (o: PermissionRegistryOffer) => JSON.stringify([
-    [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(),
+    [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(), personal(o),
   ]);
   const problems: string[] = [];
   for (const row of rows) {

@@ -9,7 +9,7 @@ import { buildPermissionRegistry, pushedOfferProblems, pushedPermissionRegistry,
 import { offerSpec } from '../src/peer.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
-type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[] };
+type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[]; personal?: { operation: string; fields: string[] }[] };
 
 const KEYS = [
   { key: 'lists:read', description: 'Read a list' },
@@ -130,6 +130,15 @@ describe('pushedOfferProblems holds registry.offers to the module declarations (
       "offers '@todo/lists@1': registry row disagrees with module declarations",
     ]);
     expect(pushedOfferProblems(modules([offer]), {})).toEqual(["offers '@todo/lists@1': module declaration is absent from registry"]);
+  });
+
+  it("holds a row's personal fields to the modules', whatever order either lists them in", () => {
+    const personal = [{ operation: 'lists/read', fields: ['ownerEmail', 'ownerName'] }];
+    expect(pushedOfferProblems(modules([{ ...offer, personal }]), { offers: [row] })).toEqual([
+      "offers '@todo/lists@1': registry row disagrees with module declarations",
+    ]);
+    const reordered = { ...row, personal: [{ operation: 'lists/read', fields: ['ownerName', 'ownerEmail'] }] } as PermissionRegistryOffer;
+    expect(pushedOfferProblems(modules([{ ...offer, personal }]), { offers: [reordered] })).toEqual([]);
   });
 
   it('cannot cross-check a push from a CLI that sends no module offers', () => {
