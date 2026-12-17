@@ -530,6 +530,15 @@ describe('model.json — app contracts', () => {
     // What it relies on is still judged as before.
     expect(classifyModel(using(use), using({ operations: {}, as: 'person' })).bump).toBe('major');
   });
+
+  // D-89 (owner decision 2026-12-17): an install made before runs without an optional use.
+  it('an optional use added, or a use made optional, is minor; one made required is major', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    const using = (u: object) => JSON.stringify({ ...clone(MODEL), uses: { [C]: u } });
+    expect(model((m) => (m.uses = { [C]: { ...use, optional: true } })).bump).toBe('minor');
+    expect(classifyModel(using(use), using({ ...use, optional: true }))).toMatchObject({ bump: 'minor', changes: [{ path: `uses.${C}`, level: 'minor' }] });
+    expect(classifyModel(using({ ...use, optional: true }), using(use)).bump).toBe('major');
+  });
 });
 
 describe('openapi.json — operations', () => {
