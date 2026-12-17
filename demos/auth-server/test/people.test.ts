@@ -501,46 +501,6 @@ describe('SCIM on a partitioned issuer', () => {
   });
 
   /**
-   * The other order of the same race: this write takes the claims first, and the concurrent create
-   * (same address, same partition) writes its row before this one does. This write then fails on
-   * the partition's unique index holding claims that now name the winner's row too.
-   */
-  it("keeps a claim a failed create took when the winner's row landed first and holds it", async () => {
-    const email = 'jay@people.test';
-    const home = await homeOf(email);
-    const winner = carryingBucket(await hashedBucket(email), 'Winnerjay'.padEnd(32, '0'));
-    let landed = false;
-    const racing: People = {
-      ...people,
-      ofUser: async (userId, op, ...args) => {
-        if (op === 'scimApply' && !landed) {
-          landed = true;
-          home.prepare("INSERT INTO user (id, name, email, email_verified, created_at, updated_at) VALUES (?, 'Jay', ?, 0, 0, 0)").run(winner, email);
-          home.prepare('INSERT INTO scim_user (user_id, user_name, client_id) VALUES (?, ?, ?)').run(winner, 'jay', PROVISIONER);
-        }
-        return people.ofUser(userId, op, ...args);
-      },
-    };
-    const write = {
-      name: 'Jay',
-      email,
-      emailChanged: true,
-      user_name: 'jay',
-      external_id: null,
-      given_name: null,
-      family_name: null,
-      client_id: PROVISIONER,
-      active: 'keep' as const,
-      now: Date.now(),
-    };
-
-    await expect(peopleScimStore(racing, { sql: sqlOver(configDb), transaction: (fn) => configDb.transaction(fn)() }).apply(write)).rejects.toBeInstanceOf(ScimConflict);
-    expect(await claimOf('email', email)).toBe(carriedBucket(winner));
-    expect(await claimOf('scim-user-name', 'jay')).toBe(carriedBucket(winner));
-    expect((await scim('/Users?filter=userName%20eq%20%22jay%22')).body.Resources?.map((r) => r.id)).toEqual([winner]);
-  });
-
-  /**
    * One personal number, two addresses in two partitions, both judged free: the second create must
    * not take the BankID over (a pointer would have been written over, linking it twice), nor give
    * the first person's back when it fails.

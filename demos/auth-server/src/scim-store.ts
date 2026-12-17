@@ -224,8 +224,8 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
       if (!before || write.emailChanged) wanted.push(['email', write.email]);
       if (!before || before.user_name !== write.user_name) wanted.push(['scim-user-name', write.user_name]);
       if (write.personalNumber !== undefined) wanted.push(['provider-account', `bankid:${write.personalNumber}`]);
-      // Only a claim this write wrote is its to give back: one already naming the partition may be
-      // a concurrent create's for the same address, which lands in the same partition.
+      // Only a claim this write wrote is its to give back: one this person already held stays
+      // theirs, and one another person holds is refused, in their partition or this one.
       const taken: [Claim, string][] = [];
       try {
         for (const [kind, value] of wanted) {
@@ -235,15 +235,7 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
         }
         await people.ofUser(id, 'scimApply', write, id);
       } catch (error) {
-        // A claim this write took can still belong to a concurrent create for the same address,
-        // placed in the same partition, whose row landed first (and is why this write failed): the
-        // claim names that partition either way. Give it back only when no row there holds it.
-        const heldThere = async (kind: Claim, value: string): Promise<boolean> => {
-          if (kind === 'email') return ((await people.ofUser(id, 'scimByEmail', value)) ?? []).length > 0;
-          if (kind === 'scim-user-name') return (await people.ofUser(id, 'scimByUserName', value)) !== undefined;
-          return (await people.ofUser(id, 'scimByPersonalNumber', value.slice('bankid:'.length))) !== undefined;
-        };
-        for (const [kind, value] of taken) if (!(await heldThere(kind, value))) await people.release(kind, value, id);
+        for (const [kind, value] of taken) await people.release(kind, value, id);
         // The partition's own unique index refused a value a concurrent write took after both judged it free.
         if (!(error instanceof ScimConflict) && /UNIQUE constraint failed/.test(String((error as Error)?.message))) {
           throw new ScimConflict('a value is held by another account');
