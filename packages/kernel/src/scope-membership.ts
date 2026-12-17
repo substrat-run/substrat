@@ -326,3 +326,29 @@ function recordedFor(sql: SwitchSql, principal: string, request: string): string
   )[0];
   return row ? String(row.id) : null;
 }
+
+/**
+ * A person's membership at a scope whose roles are its own, as K-82's rollback copy carries it:
+ * every scope role they hold there now, and their position, the id of the latest
+ * `membership.roles-changed` recorded on them (`null` when none has been).
+ */
+export interface ScopeMembershipState {
+  readonly roles: readonly string[];
+  readonly position: string | null;
+}
+
+/**
+ * `principal`'s roles at this scope's node and their position, read together, so the copy a delivery
+ * sends is the state as of the position it names. Sorted role keys.
+ */
+export function scopeMembershipStateIn(sql: SwitchSql, scopeId: string, now: string, principal: PrincipalId): ScopeMembershipState {
+  const roles = [...new Set(scopeRoleHolders(sql, scopeId, now, principal).map((h) => h.roleKey))].sort();
+  const row = sql.all(
+    `SELECT id FROM _substrat_outbox
+      WHERE entity_type = 'membership' AND entity_id = ? AND type = ?
+      ORDER BY id DESC LIMIT 1`,
+    principal,
+    MEMBERSHIP_ROLES_CHANGED,
+  )[0];
+  return { roles, position: row ? String(row.id) : null };
+}

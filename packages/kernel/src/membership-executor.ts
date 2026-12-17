@@ -1,5 +1,7 @@
 import {
   instant,
+  MEMBERSHIP_ROLES_CHANGED,
+  membershipRolesChangedPayload,
   orgId,
   principalId,
   z,
@@ -9,10 +11,12 @@ import {
   type OrgId,
   type PlatformActorId,
   type PrincipalId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { isUnknownRoleError } from './permission-checker.js';
 import { refuseDelivery, type DeliveryRefusal } from './delivery-refusal.js';
-import type { ExecutorRetryPolicy } from './connector-transport.js';
+import type { ExecutorOwed, ExecutorRetryPolicy } from './connector-transport.js';
 import type { ScopeMembershipChange } from './scope-membership.js';
 import {
   type ExecutorScope,
@@ -87,6 +91,8 @@ export const MEMBER_REMOVE_REQUESTED = 'member.remove-requested';
 export const MEMBERSHIP_EXECUTOR_ID = 'membership';
 /** The remove path's id, derived from the add path's: `<id>-remove`. */
 export const membershipRemoveExecutorId = (id: string = MEMBERSHIP_EXECUTOR_ID): string => `${id}-remove`;
+/** The rollback copy's id (K-82), derived from the add path's: `<id>-copy`. */
+export const membershipCopyExecutorId = (id: string = MEMBERSHIP_EXECUTOR_ID): string => `${id}-copy`;
 
 /** The membership entity both requests are emitted on — what orders a removal after an add. */
 export const membershipEntity = (principal: string): EntityRef => ({ entityType: 'membership', entityId: principal });
@@ -146,6 +152,16 @@ export interface MembershipExecutorOptions {
    * the inviter's or remover's own live membership of it (`MembershipChange.orgId`).
    */
   orgs?: 'ignore' | 'join';
+  /**
+   * K-82's rollback copy, at level `'scope'` only: while a switch keeps the host's directory as the
+   * store it returns to, every `membership.roles-changed` a scope records (each door's write, this
+   * executor's included) is delivered to a third path, `<id>-copy`. It reads the person's scope
+   * roles and position now (`ExecutorScope.scopeMembershipOf`) and copies them to the tenant node
+   * (`HostAdmin.copyScopeMembership`), which applies them only at a later position. The delivery is
+   * journaled as delivered only once the copy has landed or found a later one already there, so
+   * `membershipCopiesOwed` empty means the directory decides as the scope last decided.
+   */
+  copy?: boolean;
   retry?: ExecutorRetryPolicy;
 }
 
@@ -163,6 +179,9 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
   const level = options.level ?? 'tenant';
   if (level !== 'tenant' && level !== 'scope') {
     throw new Error(`the membership executor mounts at level 'tenant' or 'scope' (got '${String(level)}')`);
+  }
+  if (options.copy && level !== 'scope') {
+    throw new Error("copy is K-82's rollback copy of a scope's own roles, so it mounts at level 'scope' only");
   }
   if (level === 'scope') {
     // K-82: two writers of one role is the hazard K-22 rejected, so only a host whose scopes hold
@@ -307,6 +326,48 @@ function registerScopeLevel(host: ScopeHost, options: MembershipExecutorOptions)
     },
     options.retry,
   );
+
+  if (!options.copy) return;
+  const copyId = membershipCopyExecutorId(id);
+  host.registerExecutor(
+    copyId,
+    MEMBERSHIP_ROLES_CHANGED,
+    async (admin, event, scope) => {
+      const parsed = membershipRolesChangedPayload.safeParse(event.payload);
+      if (!parsed.success) return refuseDelivery(`not a ${MEMBERSHIP_ROLES_CHANGED} payload: ${parsed.error.message}`);
+      if (!scope.scopeMembershipOf) return refuseDelivery("this host cannot read a scope's membership for the copy: it predates K-82");
+      const { principal } = parsed.data;
+      // The state NOW, not the event's: a copy is state, and the directory keeps only the latest.
+      const state = await scope.scopeMembershipOf(principal);
+      if (state.position === null) return refuseDelivery(`no membership record on ${principal} in this scope to copy`);
+      const result = await admin.copyScopeMembership(options.actor, {
+        tenantId: event.tenantId,
+        scopeId: event.scopeId,
+        principal,
+        roles: state.roles,
+        position: state.position,
+      });
+      // Landed, or a copy at or after this position already had: either way the directory holds it.
+      if (result.applied || 'heldAt' in result) return undefined;
+      if ('unknownRole' in result) return refuseDelivery(`no such role in this tenant's directory: ${result.unknownRole}`);
+      return refuseDelivery(result.reserved);
+    },
+    options.retry,
+  );
+}
+
+/**
+ * K-82's switch-off read: the scope's membership writes whose rollback copy has not landed in the
+ * directory (`<id>-copy`'s undelivered events). Switching a scope-level mount off proceeds only on an
+ * empty answer, and a refused or dead-lettered copy is repaired first.
+ */
+export function membershipCopiesOwed(
+  host: ScopeHost,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  options: { id?: string; limit?: number } = {},
+): Promise<ExecutorOwed[]> {
+  return host.executorOwed(tenantId, scopeId, membershipCopyExecutorId(options.id), options.limit);
 }
 
 /** Why a directory unit applied nothing, as the refusal the journal keeps. */

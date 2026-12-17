@@ -1,5 +1,5 @@
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
-import type { ScopeMembershipChange, ScopeMembershipResult } from './scope-membership.js';
+import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
@@ -253,6 +253,7 @@ import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, O
 import type {
   ConnectorOptions,
   ExecutorDeadLetter,
+  ExecutorOwed,
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
@@ -1591,6 +1592,11 @@ export interface ExecutorScope {
    * from before K-82.
    */
   applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
+  /**
+   * K-82: `principal`'s scope roles here now and their position, read in one task of this scope
+   * (`scopeMembershipStateIn`), for the rollback copy. Absent on a host from before it.
+   */
+  scopeMembershipOf?(principal: PrincipalId): Promise<ScopeMembershipState>;
 }
 
 /**
@@ -7666,6 +7672,14 @@ export interface ScopeHost {
    * dead-letter is a decision rather than a disappearance.
    */
   executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]>;
+
+  /**
+   * The events of `executorId`'s type emitted in this scope that it has not delivered, oldest first,
+   * at most `limit` (`EXECUTOR_OWED_LIMIT`): never attempted, retrying, or terminal without a
+   * delivery. K-82's switch-off read asks it of the membership copy (`membershipCopiesOwed`), and
+   * proceeds only on an empty answer. Throws for an executor this host does not register.
+   */
+  executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit?: number): Promise<ExecutorOwed[]>;
 
   /**
    * The scope's PENDING platform intents (platform-intents.md) — rows a vertical enqueued via

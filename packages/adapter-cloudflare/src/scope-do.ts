@@ -148,11 +148,15 @@ import {
   grantEntityShapeUnheldIn,
   topUpEntityGrantShapes,
   applyScopeMembershipIn,
+  scopeMembershipStateIn,
+  EXECUTOR_OWED_LIMIT,
+  type ExecutorOwed,
   applyScopeRoleChange,
   recordScopeMembership,
   scopeRoleTupleOf,
   type ScopeMembershipChange,
   type ScopeMembershipResult,
+  type ScopeMembershipState,
   type ScopeMembershipWrite,
   type ScopeRoleWriter,
   changeScopeRole,
@@ -9216,6 +9220,15 @@ function scopeClass(
       });
     }
 
+    /**
+     * K-82's rollback copy reads a person's scope roles here and their position together, in one task
+     * of this scope (`scopeMembershipStateIn`), so the copy names the state as of its position.
+     */
+    async scopeMembershipStateFor(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<ScopeMembershipState> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () => scopeMembershipStateIn(this.switchSql(), scopeId, new Date().toISOString(), principalId.parse(principal)));
+    }
+
     /** The caller's bound per role at the scope; `null` for a role the tenant does not define. */
     private roleBound(caller: PrincipalId, tenantId: TenantId, scopeId: ScopeId): RoleBound {
       return (roleKey) => this.assignmentBound({ kind: 'principal', id: caller }, tenantId, scopeId, roleKey);
@@ -11620,6 +11633,26 @@ function scopeClass(
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * K-82's switch-off read: the events of `eventType` emitted here that `deliveryId` has not
+     * delivered, oldest first, at most `limit`: no journal row yet, retrying, or terminal with an error.
+     */
+    executorOwed(deliveryId: string, eventType: string, limit: number): ExecutorOwed[] {
+      const rows = this.sql
+        .exec(
+          `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+           LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+           WHERE o.type = ? AND ${emittedHere('o.')}
+             AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+           ORDER BY o.id LIMIT ?`,
+          deliveryId,
+          eventType,
+          Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT)),
+        )
+        .toArray() as unknown as { id: string; attempts: number | null; error: string | null; next_attempt_at: string | null }[];
+      return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
     }
 
     /** Executor deliveries that exhausted their attempts. */

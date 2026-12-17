@@ -12,11 +12,13 @@ import {
 } from '@substrat-run/contracts';
 import {
   MEMBERSHIP_EXECUTOR_ID,
+  membershipCopiesOwed,
   membershipRemoveExecutorId,
   registerMembershipExecutor,
   ulid,
   type ExecutorOutcome,
   type ExecutorScope,
+  type HostAdmin,
   type ScopeHost,
 } from '@substrat-run/kernel';
 import type { ScopeHostFixture } from './scope-host-suite.js';
@@ -328,6 +330,119 @@ export function scopeMembershipContractSuite(
       } finally {
         await plain.cleanup();
       }
+    });
+  });
+
+  /**
+   * K-82's rollback copy, delivered: a scope-level mount with `copy` sends every recorded write to
+   * the tenant node, journaled as delivered only once it lands. A second scope of the tenant, where
+   * the person holds no scope role, shows what the directory holds.
+   */
+  describe(`the rollback copy a scope-level mount sends (K-82): ${adapterName}`, () => {
+    const w = {
+      fixture: undefined as unknown as ScopeHostFixture,
+      host: undefined as unknown as ScopeHost,
+      t: tenantId.parse(ulid()),
+      s: scopeId.parse(ulid()),
+      other: scopeId.parse(ulid()),
+      org: orgId.parse(ulid()),
+      alice: principalId.parse(ulid()),
+      /** Fail this many copies outright: the transient failure a retry absorbs. */
+      failNextCopies: 0,
+    };
+    /** `host`, with every executor's admin failing a copy while `w.failNextCopies` counts down. */
+    const failingCopies = (host: ScopeHost): ScopeHost =>
+      new Proxy(host, {
+        get: (t, key) => {
+          if (key === 'registerExecutor') {
+            return (...[id, type, handler, retry]: Parameters<ScopeHost['registerExecutor']>) =>
+              t.registerExecutor(id, type, (admin, event, scope) => handler(copyFailing(admin), event, scope), retry);
+          }
+          const v = Reflect.get(t, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
+        },
+      });
+    const copyFailing = (admin: HostAdmin): HostAdmin =>
+      new Proxy(admin, {
+        get: (a, key) => {
+          const v = Reflect.get(a, key) as unknown;
+          if (key === 'copyScopeMembership') {
+            return async (...args: Parameters<HostAdmin['copyScopeMembership']>) => {
+              if (w.failNextCopies > 0) {
+                w.failNextCopies -= 1;
+                throw new Error('directory unavailable');
+              }
+              return a.copyScopeMembership(...args);
+            };
+          }
+          return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(a) : v;
+        },
+      });
+
+    beforeAll(async () => {
+      w.fixture = await makeFixture({ ownRoles: true });
+      w.host = w.fixture.host;
+      w.host.registerModule(membershipFixtureMod);
+      registerMembershipExecutor(failingCopies(w.host), { actor: staff, level: 'scope', copy: true, retry: { baseDelayMs: 0 } });
+      const { host, t } = w;
+      await host.admin.createTenant(staff, { id: t, slug: `scope-copy-${t.toLowerCase()}`, name: 'Scope copy' });
+      await host.admin.grantEntitlement(staff, t, 'invitefix');
+      for (const scope of [w.s, w.other]) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: scope, vertical: 'invitefix-vertical' });
+        await host.admin.activateScope(staff, t, scope);
+      }
+      await host.admin.defineRole(staff, t, { key: 'lead', permissions: [INVITEFIX_A, INVITEFIX_B], source: 'vertical' });
+      await host.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: w.alice, roleKey: 'lead', node: { tenantId: t, scopeId: null } });
+    });
+    afterAll(async () => {
+      await w.fixture?.cleanup();
+    });
+
+    const join = async (who: PrincipalId) => {
+      const inv = { invitationId: ulid(), orgId: w.org, roleKey: 'member' };
+      await (await w.host.getScope(w.alice, w.t, w.s)).invoke('invitefix/send', inv);
+      await (await w.host.getScope(who, w.t, w.s)).invoke('invitefix/accept', inv);
+    };
+    /** What the directory holds for `who`: the tenant node, read where `who` holds no scope role. */
+    const directoryHolds = async (who: PrincipalId) =>
+      ((await (await w.host.getScope(who, w.t, w.other)).invoke('invitefix/probe', { permission: INVITEFIX_A })) as { allowed: boolean }).allowed;
+    const settle = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      await w.host.drainDue(w.t, w.s);
+    };
+
+    it('copies every recorded write, through the executor and through a door, and owes nothing once they land', async () => {
+      const joe = principalId.parse(ulid());
+      await join(joe);
+      await settle();
+      expect(await membershipCopiesOwed(w.host, w.t, w.s)).toEqual([]);
+      expect(await directoryHolds(joe)).toBe(true);
+      await w.host.revokeScopeRolesBounded(w.t, w.s, w.alice, joe);
+      await settle();
+      expect(await membershipCopiesOwed(w.host, w.t, w.s)).toEqual([]);
+      expect(await directoryHolds(joe)).toBe(false);
+    });
+
+    it('owes a copy that has not landed, and stops owing it once its retry lands', async () => {
+      const joe = principalId.parse(ulid());
+      // Failing through the inline attempt and one drained retry, well under the attempts allowed.
+      w.failNextCopies = 1_000;
+      await join(joe);
+      await w.host.drainDue(w.t, w.s);
+      expect(await membershipCopiesOwed(w.host, w.t, w.s)).toEqual([
+        { eventId: expect.any(String), attempts: expect.any(Number), error: expect.stringMatching(/directory unavailable/), nextAttemptAt: expect.any(String) },
+      ]);
+      expect(await directoryHolds(joe)).toBe(false);
+      w.failNextCopies = 0;
+      await settle();
+      expect(await membershipCopiesOwed(w.host, w.t, w.s)).toEqual([]);
+      expect(await directoryHolds(joe)).toBe(true);
+    });
+
+    it('refuses copy at the tenant level, and a switch-off read for an executor this host does not register', async () => {
+      expect(() => registerMembershipExecutor(w.host, { actor: staff, copy: true, id: 'membership-tenant-copy' })).toThrow(/level 'scope' only/);
+      await expect(membershipCopiesOwed(w.host, w.t, w.s, { id: 'unmounted' })).rejects.toThrow(/no executor 'unmounted-copy'/);
     });
   });
 }
