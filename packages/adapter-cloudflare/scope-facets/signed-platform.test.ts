@@ -182,6 +182,18 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     expect(log).toEqual([`substrat.wipe ${PLATFORM_APP}/${s}`, `substrat.wipe ${PLATFORM_APP}/${s}`]);
   });
 
+  it('deletes again, signed, on a warm object form whose storage a first delete already wiped', async () => {
+    // An app with the object form alone: a held call carries its proof through `serveSigned`, and a
+    // retried delete finds no meta table, only the reaped marker and the nonce tables.
+    const objectOnly = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions });
+    for (const m of MODULES) objectOnly.registerModule(m);
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await objectOnly.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await objectOnly.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+    await objectOnly.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+  });
+
   it('admits the signed tenant before any platform call has pinned one', async () => {
     const { t, s } = await freshScope(false);
     await expect(host.deleteScopeLocal(s, t)).rejects.toThrow(FOR_NOW);
