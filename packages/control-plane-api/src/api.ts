@@ -20496,7 +20496,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // A row already held to the same install is written again only to record contracts it does not carry yet
     // (a people binding made before the contract binding, say): the target is never moved here.
     const rows = await heldBindingsOf(c.var.admin, actor, node);
-    const decision = contractBindingTargets(plan, choose(plan, rows));
+    const decision = contractBindingTargets(plan, choose(plan, rows), rows);
     if ('refused' in decision) return { refused: `${decision.refused.code}: ${decision.refused.message}` };
     // Each row stands under the name the app's calls use (`bindingNameOf`).
     const toWrite: ContractBindingWrite[] = [];

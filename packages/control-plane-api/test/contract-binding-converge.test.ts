@@ -38,6 +38,8 @@ describe('a contract binding the offering install was not told of is delivered b
   let label: ScopeId;
   /** A plugin as `label` is, which also takes its people from `shelf`. */
   let badge: ScopeId;
+  let installed: (slug: string, model: Record<string, unknown>, more?: Record<string, unknown>) => Promise<ScopeId>;
+  let member: { input: object; output: object };
 
   /** The contracts each install was last handed, by the calling install. */
   const door = new Map<string, Record<string, string[]>>();
@@ -99,8 +101,8 @@ describe('a contract binding the offering install was not told of is delivered b
     asTenant = { [SERVICE_TOKEN_HEADER]: ((await minted.json()) as { token: string }).token, 'content-type': 'application/json' };
 
     const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
-    const member = { input: shape, output: shape };
-    const installed = async (slug: string, model: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+    member = { input: shape, output: shape };
+    installed = async (slug: string, model: Record<string, unknown>, more: Record<string, unknown> = {}) => {
       await host.admin.registerVertical(staff, { slug, name: slug, source: 'cli', ownerTenant: t, listed: true });
       const version = ulid();
       await host.admin.publishVersion(staff, {
@@ -210,5 +212,15 @@ describe('a contract binding the offering install was not told of is delivered b
     const bound = await app.request(`/tenants/${t}/scopes/${label}/contract-bindings`, { method: 'POST', headers: asTenant, body: JSON.stringify({ host: store }) });
     expect(bound.status, await bound.clone().text()).toBe(200);
     expect((await host.admin.peerBindings(staff, t, label)).map((b) => b.targetScopeId)).toEqual([store]);
+  });
+
+  it("leaves an optional use unbound where its one fitting install would take a contract another app's row holds (D-89)", async () => {
+    const reader = await installed('reader', { uses: { [TITLES]: { optional: true, operations: { page: member } } } }, { calls: ['shelf'] });
+    await host.admin.setPeerBinding(staff, t, reader, 'label', label, [TITLES]);
+    const held = await host.admin.peerBindings(staff, t, reader);
+
+    const res = await app.request(`/tenants/${t}/scopes/${reader}/contract-bindings`, { method: 'POST', headers: asTenant, body: '{}' });
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await host.admin.peerBindings(staff, t, reader)).toEqual(held);
   });
 });
