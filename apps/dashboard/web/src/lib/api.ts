@@ -171,7 +171,8 @@ export interface PermissionRegistry {
   roles: RoleDefinition[];
   entityGrants: EntityGrantShape[];
   /** #3161: the apps that may act for a person here, with which keys, over which channels. */
-  delegations?: { actor: string; permissions: string[] | 'own'; channels?: string[]; declaredBy: string[] }[];
+  /** `actor` names an app, or `contract` (D-89, row 14) the contract whose bound installs may act. */
+  delegations?: { actor?: string; contract?: string; permissions: string[] | 'own'; channels?: string[]; declaredBy: string[] }[];
 }
 /** One version + its declared registry — a running or update target on the Permissions tab. */
 export interface VersionRegistry {

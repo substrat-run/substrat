@@ -121,6 +121,7 @@ describe('the dashboard’s declared outputs (#2426)', () => {
       entries: [{ key: 'PUBLIC_ORIGIN', value: 'https://one.example.test' }, { key: 'API_KEY', value: 'k', secret: true }],
     });
     await call(own, 'dashboard/list-app-env', { appScopeId: app });
+    await call(own, 'dashboard/pending-install', { appScopeId: app });
     await call(own, 'dashboard/delete-app-env', { appScopeId: app, key: 'PUBLIC_ORIGIN' });
     await call(own, 'dashboard/set-app-auth', {
       appScopeId: app,

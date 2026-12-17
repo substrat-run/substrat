@@ -25,7 +25,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
@@ -42,7 +42,7 @@ import { dashboardRequestId, withRequestIdOf } from './request-id.js';
 import { dashboardManifest, dashboardModule, type AppAuthView, type DashboardAppRow, type ConnectLinkRow, type ConnectLinkConsume, type ExplanationBudget } from './module.js';
 import { resolveBrowsableScope } from './browsable-scope.js';
 import { allApps, appByScopeId, walkAll } from './walk-all.js';
-import { MODULES, VERTICAL, permissions, ExportBreakRefused, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
+import { MODULES, VERTICAL, permissions, ExportBreakRefused, updatedPendingSecrets, createApp, deprovisionAll, deprovisionApp, deleteApp, retryApp, resumeApp, updateApp, snapshotApp, listAppSnapshots, deleteAppSnapshot, exportAppData, restoreAppData, listAppHostnames, resolveDefaultHostname, addAppHostname, removeAppHostname, provisionDashboard, ensureRosterSeeded, slugify, installEntitlements, type DashboardNode } from './provision.js';
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice } from './auth-wiring.js';
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { McpReconcileGate, clearAppMcpResources, isSharedIssuer, issuerFor, logUnsettled, reconcileConverged, reconcileMcpResources, registerAppMcpResources, teamIssuers, type TeamIssuer } from './mcp-resources.js';
@@ -1106,6 +1106,8 @@ async function delegationsPassFor(
     issuerOf: async (appScopeId) =>
       ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
     declaredOf: runningDelegationsReader(cp),
+    // D-89 (row 14): a host delegating through a contract delegates to the installs bound to it for it.
+    boundTo: (hostScopeId) => cp.contractBindingsTo(hostScopeId),
     tenantSlug: tenant?.slug ?? null,
     controlPlane: cp,
   });
@@ -1177,8 +1179,10 @@ async function installSpecFor(
   host: ReturnType<typeof hostFor>,
   slug: string,
   cp: TenantNarrowedControlPlane,
-): Promise<{ entitlements: string[]; ownerGrants: PermissionKey[]; envSpec: EnvVarSpec[] }> {
-  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === slug);
+): Promise<{ entitlements: string[]; ownerGrants: PermissionKey[]; envSpec: EnvVarSpec[]; issuer: boolean }> {
+  // A private local row belonging to a different tenant was never offered by the picker.
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) =>
+    v.slug === slug && (v.listed || !v.ownerTenant || v.ownerTenant === cp.tenantId));
   const cat = CATALOG[slug];
   if (registered || cat) {
     return {
@@ -1193,6 +1197,7 @@ async function installSpecFor(
         cat?.entitlements && grantableEntitlements(slug, cat.entitlements),
       ),
       ownerGrants: (registered?.ownerGrants ?? cat?.ownerGrants ?? []) as PermissionKey[],
+      issuer: usesInstallerSetup(slug, registered?.provides, registered?.envSpec ?? cat?.envSpec),
       envSpec: registered?.envSpec ?? cat?.envSpec ?? [],
     };
   }
@@ -1204,6 +1209,7 @@ async function installSpecFor(
   return {
     entitlements: installEntitlements(slug, remote.entitlements),
     ownerGrants: (remote.ownerGrants ?? []) as PermissionKey[],
+    issuer: usesInstallerSetup(slug, remote.provides, remote.envSpec as EnvVarSpec[] | undefined),
     envSpec: (remote.envSpec as EnvVarSpec[] | undefined) ?? [],
   };
 }
@@ -1718,7 +1724,9 @@ async function listAppsPage(c: Context<{ Bindings: Env }>, host: CloudflareScope
     if (
       dir?.status === 'active' &&
       a.status === 'provisioning' &&
-      Date.parse(a.created_at) < Date.now() - RECONCILE_AFTER_MS
+      Date.parse(a.created_at) < Date.now() - RECONCILE_AFTER_MS &&
+      a.vertical_slug !== 'auth-server' &&
+      (!a.vertical_slug.endsWith('/auth-server') || !(await installSpecFor(host, a.vertical_slug, cp).catch(() => ({ issuer: true }))).issuer)
     ) {
       const live = (await cp.listHostnames(sid).catch(() => [])).find((h) => h.status === 'active');
       const healed = (await dash
@@ -3101,17 +3109,21 @@ async function getAppEnvIn(ctx: TeamContext, appScopeId: string) {
   // pushed vertical registers on the SHARED plane, not this deployment's registry —
   // same lookup ladder as installSpecFor: local registry, the hardcoded catalog, then
   // the shared plane's catalog.
-  const registered = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === appRow.vertical_slug);
+  const registered = (await readCatalog(host.admin, STAFF)).find((v) =>
+    v.slug === appRow.vertical_slug && (v.listed || !v.ownerTenant || v.ownerTenant === node.tenantId));
+  let provides = registered?.provides;
   let spec = registered?.envSpec ?? CATALOG[appRow.vertical_slug]?.envSpec;
   if (!spec) {
     const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
     const remote = (await cp.listCatalog()).find((v) => v.slug === appRow.vertical_slug);
+    provides = remote?.provides;
     spec = (remote?.envSpec as typeof spec) ?? [];
   }
   const values = await walkAll(dash, 'dashboard/list-app-env', { appScopeId: appRow.app_scope_id });
   return {
     spec,
-    values,
+    issuer: usesInstallerSetup(appRow.vertical_slug, provides, spec),
+    values: usesInstallerSetup(appRow.vertical_slug, provides, spec) ? values.filter((entry) => entry.key !== 'ADMIN_PASSWORD') : values,
     modelCatalog: modelCatalogOptions(),
   };
 }
@@ -3133,14 +3145,48 @@ function validateModelEntries(
   refuseUnlistedModels(entries, modelKeys, (key) => stored.find((v) => v.key === key)?.value);
 }
 
+async function installerRecovery(dash: Pick<ScopeStub, 'invoke'>, creator: string, caller: string) {
+  if (creator === caller) return undefined;
+  const roster = await walkAll(dash, 'dashboard/list-members');
+  if (principalId.safeParse(creator).success &&
+      roster.some((r) => r.principal === caller && r.status === 'active' && r.role_key === 'owner') &&
+      !roster.some((r) => r.principal === creator && (r.status === 'active' || r.status === 'joining'))) {
+    return principalId.parse(creator);
+  }
+  throw new HTTPException(403, { message: 'Only the installer or, after they leave, the current owner can finish setup.' });
+}
+
+function validateIssuerSetup(entries: Array<{ key: string; value: string }>) {
+  const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
+  if (!values.ADMIN_PASSWORD || !values.ADMIN_PASSWORD.trim()) throw new HTTPException(400, { message: 'Enter ADMIN_PASSWORD.' });
+  if (values.ADMIN_PASSWORD.length < 8 || values.ADMIN_PASSWORD.length > 128) {
+    throw new HTTPException(400, { message: 'Admin password must be at least 8 and at most 128 characters.' });
+  }
+  if (!z.string().email().safeParse(values.ADMIN_EMAIL?.trim()).success) {
+    throw new HTTPException(400, { message: 'Enter the admin email together with the admin password.' });
+  }
+}
+
 async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<{ key: string; value: string; secret?: boolean }>) {
   const { c, node } = ctx;
   const { dash, appRow } = await teamAppTarget(ctx, appScopeId);
   if (entries.length === 0) return { saved: 0, delivered: false };
-  const { spec, values } = await getAppEnvIn(ctx, appScopeId);
+  const { spec, values, issuer } = await getAppEnvIn(ctx, appScopeId);
+  const setup = issuer && entries.some((entry) => entry.key === 'ADMIN_PASSWORD');
+  const predecessor = setup ? await installerRecovery(dash, appRow.created_by, node.principal) : undefined;
+  if (setup) {
+    validateIssuerSetup(entries);
+  }
   validateModelEntries(spec, entries, values);
   const modelKeys = spec.filter((s) => s.kind === 'model').map((s) => s.key);
-  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', { appScopeId: appRow.app_scope_id, entries, modelKeys });
+  const authored = setup ? entries.filter((entry) => entry.key !== 'ADMIN_PASSWORD') : entries;
+  const sealedInstall = appRow.status === 'active' ? undefined : await updatedPendingSecrets(
+    ctx.host, node, appRow.app_scope_id, appRow.vertical_slug, secretBoxFor(c.env),
+    entries.map((entry) => ({ ...entry, secret: (setup && entry.key === 'ADMIN_PASSWORD') || !!entry.secret })),
+  );
+  const saved = await dash.invoke<{ saved: number }>('dashboard/set-app-env', {
+    appScopeId: appRow.app_scope_id, entries: authored, modelKeys, ...(sealedInstall ? { sealedInstall } : {}),
+  });
   // DELIVER to the running app scope (vertical-auth-detach.md §2.2), not just author:
   // the control plane routes the entries to the deployment holding the scope's DO. This
   // is a LIVE delivery, not a next-deploy binding — env-spec `default:` values ride as
@@ -3158,6 +3204,8 @@ async function setAppEnvIn(ctx: TeamContext, appScopeId: string, entries: Array<
     await cp.configureInstance(
       scopeId.parse(appRow.app_scope_id),
       entries.map((e) => ({ key: e.key, value: e.value })),
+      setup ? node.principal : undefined,
+      predecessor,
     );
     delivered = true;
   } catch (e) {
@@ -4697,13 +4745,31 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
   }
-  const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, body.verticalSlug, cp);
+  const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, body.verticalSlug, cp);
   // The install form's config, narrowed to the DECLARED spec (#426): the spec is the
   // allow-list, and it also carries the secret flag the authoring store needs — the
   // client never gets to say what is or isn't a secret.
   const appConfig = envSpec
     .filter((s) => (body.config?.[s.key] ?? '') !== '')
     .map((s) => ({ key: s.key, value: body.config![s.key]!, secret: s.secret }));
+  for (const [key, value] of Object.entries(body.config ?? {})) {
+    if (value && !appConfig.some((entry) => entry.key === key)) {
+      throw new HTTPException(400, { message: 'Setting no longer declared: ' + key + '. Refresh the install form.' });
+    }
+  }
+  for (const field of envSpec) {
+    if (field.required && !body.config?.[field.key]?.trim()) {
+      throw new HTTPException(400, { message: 'Missing required setting: ' + field.key });
+    }
+  }
+  if (issuer) {
+    for (const key of ['ADMIN_EMAIL', 'ADMIN_PASSWORD']) {
+      if (!appConfig.some((e) => e.key === key && e.value.trim() && (key !== 'ADMIN_PASSWORD' || e.secret))) {
+        throw new HTTPException(400, { message: 'Missing required setting: ' + key + '. Refresh the install form and enter it again.' });
+      }
+    }
+    validateIssuerSetup(appConfig);
+  }
   validateModelEntries(envSpec, appConfig);
   // App-contracts §6: an install whose contract uses the binding would refuse is refused here, after its
   // own input is judged and before anything is made, rather than installed and left unbound.
@@ -4726,6 +4792,8 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
     installIssuers = await teamIssuersFor(host, cp, apps);
   }
   return createApp(host, {
+    issuer,
+    installBox: secretBoxFor(c.env),
     node,
     appScopeId: scopeId.parse(ulid()),
     verticalSlug: body.verticalSlug,
@@ -4824,9 +4892,12 @@ async function retryAppIn(
   // failed app there to retry with another choice.
   const choice = await installChoiceIn(cp, node.tenantId, appRow.vertical_slug, { peopleMaster, contracts });
   if (choice.refused) throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
-  const { entitlements, ownerGrants, envSpec } = await installSpecFor(host, appRow.vertical_slug, cp);
+  const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
+  if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return retryApp(host, {
+    issuer,
+    installBox: secretBoxFor(c.env),
     node,
     failedScopeId: scopeId.parse(appRow.app_scope_id),
     newScopeId: scopeId.parse(ulid()),
@@ -4872,9 +4943,12 @@ async function resumeAppIn(
   if (choice.refused?.code === 'people_elsewhere') {
     throw new HTTPException(409, { message: `${choice.refused.code}: ${choice.refused.message}` });
   }
-  const { entitlements, ownerGrants } = await installSpecFor(host, appRow.vertical_slug, cp);
+  const { entitlements, ownerGrants, issuer } = await installSpecFor(host, appRow.vertical_slug, cp);
+  if (issuer) await installerRecovery(dash, appRow.created_by, node.principal);
   const team = await host.admin.getTenant(STAFF, node.tenantId);
   return resumeApp(host, {
+    issuer,
+    installBox: secretBoxFor(c.env),
     node,
     appScopeId: scopeId.parse(appRow.app_scope_id),
     verticalSlug: appRow.vertical_slug,

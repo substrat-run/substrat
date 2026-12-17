@@ -232,6 +232,12 @@ export const contractBindingTo = z.object({
   /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
   tenantSlug: z.string().min(1).optional(),
   contracts: z.array(z.string().min(1)).min(1),
+  /**
+   * D-89 (row 14 step 3-3): of `contracts`, those the caller's running version uses with personal data.
+   * The target marks each beside its bound marker; an offered operation's personal fields reach a bound
+   * caller only for a contract marked so. Absent from an older platform: none is.
+   */
+  personal: z.array(z.string().min(1)).optional(),
 });
 
 /** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */
