@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
 import { RequestError, Skeleton, SkeletonRegion } from '@substrat-run/ui/wa';
 import { Card, Input, SupportWidget, Toast, requestLoading, requestOk, settleFailure, useAutoRefresh, valueOr, type RequestState } from './components';
 import { scopeHandle, sidebarCounts, type Fleet } from './lib/fleet';
@@ -9,6 +10,7 @@ import type { ViewKey } from './ConsoleShell';
 import type { BreadcrumbItem } from './components';
 import { createApi, walkAll } from './lib/api';
 import type { PlatformRuntime } from './lib/cf-links';
+import { useScopeRun } from './lib/use-scope-run';
 import { getSession, signIn, signOut, type StaffSession } from './lib/auth';
 import { AdminLog } from './views/AdminLog';
 import { Domains } from './views/Domains';
@@ -30,6 +32,7 @@ import { Settings } from './views/Settings';
 import { TenantDetail } from './views/TenantDetail';
 import { Tenants } from './views/Tenants';
 import { Verticals } from './views/Verticals';
+import { ScopeRunPanel } from './patterns/ScopeRunPanel';
 
 /**
  * The dev actor. Read from a query param, localStorage, or a build-time default
@@ -145,6 +148,8 @@ export function App() {
   // Cloudflare dashboard. Deployment-wide and immutable, so it is fetched once here rather
   // than per view; null (unconfigured, or the read failed) simply means no links.
   const [runtime, setRuntime] = useState<PlatformRuntime | null>(null);
+  // How long a deleted scope and a backup are kept, for the scope dialogs. Null: not known here.
+  const [retention, setRetention] = useState<PlatformRetention | null>(null);
 
   // Dev mode authenticates with the actor header; session mode with the cookie.
   const api = useMemo(() => createApi(devMode ? actor : null), [actor]);
@@ -264,6 +269,14 @@ export function App() {
       .catch(() => {
         if (!cancelled) setRuntime(null);
       });
+    api
+      .platformRetention()
+      .then((r) => {
+        if (!cancelled) setRetention(r);
+      })
+      .catch(() => {
+        if (!cancelled) setRetention(null);
+      });
     return () => {
       cancelled = true;
     };
@@ -275,6 +288,9 @@ export function App() {
       setToast({ title, detail, status }),
     [],
   );
+
+  // Held here and not in the Scopes view: a backup can take many minutes, and the operator moves on.
+  const scopeRuns = useScopeRun(() => void load());
 
   const tenantDetail = openTenant ? tenantMap.get(openTenant) : undefined;
   const scopeDetail = view === 'scopes' && openScope ? scopes.find((s) => s.id === openScope) : undefined;
@@ -417,9 +433,12 @@ export function App() {
           <ScopeDetail
             api={api}
             scope={scopeDetail}
+            scopes={scopes}
             tenants={tenantMap}
             hostnames={hostnames}
             runtime={runtime}
+            retention={retention}
+            runs={scopeRuns}
             onBack={() => setOpenScope(undefined)}
             onChanged={() => void load()}
             onToast={notify}
@@ -429,11 +448,10 @@ export function App() {
             api={api}
             scopes={scopes}
             tenants={tenantMap}
-            entitlements={entitlements}
             hostnames={hostnames}
+            retention={retention}
+            runs={scopeRuns}
             onOpen={setOpenScope}
-            onChanged={() => void load()}
-            onToast={notify}
           />
         ))}
       {fleet.state === 'ok' && view === 'domains' && (
@@ -449,6 +467,7 @@ export function App() {
       {view === 'verticals' && (
         <Verticals
           api={api}
+          tenants={tenantMap}
           openSlug={openVertical}
           onOpen={setOpenVertical}
           onBack={() => setOpenVertical(undefined)}
@@ -539,9 +558,11 @@ export function App() {
         />
       )}
 
+      <ScopeRunPanel runs={scopeRuns} tenants={tenantMap} />
+
       {toast && (
-        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 50 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+        <div className={scopeRuns.run ? 'action-toast beside-run' : 'action-toast'}>
+          <Toast status={toast.status} title={toast.title} detail={toast.detail} style={{ maxWidth: '100%', overflowWrap: 'anywhere' }} />
         </div>
       )}
     </ConsoleShell>

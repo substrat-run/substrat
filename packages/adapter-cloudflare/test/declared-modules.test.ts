@@ -8,7 +8,14 @@
 import { env } from 'cloudflare:test';
 import { expect, it } from 'vitest';
 import { contractTestModules, relayReceiverMod } from '@substrat-run/contract-tests';
-import { declaredModuleRegistration, moduleDeclarationOf, type ModuleRegistration } from '@substrat-run/kernel';
+import {
+  appDeclarationsOf,
+  declaredApp,
+  declaredModuleRegistration,
+  declaredPayloadsOf,
+  moduleDeclarationOf,
+  type ModuleRegistration,
+} from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 
 /** Every fixture, and one more: no fixture registers a `withheld` handler (K-75), so the relay's receiver gets one. */
@@ -58,6 +65,24 @@ it('registers every fixture module from its declaration as from its code, and th
   const declared = declarations.map((d) => declaredModuleRegistration(d));
   expect(registered(hostOf(declared))).toEqual(registered(hostOf(modules)));
   expect(declared.map((r) => moduleDeclarationOf(r))).toEqual(declarations);
+  // The event contract `/api/docs` offers, from the payloads each declaration carries as JSON Schema.
+  const payloads = declaredPayloadsOf(modules);
+  expect(payloads.length).toBeGreaterThan(0);
+  expect(declaredPayloadsOf(declared)).toEqual(payloads);
+});
+
+it('holds an app from its declarations as its provision module holds it', () => {
+  const key = modules.flatMap((m) => m.manifest.permissions.map((p) => p.key))[0]!;
+  const permissions = { modules, roles: [{ key: 'member', permissions: [key], source: 'vertical' as const }] };
+  const data = { envSpec: [{ key: 'GREETING', description: 'What a page says first', required: false, secret: false }], serviceRoles: ['member'] };
+  const app = declaredApp(JSON.parse(JSON.stringify(appDeclarationsOf(permissions, data))));
+  expect(registered(hostOf(app.modules))).toEqual(registered(hostOf(modules)));
+  expect(app.permissions.roles).toEqual(permissions.roles);
+  expect(app.permissions.modules).toBe(app.modules);
+  expect({ envSpec: app.envSpec, serviceRoles: app.serviceRoles }).toEqual(data);
+  // Held together as the provision module's are: a declaration naming a key no module declares does not load.
+  const unheld = { ...appDeclarationsOf(permissions, data), keys: ['nobody:declares-this'] };
+  expect(() => declaredApp(unheld)).toThrow();
 });
 
 it('refuses every piece of code in a declared registration, naming the facet', () => {

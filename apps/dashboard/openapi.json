@@ -17431,6 +17431,10 @@
                                     "type": "string",
                                     "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                                   },
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
                                   "permissions": {
                                     "anyOf": [
                                       {
@@ -17470,7 +17474,6 @@
                                   }
                                 },
                                 "required": [
-                                  "actor",
                                   "permissions",
                                   "declaredBy"
                                 ],
@@ -18009,6 +18012,10 @@
                                     "type": "string",
                                     "pattern": "^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\/)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$"
                                   },
+                                  "contract": {
+                                    "type": "string",
+                                    "minLength": 1
+                                  },
                                   "permissions": {
                                     "anyOf": [
                                       {
@@ -18048,7 +18055,6 @@
                                   }
                                 },
                                 "required": [
-                                  "actor",
                                   "permissions",
                                   "declaredBy"
                                 ],

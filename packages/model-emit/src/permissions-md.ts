@@ -147,7 +147,9 @@ interface OfferLike {
 }
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
-  actor: string;
+  /** An app, or (D-89, row 14) `contract` instead: whichever install a tenant binds here for it. */
+  actor?: string;
+  contract?: string;
   /** A key list, or `'own'`: the person's own keys (#3360). */
   permissions: string[] | 'own';
   channels?: string[];
@@ -802,8 +804,8 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
   // which keys and over which exchange channels. Letting another app act for people lands in this
   // section, in the reviewed diff. Rendered only when one is declared, so no other artifact moves.
   const delegations = modules
-    .flatMap((m) => (m.manifest.delegations ?? []).map((d) => ({ module: m.manifest.id, ...d })))
-    .sort((a, b) => a.actor.localeCompare(b.actor, 'en') || a.module.localeCompare(b.module, 'en'));
+    .flatMap((m) => (m.manifest.delegations ?? []).map((d) => ({ module: m.manifest.id, ...d, named: d.actor ?? d.contract ?? '' })))
+    .sort((a, b) => a.named.localeCompare(b.named, 'en') || a.module.localeCompare(b.module, 'en'));
   if (delegations.length) {
     out.push(
       `## ${section}. Delegations — which apps may act for a person here`,
@@ -822,12 +824,20 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             `refused to it, and the issuer refuses a \`peer\` exchange for it.`,
           ]
         : []),
+      // D-89 (row 14): said only where one is declared, as `own` is.
+      ...(delegations.some((d) => d.contract !== undefined)
+        ? [
+            ``,
+            `A row naming a contract names no app: whichever install a tenant binds here for that`,
+            `contract may act with its keys, on a peer call, and only while that binding stands.`,
+          ]
+        : []),
       ``,
       `| Actor | Declared by | May act with | Channels |`,
       `| --- | --- | --- | --- |`,
       ...delegations.map(
         (d) =>
-          `| ${code(d.actor)} | ${code(d.module)} | ${d.permissions === 'own' ? `the person's own keys (${code('own')})` : sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
+          `| ${d.contract !== undefined ? `an install bound here for ${code(d.contract)}` : code(d.named)} | ${code(d.module)} | ${d.permissions === 'own' ? `the person's own keys (${code('own')})` : sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
       ),
       ``,
     );

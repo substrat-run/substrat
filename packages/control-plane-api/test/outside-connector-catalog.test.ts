@@ -107,6 +107,8 @@ describe('an outside provider in the catalog and at the connect door (#2614)', (
     expect(catalog.connectors).toEqual([
       expect.objectContaining({ provider: PROVIDER, digest: v1, packageVersion: '2.0.0', grants: ['files:land'], credentialFields: [{ name: 'apiKey', sentTo: ['api.fixturebox.example'] }] }),
     ]);
+    // What a connect or bind form is drawn from: the options its bindings take, as the release declares them.
+    expect(catalog.connectors[0]).toMatchObject({ bindingOptions: [{ name: 'folder', type: 'string', required: true, maxLength: 256, label: 'Folder' }] });
 
     // A field the release does not ask for is refused before anything is stored.
     expect((await connect({ password: 'p' })).status).toBe(400);
