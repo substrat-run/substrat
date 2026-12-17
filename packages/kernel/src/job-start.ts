@@ -445,11 +445,6 @@ export interface JobVerbDeps {
    */
   answers?: ProcessAnswerTally;
   /**
-   * Process v1 (`process.ts` rule 11), the host's resume switch: a process that holds nothing records
-   * its deadline when it starts. Off (the default), it has none, as in v0.
-   */
-  processResume?: boolean;
-  /**
    * §6 row 30: the W3C trace id of the call, recorded on a run it starts, so the events the run's end
    * writes carry it and a trace read of this call follows it into the run. Absent or null = none.
    */
@@ -671,7 +666,7 @@ export function createJobVerbs(deps: JobVerbDeps): JobVerbs {
       // Process v1 (rule 11): a process that holds nothing is bounded by a deadline instead, written
       // into its terms as it starts, so the run keeps the terms it started under.
       const terms: HoldTerms | null =
-        hold?.terms ?? (process && hold === null && deps.processResume === true
+        hold?.terms ?? (process && hold === null
           ? { also: [], admits: [], deadline: processDeadlineOf(deps.now, process) }
           : null);
       if (!process && input.holdFor !== undefined) {

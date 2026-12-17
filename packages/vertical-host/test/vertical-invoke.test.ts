@@ -30,6 +30,8 @@ import {
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_QUEUED,
   PEER_CALL_QUEUED_HEADER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   REQUEST_ID_HEADER,
   SCOPE_GATE_REASONS,
   substratError,
@@ -306,9 +308,42 @@ describe('/internal/vertical-invoke — the peer door over HTTP (#1706)', () => 
         eventCount: 1,
         // #2762: the scope host's count — `peer/note` logs nothing, which is a `0`, not "not recorded".
         logLines: 0,
+        // D-90: the app that made the call as itself; this host cannot say what is a query.
+        peerCaller: PEER_CALLER,
       });
+      expect(lines()[0]).not.toHaveProperty('peerQuery');
       // The operation ran under the same id, which is what stamps its events with it.
       expect((calls.at(-1)![5] as { invocationId?: string }).invocationId).toBe(id);
+    });
+
+    it('a call made as the app names whether the target reads it as a query, whatever the switch says (D-90)', async () => {
+      const declared = new Hono<{ Bindings: Env }>();
+      declared.use('*', invocationLog<Env>({ routerSecret: () => 'router-secret' }));
+      mountPlatformSurface<Env>(declared, {
+        platformSecret: (env) => env.PLATFORM_SECRET,
+        hostFor: () =>
+          ({ ...host, servesQuery: (op: string) => ({ 'peer/list': true, 'peer/note': false })[op] }) as unknown as VerticalScopeHost,
+        roles: [],
+        ownerRoleKey: 'admin',
+      });
+      const sent = (body: unknown, headers: Record<string, string> = {}) =>
+        declared.request(
+          '/internal/vertical-invoke',
+          { method: 'POST', headers: { 'content-type': 'application/json', ...platform, ...headers }, body: JSON.stringify(body) },
+          ENV,
+        );
+      expect((await sent(note('unheld-write'))).status).toBe(200);
+      expect((await sent({ ...note('x'), operation: 'peer/list', input: undefined })).status).toBe(200);
+      // A queued call may write: it names its caller, is marked queued, and carries no `peerQuery`.
+      expect((await sent(note('queued-write'), { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED })).status).toBe(200);
+      // A named environment's queued call, which the router places with the line's mark alone.
+      expect((await sent(note('placed-write'), { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE })).status).toBe(200);
+      expect(lines().map((l: Record<string, unknown>) => [l['operation'], l['peerCaller'], l['peerQuery'], l['peerQueued']])).toEqual([
+        ['peer/note', PEER_CALLER, false, undefined],
+        ['peer/list', PEER_CALLER, true, undefined],
+        ['peer/note', PEER_CALLER, undefined, true],
+        ['peer/note', PEER_CALLER, undefined, true],
+      ]);
     });
 
     it('a refused call is still one line, with the status the caller got', async () => {
@@ -469,6 +504,7 @@ describe('a queued call that starts a process, and the run it answers with (K-77
   it.each([
     ['without the mark (a synchronous call)', call, {}],
     ['for a person question, even marked', { ...call, asks: 'person' }, queued],
+    ['with the line’s mark alone (a router-placed queued call)', call, { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE }],
   ] as const)('%s: no queued option reaches the host', async (_name, body, headers) => {
     const res = await post('/internal/vertical-invoke', body, headers);
     expect(res.status).toBe(200);

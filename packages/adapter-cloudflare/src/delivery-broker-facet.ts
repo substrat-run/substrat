@@ -14,15 +14,17 @@
  * - the live receiver (A5) reads an intent's state from its scope and asks the control plane to drain
  *   it, as `definePlatformDeliveryBrokerDO`'s does from the script's env;
  * - the lake receiver (A6) reads an event's state and asks the control plane to ship it;
- * - the staff comparison reads each scope's witness;
  * - the telemetry dataset and the two lake streams, the counts' and the delivery events' (#3474,
  *   #3472): each one the supervisor's script binds, it names in the facet's env (`BROKER_CARRIED_KEY`),
  *   and the broker hands what it would have written to the handle. Points are held through the call
  *   and handed on at its end; a ship resolves once the supervisor's stream has the rows, as one
  *   straight to the stream does. What the supervisor does not bind is off, as in a script binding none.
  *
- * Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds no relay, so its
- * broker opens without one.
+ * - the relay (#3469): where the supervisor carries it, the broker opens with one whose router and
+ *   scope ends are calls on the handle, which the supervisor answers with its script's relay binding
+ *   and the app's own host over its scopes, pinned to the broker's tenant. The imports the version
+ *   declares are a constant of the facet's entry, as the uploader's var is a script's. Not carried,
+ *   the broker opens without one, as a script that binds no relay does.
  */
 import {
   DeliveryFailure,
@@ -36,10 +38,35 @@ import {
   type DeliveryPolicyInput,
   type EventLakeState,
   type IntentState,
-  type WitnessReader,
 } from '@substrat-run/kernel';
 import { brokerClass, type DeliveryBrokerDOClass, type DeliveryBrokerOptions } from './delivery-broker-do.js';
-import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv } from './broker-facet-seam.js';
+import { brokerCarriedOf, type BrokerAsk, type BrokerFacetEnv, type BrokerPlatformHandle as Handle } from './broker-facet-seam.js';
+
+/** #3469: the relay a facet's broker runs with where its supervisor carries one, every end a call on the handle. */
+function handleRelay(env: BrokerFacetEnv) {
+  return {
+    router: {
+      subscribers: async (input: Parameters<Handle['relaySubscribers']>[0]) =>
+        unwrapAsk(await env.platform().relaySubscribers(input)),
+      forward: async (tenantId: string, handoff: Parameters<Handle['relayForward']>[1]) =>
+        unwrapAsk(await env.platform().relayForward(tenantId, handoff)),
+    },
+    exports: {
+      exportOne: async (input: Parameters<Handle['relayExportOne']>[0]) =>
+        unwrapAsk(await env.platform().relayExportOne(input)),
+    },
+    local: {
+      deliver: async (envelope: Parameters<Handle['relayDeliver']>[0]) => {
+        unwrapAsk(await env.platform().relayDeliver(envelope));
+      },
+    },
+    resume: {
+      resume: async (input: Parameters<Handle['relayResume']>[0]) => {
+        unwrapAsk(await env.platform().relayResume(input));
+      },
+    },
+  };
+}
 
 /**
  * The broker class built for a facet, with `defineDeliveryBrokerDO`'s options over `BrokerFacetEnv`.
@@ -78,8 +105,8 @@ export function handleTelemetrySink(env: BrokerFacetEnv): BrokerTelemetrySink & 
 }
 
 /**
- * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s recorder, live
- * receiver, lake receiver and witness, each reaching out through the supervisor. The overrides are a
+ * The platform's delivery broker as a facet: `definePlatformDeliveryBrokerDO`'s live receiver and
+ * lake receiver, each reaching out through the supervisor. The overrides are a
  * fixture's levers (shorter waits, a policy that retries sooner); production passes none.
  */
 export function definePlatformDeliveryBrokerFacet(
@@ -93,7 +120,6 @@ export function definePlatformDeliveryBrokerFacet(
   } = {},
 ): DeliveryBrokerDOClass<BrokerFacetEnv> {
   return defineDeliveryBrokerFacet({
-    shadow: true,
     ...(overrides.timing ? { timing: overrides.timing } : {}),
     ...(overrides.random ? { random: overrides.random } : {}),
     ...(overrides.now ? { now: overrides.now } : {}),
@@ -119,7 +145,6 @@ export function definePlatformDeliveryBrokerFacet(
           ...(overrides.lakeSettleWaitsMs ? { settleWaitsMs: overrides.lakeSettleWaitsMs } : {}),
         }),
     },
-    witness: (env): WitnessReader => (scope, before, limit, since) =>
-      env.platform().witness(scope.scopeId, scope.start, before, limit, ...(since === undefined ? [] : [since])),
+    relay: (env) => (brokerCarriedOf(env).has('relay') ? handleRelay(env) : null),
   });
 }

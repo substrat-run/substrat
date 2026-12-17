@@ -1,14 +1,19 @@
 /**
  * K-69 (no scheduled walk over tenants), step 4, first phase (rfc/tenant-scale.md §7.4, §12): the
- * platform-intent drain and the lake drain are driven by each scope's own wake
- * (`scope-wake.ts` in adapter-cloudflare), and the `*\/15` pass only checks that nothing was left.
+ * platform-intent drain is driven by each scope's own wake (`scope-wake.ts` in adapter-cloudflare),
+ * and the `*\/15` pass only checks that nothing was left.
  *
- * One switch, `SCOPE_WAKE_PHASES`, names the phases the scopes own: `platform-requests`, `events`,
- * or both, comma-separated. Unset (the default) names none, and everything runs as before: the pass
- * drains both phases for every scope, and a scope's kick gets one drain of its intents (as the
- * router's kick always did) and no lake shipping. Each phase reverts alone, by leaving its word out.
+ * Who owns each phase is decided here, in code, and read from no setting:
+ * - The platform-intent drain is the scopes' wherever this deployment binds the drain object
+ *   (`PLATFORM_DRAIN_KICK`). It ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from
+ *   2026-12-11, and that switch was removed after the wait with no rollback.
+ * - The lake drain is the pass's ({@link LAKE_DRAIN_OWNER}). A scope's own kick for its lake is
+ *   answered `pass` and ships nothing, and the pass ships every scope's events, as it always has.
+ *   `SCOPE_WAKE_PHASES` named whether the scopes owned it (`events`); it is no longer read, so nothing
+ *   depends on a value no one can read back. The lake leaves the pass per install through its broker
+ *   instead (K-74, A6: `DELIVERY_BROKER_LAKE`), which never read this switch.
  *
- * A phase the scopes own:
+ * The intent phase, which the scopes own:
  * - a scope's kick is answered `scope`, so the scope keeps looking on its back-off while the work
  *   stays, and its per-scope drain object (`PlatformDrainKickDO`) drains the phase;
  * - the pass's phase runs in check mode: work younger than `SCOPE_WAKE_CHECK_GRACE_MS` is left to
@@ -29,11 +34,14 @@
  * index is the next PR, once the `rescued` counts have been watched.
  */
 
-/** The phases `SCOPE_WAKE_PHASES` can hand to the scopes. */
-export interface ScopeWakePhases {
-  platformRequests: boolean;
-  events: boolean;
-}
+/**
+ * Who ships a scope's events to the lake: the scheduled pass, every scope, every `*\/15`. Not a
+ * setting. Handing it to the scopes' own wakes is a code change, and it would first need what #3461
+ * gave the intents: a scope on an adapter that does not wake itself would otherwise have its events
+ * held for the check's hour before the pass rescued them. A scope whose lake its broker owns (A6) is
+ * shipped by its drain object whoever this names.
+ */
+export const LAKE_DRAIN_OWNER = 'pass';
 
 /**
  * How old work must be before the pass, in check mode, takes it from its scope: an hour, the
@@ -73,37 +81,22 @@ export const LAKE_BACKLOG_AT_KEY = 'lake-backlog-at';
  */
 export const LAKE_BACKLOG_LEASE_MS = 10 * 60_000;
 
-const WORDS: Record<string, keyof ScopeWakePhases> = { 'platform-requests': 'platformRequests', events: 'events' };
-
-/**
- * `SCOPE_WAKE_PHASES` → the phases the scopes own. A word it does not know is warned about and
- * ignored, so a typo leaves that phase with the pass, which is the safe side.
- */
-export function scopeWakePhasesOf(raw: string | undefined): ScopeWakePhases {
-  const phases: ScopeWakePhases = { platformRequests: false, events: false };
-  for (const word of (raw ?? '').split(',').map((w) => w.trim()).filter(Boolean)) {
-    const phase = WORDS[word];
-    if (phase) phases[phase] = true;
-    else console.warn(`SCOPE_WAKE_PHASES: '${word}' is not platform-requests or events; ignored, its phase stays with the pass`);
-  }
-  return phases;
-}
-
 /** Who owns each phase, as a scope's kick is answered (`WakeAnswer` in adapter-cloudflare). */
 export interface ScopeWakeAnswer {
   platformRequests: 'scope' | 'pass';
-  events: 'scope' | 'pass';
+  events: typeof LAKE_DRAIN_OWNER;
 }
 
 /**
- * The answer to a scope's kick. A phase is the scope's only when the switch names it AND this
- * deployment can run it from the scope's drain object: the object bound, and for events the lake
- * sink bound and a vertical reachable. Otherwise the pass keeps it, and the scope asks no more.
+ * The answer to a scope's kick. The intent drain is the scope's wherever this deployment can run it
+ * from the scope's drain object (the object bound); otherwise the pass keeps it, and the scope asks no
+ * more. The lake drain is always the pass's ({@link LAKE_DRAIN_OWNER}), so a scope that asked for it
+ * leaves it to the pass for the hour its adapter holds it (`SCOPE_WAKE_PASS_HOLD_MS`).
  */
-export function scopeWakeAnswerOf(phases: ScopeWakePhases, can: { kick: boolean; ship: boolean }): ScopeWakeAnswer {
+export function scopeWakeAnswerOf(can: { kick: boolean }): ScopeWakeAnswer {
   return {
-    platformRequests: phases.platformRequests && can.kick ? 'scope' : 'pass',
-    events: phases.events && can.kick && can.ship ? 'scope' : 'pass',
+    platformRequests: can.kick ? 'scope' : 'pass',
+    events: LAKE_DRAIN_OWNER,
   };
 }
 
@@ -165,30 +158,23 @@ export function intentCheckTally(): IntentCheckTally & { add(r: IntentCheckRepor
 }
 
 /**
- * The `scope-wake-check` log line's fields, or null when no phase is in check mode. Written on every
- * pass a phase is checked, zeros included: a run of zeros is the evidence the safety net can replace
- * the phase, and a missing line would read as no evidence.
+ * The `scope-wake-check` log line's fields, or null when the intent phase is not in check mode (no
+ * drain object bound). Written on every pass it is checked, zeros included: a run of zeros is the
+ * evidence the safety net can replace the phase, and a missing line would read as no evidence. It
+ * carries no lake count: the pass ships the lake itself ({@link LAKE_DRAIN_OWNER}), so nothing is held.
  */
-export function scopeWakeCheckLogOf(
-  intents: IntentCheckTally | null,
-  events: { held: number; heldEvents: number; rescued: number } | null | undefined,
-): Record<string, unknown> | null {
-  if (!intents && !events) return null;
+export function scopeWakeCheckLogOf(intents: IntentCheckTally | null): Record<string, unknown> | null {
+  if (!intents) return null;
   return {
-    ...(intents
-      ? {
-          platformRequests: {
-            held: intents.held,
-            heldIntents: intents.heldIntents,
-            rescued: intents.rescued,
-            rescuedIntents: intents.rescuedIntents,
-            unwoken: intents.unwoken,
-            unwokenIntents: intents.unwokenIntents,
-            crowded: intents.crowded,
-            crowdedIntents: intents.crowdedIntents,
-          },
-        }
-      : {}),
-    ...(events ? { events } : {}),
+    platformRequests: {
+      held: intents.held,
+      heldIntents: intents.heldIntents,
+      rescued: intents.rescued,
+      rescuedIntents: intents.rescuedIntents,
+      unwoken: intents.unwoken,
+      unwokenIntents: intents.unwokenIntents,
+      crowded: intents.crowded,
+      crowdedIntents: intents.crowdedIntents,
+    },
   };
 }

@@ -10,10 +10,12 @@ import { isVerticalConnectorProvider, z } from '@substrat-run/contracts';
  * Strict: an option a provider does not take is an error, not silently dropped, so a declaration
  * with a typo'd key does not bind with a default the vertical never meant.
  */
-export function connectionBindingOptions(provider: string) {
+export function connectionBindingOptions(provider: string, connection?: { releaseDigest?: string | null }) {
   // A vertical-defined provider's options are its own connector's to validate, at bind
-  // (vertical-connectors.md §6.1); the stored binding bounds their count.
-  if (isVerticalConnectorProvider(provider)) return z.object({}).catchall(z.unknown());
+  // (vertical-connectors.md §6.1); the stored binding bounds their count. So are those of a
+  // connection that runs an outside connector's release: its binder checks them against the
+  // `bindingOptions` the release's manifest declares, then the release's own `bind` (#2614).
+  if (isVerticalConnectorProvider(provider) || connection?.releaseDigest) return z.object({}).catchall(z.unknown());
   switch (provider) {
     case 'fortnox':
       return z

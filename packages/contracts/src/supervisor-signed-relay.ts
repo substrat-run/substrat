@@ -1,4 +1,4 @@
-import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER } from './wire-signing.js';
+import { WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER, wireRequestBinding } from './wire-signing.js';
 
 // Track B (broker RFC §6.2, #3466): what the relay door and the peer door hand a scope's supervisor,
 // and the switches that have them do so. The peer door hands the same proof (`SignedRelayProof`). The receiving end; the sending end's transport is `supervisor-relay.ts` (#3491). The supervisor verifies the proof itself (`admitSignedRelay` in
@@ -42,4 +42,33 @@ export function signedRelayProofOf(headers: { get(name: string): string | null }
   const signature = headers.get(WIRE_SIGNATURE_HEADER);
   if (!envelope || !signature) return null;
   return { envelope, signature, body };
+}
+
+/**
+ * The control plane's calls (#3466, Track B row 25): exactly `on` has the platform's door hand the
+ * control plane's envelope, its signature, the exact request line and body to the scope's supervisor
+ * on the door routes the supervisor holds to it (`PLATFORM_SIGNED_SCOPE_CALLS` in
+ * `@substrat-run/adapter-cloudflare`), and has the supervisor refuse those methods without one. Read as
+ * the relay's switch is (`supervisorSignedRelayOn`). Anything else is off, and every call is forwarded
+ * as it was before the switch existed. A scope served as an object ignores it.
+ */
+export const SUPERVISOR_SIGNED_PLATFORM_VAR = 'SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM';
+
+/**
+ * What the door received from the control plane, handed on unread: the relay's three parts, and the
+ * request line the envelope binds (the method, and the path with its query), since the supervisor
+ * judges which door route the call came through.
+ */
+export interface SignedPlatformProof extends SignedRelayProof {
+  readonly method: string;
+  readonly target: string;
+}
+
+/** The proof a request to the door carries beside `body`, or null when it carries no envelope or no signature. */
+export function signedPlatformProofOf(
+  request: { readonly method: string; readonly url: string; readonly headers: { get(name: string): string | null } },
+  body: string,
+): SignedPlatformProof | null {
+  const relay = signedRelayProofOf(request.headers, body);
+  return relay ? { ...relay, ...wireRequestBinding(request) } : null;
 }

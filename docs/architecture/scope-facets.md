@@ -199,7 +199,7 @@ is sealed and recorded while it is still empty, as a move would leave it, and a 
 (`newScopes: 'supervised'` on the scope host). A release that runs the object form alone (the
 declaration taken back) refuses a scope started this way, as one routed before the move, and a
 rollback (below) gives it its rows in the object form. It is behind the same switches as the first
-spelling, off in every environment.
+spelling: on in TEST since 16 December, off in production.
 
 **Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
@@ -281,6 +281,42 @@ facet until the rollback moves it back itself. An object a facet serves does no 
 `SUBSTRAT_SCOPE_FACET_MOVE=on` with the supervisor class bound as `SCOPE_SUPERVISED`;
 neither is set anywhere, and an object form with no supervisor class bound runs its alarm as before.
 
+**The platform's reach on a deployed app.** The uploader writes `SUBSTRAT_SCOPE_FACET_MOVE=on` only on a
+script that ships the facet and binds the supervisor class beside the object form, and only for an app
+the control plane's `SCOPE_FACET_MOVE_APPS` names (`all`, or registry app ids; unset in every
+environment). It is plain text, so it follows the setting at each upload and serve. Staff reach one
+scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers a move (the scope's
+`requestFacetMove`), `GET` reads where it stands, `POST …/facet-move/withdraw` withdraws one not yet run
+(`withdrawFacetMove`, refused `in-flight` while a move or a rollback holds the scope's transition claim,
+since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
+request waits. Registering and rolling back are refused for an app the setting does not name, before the
+app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
+Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
+`rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
+the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
+does not prove nothing changed. An `asked` row with no answer after it is a call whose outcome was not
+written; the applied answer still reaches the caller. Each call is bounded, so a stalled deployment
+answers 504 rather than holding the request: the read, the request and the withdrawal at
+`AUDITED_CALL_DEADLINE_MS` (60 s), the rollback at `FACET_ROLLBACK_DEADLINE_MS` (15 minutes, the
+transition lease), since its copy runs inside the call and is as large as the move in was. The door's answers are held to one vocabulary,
+`scope-facet-move.ts` in `@substrat-run/contracts`.
+
+**Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
+scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
+`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. A rollback wave
+reads each scope's class first and asks only those a facet serves: one its object still serves answers
+`not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
+neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
+own admin-log rows, and one scope's failure (its deployment unresolved, `failed`) stays in its own
+entry; the answer lists every
+scope's outcome and counts them. A wave over 100 scopes is refused before any is asked, so a wave is
+split by tenants. Nothing records a wave: a wave is the tenants named, so pausing one is withdrawing
+the same tenants, and stopping one is withdrawing them and rolling back what moved. `GET
+/facet-moves/progress?vertical&tenantId…` reads a page of at most 50 of those scopes, each from its
+deployment, as `object`, `registered`, `retrying` (a wake tried and the move did not finish),
+`supervised` or `unreachable` (its deployment unresolved or not answering), with counts and a cursor: progress is asked for, never kept by a pass
+over the fleet.
+
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own
 object-form object** (the only one its id names: its tombstone, which the load replaces), check,
 tombstone the facet's copy fenced (`scope-class:object`), then move the route back. The supervisor
@@ -294,14 +330,25 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** A queue that registers moves in stages (test tenants, a few customers, then waves) and
-counts progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+**A scope too large for one wake.** A wake copies for `FACET_MOVE_WAKE_BUDGET_MS` (20 s of wall time:
+what binds is the 30 s of CPU an uploaded app script's alarm has by default, not the alarm's fifteen
+minutes, and a wake killed at that limit would never reach its pause) and then pauses at the next page boundary
+(`FacetMovePaused`): the registration keeps the copy id, the stage id, the cursor and the target's
+marker, the source keeps its capture open and the facet its stage, and the alarm is armed at once. The
+next wake continues from the cursor under a fresh claim, whose token the load and the seal carry. A
+pause is not a failure, so it earns no backoff. A wake that comes after the capture has idled out (one
+copy lease) is refused at its next page, discards the stage, and the next try copies from the start. A
+withdrawal ends the capture and discards the stage, which would otherwise refuse another copy's stage
+until it aged out.
+
+**Not built.** A load or a change-batch drain too large for the wake that reads the last page; and the cost of the record's read on every
 call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
 
 - **Wiring.** The generated entry (D-76) emits a supervisor when declared (§6), and a push can ship
-  its facet, behind two switches that are off in every environment (#3466). A deployed var holds
+  its facet, behind two switches (#3466): `SCOPE_FACETS` on the control plane and the builder, on in
+  TEST since 16 December for new scopes and off in production. A deployed var holds
   5 KB and a facet carries the kernel, so the upload does not use `SCOPE_FACET`: `substrat push`
   adds the facet to the release as a Text module, `substrat-scope-facet.txt`, inside the bundle
   digest, and the uploader adds a `worker_loader` binding named `SCOPE_LOADER` and has the platform
@@ -499,7 +546,7 @@ call, which a cache would have to bound without letting a route outlive a move.
   signed (the control plane's own peer call), and a call to a scope no platform call has pinned are
   `unavailable` for now. A call made for a person (`onBehalf`) is not checked here, and neither is a
   scope served as an object, which ignores the proof. Every other path, the control plane's calls
-  included, is still forwarded unchecked.
+  but the five below included, is still forwarded unchecked.
 
   What this covers is production's synchronous peer call. Peer calls run in a matching named
   environment too (D-83: a named environment's scope reaches the same environment's scope of the
@@ -519,6 +566,42 @@ call, which a cache would have to bound without letting a route outlive a move.
   the door's gate itself: the gate's hold half is the host's read of the deployment's hold store, not
   the scope's. The switch stays off in every environment
   until the app pair, the signers' coverage and the owner's choices are verified.
+
+  The third is the first group of the control plane's own calls: the export, a restore, a
+  point-in-time rewind, a person's redaction and a scope's delete, the door routes
+  `PLATFORM_SIGNED_SCOPE_CALLS` lists with the scope methods each may reach (`exportDump`,
+  `exportDumpStamped`, `importDumpChecked`, `importDumpJudged`, `rewindToBookmark`, `redactSubject`,
+  `destroyStorage`). With `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` set to `on`, `vertical-host`'s door
+  reads the exact body before it parses it and hands the control plane's two wire headers, the body,
+  the method and the target (`SignedPlatformProof`) to the host (`withPlatformProof`), which makes a
+  held method through `serveSigned` on whichever class serves the scope, never under a moved hint, so
+  a proof reaches a supervisor once. A call with no envelope is held too, and refused there. The
+  platform entry hands the control plane's `call` envelope and signature on as it verified them, in
+  every gate state, so the door has them however the call was admitted; a router's call carries none
+  past it. The supervisor verifies it
+  before the facet is called (`admitSignedPlatform`), with the platform's keys
+  (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
+  `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
+  can be a fresh scope's first call) and its own scope, at a target whose path reaches the method, so
+  a signed export cannot be spent on a delete, with the request line and body the signed ones, and
+  with the arguments the body asks for: the subject of a redaction, the bookmark and `force` of a
+  rewind, and a restore's scope and load options, every option the door derives from the body and no
+  other. A restore's dump travels once, in the body: the stub leaves it out of the arguments whenever
+  it carries a proof, the supervisor refuses a call that carries one of its own and loads the body's
+  (as the door's schema keeps it), so the call stays under the 32 MiB a Durable Object RPC message
+  holds wherever one copy does. The object form, and a supervisor with the switch off, read it from the
+  body without verifying it, which trusts the body as far as the arguments were trusted before. The app's code shares the isolate with the door,
+  so without that it could spend a proof it saw first on arguments of its own. A platform call names
+  no app; the audience, which is the deployment's own, binds it to this one. Every refusal is made
+  before the nonce is spent, in the supervisor's storage. A delete through a door view destroys the
+  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, or only a version 1 one, a held
+  method is refused for now; one signed for another instance, route or body is refused finally. Both
+  are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
+  So this switch is turned on for a deployment only once the control plane signs version 2 for it
+  (`WIRE_SIGN_VERSION`), or every export, restore and delete of its supervised scopes fails. A
+  scope served as an object runs the call as `serveCall` would. Shown in local workerd
+  (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
+  migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account
   on the edge for this work. The spikes' edge numbers (`spikes/scope-facet-kernel`: a cold load of
   0.3 to 0.6 s per object, an isolate per object in practice) are not re-measured here. Also not
@@ -530,9 +613,11 @@ call, which a cache would have to bound without letting a route outlive a move.
 The same two layers serve the delivery broker (#3466, broker RFC §6.2), one object per
 `brokerName(tenant, app, environment)` as today. Both halves are in `@substrat-run/adapter-cloudflare`:
 `defineDeliveryBrokerSupervisorDO` and `defineDeliveryBrokerFacet`, with the platform's receivers as
-`definePlatformDeliveryBrokerFacet`. Nothing exports them from a deployed script: the uploader supplies
-the broker as an object (`SubstratDeliveryBrokerDO`), and every broker runs as it did. The local suite
-is `packages/adapter-cloudflare/broker-facets/`, run by `vitest.broker-facets.config.ts`.
+`definePlatformDeliveryBrokerFacet`. A deployed script runs one only where its release declares
+`substrat.entry.broker: "supervised"` and the control plane ships facets (below, **An upload carries
+it**); everywhere else the uploader's broker (`SubstratDeliveryBrokerDO`) forwards to a broker object,
+and every broker runs as it did. The local suite is `packages/adapter-cloudflare/broker-facets/`, run by
+`vitest.broker-facets.config.ts`.
 
 - **The facet** is the broker class unchanged (`brokerClass` in `delivery-broker-do.ts`, run as a
   facet): its store, retries, pauses, lanes and dead letter over the facet's own SQLite. It sets no
@@ -567,7 +652,7 @@ handoff, the alarm that delivers it, a failed attempt's retry and the ack each s
 and a reset of the whole object; every request outside the pins is refused before it reaches a scope or
 the control plane; and both fences.
 
-**The packaged module.** What a supervised broker's facet would be loaded from is built by the CLI:
+**The packaged module.** What a supervised broker's facet is loaded from is built by the CLI:
 `bundleBrokerFacet` in `@substrat-run/cli` bundles `definePlatformDeliveryBrokerFacet()` from the
 adapter-cloudflare and kernel the app pins, never the CLI's own, into one ES module exporting
 `BrokerFacet` and importing only `cloudflare:*` and node's builtins. The platform's broker reads no
@@ -585,8 +670,7 @@ through the same loader. The generated entry then also exports the broker's supe
 migration, its facet the packaged broker as the `SUBSTRAT_BROKER_FACET` var. `brokerFacetCodeFrom`
 also reads the text a script published from a Text module (`BROKER_FACET_KEY`), as a scope's facet is
 read in a deployed script; the var wins (`test/workerd-broker/` holds both). With no opt-in, or scopes alone, nothing changes: the entry
-is byte for byte what it was, and no broker is bound locally. Every push path refuses the broker
-opt-in (the upload, `--check` and the platform build), since no plane uploads it. Without a control
+is byte for byte what it was, and no broker is bound locally. Without a control
 plane a local scope hands nothing off unless `SUBSTRAT_DELIVERY_HANDOFF` is `always`. A local run binds
 the platform credential for its internal routes, which alone would make its scope supervisor an
 incomplete managed configuration that waits for a trusted kick. So serve also sets its local-serve marker
@@ -622,6 +706,292 @@ points when it hands them on. A binding the script lacks is off, as in a script 
 facet records no delivery events for it. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`).
 
-Not carried, so off in a supervised broker: the relay (#3469). A facet's env holds none, so the broker
-opens without one, as a script that binds none does today. Also not built: an upload carrying the packaged facet, the uploader supplying the supervisor,
-and the switch that would do either.
+**An upload carries it** (#3466), `switched` behind the switch that ships a scope's facet
+(`SCOPE_FACETS`, on in TEST and off in production). `substrat push` asks the control plane first and
+refuses unless it lists `broker-facet` in its features header, which it does only beside `scope-facet`;
+then `buildRelease` packages the broker (`bundleBrokerFacet`, from the adapter-cloudflare and kernel the
+app pins) into the release as a second Text module, `substrat-broker-facet.txt`, inside the bundle
+digest. The platform build adds it only where the builder's `SCOPE_FACETS` switch is on and refuses the
+release otherwise, and `substrat push --check`, which asks no control plane, always refuses it. The
+push route refuses a bundle carrying one unless the control plane's switch is on, and then only beside a
+scope facet the same upload ships, with the platform's own broker supplied, and from an
+adapter-cloudflare that reads the published text (`platformBrokerFacetDecision`; every later upload of
+the version reads the same answer from the same bundle). The class the uploader binds as
+`SUBSTRAT_DELIVERY_BROKER` stays the platform's `SubstratDeliveryBrokerDO`: the generated entry
+registers the broker's supervisor where that class looks for the broker to forward to
+(`registerSupervisedDeliveryBroker`, under `PLATFORM_DELIVERY_BROKER_KEY`), so every binding that follows
+the broker decision (the relay's transport, the lake writer, the issuer's mail, the telemetry) is given
+as before, and no class or migration of the app's own is added. The platform entry imports the text and
+publishes it under `Symbol.for('substrat.broker-facet')`, where `brokerFacetCodeFrom` reads it, and the
+supervisor loads it through the scope facet's `SCOPE_LOADER`. Held by
+`packages/control-plane-api/test/platform-entry.workerd.test.ts`: the wrapped bundle's supplied class
+forwards to the registered supervisor, which loads the published broker facet through the loader. Only
+beside `scopes: "supervised"`, as locally: an app that runs both scope classes has brokers that already
+hold rows, which the forward fence refuses, and moving a broker into a facet is not built.
+
+**The relay** (#3469, #3491) is carried through the same handle. Where the supervisor's script binds the
+relay's transport (`SUPERVISOR_RELAY_BINDING`, which the uploader gives a script carrying the platform's
+broker behind `SUPERVISOR_RELAY_SERVICE`) and the supervisor was given the app's modules and permissions
+(`relayHost`, which the generated entry passes from its provision module), the facet is told the relay is
+carried, and the version's declared imports (`RELAY_IMPORTS_BINDING`) are compiled into its entry beside
+its name, the isolate id carrying their digest. Its broker then opens with a relay whose router and scope
+ends are calls on the handle: the router's `subscribers` and `relay`, the producer's export read, the
+delivery into this app's scope, and a request's outcome handed to its waiting scope. The supervisor runs
+them as the object form's broker does (`platformBrokerRelay`: the router binding, and the app's own host
+over its scopes), each refused before anything is reached unless it names the broker's tenant; the
+router holds the sending scope to its directory, and the host's door holds a scope to the tenant. A
+failure past the pins comes back as values, so the relay's policy reads its status and retry-after.
+Without the transport or the modules, nothing is carried, the handle refuses every relay call, and the
+broker answers a relayed message `no-broker`, as a script that binds none does. Held in local workerd
+(`packages/adapter-cloudflare/broker-facets/`). The router still holds every call (RFC §6.4), so a hop
+fails and is retried there as it does for a broker object.
+
+## 9. The app's routes out of the script's isolate (RFC §6.4)
+
+The script's main module is the platform entry, but it wraps the app's own entry, which `substrat push`
+built with the packages the app pins. Everything in that bundle runs in the script's isolate: the
+generated entry, the app's routes module (`entry.routes`) and its door hooks (`entry.door`). The
+supervisor pins the tenant on every call it forwards (§2), but a route or a hook runs before the
+supervisor is reached. So the tenant in a gated call or a container's public read is still the app's
+claim, and so are the egress gate's tenant line and the lake writer's tenant. RFC §6.4 asks that the
+script's isolate run no code the app wrote.
+
+**Decided: alternative A** (2026-12-17, over B, which replaces app-written routes with a closed
+vocabulary in the model). A's parts:
+
+- **The script.** For an app on Track B the uploader assembles the main module from the platform's own
+  build, as it supplies the sweeper and the broker today. The platform entry, a dispatcher that reads
+  the version's declared operations as data, and the door's sign-in all come from that build. The app's
+  code travels as Text modules: the scope facet and the broker facet as now, plus a **routes facet**
+  holding its routes and door modules, which the CLI packs as it packs the scope facet.
+- **The script's host** is built from the version's declarations as data: manifests, migrations,
+  permissions, jobs, schedules and operation schemas, read from what the push stored. Today the
+  generated entry registers the app's `MODULES` with `CloudflareScopeHost` in the script. The script
+  host never runs those handlers for a supervised scope, since the facet does, but registration takes
+  them. The same holds for the entry's `WORLD`, its `envSpec` and the operation schemas that
+  `mountOperations` parses with. Step one needs a registration the host accepts without code.
+- **The isolate.** The dispatcher verifies the router's assertion and loads the routes facet through
+  the Worker Loader with the id (release, tenant, app). `globalOutbound` is the egress gate, and the env
+  holds only the handles below.
+- **The handles** are loopback entrypoints whose props pin the asserted tenant. They are not RPC
+  targets made in a request, because the loader caches the isolate and keeps the env of its first load.
+  `door`, `stub` and `nodeFor` are RPC on them. **A live read is the one fetch**: workerd cannot
+  serialize a WebSocket across RPC (`DataCloneError`), and through a handle's `fetch` the `101` and its
+  socket pass both hops. A shim on the routes side keeps `door.liveReads(env).subscribe(…)` as the
+  app's API and turns it into that fetch.
+- **The door hooks** (`me`, `admits`, `ownerClaim.onClaimed`, `invites.send` and `cancel`) run in the
+  routes isolate. The platform's door calls them through the routes facet's entrypoint, each with a
+  scope handle pinned to the request's tenant.
+- **The switch** is its own, off everywhere, and applies only to an app whose release declares
+  `substrat.entry.scopes` as `"supervised"` or `"new-supervised"`. For such an app, push refuses an
+  entry that is not the one `renderEntry` renders from its declarations.
+
+What it buys: the platform pins the tenant before any app code runs. Row 33's exit claim and the lake
+writer's tenant become the platform's, and the relay can admit apps the platform did not write. What
+stays: the Worker Loader's isolate boundary, the same one the facets rest on, and an app can still
+forge within its own tenant. What it costs: one isolate per (release, tenant, app) with traffic on its
+own routes (declared operations go straight through the dispatcher), a cold start per tenant after
+eviction (not measured), and one hop inside the process per route call.
+
+**Built so far:** the live read's half, in `@substrat-run/adapter-cloudflare`, called by nothing yet.
+`loadRoutesFacet` loads a routes facet under `routesFacetId` (release, tenant, app) with the handles
+alone in its env and the network the platform passes. `defineRoutesLiveDoor` is the live handle (bound
+as `SUBSTRAT_LIVE`), a fetcher whose props pin the tenant. It reads the ask, opens the subscription
+with the platform's host as that tenant, and answers a host refusal as its problem document, since a
+typed error does not survive the hop. `liveReadsThrough`, from the `./routes-facet` subpath, imports no
+host. It is the app's `live.subscribe(…)` over the handle: the upgrade as it came, with the scope, the
+principal, the expiry and the narrowing in one header. A vouched or checked root travels with its kind
+named and is branded again by the kernel's own constructors, and the tenant is not sent.
+
+The door, its first part, in `@substrat-run/vertical-host`, called by nothing yet:
+
+- `routesFacetDispatch` (`./routes-door`) stands where the generated entry mounts the app's routes,
+  and never hands it a control plane's call (`/internal/*`). It reads the node from the router's
+  verified assertion, and hands the routes facet the request with that node in `x-substrat-routes-node`
+  and without the platform's `x-substrat-*` headers, but the request id and the geography: the
+  router's assertion carries the secret it is checked with. The body is not copied, so an upload is
+  held once: it streams to the facet, and an answer marked `x-substrat-routes-unmatched` hands it back
+  unread as its own body, which the request carries on to the platform's own routes. An app can change
+  that body and gains nothing by it, since its routes already act as the caller through the door. Any
+  other answer is the route's, and of the platform's response headers it keeps only the two drain kicks
+  `stub(c)` flags.
+- `RoutesDoorCalls` (`./routes-door`) is what the door handle answers. A route sends the request's facts
+  (URL, method, headers) and the scope it names, never a tenant. The platform runs its real door on a
+  request it makes from them, whose node `pinnedNodeFor` pins to the handle's tenant and the named
+  scope: a header the routes send names no node, since the node is read from a map of the requests the
+  handle made. Whether the scope is the tenant's is the host's to say, as for the live handle. Its
+  calls are `scope` (the door's `scope(c)`, so a person arriving is admitted as today), `invoke`,
+  `caller`, `subject` and `settings`. An answer is data; a refusal travels as `toWireFailure` with the
+  HTTP status the door raised, and the stub's observers' notes (the drain kicks, the entity version, a
+  replay) come back with the value.
+- The rest of the door goes through the same handle as one `call(request, verb, args)`, on the same
+  pinned request: `childScope` and `childInvoke` (`door.child`), `attachments` (one of the six file
+  verbs), `storeCall`, `peerAs`, `service` and `serviceInvoke`, `services`, `servicePrincipals`,
+  `inviteDesk` (the eight directory verbs and the five scope verbs the desk carries) and
+  `grantDeclaredShape`, which the entry hands the handle where its app gives one and which is
+  `unavailable` otherwise. A verb, a file verb or a desk verb the door has none of is refused before
+  any door function runs. The directory a desk verb reaches is the handle's tenant's, as the door's
+  `inviteDesk` opens it; the scope a directory verb names is the app's to say, as it is today.
+- The door hooks (`me`, `inviteLinks.admits`, `ownerClaim.onClaimed`, `invites.send` and `cancel`) run
+  in the routes facet: `routesDoorHooks` is what the entry spreads into its door where it names them
+  today. Each asks the routes facet's `RoutesHooks` entrypoint for the stub's tenant (the adapter's
+  `loadRoutesFacetHooks`, the same isolate `loadRoutesFacet` loads), handing it the scope the platform's
+  door opened as an RPC target made for that call (`routesScopeTarget`), which the hook invokes back
+  through. On the routes side `routesFacetHooks` serves the app's own hooks over it, and the adapter's
+  `defineRoutesHooks` (from `./routes-facet`) is the entrypoint. A hook the app does not name answers as
+  the door does without one, and a refusal travels both ways with its code.
+- The adapter's `defineRoutesDoor` is the handle's entrypoint, RPC, its props pinning the tenant, bound
+  as `SUBSTRAT_DOOR` beside `SUBSTRAT_LIVE` by `loadRoutesFacet`.
+- `routesThrough` and `routesFacetApp` (`./routes-facet`, no host, no door, nothing of
+  `cloudflare:workers`) are the routes side: the whole `door` (`scope`, `child`, `attachments`,
+  `storeCall`, `peerAs`, `caller`, `subject`, `service`, `services`, `servicePrincipals`, `settings`,
+  `liveReads` and `inviteDesk`), `grantDeclaredShape`, `stub` flagged as the entry's is, and `nodeFor`
+  reading the dispatcher's node. The app's
+  routes module is mounted over them, a request none of its routes matches answers `404` marked
+  unmatched, and a throw answers its problem document.
+
+Shown in node (`vertical-host/test/routes-facet.test.ts`): through the dispatcher, a route reads the
+routed node and the caller, invokes as the caller on the pinned tenant with the drain kick flagged on
+its answer, reads the settings, and gets a `401` for nobody and the operation's refusal as it was
+raised; another of the platform's response headers is dropped, a request no route matched reaches the
+platform's route with its body, a body a route reads is sent once with no copy, a control plane's call
+never reaches the app's routes, a forged tenant in the routes' facts names nothing, and a request that
+did not come through the dispatcher is `503`. Over a recording door
+(`vertical-host/test/routes-door-rest.test.ts`), each of the rest reaches the door function it names on
+the handle's tenant whatever tenant the routes assert, a door refusal answers with its code, an unknown
+verb reaches nothing, and the hooks run on the stub's tenant and invoke back through the scope they are
+handed. In local workerd, the door handle answers RPC from the loaded routes for the tenant its props
+pin, whatever tenant the routes name, `call` included, and the platform calls the loaded isolate's
+`RoutesHooks`, whose `me` invokes back through the RPC target it was handed.
+
+Shown in local workerd (`scope-facets/routes-isolate.test.ts`): the fixture's main module loads an app's
+routes facet, bundled as a release would carry it, with no network. Through the handle a live read
+reaches the scope's supervisor. The reader gets the scope's pushes, its `ping` is answered, a second
+socket goes through the same cached isolate, and both close. Another tenant's scope is `404` whatever
+tenant the routes name. The same `101` returned from an RPC method is refused.
+
+**The upload, behind its switch.** A release whose scopes are supervised may carry its routes as a Text
+module (`substrat-routes-facet.txt`). The control plane takes one only with its own switch on
+(`routesFacets`, the `ROUTES_FACETS` var, set in no environment), lists `routes-facet` in its features
+then, and refuses one beside unsupervised scopes, from an adapter that registers no routes door, or
+declaring `disable_ctx_exports` or `disallow_importable_env`, which take away the module's loopback handles
+and the env its hooks loader reads
+(`platformRoutesFacetDecision`, read again on every later upload of the version). For such a release the
+uploader puts the platform's routes module (`substrat-platform-routes.js`, built by
+`tools/platform-entry-emit.mts` from adapter-cloudflare's `supplied-routes.ts`, 9 KB) between the
+platform entry and the app's entry:
+
+- For every request but the control plane's and the door's it reads the routed node with the same `readRoutedNode`
+  check the platform entry makes, before any of the app's code runs, and hands the request to the routes
+  facet with contracts' `dispatchToRoutesFacet` (the core vertical-host's `routesFacetDispatch` runs
+  too). The facet is loaded through the scope facet's loader under (the version, the tenant, the app,
+  from the platform's `SUBSTRAT_VERSION_ID` and `SUBSTRAT_VERTICAL`), under the release's own
+  compatibility, with no network and no binding but the two handles.
+- An answer marked unmatched goes on to the app's entry with its body, and so does a request no router
+  asserted or whose assertion does not hold, which the entry answers as it does today. When the body
+  came back, the request handed on is a new one, and it keeps what the platform entry recorded of the
+  one it stands for: the invocation stamp, so the app's own log writes no second line, and the caller
+  the wire gate verified (`ROUTES_CARRIED_REQUEST_RECORDS`).
+- The door's own paths (`ROUTES_DOOR_PATHS` in contracts: sign-in, `/api/me`, the owner claim, invites,
+  unbinding, files) go to the app's entry unasked, whatever the method, because the generated entry
+  mounts the door ahead of the app's routes; a route that would match one never sees it. vertical-host's
+  suite holds the list equal to what a door with every option mounts.
+- The handles are the module's own entrypoints (`SubstratRoutesLive`, `SubstratRoutesDoor`), so their
+  props are the platform's. They forward to the handle classes the app's entry registers
+  (`registerRoutesDoor`), as the supplied broker forwards to the broker the entry registered; an entry
+  that registers none has its routes refused. **That registration is a temporary bridge**: the door is
+  built by the app's entry, in the script, so the platform reaches it through a `Symbol.for` key the
+  entry writes. It goes when the script's host is built from the version's declarations and the
+  platform builds the door itself.
+- The door hooks reach the same isolate through the loader the module publishes
+  (`routesFacetHooksFrom`), over the script's own env and loopback exports.
+
+Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`): a routed request
+reaches the route with the asserted node, without the router's header, a door pinned to the asserted
+tenant, no network and no binding but the handles, and a platform header the route sets does not come
+back out; an unmatched request reaches the app's entry with its body and the platform's stamp, written
+as one invocation line; the control plane's path, the door's paths though a route claims them, an
+unrouted request and a forged assertion never reach the routes; a door hook in the routes isolate
+invokes back through the scope it is handed. What still runs in the script's isolate is the app's own
+entry, which builds the door: until the script's host is built from the version's declarations, the
+app's code is still evaluated there.
+
+**The entry, split.** An app opts in with `substrat.entry.routesFacet: true`, which `substrat entry`
+reads only beside supervised scopes and declared `routes`. `renderEntry` (`supervisor.routesFacet`) then
+writes an entry that:
+
+- imports no routes module. The release carries the routes as the routes facet: `renderRoutesFacet`'s
+  module, the routes module mounted over vertical-host's `routesFacetApp` and the door module's hooks
+  as `RoutesHooks`, bundled by the CLI's `bundleRoutesFacet` from the versions the app pins.
+- exports the two handle classes (`RoutesLiveDoor`, `RoutesDoorHandle`) and registers them, and builds
+  its door over `pinnedNodeFor`, so the door the handle answers through reads the node the handle pinned.
+- hands its door the door module's data and runs each hook the module names in the facet
+  (`bridgedDoorOptions` over `routesDoorHooks`). Any other code in the door module would run in the
+  script, so it is refused as the worker starts, and `storeCalls` is the entry's own to write.
+- asks the facet, behind the door and ahead of the declared operations as `mountRoutes` stood, when no
+  platform routes module stands in front of it, as in a local run: through
+  the same loader, from the `ROUTES_FACET` text `substrat serve` binds (`localRoutesFacet`, over the
+  script's own env and loopback exports). Deployed, the platform's routes module has dispatched before
+  the entry is asked, and the entry tells the two apart by the hooks the module publishes.
+- types the routes against `EntryRoutes`, the routes side's `door`, `stub`, `nodeFor` and
+  `grantDeclaredShape`, and `RoutesEnv`, the two handles: a route reading one of the script's bindings
+  (manyfold's reads `AUTH`) does not compile, and has to go through the door instead.
+
+A refusal the facet answers carries the path it answers for and the request's id, as the script's
+`problemResponse` does: the dispatcher hands the facet the id, the router's or the one the entry's log
+line minted.
+
+A release of such an entry carries the facet as `substrat-routes-facet.txt`, only to a plane that lists
+`routes-facet` (`assertPlaneShipsRoutesFacet`). `substrat push --check` refuses it, and so does a
+platform build not told the plane ships it (`entryVerdict`'s `routesFacets`, which no build is told
+yet). The entry is generated, so every push holds it to what `renderEntry` renders from the
+declaration: an entry that imports the routes after all is a drifted entry, refused as one.
+
+Shown in local workerd (`demos/todo/test/workerd/supervised.test.ts`): Todo's own declaration rendered
+with `routesFacet`, its routes facet as the CLI packages it. Todo's export route answers from the facet,
+through the door handle on the pinned node, with the same status and document as the entry that mounts
+it in the script; a request no route matched reaches the entry; an unrouted request and a forged
+assertion are refused as the entry refuses them. No app declares it yet. The door module is still
+imported by the entry for its data, so it is evaluated in the script, as the provision module and the
+operations are.
+
+**The way out, and the isolation as uploaded.** The routes have no network unless the deployment points
+its facets at the platform's egress gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound as
+`SUBSTRAT_EGRESS_GATE`: the switch a supervisor reads for its scope facet, off in every environment).
+Then the routes facet's `globalOutbound` is the platform routes module's own exit (`SubstratRoutesEgress`),
+whose props pin the asserted tenant. It writes that tenant into every call as the claimed tenant, over
+whatever the routes wrote, and hands the call to the gate; with no gate bound it sends nothing. The routes'
+env holds neither the gate nor the switch, so on a call the routes make the exit is the only writer of the
+claim.
+
+Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`), with the gate as
+the platform packages it (`PLATFORM_EGRESS_GATE_SOURCE`) in a worker of its own, bound with the props an
+upload gives it: two tenants' routes run in an isolate each, so state one tenant's request leaves is not
+seen by the other's; the routes' env and the ambient `env` they can import hold the two handles alone; a
+door call naming another tenant answers as the asserted one; a call out reaches the gate and never the
+script's own network, and the gate's line names the asserted tenant, claimed, where the routes wrote
+another; an undeclared host and an address are refused at the gate with nothing sent. With the switch off
+the routes have no network at all (the section above). Through a real scope, another tenant's scope is
+`404` whatever tenant the routes name (`scope-facets/routes-isolate.test.ts`).
+
+What this does not yet show: that no code the app wrote runs in the script. The app's own entry, its door
+module and its operations are still evaluated there, and code there can reach the gate's binding and name
+any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
+claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
+
+**A module as data.** The registration the script's host takes without the module's code is built in
+the kernel. `moduleDeclarationOf` turns a module's registration into one JSON value: its manifest and
+migrations, which operations, consumers, imports, withheld handlers and predicates it has, its jobs
+without their payload schemas, whether it has its own erasure step, and what the host reads off its
+bound operations (which take an input, the declared surface the trash refusal is derived from, the
+concurrency map, the opt-outs, the queries, the checks and the process each operation waits for).
+What only the code can show is refused there: an `operations` the binder did not make, a misdeclared
+erasure, a purge whose input is not its one strict field. `moduleDeclaration` is the parse it is read
+back with, and `declaredModuleRegistration` the registration made from it, in which every handler,
+input, consumer, import, withheld handler, predicate, erasure step and job payload refuses, naming the
+facet. Held in workerd (`adapter-cloudflare/test/declared-modules.test.ts`): every contract fixture
+module, registered from its declaration as JSON, leaves `CloudflareScopeHost` the registries its code
+leaves, and the declaration round-trips. Nothing carries a declaration yet.
+
+Still to build: the release carrying the declarations and the entry registering them, so the app's code
+is no longer evaluated in the script, and the gate trusting the claim once it is; then TEST.

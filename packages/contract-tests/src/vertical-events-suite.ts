@@ -11,6 +11,8 @@ import {
   tenantId,
   z,
   type ImportBatch,
+  type ImportResult,
+  type PushedImport,
   type ImportCursorMove,
   type ImportCursorMoved,
   type PermissionKey,
@@ -416,7 +418,9 @@ export const boardImportMod: ModuleRegistration = {
  */
 export interface VerticalEventsFixture {
   producer: ScopeHost;
-  consumer: ScopeHost;
+  consumer: ScopeHost & {
+    deliverPushedToPeer(tenant: TenantId, scope: ScopeId, batch: PushedImport): Promise<ImportResult>;
+  };
   cleanup: () => Promise<void>;
   /**
    * How the phase reaches the two scopes of an edge (#1705 PR 2). Absent, each scope is
@@ -1079,6 +1083,31 @@ export function verticalEventsContractSuite(
         paused: { reason: expect.stringContaining('not a declared peer') },
       });
       expect((await board(t, c)).associations).toHaveLength(1);
+    });
+
+    it('journals unhandled pushes and withheld uses without retrying or advancing the pull cursor', async () => {
+      const t = await newTenant();
+      const c = await install(t, BOARD_VERTICAL);
+      const source = { vertical: ITEMS_VERTICAL, scopeId: scopeId.parse(ulid()) };
+      const row = {
+        type: 'items.item-viewed', schemaVersion: 1, occurredAt: new Date().toISOString(),
+        entity: { entityType: 'item', entityId: ulid() },
+      };
+      const event = exportedEvent.parse({
+        ...row, id: ulid(), hops: 1, payload: {}, offered: { contract: ITEMS_CONTRACT, event: 'item-viewed' },
+      });
+      const withheld = { ...row, id: eventId.parse(ulid()), reason: 'cascade' as const };
+      for (const batch of [{ events: [event], withheld: [] }, { events: [], withheld: [withheld] }]) {
+        expect(await fx.consumer.deliverPushedToPeer(t, c, { source, ...batch })).toMatchObject({
+          paused: null, delivered: 0, deadLettered: 0, cursor: null,
+        });
+      }
+      const view = await board(t, c);
+      expect(view.associations).toEqual([]);
+      expect(view.imports).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event_id: event.id, withheld: null }),
+        expect.objectContaining({ event_id: withheld.id, withheld: 'cascade' }),
+      ]));
     });
 
     it('releases only to the registered app after legacy reconciliation and rebindings under one peer name', async () => {

@@ -11,7 +11,7 @@
  *
  * Delivery runs from the object's alarm, and only when a receiver is configured. A broker with none
  * holds what it accepts, bounded by `BROKER_HELD_RETENTION_MS`, with one alarm to prune it; the one
- * the platform supplies (A5, `delivery-broker-platform.ts`) has the recorder and the live receiver.
+ * the platform supplies (A5, `delivery-broker-platform.ts`) has the live receiver and the lake receiver.
  * An object holding nothing arms nothing (D-79).
  *
  * Retries, the pause per receiver, ordering per key and dead letter (A4, #3470) are the kernel's
@@ -27,12 +27,10 @@
  * receiver (`LAKE_RECEIVER`), which asks the platform to ship its scope's events and holds the
  * delivery until the scope has stamped the event shipped (the kernel's `lakeEventReceiver`).
  *
- * A5 (#3471): with `shadow`, the broker records every message it is owed under `SHADOW_RECEIVER`
- * (ids, types and times, never a body) and answers `deliveryComparison` from those records and
- * each scope's own witness (`witness`); with `live`, intents handed off live are also owed to that
- * receiver (`LIVE_RECEIVER`). Which receivers a message is owed is the mode its handoff named
- * (`receiversFor`), so a message handed off in shadow is never sent to the real one.
- * `definePlatformDeliveryBrokerDO` (`delivery-broker-platform.ts`) is the hosted wiring of both.
+ * A5 (#3471): with `live`, intents handed off live are owed to that receiver (`LIVE_RECEIVER`).
+ * Which receivers a message is owed is the mode its handoff named (`receiversFor`).
+ * `definePlatformDeliveryBrokerDO` (`delivery-broker-platform.ts`) is the hosted wiring. K-74: the
+ * shadow recorder is gone; what it left in this object is pruned on its retention (`ShadowLeftovers`).
  *
  * #3474: it counts exactly what it receives, delivers, retries, dead-letters, and what a person
  * resends or discards, per UTC day (the kernel's `broker-counts.ts`), and with `SUBSTRAT_BROKER_LAKE`
@@ -64,14 +62,10 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   BrokerRelay,
   BrokerStore,
-  compareDeliveries,
   LAKE_RECEIVER,
   LIVE_RECEIVER,
-  SHADOW_RECEIVER,
-  ShadowRecorder,
-  type DeliveryComparison,
+  ShadowLeftovers,
   type HandOffOptions,
-  type WitnessReader,
   BrokerTelemetry,
   type BrokerStateReport,
   RELAY_SUBSCRIPTION,
@@ -148,15 +142,8 @@ export interface DeliveryBrokerOptions<Env> {
      */
     importPolicy?: DeliveryPolicyInput;
   });
-  /**
-   * A5 (#3471): record every message owed under `SHADOW_RECEIVER` (the recorder, which writes one
-   * row of ids and times into this object and does nothing else), and answer `deliveryComparison`.
-   */
-  shadow?: boolean;
   /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`), and its policy. */
   live?: { receiver: (env: Env) => DeliveryReceiver; policy?: DeliveryPolicyInput };
-  /** A5: how the comparison reads a scope's own witness of what the drain did. Without it, nothing is compared. */
-  witness?: (env: Env) => WitnessReader;
   /**
    * A6 (#3472): the lake receiver (`LAKE_RECEIVER`), owed each event handed off live with the lake on
    * (`HandOffOptions.lake`), and its policy. Omitted: no event is ever owed the lake here, so a scope
@@ -184,28 +171,14 @@ export interface DeliveryBrokerOptions<Env> {
 }
 
 /** The broker as a scope reaches it over RPC. */
-/** What the staff comparison is asked: a page, the grace, and (#3684) one scope and a commit-time bound. */
-export interface DeliveryComparisonOptions {
-  cursor?: string;
-  graceMs?: number;
-  scopeId?: string;
-  /** An ISO 8601 instant: nothing committed before it is compared. */
-  since?: string;
-}
-
 export interface DeliveryBrokerRpc {
-  /** `options` (A5): the mode they were handed off under, and the scope's comparison start. */
+  /** `options` (A5): the mode they were handed off under. */
   handOff(messages: BrokerMessage[], options?: HandOffOptions): Promise<HandOffAnswer>;
   marks(tenantId: string, scopeId: string): Promise<HandoffMarks>;
   /** #3474: the broker's state now, for staff. Null when telemetry is not bound. */
   state(): Promise<BrokerStateReport | null>;
   /** #3484: a subject's erasure, from the erasing scope's `redactSubject`. */
   eraseSubject(target: BrokerErasureTarget): Promise<BrokerErasure>;
-  /**
-   * A5 (#3471): the shadow comparison, for staff. Null when this broker records nothing. #3684:
-   * `scopeId` and `since` narrow it, and the answer names them in `filter`.
-   */
-  deliveryComparison(opts?: DeliveryComparisonOptions): Promise<DeliveryComparison | null>;
   /** #3474: the exact counts on or after `since` (a UTC day), for staff and billing reads. */
   counts(since?: string): Promise<BrokerCountDay[]>;
 }
@@ -275,10 +248,8 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     /** Track B: hands a facet's points on through the call's handle; absent for a dataset written directly. */
     private readonly flushTelemetry: (() => Promise<void>) | undefined;
     private readonly relay: BrokerRelay | null;
-    /** A5: the comparison's windows, kept whether or not this broker records, and the recorder when it does. */
-    private readonly windows: ShadowRecorder;
-    private readonly recorder: ShadowRecorder | null;
-    private readonly witness: WitnessReader | null;
+    /** K-74: what the shadow recorder left in this object, pruned on its retention. */
+    private readonly leftovers: ShadowLeftovers;
     private readonly lake: BrokerLakeSink | null;
     private readonly app: string;
     /** #3639: the named environment this broker belongs to, or undefined for production's. */
@@ -321,13 +292,9 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       this.relay = relayed
         ? new BrokerRelay(brokerSql, { ...(relayOptions as Omit<BrokerRelayOptions, 'store'>), imports, store: () => this.store, now })
         : null;
-      // A5: the recorder writes into this object's own database, beside the store.
-      this.windows = new ShadowRecorder(brokerSql);
-      this.recorder = options.shadow ? this.windows : null;
-      this.witness = options.shadow && options.witness ? options.witness(env) : null;
+      this.leftovers = new ShadowLeftovers(brokerSql);
       const all: (BrokerSubscriptionSpec & { receiver: DeliveryReceiver })[] = [
         ...subscriptions.map((s) => ({ name: s.name, receiver: s.receiver(env), ...(s.policy ? { policy: s.policy } : {}) })),
-        ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(now) }] : []),
         ...(options.live
           ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver(env), ...(options.live.policy ? { policy: options.live.policy } : {}) }]
           : []),
@@ -413,22 +380,10 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       // Read before the accept, with no await between: nothing else runs on the object.
       const held = this.telemetry?.heldBefore(messages);
       const at = now();
-      if (options.start) this.windows.start(options.start.tenantId, options.start.scopeId, options.start.after, at);
       const answer = this.store.accept(messages, at, options);
       if (held !== undefined) this.telemetry!.received(messages, held, at);
       await this.armFor();
       return answer;
-    }
-
-    async deliveryComparison(opts: DeliveryComparisonOptions = {}): Promise<DeliveryComparison | null> {
-      if (!this.recorder || !this.witness) return null;
-      return compareDeliveries(this.recorder, this.witness, brokerIdsOf(this.brokerName), {
-        now: now(),
-        ...(opts.cursor ? { cursor: opts.cursor } : {}),
-        ...(opts.graceMs !== undefined ? { graceMs: Math.max(0, opts.graceMs) } : {}),
-        ...(opts.scopeId !== undefined ? { scopeId: opts.scopeId } : {}),
-        ...(opts.since !== undefined ? { since: opts.since } : {}),
-      });
     }
 
     async state(): Promise<BrokerStateReport | null> {
@@ -493,7 +448,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
     protected async runPass(): Promise<DeliveryPass> {
       const pass = await runDeliveryPass(this.store, this.receivers, now, undefined, this.telemetry?.passObserver());
       if (this.relay) await this.relay.pass();
-      this.recorder?.prune(now());
+      this.leftovers.prune(now());
       this.telemetry?.settle(now());
       await this.shipCountsIfDue();
       await this.shipDeliveryEventsIfDue();
@@ -557,7 +512,7 @@ export function brokerClass<Env = unknown>(options: DeliveryBrokerOptions<Env>, 
       const times = [
         this.store.nextWakeAt(),
         this.relay?.nextWakeAt() ?? null,
-        this.recorder?.nextWakeAt() ?? null,
+        this.leftovers.nextWakeAt(),
         ship === null ? null : Math.max(ship, this.shipBlockedUntil),
         deliveryShip === null ? null : Math.max(deliveryShip, this.deliveryShipBlockedUntil),
       ].filter((t): t is number => t !== null);

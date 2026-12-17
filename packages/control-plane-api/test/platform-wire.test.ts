@@ -339,11 +339,11 @@ describe('every call a client makes, resolved for a scope', () => {
     ...each([S, { table: 't' }], 'listScopeTables', 'readScopeTable', 'readTombstoneTable', 'queryScope', 'listDenials', 'summarizeDenials',
       'listCapabilities', 'exportScope', 'exportScopeStamped', 'estimateScopeCopy', 'loadMarker', 'keptCopy', 'eventCause',
       'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow', 'operationSeries', 'entityHistory', 'appliedMigrations', 'databaseSize',
-      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks'),
+      'attachmentSize', 'scopeObjectIds', 'migrationBookmarks', 'facetMoveState', 'requestFacetMove', 'withdrawFacetMove'),
     ...each([S, X], 'redactSubject', 'readSubject', 'discardStagedScope', 'endScopeCapture', 'rewindScope'),
     ...each([S, X, 0, []], 'stageScopePage', 'stageScopeChanges'),
     ...each([S, lineage], 'markCopy', 'clearCopyMark'),
-    ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue', 'deliveryComparison'),
+    ...each([T, {}, false], 'brokerDeadLetters', 'brokerQueue'),
     revokeCapability: [{ scopeId: S, capabilityId: X, actor: Y }],
     connectorUploadAttachment: [{ ...both, connectionId: X, filename: 'a.txt', contentType: 'text/plain', body: new Uint8Array([1]) }],
     facetEvents: [S, { groupBy: { kind: 'type' } }],
@@ -359,11 +359,12 @@ describe('every call a client makes, resolved for a scope', () => {
     markEventsDrained: [S, [X], at],
     pruneDrainedEvents: [S, at, 5],
     redrainEvents: [S, at],
+    rollbackScopeFromFacet: [T, S],
   };
   /** The methods that send nothing of their own: each is reached through the ones above. */
   const HELPERS = ['seededAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
     'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
-    'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalResponse'];
+    'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer'];
 
   it('names its tenant and its scope in its envelope, a new method included: one left out of the table is red', async () => {
     const methods = Object.getOwnPropertyNames(VerticalClient.prototype).filter((name) => name !== 'constructor' && !HELPERS.includes(name));

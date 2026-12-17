@@ -12,10 +12,8 @@
  * #3474: given `telemetry`, it reports what the Durable Object broker reports, through the same
  * kernel `BrokerTelemetry`: a point per receipt and delivery attempt, its state when that moves.
  *
- * A5 (#3471): with `shadow`, it records every message owed under `SHADOW_RECEIVER` (ids and times,
- * never a body) and answers `deliveryComparison` against each scope's witness (`witness`); with
- * `live`, intents handed off live are also owed to that receiver. As on the Durable Object, which
- * receivers a message is owed is the mode its handoff named.
+ * A5 (#3471): with `live`, intents handed off live are owed to that receiver. As on the Durable
+ * Object, which receivers a message is owed is the mode its handoff named.
  *
  * A6 (#3472): with `lakeEvents`, an event handed off live with the lake on is also owed the lake
  * receiver (`LAKE_RECEIVER`), as on the Durable Object.
@@ -35,14 +33,10 @@ import Database from 'better-sqlite3';
 import {
   BrokerRelay,
   BrokerStore,
-  compareDeliveries,
   LAKE_RECEIVER,
   LIVE_RECEIVER,
-  SHADOW_RECEIVER,
-  ShadowRecorder,
-  type DeliveryComparison,
+  ShadowLeftovers,
   type HandOffOptions,
-  type WitnessReader,
   BrokerTelemetry,
   type BrokerStateReport,
   type BrokerTelemetrySink,
@@ -111,19 +105,13 @@ export interface InProcessDeliveryBrokerOptions {
     edges?: readonly RelayEdge[];
     importPolicy?: DeliveryPolicyInput;
   };
-  /** A5: record every message owed under `SHADOW_RECEIVER`, and answer `deliveryComparison`. */
-  shadow?: boolean;
   /** A5: the real receiver for intents handed off live (`LIVE_RECEIVER`). */
   live?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
-  /** A5: how the comparison reads a scope's witness (`SqliteScopeHost.deliveryWitness`). */
-  witness?: WitnessReader;
   /**
    * A6 (#3472): the lake receiver (`LAKE_RECEIVER`), owed each event handed off live with the lake on,
    * and its policy. Omitted: no event is owed the lake here, and the lake stays the drain's.
    */
   lakeEvents?: { receiver: DeliveryReceiver; policy?: DeliveryPolicyInput };
-  /** A5: the identity the comparison reports under. */
-  ids?: { tenantId: string; app: string; environment?: string };
   /**
    * #3474: where its exact counts are shipped, and the app they are counted for. Omitted: kept, shipped
    * nowhere. #3639: `environment` for a named environment's broker; production's names none.
@@ -146,16 +134,14 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   private readonly now: () => number;
   private readonly telemetry: BrokerTelemetry | null;
   private readonly relay: BrokerRelay | null;
-  private readonly windows: ShadowRecorder;
-  private readonly recorder: ShadowRecorder | null;
-  private readonly options: InProcessDeliveryBrokerOptions;
+  /** K-74: what the shadow recorder left in a broker file from before, pruned on its retention. */
+  private readonly leftovers: ShadowLeftovers;
   private readonly lake: { sink: BrokerLakeSink; app: string; environment?: string } | null;
   /** The relay's edges and the router that answers who subscribes, unfiltered (`relay-edges.ts`). */
   private readonly edges: readonly RelayEdge[];
   private readonly edgeRouter: BrokerRelayOptions['router'] | null;
 
   constructor(options: InProcessDeliveryBrokerOptions = {}) {
-    this.options = options;
     // Checked before the file is opened, so a refused broker creates nothing.
     assertEdgesInMemory(options.file, options.relay?.edges);
     this.db = new Database(options.file ?? ':memory:');
@@ -184,10 +170,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
             ...(e.delivery ? { policy: e.delivery } : {}),
           }))
         : [];
-      this.windows = new ShadowRecorder(sql);
-      this.recorder = options.shadow ? this.windows : null;
       const subscriptions: InProcessSubscription[] = [
-        ...(this.recorder ? [{ name: SHADOW_RECEIVER, receiver: this.recorder.receiver(this.now) }] : []),
         ...(options.live ? [{ name: LIVE_RECEIVER, receiver: options.live.receiver, ...(options.live.policy ? { policy: options.live.policy } : {}) }] : []),
         ...(options.lakeEvents
           ? [{ name: LAKE_RECEIVER, receiver: options.lakeEvents.receiver, ...(options.lakeEvents.policy ? { policy: options.lakeEvents.policy } : {}) }]
@@ -207,6 +190,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
         ...(options.random ? { random: options.random } : {}),
         now: this.now,
       });
+      this.leftovers = new ShadowLeftovers(sql);
     } catch (err) {
       // No broker is returned (two subscriptions share a name, a step failed), so nobody else can close it.
       this.db.close();
@@ -224,24 +208,9 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
   async handOff(messages: readonly BrokerMessage[], options: HandOffOptions = {}): Promise<HandOffAnswer> {
     const held = this.telemetry?.heldBefore(messages);
     const now = this.now();
-    if (options.start) this.windows.start(options.start.tenantId, options.start.scopeId, options.start.after, now);
     const answer = this.store.accept(messages, now, options);
     if (held !== undefined) this.telemetry!.received(messages, held, now);
     return answer;
-  }
-
-  /** A5: the shadow comparison. Null when it records nothing or reads no witness. #3684: `scopeId` and `since` narrow it. */
-  async deliveryComparison(
-    opts: { cursor?: string; graceMs?: number; scopeId?: string; since?: string } = {},
-  ): Promise<DeliveryComparison | null> {
-    if (!this.recorder || !this.options.witness) return null;
-    return compareDeliveries(this.recorder, this.options.witness, this.options.ids ?? { tenantId: '', app: '' }, {
-      now: this.now(),
-      ...(opts.cursor ? { cursor: opts.cursor } : {}),
-      ...(opts.graceMs !== undefined ? { graceMs: opts.graceMs } : {}),
-      ...(opts.scopeId !== undefined ? { scopeId: opts.scopeId } : {}),
-      ...(opts.since !== undefined ? { since: opts.since } : {}),
-    });
   }
 
   /** #3474: the broker's state now, as a staff read sees it. Null without telemetry. */
@@ -284,7 +253,7 @@ export class InProcessDeliveryBroker implements DeliveryBroker {
     await this.judgeEdgeEligibility();
     const pass = await runDeliveryPass(this.store, this.receivers, this.now, undefined, this.telemetry?.passObserver());
     const relayed = this.relay ? await this.relay.pass() : null;
-    this.recorder?.prune(this.now());
+    this.leftovers.prune(this.now());
     this.telemetry?.settle(this.now());
     // #3474: the counts, when a lake is given and a ship is due. A sink that throws marks nothing.
     const ship = this.lake ? this.store.nextCountShipAt() : null;

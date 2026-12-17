@@ -559,3 +559,43 @@ describe('the control plane\'s calls into a supervised scope (#3466)', () => {
     expect(joined(await read())).toEqual([expect.objectContaining({ erased: true })]);
   });
 });
+
+/**
+ * 25d A (scope-facets.md §9): the entry rendered with `routesFacet`, at `https://routes.test`. It imports
+ * no routes module, so a route of Todo's answering at all is the facet answering, loaded through the
+ * same loader from the bundle `bundleRoutesFacet` packages, as a local run loads it.
+ */
+describe('Todo\'s routes in their facet (25d A)', () => {
+  const ROUTER_SECRET = 'test-router-secret';
+  const routed = (t: TenantId, s: ScopeId, secret = ROUTER_SECRET) => ({ 'x-substrat-tenant': t, 'x-substrat-scope': s, 'x-substrat-router': secret });
+
+  it('runs Todo\'s own route in the facet, which reaches the door through the handle on the pinned node, and answers as the script does', async () => {
+    const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+    // A platform path is never the facet's: the entry's own surface provisions the scope.
+    await provisionAt('routes.test', at);
+    // The route opens the caller's stub, which is the platform door's to answer: here, with no issuer
+    // configured, its refusal to sign anybody in. The door reads that on the node the handle pinned; an
+    // unpinned request carries no assertion there, and would be refused as unrouted instead.
+    const path = `/api/lists/${ulid()}/export.md`;
+    const res = await SELF.fetch(`https://routes.test${path}`, { headers: routed(at.t, at.s) });
+    const body = (await res.json()) as { detail: string };
+    expect(body.detail).toMatch(/no identity provider configured/);
+    expect(body.detail).not.toMatch(/no scope was asserted/);
+    // The same answer, status and document, as the entry that mounts the route in the script, each
+    // naming the id of the request it answers.
+    const inScript = await SELF.fetch(`https://todo.test${path}`, { headers: routed(at.t, at.s) });
+    const scriptBody = (await inScript.json()) as { requestId?: string };
+    const anyId = (b: object) => ({ ...b, requestId: expect.any(String) });
+    expect([res.status, res.headers.get('content-type'), body]).toEqual([inScript.status, inScript.headers.get('content-type'), anyId(scriptBody)]);
+    expect(scriptBody.requestId).toEqual(expect.any(String));
+  });
+
+  it('hands a request no route of Todo\'s matched on to the entry, and refuses an unrouted or forged one as the entry does', async () => {
+    const at = await freshScope();
+    const unmatched = await SELF.fetch('https://routes.test/api/no-such-route', { headers: routed(at.t, at.s) });
+    expect(unmatched.status).toBe(404);
+    expect(await unmatched.json()).toMatchObject({ detail: expect.stringContaining('unknown route: /api/no-such-route') });
+    expect((await SELF.fetch('https://routes.test/api/no-such-route')).status).toBe(503);
+    expect((await SELF.fetch('https://routes.test/api/no-such-route', { headers: routed(at.t, at.s, 'forged') })).status).toBe(400);
+  });
+});

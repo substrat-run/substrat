@@ -199,18 +199,3 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/dead-letters (#3474)', () =>
     }
   });
 });
-
-describe('VerticalClient.deliveryComparison for a named environment (#3639)', () => {
-  const answering = (body: unknown) =>
-    new VerticalClient({ fetch: (async () => Response.json(body)) as unknown as typeof fetch, platformSecret: 'secret' });
-  const T = tenantId.parse(ulid());
-
-  it("refuses an answer that does not say it is the environment's, and takes production's as before", async () => {
-    // A deployment from before #3639 ignores `environment` and answers production's comparison.
-    await expect(answering({ tenantId: T, app: 'shop' }).deliveryComparison(T, undefined, 'staging')).rejects.toMatchObject({ status: 501 });
-    expect(await answering({ tenantId: T, app: 'shop', environment: 'staging' }).deliveryComparison(T, undefined, 'staging')).toMatchObject({
-      environment: 'staging',
-    });
-    expect(await answering({ tenantId: T, app: 'shop' }).deliveryComparison(T)).toEqual({ tenantId: T, app: 'shop' });
-  });
-});

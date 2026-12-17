@@ -415,16 +415,14 @@ kernel table's columns and rules. The Auth Server is the one that does (`demos/a
   request wrote a row, so the router asks for a drain as it does for a kernel scope. A row written
   outside a router-served request (the bootstrap administrator's verification mail, at provision)
   waits for the pass.
-- **Beside the delivery broker, in shadow (#3695).** The drain's pending read tells the issuer its
-  tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be told on; a
-  kernel scope ignores the parameter. While the mode is on, each row the issuer writes is handed to
-  the app's broker after the request, carrying its id, kind and time and nothing else: the address,
-  the subject and the link or code stay in the journal for the drain that sends them. The handoff
-  stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off, and is
-  idempotent by id at the broker. The deployment's broker (`demos/auth-server/src/delivery-broker.ts`)
-  records only: it has no live receiver, so the drain is the one path that sends the issuer's mail
-  whatever the switch says. Its comparison witness is the journal's own outcome (`settled_at`), and
-  the deployment answers the staff comparison at `/internal/delivery-comparison` as vertical-host does.
+- **Handed to the delivery broker while live (#3695, K-74).** The drain's pending read tells the
+  issuer its tenant's broker mode (`?broker=`, `deliveryOfScope`), since it has no scope wake to be
+  told on; a kernel scope ignores the parameter, and `shadow`, from a control plane from before, is
+  off. While the issuer's mail is live ([Auth Server mail](#auth-server-mail)), each row it writes past the live fence is handed
+  to the app's broker after the request, carrying its id, kind and time and nothing else: the
+  address, the subject and the link or code stay in the journal for the drain that sends them. The
+  handoff stores its retry before it calls, runs it from the issuer's alarm on the kernel's back-off,
+  and is idempotent by id at the broker. Not live, the issuer hands off nothing.
 
 ### 3f. The relay writes — asked for by writing (#3374, decision (d)(1))
 
@@ -661,11 +659,17 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
   intent's attempt ceiling is counted in drains at the pass's cadence; for the lake, it asks no more
   for an hour. A control plane that predates the answer reads as `pass`.
 
-The control plane's `SCOPE_WAKE_PHASES` names the phases the scopes own: `platform-requests`,
-`events`, or both. Unset, the default, the pass owns both and nothing changes but the commit's kick.
-A phase the scopes own runs in check mode in the pass: work younger than an hour is left to its
-scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
-drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
+The intent phase is the scopes' wherever the control plane binds the drain object, with no switch:
+it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
+was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
+`apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
+changes for it but that kick. `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+(`events`), and it is no longer read, whatever value an environment still holds. Handing the
+lake to the scopes would first need the `unwoken` split below for events, which the lake's check
+never had; the lake leaves the pass per install through its broker instead (K-74, A6,
+`DELIVERY_BROKER_LAKE`). The intent phase runs in check mode in the pass: work younger than an hour
+is left to its scope and counted `held`, older work is drained as before and counted `rescued` (a
+lost alarm, a drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
 
 For intents, check mode holds only where holding can delay an intent and never fail an operation
 (#3461). A scope's drain object remembers when the scope's own wake last asked for its intents
@@ -768,8 +772,8 @@ privileged action an app needs — and it reuses the machinery the platform alre
 
 The Auth Server keeps its own mail journal. Its broker hands off the intent id, kind and time and reads back only the status. The control plane's existing per-scope drain still sends the mail and settles the same journal row.
 
-The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. Then add the exact `<tenant id>:<registry app slug>` pair to `DELIVERY_BROKER_LIVE`. A tenant-only entry or `all` keeps issuer mail on drain. While every tenant is live, write the pair beside it: `all,<tenant id>:<registry app slug>`. Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
+The live receiver is off by default. To prepare it, set `AUTH_SERVER_MAIL_BROKER_APP` to the exact registry app and `AUTH_SERVER_MAIL_BROKER_SERVICE` to this environment's control-plane Worker service. Serve the selected app again so its broker gets the platform-supplied service binding. With both set, every primary production install of that app is told live; no other setting selects it (K-74). Only primary installs can use this receiver. The issuer acknowledges its live mode on a pending read and supplies the last intent id owned by ordinary drain. Older deployments, earlier mail and requests that do not acknowledge the mode stay with drain.
 
 The broker kick, the router kick and the reserve pass for the selected app use the same per-scope drain object. A retry rereads the intent before asking for a kick. A mail that settled before a broker acknowledgement was lost does not send again. As with ordinary drain, this is not a provider deduplication guarantee if a provider accepted a send and the platform never learned the outcome.
 
-To cut back without replacing the app, remove its live selection or unset `AUTH_SERVER_MAIL_BROKER_SERVICE` and keep `AUTH_SERVER_MAIL_BROKER_APP` in place. The service declines subsequent live kicks and the same drain object accepts the work by its ordinary path.
+To cut back without replacing the app, unset `AUTH_SERVER_MAIL_BROKER_SERVICE` and keep `AUTH_SERVER_MAIL_BROKER_APP` in place. The service declines subsequent live kicks and the same drain object accepts the work by its ordinary path.

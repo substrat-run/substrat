@@ -38,9 +38,10 @@ writeFileSync(
         { name: 'FAKE_SCOPE', class_name: 'FakeScopeDO' },
         { name: 'FAKE_SUPERVISED_SCOPE', class_name: 'FakeSupervisedScopeDO' },
         { name: 'SCRATCH', class_name: 'ScratchDO' },
+        { name: 'RELAY_BROKER', class_name: 'RelayBrokerDO' },
       ],
     },
-    migrations: [{ tag: 'v1', new_sqlite_classes: ['BrokerDO', 'ObservedBrokerDO', 'FakeScopeDO', 'FakeSupervisedScopeDO', 'ScratchDO'] }],
+    migrations: [{ tag: 'v1', new_sqlite_classes: ['BrokerDO', 'ObservedBrokerDO', 'FakeScopeDO', 'FakeSupervisedScopeDO', 'ScratchDO', 'RelayBrokerDO'] }],
     worker_loaders: [{ binding: 'SCOPE_LOADER' }],
     vars: {
       BROKER_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
