@@ -5,14 +5,15 @@
  * what" must not drift apart: the count says complete exactly when neither reconcile has anything
  * left to do.
  */
-import type { Instant, ReconcileProgressReading, Scope } from '@substrat-run/contracts';
+import type { EntitlementGrant, Instant, PlatformActorId, ReconcileProgressReading, Scope } from '@substrat-run/contracts';
+import type { HostAdmin } from './scope-host.js';
 import { isPrimaryScope, runningVersionOf, type ServingPointer } from './scope-identity.js';
 
 /** Why an install is behind: its receipt, or only what its reconcile reports beside the receipt. */
 export interface ProvisionReconcileTarget {
   /** The version the install runs, which is what a reconcile runs against and records. */
   target: string;
-  /** True when the receipt names another version (or none); false when only retirements, bound shapes or contract bindings are behind. */
+  /** True when the receipt names another version (or none); false when only retirements, bound shapes, contract bindings or entitlements are behind. */
   receiptBehind: boolean;
 }
 
@@ -25,21 +26,27 @@ export type ReconcileScopeFields = Pick<
 /**
  * What a reconcile of `scope` would run against, or null when there is nothing to do: the scope
  * runs no version the platform can name, or its receipt, its finished retirements (#2185) and its
- * bound shapes (#2184) all match the version it runs, and the contract bindings that reconcile
- * delivered are the directory's now.
+ * bound shapes (#2184) all match the version it runs, and the contract bindings and entitlements that
+ * reconcile delivered are the directory's now.
  *
  * `contracts` is the directory's live contract bindings to the scope (`seatedContractsOf`), or null when
  * the caller cannot say: then they are not judged. A binding made while the install could not be reached,
  * moved, cleared, or lost with a retired caller is found here, whatever wrote it, and the reconcile
  * carries the whole list.
  *
+ * `entitlements` is the tenant's list now (`seatedEntitlementsOf`), or null when the caller cannot say.
+ * A grant or revoke writes only the directory, while the scope's gate reads the copy a reconcile left in
+ * it (#4795), so an install whose receipt names another list is behind, a revoked key above all.
+ *
  * A null receipt is "unknown", NOT "up to date": a scope provisioned before the platform recorded
- * it has no evidence either way, and it costs one reconcile, once.
+ * it has no evidence either way, and it costs one reconcile, once. So is a receipt that names no
+ * entitlements at all.
  */
 export function provisionReconcileTarget(
   scope: ReconcileScopeFields,
   serving: ServingPointer | null | undefined,
   contracts: readonly string[] | null,
+  entitlements: readonly string[] | null,
 ): ProvisionReconcileTarget | null {
   const running = runningVersionOf(scope, serving);
   if (!running) return null;
@@ -47,14 +54,45 @@ export function provisionReconcileTarget(
     scope.provisionedVersionId === running &&
     scope.retirementsFinishedVersionId === running &&
     scope.boundShapes?.versionId === running &&
-    (contracts === null || sameLines(scope.boundShapes.contracts ?? [], contracts))
+    (contracts === null || sameLines(scope.boundShapes.contracts ?? [], contracts)) &&
+    (entitlements === null ||
+      (scope.boundShapes.entitlements !== undefined && sameLines(scope.boundShapes.entitlements, entitlements)))
   ) {
     return null;
   }
   return { target: running, receiptBehind: scope.provisionedVersionId !== running };
 }
 
-/** Two sorted lists of lines (`seatedContractsOf`), compared. */
+/**
+ * A tenant's entitlements as a receipt records them, one sorted line per grant, with every field the
+ * scope's copy holds: a new expiry, quota or plan reaches the scope as a new key does.
+ */
+export function seatedEntitlementsOf(
+  grants: readonly Pick<EntitlementGrant, 'entitlementKey' | 'expiresAt' | 'quota' | 'plan'>[],
+): string[] {
+  return grants.map((g) => JSON.stringify([g.entitlementKey, g.expiresAt, g.quota, g.plan])).sort();
+}
+
+/**
+ * Every tenant's entitlements as `provisionReconcileTarget` compares them, from one read. A tenant
+ * holding none is absent, which a caller reads as the empty list. Null from a directory that cannot
+ * answer them: they are then not judged.
+ */
+export async function entitlementsOfTenants(
+  admin: Partial<Pick<HostAdmin, 'fleetEntitlements'>>,
+  actor: PlatformActorId,
+): Promise<ReadonlyMap<string, readonly string[]> | null> {
+  if (typeof admin.fleetEntitlements !== 'function') return null;
+  const byTenant = new Map<string, Awaited<ReturnType<HostAdmin['fleetEntitlements']>>>();
+  for (const grant of await admin.fleetEntitlements(actor)) {
+    const held = byTenant.get(grant.tenantId);
+    if (held) held.push(grant);
+    else byTenant.set(grant.tenantId, [grant]);
+  }
+  return new Map([...byTenant].map(([tenantId, grants]) => [tenantId, seatedEntitlementsOf(grants)]));
+}
+
+/** Two sorted lists of lines (`seatedContractsOf`, `seatedEntitlementsOf`), compared. */
 const sameLines = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((line, i) => line === b[i]);
 
 /**
@@ -67,10 +105,12 @@ const sameLines = (a: readonly string[], b: readonly string[]): boolean => a.len
 export function reconcileProgressOf(
   vertical: string,
   servingVersionId: string | null,
-  scopes: readonly (ReconcileScopeFields & Pick<Scope, 'id' | 'kind' | 'forkedFrom' | 'status' | 'vertical'>)[],
+  scopes: readonly (ReconcileScopeFields & Pick<Scope, 'id' | 'kind' | 'forkedFrom' | 'status' | 'vertical' | 'tenantId'>)[],
   serving: ServingPointer | null | undefined,
   /** The contract bindings to each install, as the directory holds them now; null when they were not read. */
   contractsTo: ReadonlyMap<string, readonly string[]> | null,
+  /** Each tenant's entitlements now (`entitlementsOfTenants`); null when they were not read. */
+  entitlementsOf: ReadonlyMap<string, readonly string[]> | null,
   asOf: Instant,
 ): ReconcileProgressReading {
   const running = new Map<string | null, { installs: number; reconciled: number }>();
@@ -89,7 +129,12 @@ export function reconcileProgressOf(
     }
     installs += 1;
     const version = runningVersionOf(s, serving);
-    const behind = provisionReconcileTarget(s, serving, contractsTo && (contractsTo.get(s.id) ?? []));
+    const behind = provisionReconcileTarget(
+      s,
+      serving,
+      contractsTo && (contractsTo.get(s.id) ?? []),
+      entitlementsOf && (entitlementsOf.get(s.tenantId) ?? []),
+    );
     const row = running.get(version) ?? { installs: 0, reconciled: 0 };
     row.installs += 1;
     receipts.set(s.provisionedVersionId, (receipts.get(s.provisionedVersionId) ?? 0) + 1);
