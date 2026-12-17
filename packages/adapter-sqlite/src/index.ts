@@ -708,6 +708,9 @@ import {
   REDACTED_DELIVERY_NOTE,
   seatScopeTuple,
   applyScopeRoleChange,
+  recordScopeMembership,
+  type ScopeMembershipWrite,
+  type ScopeRoleWriter,
   changeScopeRole,
   revokeScopeRoles,
   scopeRoleHolders,
@@ -1694,6 +1697,16 @@ interface DeclaredGuard {
 }
 
 export interface SqliteScopeHostOptions {
+  /**
+   * K-82: this host's scopes hold their roles as their own, so they effect membership in their own
+   * store. At such a scope every door that gives or takes a person's scope role
+   * (`assignScopeRoleBounded`, `changeScopeRoleBounded`, `revokeScopeRolesBounded`, and
+   * `HostAdmin.assignRole`/`unassignRole` at a scope node) records, in the same transaction, a
+   * `membership.roles-changed` event on the person's `membership` entity and a row in the scope's
+   * admin log, and a take raises the person's removal fence to that event's id. Default off:
+   * nothing is recorded, exactly as before.
+   */
+  ownRoles?: boolean;
   /**
    * D-85 (#3752): where this host runs the passes of jobs placed in a container —
    * `localContainerPasses(...)` runs each in this process against the same door a hosted container
@@ -3109,6 +3122,8 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly jobDeclarers: { manifest: ModuleManifest; jobs: JobDeclarations }[] = [];
   private declaredJobs: ReadonlyMap<string, DeclaredJob> = new Map();
   private readonly versionId: string | null;
+  /** K-82: `SqliteScopeHostOptions.ownRoles`. */
+  private readonly ownRoles: boolean;
   /** #4591: `SqliteScopeHostOptions.readSignals`. */
   private readonly readSignals: boolean;
   private readonly readSignalLimits: ReadSignalLimits;
@@ -3174,6 +3189,7 @@ export class SqliteScopeHost implements ScopeHost {
     this.personProfiles = options.personProfiles;
     this.purgeDueByEvent = options.purgeDue === 'event';
     this.versionId = options.versionId ?? null;
+    this.ownRoles = options.ownRoles === true;
     this.readSignals = options.readSignals === true;
     this.readSignalLimits = options.readSignalLimits ?? READ_SIGNAL_LIMITS;
     this.deliveryBroker = options.deliveryBroker ?? null;
@@ -7346,6 +7362,35 @@ export class SqliteScopeHost implements ScopeHost {
     });
   }
 
+  /**
+   * K-82: at a scope whose roles are its own (`ownRoles`), the record a write of one person's scope
+   * roles leaves, in the caller's unit (`recordScopeMembership`): the event, the admin rows and, on
+   * a take, the fence. Nothing on a host that does not declare it.
+   */
+  private recordMembershipIn(rt: ScopeRuntime, write: ScopeMembershipWrite): void {
+    if (!this.ownRoles) return;
+    recordScopeMembership(
+      switchSqlOf(rt.db),
+      { tenantId: rt.tenantId, scopeId: rt.scopeId, now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId },
+      write,
+    );
+  }
+
+  /** K-82: `write` as one transaction when the roles are the scope's own, so its record commits with it. */
+  private inRoleUnit<T>(rt: ScopeRuntime, write: () => T): T {
+    return this.ownRoles ? rt.db.transaction(write)() : write();
+  }
+
+  /** K-82: who writes a person's scope role through `door`, with this view's attribution (#977). */
+  private roleWriter(door: string, actor: string = 'unattributed'): ScopeRoleWriter {
+    return {
+      door,
+      actor,
+      ...(this.onBehalfOf ? { onBehalfOf: this.onBehalfOf } : {}),
+      ...(this.causedBy ? { causedBy: this.causedBy } : {}),
+    };
+  }
+
   async assignScopeRoleBounded(
     tenantId: TenantId,
     scopeId: ScopeId,
@@ -7361,7 +7406,14 @@ export class SqliteScopeHost implements ScopeHost {
       // #2430: read in the same serialized task as the bound and the grant.
       this.refuseReservedRole(tenantId, roleKey, 'person');
       const bound = await this.assignmentBound(subject, tenantId, scopeId, roleKey);
-      if (bound.covered) applyScopeRoleChange(switchSqlOf(rt.db), scopeId, target, { revoke: [], grant: roleKey }, this.clock());
+      if (bound.covered) {
+        this.inRoleUnit(rt, () => {
+          applyScopeRoleChange(switchSqlOf(rt.db), scopeId, target, { revoke: [], grant: roleKey }, this.clock());
+          this.recordMembershipIn(rt, {
+            ...this.roleWriter('assignScopeRoleBounded', caller), principal: target, granted: [roleKey], revoked: [], take: false,
+          });
+        });
+      }
       return bound;
     });
   }
@@ -7387,7 +7439,13 @@ export class SqliteScopeHost implements ScopeHost {
       // Read in the same serialized task as the bound and the write.
       this.refuseRoleOutsideType(scopeId, to); // #2993 part 3
       this.refuseReservedRole(tenantId, to, 'person');
-      return changeScopeRole(switchSqlOf(rt.db), scopeId, target, from, to, this.clock(), this.roleBound(caller, tenantId, scopeId), (run) => rt.db.transaction(run)());
+      return changeScopeRole(
+        switchSqlOf(rt.db), scopeId, target, from, to, this.clock(), this.roleBound(caller, tenantId, scopeId), (run) => rt.db.transaction(run)(),
+        // K-82: the role it takes raises the fence, in the same transaction as the move.
+        (change) => this.recordMembershipIn(rt, {
+          ...this.roleWriter('changeScopeRoleBounded', caller), principal: target, ...change, take: change.revoked.length > 0,
+        }),
+      );
     });
     if (answer === 'not-held') throw substratError('conflict', `${target} does not hold '${from}' at this scope`);
     if (answer === 'unknown-to') throw unknownRoleError(to);
@@ -7405,6 +7463,10 @@ export class SqliteScopeHost implements ScopeHost {
       revokeScopeRoles(
         switchSqlOf(rt.db), scopeId, principalId.parse(principal), this.clock(), this.roleBound(caller, tenantId, scopeId),
         (run) => rt.db.transaction(run)(),
+        // K-82: recorded, and the fence raised, even when the person held nothing here.
+        (change) => this.recordMembershipIn(rt, {
+          ...this.roleWriter('revokeScopeRolesBounded', caller), principal: principalId.parse(principal), ...change, take: true,
+        }),
       ),
     );
   }
@@ -12232,8 +12294,15 @@ export class SqliteScopeHost implements ScopeHost {
         // one names no scope, so no type: the role reaches the scopes whose type holds it.
         if (scopeId) this.refuseRoleOutsideType(scopeId, assignment.roleKey);
         await auditedOnNode(assignment.node, () => {
-          if (scopeId) writeScopeTuple(assignment.node, subject, `role:${assignment.roleKey}`, `scope:${scopeId}`);
-          else writeTenantTuple(tenantId, subject, `role:${assignment.roleKey}`, `tenant:${tenantId}`);
+          if (scopeId) {
+            const rt = this.runtime(tenantId, scopeId);
+            this.inRoleUnit(rt, () => {
+              writeScopeTuple(assignment.node, subject, `role:${assignment.roleKey}`, `scope:${scopeId}`);
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('assignRole', actor), principal: assignment.principalId, granted: [assignment.roleKey], revoked: [], take: false,
+              });
+            });
+          } else writeTenantTuple(tenantId, subject, `role:${assignment.roleKey}`, `tenant:${tenantId}`);
         }, () => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment),
         { actor, action: 'assignRole', request: { ...assignment } });
       },
@@ -12252,12 +12321,21 @@ export class SqliteScopeHost implements ScopeHost {
         await auditedScopePermissionWrite({
           action: 'unassignRole', request: { ...assignment },
           record: (after) => this.recordAdmin(actor, 'unassignRole', { tenantId: assignment.node.tenantId, scopeId: scopeNode }, assignment, after),
-          write: () => onNode(assignment.node, () =>
-            this.runtime(assignment.node.tenantId, scopeNode).db.prepare(
-              `UPDATE _substrat_tuples SET revoked_at = ?
-               WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
-            ).run(new Date().toISOString(), `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeNode}`).changes,
-          ),
+          write: () => onNode(assignment.node, () => {
+            const rt = this.runtime(assignment.node.tenantId, scopeNode);
+            return this.inRoleUnit(rt, () => {
+              const changes = rt.db.prepare(
+                `UPDATE _substrat_tuples SET revoked_at = ?
+                 WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+              ).run(new Date().toISOString(), `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeNode}`).changes;
+              // K-82: a take is recorded, and raises the fence, whether or not anything was held.
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('unassignRole', actor), principal: assignment.principalId, granted: [],
+                revoked: changes === 0 ? [] : [assignment.roleKey], take: true,
+              });
+              return changes;
+            });
+          }),
           outcome: (changes) => ({ phase: changes === 0 ? 'refused' : 'applied', details: { changed: changes !== 0 } }),
           logError: (message, fields) => console.error(message, fields),
         });
