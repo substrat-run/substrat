@@ -291,11 +291,22 @@ export {
   type TransitionTally,
 } from './transition-notes.js';
 export {
+  declaredModuleRegistration,
+  moduleDeclaration,
+  moduleDeclarationOf,
+  MODULE_DECLARATION_FORMAT,
+  type JobFacts,
+  type ModuleDeclaration,
+} from './module-declaration.js';
+export {
   assertBoundOperations,
+  boundOperationFactsOf,
   checkHeldOperationsOf,
+  declaredOperations,
   operationsFor,
   sharedReadChecksOf,
   undeclaredOperations,
+  type BoundOperationFacts,
   type BoundOperations,
   type HandlerMap,
 } from './module-operations.js';
