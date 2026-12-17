@@ -15,6 +15,7 @@ import { partitionedPeople } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
 import { applyReport, placesWhere, registerPlace } from '../src/places.js';
+import { adminErasePerson } from '../src/user-erasure.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
 /**
@@ -245,5 +246,68 @@ describe("a login's places, where its people are", () => {
     for (const id of drops) await people.everywhere('dropMembers', id);
     expect([...memberIn(ada), ...memberIn(bea)]).toEqual([]);
     expect(await placesFor(ada)).toEqual([]);
+  });
+});
+
+describe('erasing a person whose rows are spread across partitions', () => {
+  const CY = { email: 'cy@people.test', password: 'people-pass-3', name: 'Cy' };
+  const issuer = { sql: sqlOver(configDb), transaction: <T>(fn: () => T): T => configDb.transaction(fn)() };
+  const PERSON_TABLES = ['user', 'session', 'account', 'oauth_consent', 'oauth_access_token', 'oauth_refresh_token', 'user_activity', 'user_client_activity'];
+  const naming = (id: string) =>
+    partitionDbs.flatMap((db, i) => [
+      ...PERSON_TABLES.filter((t) => (db.prepare(`SELECT count(*) AS n FROM ${t} WHERE ${t === 'user' ? 'id' : 'user_id'} = ?`).get(id) as { n: number }).n).map(
+        (t) => `${i}:${t}`,
+      ),
+      ...((db.prepare('SELECT count(*) AS n FROM place_member WHERE sub = ?').get(id) as { n: number }).n ? [`${i}:place_member`] : []),
+    ]);
+
+  it('erases them in every store, gives back their claims, and lets the address sign up again', async () => {
+    await auth.api.signUpEmail({ body: CY });
+    const home = await homeOf(CY.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(CY.email) as { id: string }).id;
+    const ctx = await auth.$context;
+    await ctx.adapter.create({ model: 'account', data: { userId: id, providerId: 'github', accountId: '77', createdAt: new Date(), updatedAt: new Date() } });
+    await people.ofUser(id, 'recordClientToken', id, MACHINE);
+    home.prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES ('cy-consent', ?, ?, '[]', 0, 0)").run(MACHINE, id);
+    home.prepare("INSERT INTO place_member (sub, app_scope_id) VALUES (?, 'cy-app')").run(id);
+    // One-time rows, each placed by its own identifier: a BankID email step naming Cy, the
+    // challenge keyed by the step's digest, and a phone challenge keyed by Cy's session.
+    const session = (home.prepare('SELECT id FROM session WHERE user_id = ?').get(id) as { id: string }).id;
+    const expiresAt = new Date(Date.now() + 600_000);
+    for (const [identifier, value] of [
+      ['bankid-email:cyhash', JSON.stringify({ userId: id })],
+      ['bankid-email-challenge:cyhash', 'challenge'],
+      [`phone-challenge:${session}`, 'code'],
+      ['someone-elses', 'kept'],
+    ]) {
+      await ctx.adapter.create({ model: 'verification', data: { identifier, value, expiresAt } });
+    }
+    const verifications = () =>
+      partitionDbs.flatMap((db) => (db.prepare('SELECT identifier FROM verification').all() as { identifier: string }[]).map((r) => r.identifier)).sort();
+    expect(verifications()).toEqual(expect.arrayContaining(['bankid-email-challenge:cyhash', 'bankid-email:cyhash', `phone-challenge:${session}`]));
+    configDb.prepare("UPDATE oauth_client SET user_id = ? WHERE client_id = ?").run(id, MACHINE);
+    expect(naming(id).length).toBeGreaterThan(4);
+
+    expect(await adminErasePerson(issuer, people, id, 'some-administrator')).toEqual({ erased: id });
+
+    expect(naming(id)).toEqual([]);
+    expect(verifications()).toEqual(['someone-elses']);
+    expect(configDb.prepare('SELECT user_id FROM oauth_client WHERE client_id = ?').get(MACHINE)).toEqual({ user_id: null });
+    expect((configDb.prepare('SELECT count(*) AS n FROM sign_in_attempt WHERE user_id = ?').get(id) as { n: number }).n).toBe(0);
+    expect(findClaim(sqlOver(await homeOf(CY.email)), 'email', CY.email)).toBeUndefined();
+    expect(findClaim(sqlOver(await homeOf('github:77')), 'provider-account', 'github:77')).toBeUndefined();
+    await expect(auth.api.signUpEmail({ body: CY })).resolves.toMatchObject({ user: { email: CY.email } });
+  });
+
+  it('refuses an id nobody holds, and the last administrator counted across every partition', async () => {
+    expect(await adminErasePerson(issuer, people, 'Abcdefghijklmnopqrstuvwxyz012345', 'some-administrator')).toMatchObject({ status: 404 });
+    const home = await homeOf(PERSON.email);
+    const ada = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    home.prepare("UPDATE user SET role = 'admin' WHERE id = ?").run(ada);
+    expect(await adminErasePerson(issuer, people, ada, 'some-administrator')).toMatchObject({ status: 409, refused: expect.stringContaining('last administrator') });
+    // Another administrator, in another partition, and Ada may go.
+    const other = partitionDbs.find((db) => db !== home && (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n)!;
+    other.prepare("UPDATE user SET role = 'admin' WHERE id = (SELECT id FROM user LIMIT 1)").run();
+    expect(await adminErasePerson(issuer, people, ada, 'some-administrator')).toEqual({ erased: ada });
   });
 });
