@@ -14,7 +14,7 @@ import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
-import { applyReport, placesWhere, registerPlace } from '../src/places.js';
+import { applyReport, drainDrops, pendingDrops, placesWhere, queueDrop, registerPlace } from '../src/places.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
 /**
@@ -285,5 +285,38 @@ describe("a login's places, where its people are", () => {
     for (const id of drops) await people.everywhere('dropMembers', id);
     expect([...memberIn(ada), ...memberIn(bea)]).toEqual([]);
     expect(await placesFor(ada)).toEqual([]);
+  });
+
+  it('finishes a drop that failed after the commit at the next drain, and dequeues it only once every partition dropped', async () => {
+    const config = sqlOver(configDb);
+    registerPlace(config, '01J0000000000000000000TEAM', { appScopeId: APP, clientId: CLIENT, hostname: 'shop.people.test', name: 'Shop' }, 2, () => {});
+    await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea] }));
+    const beaHome = memberIn(bea)[0]!;
+    let failOnce = true;
+    const flaky = partitionedPeople(COUNT, (i) => ({
+      run: async (op, args) => {
+        if (i === beaHome && op === 'dropMembers' && failOnce) {
+          failOnce = false;
+          throw new Error('partition reset');
+        }
+        return runPersonOp(sqlOver(partitionDbs[i]!), op, args);
+      },
+      claims: claimsOver(sqlOver(partitionDbs[i]!)),
+    }));
+    const handOver = () =>
+      configDb.transaction(() =>
+        registerPlace(config, '01J0000000000000000000TEAM', { appScopeId: APP, clientId: 'fourth-client', hostname: 'shop.people.test', name: 'Shop' }, 3, queueDrop(config, 3)),
+      )();
+
+    handOver();
+    await expect(drainDrops(config, flaky)).rejects.toThrow('partition reset');
+    expect(pendingDrops(config)).toBe(1);
+    expect(memberIn(bea)).toEqual([beaHome]);
+
+    // The retry finds the hand-over committed and queues nothing; the drain still finishes it.
+    handOver();
+    await drainDrops(config, flaky);
+    expect(pendingDrops(config)).toBe(0);
+    expect([...memberIn(ada), ...memberIn(bea)]).toEqual([]);
   });
 });

@@ -98,8 +98,8 @@ interface AppRow {
 
 /**
  * What drops an app's entries. They are its people's rows (K-71): on an issuer that is one object
- * they go here, in the caller's transaction; a partitioned issuer collects the app and drops them
- * in every partition after it (`dropMembers`).
+ * they go here, in the caller's transaction; a partitioned issuer queues the app in that
+ * transaction (`queueDrop`) and drops them in every partition after it (`drainDrops`).
  */
 export type DropMembers = (appScopeId: string) => void;
 
@@ -109,6 +109,54 @@ export function dropMembers(sql: SqlExec, appScopeId: string): void {
 }
 
 const dropHere = (sql: SqlExec): DropMembers => (appScopeId) => dropMembers(sql, appScopeId);
+
+/**
+ * Queue an app's entries to be dropped in every partition (`place_member_drop`), in the caller's
+ * transaction, so the drop is not lost with the process if it fails after the commit. Queuing an
+ * app again gives it a new token: a drain under way for the earlier one leaves it queued.
+ */
+export function queueDrop(sql: SqlExec, now: number): DropMembers {
+  return (appScopeId) =>
+    sql.exec(
+      `INSERT INTO place_member_drop (app_scope_id, queued_at, token) VALUES (?, ?, ?)
+       ON CONFLICT (app_scope_id) DO UPDATE SET queued_at = excluded.queued_at, token = excluded.token`,
+      appScopeId,
+      now,
+      crypto.randomUUID(),
+    );
+}
+
+/** How long a queued drop that failed waits for its retry from the alarm. */
+export const PLACE_DROP_RETRY_MS = 60_000;
+
+/** How many apps' drops are still waiting for every partition to answer. */
+export function pendingDrops(sql: SqlExec): number {
+  return Number(sql.exec('SELECT count(*) AS n FROM place_member_drop').toArray()[0]?.n ?? 0);
+}
+
+/**
+ * Drop every queued app's entries in every partition, deleting its row only once each partition
+ * has dropped them, and only if it was not queued again meanwhile. An app a partition fails for
+ * stays queued for the next drain, which repeats the drop everywhere (it is idempotent); the
+ * others are still drained, and the first failure is thrown after them.
+ */
+export async function drainDrops(sql: SqlExec, people: People): Promise<void> {
+  const queued = sql.exec('SELECT app_scope_id, token FROM place_member_drop ORDER BY queued_at').toArray() as {
+    app_scope_id: string;
+    token: string;
+  }[];
+  let failure: { error: unknown } | undefined;
+  for (const { app_scope_id: appScopeId, token } of queued) {
+    try {
+      await people.everywhere('dropMembers', appScopeId);
+    } catch (error) {
+      failure ??= { error };
+      continue;
+    }
+    sql.exec('DELETE FROM place_member_drop WHERE app_scope_id = ? AND token = ?', appScopeId, token);
+  }
+  if (failure) throw failure.error;
+}
 
 /** Drop one app: its registration and every entry under it. */
 function dropApp(sql: SqlExec, appScopeId: string, drop: DropMembers): void {

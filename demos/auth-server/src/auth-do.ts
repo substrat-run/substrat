@@ -68,7 +68,16 @@ import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
-import { isPlacesEntry, parsePlacesEntry, syncPlaceRegistrations, type DropMembers } from './places.js';
+import {
+  drainDrops,
+  isPlacesEntry,
+  parsePlacesEntry,
+  pendingDrops,
+  PLACE_DROP_RETRY_MS,
+  queueDrop,
+  syncPlaceRegistrations,
+  type DropMembers,
+} from './places.js';
 import { isClientRedirectsEntry, parseClientRedirectsEntry, syncClientRedirects } from './client-redirects.js';
 import { authenticateClient, servePlaces, serveReport } from './places-http.js';
 import { isDelegationsEntry, parseDelegationsEntry, syncDelegations } from './delegations.js';
@@ -388,15 +397,26 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /**
    * How a write removing an app drops its entries (`places.ts`): in the same transaction when the
-   * people are in this object; otherwise collected, for `dropPlaceMembers` once it has committed.
+   * people are in this object; otherwise queued in that transaction, for `drainPlaceDrops` once it
+   * has committed.
    */
-  private placeDrops(): { drop: DropMembers | undefined; dropped: string[] } {
-    const dropped: string[] = [];
-    return { drop: this.people().inOneObject ? undefined : (appScopeId) => void dropped.push(appScopeId), dropped };
+  private placeDrops(): DropMembers | undefined {
+    return this.people().inOneObject ? undefined : queueDrop(this.ctx.storage.sql, Date.now());
   }
 
-  private async dropPlaceMembers(appScopeIds: readonly string[]): Promise<void> {
-    for (const appScopeId of new Set(appScopeIds)) await this.people().everywhere('dropMembers', appScopeId);
+  /**
+   * Drop the queued apps' entries in every partition: after each write that may have queued one,
+   * which finishes an earlier write's drop that failed too, and from the alarm. A drop that fails
+   * stays queued and arms the alarm to retry it; the write still answers with the failure.
+   */
+  private async drainPlaceDrops(): Promise<void> {
+    if (pendingDrops(this.ctx.storage.sql) === 0) return;
+    try {
+      await drainDrops(this.ctx.storage.sql, this.people());
+    } catch (error) {
+      await this.armAlarmBy(Date.now() + PLACE_DROP_RETRY_MS);
+      throw error;
+    }
   }
 
   private bankidTransportKind(): BankIdTransportKind {
@@ -742,7 +762,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
     return this.previewCall(input, async () => {
-      const { drop, dropped } = this.placeDrops();
+      const drop = this.placeDrops();
       const ensured = await ensureManagedClient(
         this.ctx.storage.sql,
         this.registerClient("the managed tenant's client"),
@@ -751,7 +771,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         Date.now(),
         drop,
       );
-      await this.dropPlaceMembers(dropped);
+      await this.drainPlaceDrops();
       return ensured;
     });
   }
@@ -763,14 +783,14 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
     return this.previewCall(input, async () => {
       const sql = this.ctx.storage.sql;
-      const { drop, dropped } = this.placeDrops();
+      const drop = this.placeDrops();
       const removed = await forgetThenRemove(
         this.people(),
         [managedClientTarget(sql, input)],
         () => this.ctx.storage.transactionSync(() => removeManagedClient(sql, input, Date.now(), drop)),
         (result) => [result.removed],
       );
-      await this.dropPlaceMembers(dropped);
+      await this.drainPlaceDrops();
       return removed;
     });
   }
@@ -901,7 +921,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // reconcile to finish the job. `transactionSync` rolls every write back on a throw.
     // It is synchronous, which is why the admin seed, which awaits, stays outside it.
     const now = Date.now();
-    const { drop, dropped } = this.placeDrops();
+    const drop = this.placeDrops();
     const synced = this.ctx.storage.transactionSync(() => {
       const results = resources.map((delivery) => ({
         app: delivery.appScopeId,
@@ -920,7 +940,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
-    await this.dropPlaceMembers(dropped);
+    await this.drainPlaceDrops();
     for (const sync of synced.redirectResults) {
       if (sync.added.length || sync.removed.length) log.info('client redirects synced', { sync });
     }
@@ -995,23 +1015,27 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: after a handoff, the alarm is what is next: the prune's own time, or a retry still
-   * waiting, whichever is first. A prune time this object has not read is left as it stands.
+   * #3695: after a handoff, the alarm is what is next: the prune's own time, a handoff retry still
+   * waiting, or a place drop still queued (K-71), whichever is first. A prune time this object has not read is left as it stands.
    */
   private async rearmAlarm(): Promise<void> {
     const due = (await this.handoffStorage().getState())?.due;
     const prune = this.pruneAlarmAt;
-    const next = [due, typeof prune === 'number' ? prune : undefined].filter((v): v is number => v !== undefined);
+    const drops = pendingDrops(this.ctx.storage.sql) > 0 ? Date.now() + PLACE_DROP_RETRY_MS : undefined;
+    const next = [due, typeof prune === 'number' ? prune : undefined, drops].filter((v): v is number => v !== undefined);
     if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
     else if (prune === null) await this.ctx.storage.deleteAlarm();
   }
 
   /**
-   * The alarm: a handoff retry that is due, then the prune. The prune keeps its own time when the
-   * alarm was a due retry's and the prune's time is still ahead; any other alarm runs it.
+   * The alarm: a handoff retry that is due, the place drops still queued, then the prune. The prune
+   * keeps its own time when the alarm was a due retry's and the prune's time is still ahead; any
+   * other alarm runs it.
    */
   override async alarm(): Promise<void> {
     const now = Date.now();
+    // Not rethrown: the runtime would retry at once and again. `rearmAlarm` retries what is left.
+    await this.drainPlaceDrops().catch((error: unknown) => log.error('place drop retry failed', { error }));
     const retry = handoffDue(await this.handoffStorage().getState(), now);
     if (retry) await this.handOffNow().catch((error: unknown) => log.error('delivery handoff retry failed', { error }));
     if (!(retry && this.pruneAlarmAt != null && this.pruneAlarmAt > now)) await this.prunePass(now);
