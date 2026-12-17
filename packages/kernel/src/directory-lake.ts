@@ -822,6 +822,9 @@ export function directoryLakeWindowStart(dataset: DirectoryLakeDataset, nowMs: n
 export const DIRECTORY_LAKE_BATCH = 500;
 export const DIRECTORY_LAKE_BATCHES_PER_PASS = 8;
 
+/** Per data set, a window in days other than the default (`DirectoryLakeSweepOptions.windows`). */
+export type DirectoryLakeWindows = Partial<Record<DirectoryLakeDataset, number>>;
+
 export interface DirectoryLakeSweepOptions {
   sink: DirectoryLakeSink;
   /** The data sets that capture. Empty switches capture off; queued rows still drain. */
@@ -834,6 +837,12 @@ export interface DirectoryLakeSweepOptions {
   prune?: readonly DirectoryLakeDataset[];
   /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. Meter days keep their billing periods. */
   windowDays?: number;
+  /**
+   * A data set's own window, in days, over `windowDays`. The admin log is never pruned on the default:
+   * its window is the owner's choice (K-70), so it is pruned only with its own entry here, and listed
+   * in `prune` without one it is left alone (`no-window`).
+   */
+  windows?: DirectoryLakeWindows;
   /** The pass's clock, for the window's start. */
   nowMs?: number;
   batch?: number;
@@ -855,7 +864,7 @@ export interface DirectoryLakeSweepReport {
   /** Rows the lake cannot hold, still queued after this pass. ABSENT when none. They are offered again on every pass. */
   refused?: number;
   /** Per data set listed for pruning: rows pruned this pass, or why none were. */
-  pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal>>;
+  pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal | 'no-window'>>;
   /** With the archive on: admin rows shipped with their sealed whole copy, and those whose owner's key was shredded. ABSENT when off. */
   archive?: { archived: number; shredded: number };
 }
@@ -881,7 +890,8 @@ export async function sweepDirectoryLake(
   if (archive) out.archive = { archived: 0, shredded: 0 };
   for (let i = 0; i < batches; i++) {
     const read = await admin.directoryOutbox(actor, batch, archive ? { whole: true } : undefined);
-    if (read.length === 0) return;
+    // `break`, never `return`: an empty outbox is a quiet directory, and its prune still runs.
+    if (read.length === 0) break;
     let pending = read;
     if (archive) {
       const sealed = await sealAdminArchive(read, (items) => admin.sealAdminArchive!(actor, items));
@@ -902,7 +912,12 @@ export async function sweepDirectoryLake(
   if (options.prune && options.prune.length > 0 && admin.pruneDirectoryLakeWindow) {
     out.pruned = {};
     for (const dataset of options.prune) {
-      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), options.windowDays);
+      const own = options.windows?.[dataset];
+      if (dataset === DIRECTORY_LAKE_ARCHIVED && own === undefined) {
+        out.pruned[dataset] = 'no-window';
+        continue;
+      }
+      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), own ?? options.windowDays);
       let total = 0;
       let refused: DirectoryLakePruneRefusal | null = null;
       for (let i = 0; i < batches; i++) {
