@@ -289,6 +289,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2321: the migration replay `substrat push` calls through a vertical's own kernel, and its version.
   'MIGRATION_REPLAY_API',
   'MODEL_USAGE_RETENTION_DAYS',
+  // 25d A (scope-facets.md §9): a module as data, and the registration a host takes from it without the code.
+  'MODULE_DECLARATION_FORMAT',
   'NEWEST_EVENT_SQL',
   // K-65 (#3539): a listed app's promote to a new major, refused until each major has a serving script.
   'NEW_MAJOR_UNSERVED_REASON',
@@ -637,6 +639,7 @@ export const INDEX_VALUE_EXPORTS = [
   'boundMarker',
   // App contracts step 5: the keys an install holds on a scope by its bindings; both adapters' checkers read it.
   'boundOfferedKeys',
+  'boundOperationFactsOf',
   'boundShapesColumn',
   'boundShapesOfColumn',
   // #2263: a peer holds only what the running declaration names; both adapters wrap their checker.
@@ -782,6 +785,8 @@ export const INDEX_VALUE_EXPORTS = [
   'decideAttachmentRemove',
   'declaredJobsOf',
   'declaredLandingFor',
+  'declaredModuleRegistration',
+  'declaredOperations',
   // #3691: the payloads a vertical's modules state, for the event contract its /api/docs serves (vertical-host).
   'declaredPayloadsOf',
   // D-83 (#3530 step 3): naming a pinned preview an environment, in the directory's transaction.
@@ -1120,6 +1125,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
   'mintStoreProof',
   'missingAttachmentStore',
+  'moduleDeclaration',
+  'moduleDeclarationOf',
   'moduleErasurePlan',
   'moduleLog',
   'moduleMigrations',
