@@ -14938,7 +14938,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
-    const routesFacetDecision = platformRoutesFacetDecision({ modules }, facetDecision);
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
@@ -15289,7 +15289,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
-    const routesFacetDecision = platformRoutesFacetDecision({ modules }, facetDecision);
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
@@ -16599,7 +16599,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           'push it without the routes facet',
       );
     }
-    const routesFacetSupply = platformRoutesFacetDecision({ modules }, facetSupply);
+    const routesFacetSupply = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetSupply);
     if ('refuse' in routesFacetSupply) return refuseStatus(c, 422, routesFacetSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
@@ -21600,7 +21600,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
     // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
-    const routesFacetDecision = platformRoutesFacetDecision({ modules }, facetDecision);
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
     if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const wire = await deployVerticalScript(
       options.deployVertical,

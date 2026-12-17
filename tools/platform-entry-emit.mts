@@ -89,7 +89,7 @@ const ROUTES_COMPATIBILITY = '__SUBSTRAT_ROUTES_COMPATIBILITY__';
 /**
  * It imports nothing but `cloudflare:workers`, contracts' zero-import dispatcher and the routed-node
  * check the entry already carries (9 164 bytes when written, 10 643 once it handed the door's paths on
- * and carried the platform's records to a rebuilt request, 12 011 once it carried the routes' exit
+ * and carried the platform's records to a rebuilt request, 12 071 once it carried the routes' exit
  * to the egress gate); this refuses one that grew a dependency.
  */
 const ROUTES_CEILING_BYTES = 12_500;
