@@ -4,6 +4,7 @@ import { peopleDeclaration, type PeopleDeclaration } from './people.js';
 import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
+import { offerSpec } from './peer.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
 import { declaredSurface } from './routing.js';
 import { emittedModel } from './model.js';
@@ -1937,6 +1938,13 @@ export const deployModuleDeclaration = z.object({
    * module delegates nothing; absent means a CLI that predates it.
    */
   delegations: z.array(manifestDelegation).optional(),
+  /**
+   * D-89 (row 14 step 3-2): the module's `offers`, so the control plane can hold `registry.offers` to
+   * what the modules declare ({@link pushedOfferProblems}) and read, per module, the keys an offer
+   * opens to an install a tenant binds for it. A current CLI sends it on every module, empty when the
+   * module offers nothing; absent means a CLI that predates it.
+   */
+  offers: z.array(offerSpec).optional(),
 });
 export type DeployModuleDeclaration = z.infer<typeof deployModuleDeclaration>;
 
@@ -2550,6 +2558,34 @@ export function pushedDelegationProblems(
   }
   for (const e of expected) {
     if (!rows.some((r) => r.actor === e.actor)) problems.push(`delegations '${e.actor}': module declaration is absent from registry`);
+  }
+  return problems;
+}
+
+/**
+ * D-89 (row 14 step 3-2): `registry.offers` against the offers the module declarations carry, so the
+ * copy the permission digest covers cannot say other than what the modules declare: each contract's
+ * row is the one {@link offerRowsOf} builds from them. Checked only when every module carries the
+ * field, as a current CLI sends it; an older CLI's push cannot be cross-checked.
+ */
+export function pushedOfferProblems(
+  modules: readonly DeployModuleDeclaration[] | undefined,
+  registry: Pick<PermissionRegistry, 'offers'>,
+): string[] {
+  if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return [];
+  const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
+  const rows = registry.offers ?? [];
+  const shape = (o: PermissionRegistryOffer) => JSON.stringify([
+    [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(),
+  ]);
+  const problems: string[] = [];
+  for (const row of rows) {
+    const declared = expected.find((e) => e.contract === row.contract);
+    if (!declared) problems.push(`offers '${row.contract}': registry lists an offer no module declares`);
+    else if (shape(row) !== shape(declared)) problems.push(`offers '${row.contract}': registry row disagrees with module declarations`);
+  }
+  for (const e of expected) {
+    if (!rows.some((r) => r.contract === e.contract)) problems.push(`offers '${e.contract}': module declaration is absent from registry`);
   }
   return problems;
 }

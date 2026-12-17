@@ -8,10 +8,10 @@ describe.runIf(built)('push carries its loaded module permission declarations (#
       { id: 'helpdesk', ownerGrants: ['helpdesk:read'] },
     ]));
     expect(manifest.modules).toEqual([
-      // `connections` (#2732) and `delegations` (#3161) on every module, empty when it declares none:
+      // `connections` (#2732), `delegations` (#3161) and `offers` (D-89) on every module, empty when it declares none:
       // absent marks an older CLI.
-      { id: '@acme/engine-work', permissions: [{ key: 'engine-work:read', description: 'Read', holder: 'system' }], connections: [], delegations: [] },
-      { id: 'helpdesk', permissions: [{ key: 'helpdesk:read', description: 'Read' }], ownerGrants: ['helpdesk:read'], connections: [], delegations: [] },
+      { id: '@acme/engine-work', permissions: [{ key: 'engine-work:read', description: 'Read', holder: 'system' }], connections: [], delegations: [], offers: [] },
+      { id: 'helpdesk', permissions: [{ key: 'helpdesk:read', description: 'Read' }], ownerGrants: ['helpdesk:read'], connections: [], delegations: [], offers: [] },
     ]);
     expect(manifest.registry.permissions.map(({ key, declaredBy }) => ({ key, declaredBy }))).toEqual([
       { key: 'engine-work:read', declaredBy: ['@acme/engine-work'] },
@@ -25,6 +25,15 @@ describe.runIf(built)("push carries the person's own keys as the form they are (
     const manifest = pushed(vertical([{ id: 'helpdesk', delegations: [{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }] }]));
     expect(manifest.modules?.[0]?.delegations).toEqual([{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'] }]);
     expect(manifest.registry.delegations).toEqual([{ actor: 'todo', permissions: 'own', channels: ['mcp', 'peer'], declaredBy: ['helpdesk'] }]);
+  });
+});
+
+describe.runIf(built)('push carries each module\'s offers (D-89 row 14 step 3-2)', () => {
+  it('sends the offer on the module beside the registry row built from it', () => {
+    const offer = { contract: '@acme/lists@1', operations: ['helpdesk/read'], permissions: ['helpdesk:read'] };
+    const manifest = pushed(vertical([{ id: 'helpdesk', offers: [offer] }]));
+    expect(manifest.modules?.[0]?.offers).toEqual([offer]);
+    expect(manifest.registry.offers).toEqual([{ ...offer, declaredBy: ['helpdesk'] }]);
   });
 });
 

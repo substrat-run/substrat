@@ -424,6 +424,7 @@ import {
   pushedModuleRegistryProblems,
   pushedLandingProblems,
   pushedDelegationProblems,
+  pushedOfferProblems,
   pushedUseProblems,
   pushedPermissionRegistry,
   delegationsOf,
@@ -14030,6 +14031,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #3161: the digest-covered copy of the delegations says what the modules declare.
         const delegationProblems = pushedDelegationProblems(checked.data.modules, registry.data);
         if (delegationProblems.length > 0) return refuseManifest({ path: ['registry', 'delegations'], message: delegationProblems.join('; ') });
+        // D-89 (row 14 step 3-2): and the copy of the offers says what the modules offer.
+        const offerProblems = pushedOfferProblems(checked.data.modules, registry.data);
+        if (offerProblems.length > 0) return refuseManifest({ path: ['registry', 'offers'], message: offerProblems.join('; ') });
       }
       const useProblems = pushedUseProblems(checked.data);
       if (useProblems.length > 0) return refuseManifest({ path: ['registry', 'uses'], message: useProblems.join('; ') });
@@ -16308,6 +16312,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (landingProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.connections: ${landingProblems.join('; ')}`);
     const delegationProblems = pushedDelegationProblems(manifest.modules, manifest.registry);
     if (delegationProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.delegations: ${delegationProblems.join('; ')}`);
+    const offerProblems = pushedOfferProblems(manifest.modules, manifest.registry);
+    if (offerProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.offers: ${offerProblems.join('; ')}`);
     const useProblems = pushedUseProblems(manifest);
     if (useProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.uses: ${useProblems.join('; ')}`);
     // #2430: an owner grant is a person's, so it holds no key the registry reserves.
