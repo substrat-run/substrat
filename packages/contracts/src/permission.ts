@@ -577,6 +577,22 @@ export const membershipRolesChangedPayload = z.object({
 export type MembershipRolesChangedPayload = z.infer<typeof membershipRolesChangedPayload>;
 
 /**
+ * K-82's rollback copy, as `HostAdmin.copyScopeMembership` takes it: every scope role `principal`
+ * holds in `scopeId` now, and the position of the scope event that last recorded them. The directory
+ * sets the person's tenant-node roles to exactly these when the position is later than its own.
+ */
+export const membershipCopyInput = z.object({
+  tenantId,
+  scopeId,
+  principal: principalId,
+  /** Every scope role held there now. Empty when the scope took them all. */
+  roles: z.array(z.string().min(1)),
+  /** The id of the latest `membership.roles-changed` on the person, from the scope's floored mint. */
+  position: z.string().min(1),
+});
+export type MembershipCopyInput = z.infer<typeof membershipCopyInput>;
+
+/**
  * The marker a declared shape's grant leaves beside its keys (#2071):
  * `(principal:<id>, bootstrap, <entityType>:<id>)`. It says "this person was given the
  * declared shape on this entity", which no set of keys can say — someone ctx.granted one of

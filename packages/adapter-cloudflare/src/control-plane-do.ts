@@ -4,6 +4,9 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
+  MEMBERSHIP_COPIES_DDL,
+  type MembershipCopy,
+  type MembershipCopyResult,
   MEMBERSHIP_FENCES_TABLE,
   membershipFencesTableExists,
   type MembershipChange,
@@ -579,6 +582,7 @@ import {
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
+  copyMembershipIn,
   assignTenantRoleIn,
   dumpTenantTupleRows,
   listMemberRows,
@@ -675,7 +679,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
-import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -1797,6 +1801,8 @@ const DIRECTORY_DDL = `
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
+  -- K-82: the position of each person's rollback copy from a scope whose roles are its own.
+  ${MEMBERSHIP_COPIES_DDL}
   ${PEER_SWITCHES_DDL}
   ${SWITCH_OWED_DDL}
   -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
@@ -4458,6 +4464,7 @@ export class ControlPlaneDO extends DurableObject {
         'orgs', // K-22 org records
         '_substrat_system_switches', // #1674: the schedule switch's record, per scope
         '_substrat_membership_fences', // #1184: the latest removal, per principal
+        '_substrat_membership_copies', // K-82: each person's rollback copy position, per scope
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
         'app_environments', // D-83: the names over the tenant's pinned previews
@@ -7962,6 +7969,25 @@ export class ControlPlaneDO extends DurableObject {
     }
     return this.ctx.storage.transactionSync(() =>
       applyMembershipIn(this.tupleStore(), change, row as unknown as TupleAdminEntry, orgRow as unknown as TupleAdminEntry | undefined, reserved),
+    );
+  }
+
+  /**
+   * K-82's rollback copy as ONE DO unit — `HostAdmin.copyScopeMembership`, synchronous: the position
+   * held, each role's reservation (`reserved`, #2430), then the person's tenant-node roles set to the
+   * scope's, the position and, when a role moved, the coordinator's row with its `before`/`after`
+   * filled here. A cut-over tenant's copy is refused: its tuples are written in its object first
+   * (K-68 step 3e), and no family carries the copy table there yet, so the directory keeps it alone.
+   */
+  copyScopeMembership(copy: MembershipCopy, row: AdminEntryInput, reserved: readonly string[] = []): MembershipCopyResult {
+    const parsed = membershipCopyInput.parse(copy);
+    if (this.tuplesCutOver(parsed.tenantId)) {
+      throw new Error(
+        `the membership copy (K-82) is kept in the directory alone, and ${parsed.tenantId}'s tuples are its object's (K-68 step 3e)`,
+      );
+    }
+    return this.ctx.storage.transactionSync(() =>
+      copyMembershipIn(this.tupleStore(), parsed, row as unknown as TupleAdminEntry, reserved),
     );
   }
 

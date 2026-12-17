@@ -275,6 +275,9 @@ export const INDEX_VALUE_EXPORTS = [
   // #3365: a routed connector delivery's room of its own, and the mark that tells its rows apart.
   'MAX_PENDING_CONNECTOR_DISPATCHES',
   'MAX_SEARCH_LIMIT',
+  'MEMBERSHIP_COPIES_DDL',
+  'MEMBERSHIP_COPIES_TABLE',
+  'MEMBERSHIP_COPY_POSITION_SQL',
   'MEMBERSHIP_EXECUTOR_ID',
   'MEMBERSHIP_FENCES_DDL',
   'MEMBERSHIP_FENCES_TABLE',
@@ -384,6 +387,7 @@ export const INDEX_VALUE_EXPORTS = [
   'READ_SIGNAL_LIMITS',
   // #4361: many reads over one moment; both adapters run the one runner, and the HTTP mount bounds a request by the same limits.
   'READ_TOGETHER_LIMITS',
+  'RECORD_MEMBERSHIP_COPY_SQL',
   'REDACTED_DELIVERY_NOTE',
   'REDACTED_FAILURE_NOTE',
   'REDACTED_INTENT_MARKER',
@@ -767,6 +771,7 @@ export const INDEX_VALUE_EXPORTS = [
   'contractsToInstalls',
   'copyBackfillParams',
   'copyBackfillRefusal',
+  'copyIsLater',
   'copyMoveConfirmParams',
   'copyMoveLiveParams',
   'copyMoveRenewParams',
@@ -1128,6 +1133,7 @@ export const INDEX_VALUE_EXPORTS = [
   'memberAddedAudit',
   // #3367: the executor's parse of a removal, which a vertical states as the event's payload (`emittedPayloads`).
   'memberRemoveRequestedPayload',
+  'membershipCopyPlan',
   'membershipEntity',
   'membershipFencesBackfillSql',
   'membershipFencesTableExists',
@@ -1691,6 +1697,7 @@ export const INDEX_VALUE_EXPORTS = [
   // K-68 (directory split), step 3a: a tenant directory object's ledger owner.
   'tenantOwnerOf',
   'tenantReapDueAt',
+  'tenantRoleKeyOf',
   'tenantSystemSwitchedOffMessage',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'textMarks',

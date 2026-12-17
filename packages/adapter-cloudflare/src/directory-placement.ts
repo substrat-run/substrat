@@ -171,6 +171,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     ambiguous: 'An erasure owed to a dependent scope of the erased person’s tenant: both scopes are that tenant’s, so D.',
   },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
+  _substrat_membership_copies: {
+    to: 'tenant',
+    rfc: 'not in the rfc (K-82, after it)',
+    ambiguous:
+      'The position of a person’s rollback copy from a scope whose roles are its own, per tenant, scope and person: D, beside ' +
+      'the tenant’s roles it sets. No cut-over family carries it yet, so a cut-over tenant’s copy is refused rather than kept ' +
+      'in two places.',
+  },
   _substrat_findings: { to: 'tenant', rfc: 'D' },
   _substrat_finding_rules: { to: 'tenant', rfc: 'D' },
   _substrat_support_grants: {

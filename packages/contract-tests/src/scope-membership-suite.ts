@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  instant,
   MEMBERSHIP_ROLES_CHANGED,
   orgId,
   permissionKey,
@@ -121,6 +122,47 @@ export function scopeMembershipContractSuite(
       expect((await host.assignScopeRoleBounded(t, s, alice, dan, 'tech')).covered).toBe(true);
       await host.admin.unassignRole(staff, { principalId: dan, roleKey: 'tech', node: { tenantId: t, scopeId: s } });
       expect((await recorded(dan)).writes).toEqual([]);
+    });
+  });
+
+  /**
+   * K-82's rollback copy: the directory sets a person's tenant-node roles to what a scope whose roles
+   * are its own decided, only at a later position, asking no bound and raising no fence. The copy is a
+   * directory write, so a host whose scopes do not declare their roles their own runs it the same.
+   */
+  describe(`the rollback copy of a scope's roles into its tenant's directory (K-82): ${adapterName}`, () => {
+    const { w } = world(false);
+    /** Positions as a scope's floored mint hands them out: ordered as text. */
+    const at = (n: number) => `01JZ0000000000000000000${String(n).padStart(3, '0')}`;
+    const reads = async (who: PrincipalId) =>
+      ((await (await w.host.getScope(who, w.t, w.s)).invoke('perm/probe', { permission: PERM_READ })) as { allowed: boolean }).allowed;
+
+    it('sets the roles at a later position only, a refusal writing nothing, with no bound and no fence', async () => {
+      const { host, t, s, alice } = w;
+      const dan = principalId.parse(ulid());
+      const copy = (roles: string[], position: string) =>
+        host.admin.copyScopeMembership(staff, { tenantId: t, scopeId: s, principal: dan, roles, position });
+      expect(await copy(['tech'], at(2))).toEqual({ applied: true, granted: ['tech'], revoked: [] });
+      expect(await reads(dan)).toBe(true);
+      // A copy delivered after a newer one, or delivered again, changes nothing.
+      expect(await copy([], at(1))).toEqual({ applied: false, heldAt: at(2) });
+      expect(await copy(['tech'], at(2))).toEqual({ applied: false, heldAt: at(2) });
+      // A refusal records no position either, so the next copy at it still lands.
+      expect(await copy(['nope'], at(3))).toEqual({ applied: false, unknownRole: 'nope' });
+      expect(await copy(['admin'], at(3))).toEqual({ applied: true, granted: ['admin'], revoked: ['tech'] });
+      expect(await copy([], at(4))).toEqual({ applied: true, granted: [], revoked: ['admin'] });
+      expect(await reads(dan)).toBe(false);
+      // No fence: an add requested at any time before the copy's removal still lands, so a
+      // re-invite the scope admitted is not undone by switching off.
+      const add = { op: 'add' as const, tenantId: t, principal: dan, roleKey: 'tech', boundedBy: alice };
+      expect(await host.admin.applyMembership(staff, { ...add, unlessRemovedSince: instant.parse('1970-01-01T00:00:00.000Z') })).toEqual({ applied: true });
+      // One admin row for each copy that moved a role, naming the scope that decided and its position.
+      const rows = (await host.admin.auditLog(staff, { action: ['copyScopeMembership'] })).filter((r) => r.tenantId === t);
+      expect(rows.map((r) => [r.scopeId, r.before, r.after])).toEqual([
+        [null, { principal: dan, roles: [] }, { principal: dan, roles: ['tech'], scopeId: s, position: at(2) }],
+        [null, { principal: dan, roles: ['tech'] }, { principal: dan, roles: ['admin'], scopeId: s, position: at(3) }],
+        [null, { principal: dan, roles: ['admin'] }, { principal: dan, roles: [], scopeId: s, position: at(4) }],
+      ]);
     });
   });
 

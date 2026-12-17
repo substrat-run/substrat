@@ -70,7 +70,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'settleScopeScriptCopy', 'touchScopeScriptCopy', 'nextScopeCopyDue', 'listDueScopeCopyTenants',
   'listScopeScriptCopies', 'markScopeProvisioned', 'deleteScopeDirectory', 'readChannel', 'promoteChannel',
   'recordEarlierMajorPromote', 'listChannels', 'insertChannelHistory', 'listChannelHistory', 'readOrg',
-  'createOrg', 'insertOrg', 'listOrgs', 'applyMembership', 'revokeAndFence', 'revokeTenantTuple',
+  'createOrg', 'insertOrg', 'listOrgs', 'applyMembership', 'copyScopeMembership', 'revokeAndFence', 'revokeTenantTuple',
   'listMembers', 'tenantTuples', 'dumpTenantTuples', 'grantEntitlement', 'revokeEntitlement',
   'tenantHoldsEntitlement', 'listEntitlements', 'meterRows', 'readTenantStorageGauge', 'recordScopeStorage',
   'listScopeStorage', 'listScopeStorageAttempts', 'pruneScopeStorage', 'recordRequestDay', 'listRequestDays',
