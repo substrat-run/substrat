@@ -799,6 +799,8 @@ export const INDEX_VALUE_EXPORTS = [
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
   'delegationStampOf',
+  // D-89 (row 14): a person's call through a peer, with the keys delegated through a binding resolved; both adapters apply it.
+  'delegationThroughBindings',
   // #3691: a vertical's AsyncAPI 3 event contract, built at run time for the reference its /api/docs serves (vertical-host).
   'deliveryContractOf',
   // #3639 (D-83): the environment whose broker a scope hands off to, or none: connectionReachIn's rule.

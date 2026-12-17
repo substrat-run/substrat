@@ -3021,6 +3021,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
   // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
   { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
+  // D-89 (row 14): the installs bound to this one for contracts, which a delegation through a contract reaches.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings-to$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -10100,6 +10102,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const installs = await boundToThis(c, scope);
     return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
+  // D-89 (row 14): the installs bound to this one for contracts, with the contracts. The dashboard delivers a
+  // delegation through a contract to each of them; a read, recorded as `contractBindingsTo` is.
+  app.get('/tenants/:tenantId/scopes/:scopeId/contract-bindings-to', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (!(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
+    const bindings = await c.var.admin.contractBindingsTo(c.get('actor'), tenantId, scopeId);
+    return c.json({ bindings: bindings.map((b) => ({ callerScopeId: b.callerScopeId, contracts: [...b.contracts] })) });
   });
 
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.

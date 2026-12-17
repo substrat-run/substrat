@@ -1106,6 +1106,8 @@ async function delegationsPassFor(
     issuerOf: async (appScopeId) =>
       ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
     declaredOf: runningDelegationsReader(cp),
+    // D-89 (row 14): a host delegating through a contract delegates to the installs bound to it for it.
+    boundTo: (hostScopeId) => cp.contractBindingsTo(hostScopeId),
     tenantSlug: tenant?.slug ?? null,
     controlPlane: cp,
   });

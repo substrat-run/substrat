@@ -1227,6 +1227,7 @@ export {
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
+  delegationThroughBindings,
   contractsToInstalls,
   peerBindingOf,
   peopleColumnAfter,
