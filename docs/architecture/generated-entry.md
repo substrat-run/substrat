@@ -185,6 +185,16 @@ platform's version. The generated entry is the app's, at the version it pinned.
   the control plane says it ships one, the platform build refuses it unless the builder's switch is
   on, and `substrat push --check` always does ([scope-facets.md](scope-facets.md) §6–§7). `substrat serve` runs it locally: it
   packages the facet from the app's own pins (`bundleScopeFacet`) and binds both names itself.
+- `routesFacet` (optional, `true`, beside `scopes` and `routes`): run the app's own routes in an
+  isolate of their own, per (release, tenant, app), rather than in the script (25d A,
+  [scope-facets.md](scope-facets.md) §9). The entry imports no routes module and runs the door
+  module's hooks in that facet. With `scopes: "supervised"`, where no scope class over the modules runs
+  in the script either, the entry also imports no provision module: `substrat entry` has the app's own
+  kernel state its modules and permission surface as data (`appDeclarationsOf`), writes that value into
+  the entry, and the entry builds `MODULES`, `ROLES`, `permissions`, `envSpec` and `SERVICE_ROLES` from
+  it (`declaredApp`), so its host registers every module and runs none of their code. Refused beside
+  `people`, whose `rolesFromMaster` is code. No app declares it, and the uploader ships it only behind a
+  switch that is off everywhere.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and
 `permissions`, and may export `envSpec`; with `services` it must export `SERVICE_ROLES`, roles it

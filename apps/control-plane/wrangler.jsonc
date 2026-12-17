@@ -524,6 +524,12 @@
 				"VERTICAL_TRACE_SAMPLING": "1",
 				// Must match the test `dispatch_namespaces` binding below — see its hazard note.
 				"DISPATCH_NAMESPACE": "substrat-verticals-test",
+				// #2614, TEST only (owner decision 2026-12-17): a person may upload and approve an outside
+				// connector release, and an approved one goes up as its own script in the namespace named here,
+				// which must be the `OUTSIDE_CONNECTORS` binding's below and never the verticals'. Production
+				// leaves both unset (off). Off again: remove both lines and the binding.
+				"OUTSIDE_CONNECTOR_RELEASES": "on", // differs
+				"OUTSIDE_CONNECTOR_NAMESPACE": "substrat-outside-connectors-test", // differs
 				"SOCIAL_RELAY_ORIGIN": "https://id-test.substrat.net", // differs
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
@@ -642,7 +648,18 @@
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test
-			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
+			"dispatch_namespaces": [
+				{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" },
+				// #2614: the outside connectors' own namespace, through which the control plane alone calls a
+				// release. Every request a release makes goes to the relay (apps/vertical-egress's
+				// wrangler.outside-connector.jsonc) with the call's `OUTSIDE_CONNECTOR` parameter. Create:
+				// wrangler dispatch-namespace create substrat-outside-connectors-test
+				{
+					"binding": "OUTSIDE_CONNECTORS",
+					"namespace": "substrat-outside-connectors-test",
+					"outbound": { "service": "substrat-outside-connector-egress-test", "parameters": ["OUTSIDE_CONNECTOR"] }
+				}
+			], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },

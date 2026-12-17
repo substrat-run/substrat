@@ -494,7 +494,6 @@ import {
   intentCheckTally,
   scopeWakeAnswerOf,
   scopeWakeCheckLogOf,
-  scopeWakePhasesOf,
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
@@ -828,22 +827,19 @@ function connectorSweepOwnerFor(env: Env) {
 }
 
 /**
- * K-69: what a scope's kick is answered — which phases the scope's own wake owns here, given what
- * this deployment can run from the drain object: the intent drain wherever it can, the lake drain
- * where `SCOPE_WAKE_PHASES` names `events` too.
+ * K-69: what a scope's kick is answered — which phases the scope's own wake owns here: the intent
+ * drain wherever this deployment can run it from the drain object, and never the lake, which is the
+ * pass's in code (`LAKE_DRAIN_OWNER`) and read from no setting.
  */
 function scopeWakeAnswerFor(env: Env) {
-  return scopeWakeAnswerOf(scopeWakePhasesOf(env.SCOPE_WAKE_PHASES), {
-    kick: Boolean(env.PLATFORM_DRAIN_KICK),
-    // `eventDrainDelegationFor`'s own gate, without building the delegation on every kick.
-    ship: Boolean(env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.PLATFORM_SECRET),
-  });
+  return scopeWakeAnswerOf({ kick: Boolean(env.PLATFORM_DRAIN_KICK) });
 }
 
 /**
- * K-69: ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, when the
- * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers whether more waits; false
- * where the phase is the pass's, so a kick never ships beside a pass that is shipping too.
+ * Ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, from the scope's
+ * drain object, for a scope the pass does not ship itself. Answers whether more waits; false for
+ * any other scope, so a kick never ships beside a pass that is shipping too. The lake is the pass's
+ * (`LAKE_DRAIN_OWNER`), so a scope's own wake asking for it ships nothing here.
  *
  * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`, and for a named
  * environment's scope `DELIVERY_BROKER_LAKE_ENVIRONMENTS` too) is shipped here whoever
@@ -883,7 +879,7 @@ export async function lakeDrainOf(
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<boolean> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return false;
+  if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
   const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
@@ -1174,13 +1170,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   OUTSIDE_CONNECTOR_RELEASES?: string;
   /**
    * #2614 (RFC Q1): the dispatch namespace an approved release is put up in, as its own script per
-   * digest, and nothing else is. Unset (every environment today), an approval deploys nothing and the
+   * digest, and nothing else is. Unset (production), an approval deploys nothing and the
    * deploy route answers 501. Its outbound worker is the relay (`vertical-egress`'s
    * `outside-connector-egress` entry), named on the `OUTSIDE_CONNECTORS` binding with the
    * `OUTSIDE_CONNECTOR` parameter.
    */
   OUTSIDE_CONNECTOR_NAMESPACE?: string;
-  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound nowhere yet. */
+  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound in TEST only. */
   OUTSIDE_CONNECTORS?: OutsideConnectorNamespace;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
@@ -1191,6 +1187,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * answer 501, which is the loud version of "this deployment keeps no platform copy".
    */
   DIRECTORY_BACKUPS?: R2Bucket;
+  /**
+   * D-78 (owner decision 2026-12-08): the buckets an `eu` or a `us` tenant's directory object exports
+   * to in the account, each created in its jurisdiction. Read by the directory objects
+   * (`DIRECTORY_EXPORT_BUCKET_BINDING` in adapter-cloudflare). Bound in no environment: unbound, a tenant
+   * in that jurisdiction is not exported. Its copy outside the account is
+   * `DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_*` / `_US_*`, never `global`'s
+   * (docs/architecture/directory-object-export.md).
+   */
+  DIRECTORY_BACKUPS_EU?: R2Bucket;
+  DIRECTORY_BACKUPS_US?: R2Bucket;
   /**
    * #3325: how the daily directory copy carries the tables it can read by reference instead of
    * copying them into a snapshot inside the directory first. `off` (unset: the copy is taken as
@@ -1557,12 +1563,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * put`), not in `vars`: that takes effect at once, survives the next deploy, and needs no PR.
    */
   CONNECTOR_SWEEP_PAUSED?: string;
-  /**
-   * K-69, step 4: whether each scope's own wake owns the lake drain too (`events`, `scope-wake.ts`).
-   * Unset, the default: the pass drains the lake as before. The intent drain is the scopes' with no
-   * switch, and the word `platform-requests` is accepted and changes nothing.
-   */
-  SCOPE_WAKE_PHASES?: string;
   /**
    * K-69, step 4.2 (#3376): who sweeps the connections (`connection-sweep.ts`). `connection` hands
    * each connection's sweep to its own object (`CONNECTION_SWEEP`), and the pass only checks that
@@ -5260,7 +5260,6 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   // K-69: who owns each phase, which a scope's own wake reads to decide whether to keep asking.
   // The router ignores it.
   const owners = scopeWakeAnswerFor(env);
-  const shipsLake = kick.events && owners.events === 'scope';
   // A5 (#3471): the routed scope's delivery mode, which its wake learns from this answer, from the
   // record the intent drain reads anyway (read here alone for a kick that drains no intents).
   const intentScopes = !kick.intents
@@ -5321,7 +5320,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
         ...report,
         drain: await queue(routed!, [
-          ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
+          'intents',
           ...(kick.broker ? ([BROKER_KICK] as const) : []),
           // #3461: the scope's own wake asking for its intents, which its drain object remembers.
           ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
@@ -5335,17 +5334,6 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       report = await drain(routed!);
       if (named) report.named = await drain(named);
     }
-  }
-  // K-69: a scope asking for its lake shipment alone (`events`, no intents) is handed to the same
-  // drain object for its lake only, which ships it from its alarm and runs none of its intents,
-  // once the directory has it on record with a vertical (the #1737 rule: a secret-holder naming
-  // fresh ids mints nothing).
-  if (shipsLake && !kick.intents) {
-    const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
-    routedRec = rec ?? null;
-    const queued =
-      rec?.vertical && rec.status === 'active' ? await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']) : 'not-on-record';
-    report = { ...report, lake: queued } as typeof report;
   }
   // The scope's response committed an exported type: ask for THIS producer's outgoing edges.
   // Through its coalescer, never inline: the flag is a header tenant code sets, and a pass
@@ -6300,7 +6288,7 @@ export default {
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
       // when the phase reached no scope at all.
       const passStartedAt = new Date();
-      // K-69, step 4: the phases the scopes' own wakes own (the intents, and `SCOPE_WAKE_PHASES`' lake); the pass checks them.
+      // K-69, step 4: the phase the scopes' own wakes own (the intents, never the lake); the pass checks it.
       const wakePhases = scopeWakeAnswerFor(env);
       const holdFrom = new Date(passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS).toISOString();
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
@@ -6426,8 +6414,7 @@ export default {
         ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
         // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
         ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
-        // K-69, step 4: the scopes ship their own events; the phase checks and ships only what they left.
-        ...(wakePhases.events === 'scope' ? { eventDrainCheck: { graceMs: SCOPE_WAKE_CHECK_GRACE_MS } } : {}),
+        // K-69: no `eventDrainCheck`. The lake is the pass's (`LAKE_DRAIN_OWNER`), so it ships every scope.
         // K-70: the directory's own logs and meters, shipped through its outbox. Bound ⇒ the phase
         // reconciles capture to DIRECTORY_LAKE_CAPTURE_DEFAULT (or the DIRECTORY_LAKE_CAPTURE override)
         // every pass, so a data set taken off the list loses its triggers, and drains what is queued.
@@ -6468,7 +6455,7 @@ export default {
       const stale = staleScopesLogOf(report.staleScopes);
       if (stale) console.log('stale-scopes', stale);
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
-      const wakeCheck = scopeWakeCheckLogOf(intentCheck, report.eventDrain?.check);
+      const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
       if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not

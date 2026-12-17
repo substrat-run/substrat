@@ -10,6 +10,7 @@
     "dev": "wrangler dev",
     "cf:deploy": "wrangler deploy",
     "cf:deploy:test": "wrangler deploy --env test",
+    "cf:deploy:outside-connector-relay:test": "wrangler deploy -c wrangler.outside-connector.jsonc --env test",
     "dry-run": "wrangler deploy --dry-run --outdir dist-worker"
   },
   "dependencies": {
