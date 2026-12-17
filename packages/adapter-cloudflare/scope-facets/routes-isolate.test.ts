@@ -155,11 +155,30 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     ).rejects.toThrow(/Could not serialize object of type "WebSocket"/);
   });
 
-  it('gives the loaded routes no network and no binding but the handle', async () => {
+  it('answers the door handle over RPC for the tenant its props pin, whatever tenant the routes name', async () => {
+    const asserted = tenantId.parse(ulid());
+    const named = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/door?tenant=${named}&scope=${s}`, {
+      headers: { [ASSERTED_TENANT_HEADER]: asserted },
+    });
+    expect(await response.json()).toEqual({
+      ok: true,
+      value: {
+        tenant: asserted,
+        request: { url: expect.stringContaining('/api/door'), method: 'POST', headers: [['x-substrat-tenant', named]], scopeId: s },
+        operation: 'fixture/op',
+        input: { n: 1 },
+        options: { idempotencyKey: 'k1' },
+      },
+    });
+  });
+
+  it('gives the loaded routes no network and no binding but the handles', async () => {
     const t = tenantId.parse(ulid());
     const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/reach`, { headers: { [ASSERTED_TENANT_HEADER]: t } });
     const body = (await response.json()) as { reached: string; envKeys: string[] };
     expect(body.reached).toMatch(/not permitted to access the internet/);
-    expect(body.envKeys).toEqual(['SUBSTRAT_LIVE']);
+    expect(body.envKeys.sort()).toEqual(['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE']);
   });
 });

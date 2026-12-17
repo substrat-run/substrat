@@ -402,7 +402,7 @@ export class SignedRelayBrokerDO extends defineDeliveryBrokerDO() {
 export default {
   fetch: (request: Request, env: FixtureEnv, ctx: ExecutionContext) => routesDispatch(request, env, ctx),
 };
-export { LiveDoor } from './routes-isolate.js';
+export { DoorHandle, LiveDoor } from './routes-isolate.js';
 
 /**
  * #3476, owner decision 2026-12-08: the facet's exit to the gate, exported under the name the
