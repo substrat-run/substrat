@@ -27,10 +27,12 @@ tracking: ["#3368", "#3628", "#3472"]
 > ([#4766](https://github.com/substrat-run/substrat/pull/4766)) are built; the permission and the screens are
 > not.
 >
-> **Owner's answer, 2026-12-17, on who in that team reads it.** Only an owner, an admin or a developer
-> reads what the grant opens, and a member does not. The dashboard has no `developer` role today: its
-> roles are owner, admin, member and viewer. The key is `dashboard:read-support-traces`, which [#4771](https://github.com/substrat-run/substrat/pull/4771),
-> open on this date, gives to `owner` and `admin`.
+> **Owner's answer, 2026-12-17, on who holds the two support keys.** `dashboard:give-support-access`
+> (give and revoke a grant) and `dashboard:read-support-traces` (read what a grant opens) go to `owner`
+> and `admin` only; `member` and `viewer` hold neither. A dashboard `developer` role is a separate
+> follow-up with its own permission checkpoint
+> ([#4788](https://github.com/substrat-run/substrat/issues/4788)). The keys are in
+> [#4771](https://github.com/substrat-run/substrat/pull/4771), open on this date.
 
 **One W3C trace id per call, carried through every hop.** The router starts a trace or continues the
 one a caller sent (`traceparent`), and every hop after it carries it under its own span: the dispatch
@@ -100,6 +102,6 @@ The owner took each recommendation as the answer, ratifying on 2026-12-10.
 |---|---|---|
 | Q1 | Does the router continue a `traceparent` sent from the internet, or always start a new trace? | Continue it, as it does today. The id authorises nothing and reads stay within one tenant |
 | Q2 | How long is a trace readable? | As long as the lake keeps the events and delivery rows. The request lines stay at Workers Logs' retention; nothing extends it for tracing alone |
-| Q3 | May an app's developer read a tenant's trace? | Only under a time-bound support grant the tenant's admin gives, recorded in the admin log. Never by default. Decided 2026-12-17: in the app's team, `owner`, `admin` and `developer` hold `dashboard:read-support-traces`, and `member` does not |
+| Q3 | May an app's developer read a tenant's trace? | Only under a time-bound support grant the tenant's admin gives, recorded in the admin log. Never by default. Decided 2026-12-17: `dashboard:give-support-access` and `dashboard:read-support-traces` go to `owner` and `admin` only, `member` and `viewer` hold neither, and a `developer` role is a separate follow-up ([#4788](https://github.com/substrat-run/substrat/issues/4788)) |
 | Q4 | Do we export traces to a tenant's own OpenTelemetry collector? | Not now. The trace view first; an export is a later, per-tenant opt-in |
 | Q5 | Is anything about tracing sampled? | No. Every hop carries and records the id, and the request lines it is read from (Workers Logs) stay unsampled, as the owner decided on 2026-11-24. A trace with a sampled hop is a trace with a hole |
