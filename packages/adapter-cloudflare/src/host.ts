@@ -504,6 +504,7 @@ import {
   type ExecutorOutcome,
   type MembershipChange,
   type MembershipChangeResult,
+  type ScopeRoleWriter,
   type ExecutorScope,
   type ExecutorRetryPolicy,
   type MigrateScopeOutcome,
@@ -2418,8 +2419,9 @@ interface ScopeStubRpc {
     relation: string,
     object: string,
     expiresAt: string | null,
+    writer?: ScopeRoleWriter & { tenantId?: string },
   ): Promise<DoReply<null>>;
-  writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>>;
+  writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<DoReply<null>>;
   /** Provisioning's write (#1659): creates a missing tuple, never un-revokes one. */
   seatTuple(
     subject: string,
@@ -2451,8 +2453,8 @@ interface ScopeStubRpc {
     bindings: readonly ContractBindingTo[],
   ): Promise<ContractBindingsApplied | { refused: 'tenant' }>;
   /** Tombstone a scope tuple by exact (subject, relation, object). Idempotent. */
-  revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean>;
-  revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean>;
+  revokeTuple(subject: string, relation: string, object: string, at: string, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<boolean>;
+  revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<boolean>;
   hasEffectiveRoleGrantFor(tenantId: string, subject: string): Promise<boolean>;
   /** Attachment surface, metadata half (#473) — see the ScopeDO methods of the same names.
    *  `connectionId` (#476) gates as a connection instead of `principal` when set. Each answers
@@ -10283,7 +10285,7 @@ export class CloudflareScopeHost implements ScopeHost {
         if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
           const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
           if (refusal) throw substratError('forbidden', refusal);
-          await this.writeScopeTuple(scopeId, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null);
+          await this.writeScopeTuple(scopeId, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null, { ...this.roleWriter('assignRole', actor), tenantId });
           await this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment);
           return;
         }
@@ -10293,7 +10295,9 @@ export class CloudflareScopeHost implements ScopeHost {
           write: async () => {
             const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
             if (refusal) return refusal;
-            unwrapReply(await this.scopeStub(scopeId).writeTupleAndAuditIntent(`principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null));
+            unwrapReply(await this.scopeStub(scopeId).writeTupleAndAuditIntent(
+              `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`, null, { ...this.roleWriter('assignRole', actor), tenantId },
+            ));
             return null;
           },
           outcome: (refusal) => ({ phase: refusal ? 'refused' : 'applied', details: { changed: !refusal } }),
@@ -10322,7 +10326,7 @@ export class CloudflareScopeHost implements ScopeHost {
         }
         if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
           const changed = await this.scopeStub(scopeId).revokeTuple(
-            `principal:${assignment.principalId}`, relation, `scope:${scopeId}`, new Date().toISOString(),
+            `principal:${assignment.principalId}`, relation, `scope:${scopeId}`, new Date().toISOString(), { ...this.roleWriter('unassignRole', actor), tenantId },
           );
           if (changed) await this.recordAdmin(actor, 'unassignRole', { tenantId, scopeId }, assignment, null);
           return;
@@ -10331,7 +10335,7 @@ export class CloudflareScopeHost implements ScopeHost {
           action: 'unassignRole', request: { ...assignment },
           record: (after) => this.recordAdmin(actor, 'unassignRole', { tenantId, scopeId }, assignment, after),
           write: () => this.scopeStub(scopeId).revokeTupleAndAuditIntent(
-            `principal:${assignment.principalId}`, relation, `scope:${scopeId}`, new Date().toISOString(),
+            `principal:${assignment.principalId}`, relation, `scope:${scopeId}`, new Date().toISOString(), { ...this.roleWriter('unassignRole', actor), tenantId },
           ),
           outcome: (changed) => ({ phase: changed ? 'applied' : 'refused', details: { changed } }),
           logError: (message, fields) => console.error(message, fields),
@@ -14601,8 +14605,23 @@ export class CloudflareScopeHost implements ScopeHost {
     relation: string,
     object: string,
     expiresAt: string | null,
+    /** K-82: who wrote it, and for which tenant, when the tuple is a person's scope role. */
+    writer?: ScopeRoleWriter & { tenantId?: string },
   ): Promise<void> {
-    unwrapReply(await this.scopeStub(scopeId).writeTuple(subject, relation, object, expiresAt));
+    unwrapReply(await this.scopeStub(scopeId).writeTuple(subject, relation, object, expiresAt, writer));
+  }
+
+  /**
+   * K-82: who writes a person's scope role through `door`, for the record a scope whose roles are its
+   * own keeps beside it, with this view's attribution (#977) when it has one.
+   */
+  private roleWriter(door: string, actor: string = 'unattributed'): ScopeRoleWriter {
+    return {
+      door,
+      actor,
+      ...(this.onBehalfOf ? { onBehalfOf: this.onBehalfOf } : {}),
+      ...(this.causedBy ? { causedBy: this.causedBy } : {}),
+    };
   }
 
   /**
@@ -16187,7 +16206,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // without one). The person's door also refuses any reserved key and a system-held role (#2447).
     const refusal = await this.scopeStub(scopeId).reservedRoleRefusalHere(roleKey, door);
     if (refusal) throw substratError('forbidden', refusal);
-    unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null));
+    unwrapReply(await this.scopeStub(scopeId).writeTuple(`principal:${principal}`, `role:${roleKey}`, `scope:${scopeId}`, null, this.roleWriter('assignScopeRole')));
   }
 
   /**
@@ -16270,6 +16289,7 @@ export class CloudflareScopeHost implements ScopeHost {
       `role:${roleKey}`,
       `scope:${scopeId}`,
       new Date().toISOString(),
+      this.roleWriter('revokeScopeRole'),
     );
   }
 
