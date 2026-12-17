@@ -75,6 +75,7 @@ import {
   pendingDrops,
   PLACE_DROP_RETRY_MS,
   queueDrop,
+  settleDrop,
   syncPlaceRegistrations,
   type DropMembers,
 } from './places.js';
@@ -412,11 +413,34 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   private async drainPlaceDrops(): Promise<void> {
     if (pendingDrops(this.ctx.storage.sql) === 0) return;
     try {
-      await drainDrops(this.ctx.storage.sql, this.people());
+      await this.oneDrainAtATime(() => drainDrops(this.ctx.storage.sql, this.people()));
     } catch (error) {
       await this.armAlarmBy(Date.now() + PLACE_DROP_RETRY_MS);
       throw error;
     }
+  }
+
+  /**
+   * Finish one app's queued drop before a report writes under it (`settleDrop`). In line behind
+   * any drain under way, so a drop already sent to a partition cannot arrive after the report's
+   * write there.
+   */
+  private async settlePlaceDrop(appScopeId: string): Promise<void> {
+    try {
+      await this.oneDrainAtATime(() => settleDrop(this.ctx.storage.sql, this.people(), appScopeId));
+    } catch (error) {
+      await this.armAlarmBy(Date.now() + PLACE_DROP_RETRY_MS);
+      throw error;
+    }
+  }
+
+  #drains: Promise<unknown> = Promise.resolve();
+
+  /** Run `fn` after every drain this object started before it has settled. */
+  private oneDrainAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#drains.then(fn, fn);
+    this.#drains = run.catch(() => undefined);
+    return run;
   }
 
   private bankidTransportKind(): BankIdTransportKind {
@@ -1227,6 +1251,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         body: await request.json().catch(() => null),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
         people: this.people(),
+        settleDrop: this.people().inOneObject ? undefined : (appScopeId) => this.settlePlaceDrop(appScopeId),
         log: (line) => log.info(line),
       });
     }

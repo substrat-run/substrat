@@ -141,21 +141,31 @@ export function pendingDrops(sql: SqlExec): number {
  * others are still drained, and the first failure is thrown after them.
  */
 export async function drainDrops(sql: SqlExec, people: People): Promise<void> {
-  const queued = sql.exec('SELECT app_scope_id, token FROM place_member_drop ORDER BY queued_at').toArray() as {
-    app_scope_id: string;
-    token: string;
-  }[];
+  const queued = sql.exec('SELECT app_scope_id FROM place_member_drop ORDER BY queued_at').toArray() as { app_scope_id: string }[];
   let failure: { error: unknown } | undefined;
-  for (const { app_scope_id: appScopeId, token } of queued) {
+  for (const { app_scope_id: appScopeId } of queued) {
     try {
-      await people.everywhere('dropMembers', appScopeId);
+      await settleDrop(sql, people, appScopeId);
     } catch (error) {
       failure ??= { error };
-      continue;
     }
-    sql.exec('DELETE FROM place_member_drop WHERE app_scope_id = ? AND token = ?', appScopeId, token);
   }
   if (failure) throw failure.error;
+}
+
+/**
+ * Finish `appScopeId`'s queued drop, if it has one, and throw if it is still queued after. A report
+ * runs this before it writes under the app: the drop deletes every entry of the app, with no
+ * cutoff, so an entry written while it waited (the new client's, after a hand-over) would go with
+ * it. Nothing lands under an app until its earlier entries are gone.
+ */
+export async function settleDrop(sql: SqlExec, people: People, appScopeId: string): Promise<void> {
+  const queued = sql.exec('SELECT token FROM place_member_drop WHERE app_scope_id = ?', appScopeId).toArray()[0] as
+    | { token: string }
+    | undefined;
+  if (!queued) return;
+  await people.everywhere('dropMembers', appScopeId);
+  sql.exec('DELETE FROM place_member_drop WHERE app_scope_id = ? AND token = ?', appScopeId, queued.token);
 }
 
 /** Drop one app: its registration and every entry under it. */
@@ -388,6 +398,27 @@ export async function applyReport(people: People, appScopeId: string, report: Pl
       : [await people.ofUser(report.sub, 'applyPlaceReportHere', appScopeId, report.client_id, report)];
   const sum = (key: 'added' | 'removed' | 'kept') => applied.reduce((n, a) => n + (a?.[key] ?? 0), 0);
   return { added: sum('added'), removed: sum('removed'), dropped: droppedOf(report, sum('kept')) };
+}
+
+/**
+ * `applyReport`, once the app's queued drop is finished (`settle`, a partitioned issuer's
+ * `settleDrop`): the drop deletes every entry of the app, so an entry written while it waits would
+ * go with it. `'busy'` when the drop is still queued, with nothing written; the caller asks for a retry.
+ */
+export async function applyReportSettled(
+  people: People,
+  appScopeId: string,
+  report: PlaceReport,
+  settle?: (appScopeId: string) => Promise<void>,
+): Promise<PlaceReportOutcome | 'busy'> {
+  if (settle) {
+    try {
+      await settle(appScopeId);
+    } catch {
+      return 'busy';
+    }
+  }
+  return applyReport(people, appScopeId, report);
 }
 
 /** The subjects a report named for addition that no store admitted, from what the stores kept. */
