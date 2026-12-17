@@ -294,7 +294,9 @@ import type {
   DirectoryLakeDataset,
   DirectoryLakePruneRefusal,
   DirectoryLakeRow,
+  DirectoryOutboxReadOptions,
 } from './directory-lake.js';
+import type { AdminArchiveSealItem } from './directory-lake-archive.js';
 // Type-only, and the cycle it completes is therefore not one at runtime: `job-run.ts`
 // imports only types from here.
 import type {
@@ -5895,7 +5897,23 @@ export interface HostAdmin {
    * The oldest `limit` rows queued in the directory's outbox to the lake. A staff read of
    * tenants' logs, so it records one access row (K-24), which itself queues and ships next pass.
    */
-  directoryOutbox?(actor: PlatformActorId, limit: number): Promise<DirectoryLakeRow[]>;
+  directoryOutbox?(actor: PlatformActorId, limit: number, options?: DirectoryOutboxReadOptions): Promise<DirectoryLakeRow[]>;
+
+  /**
+   * K-70: seal a batch of admin rows, each whole, under its owner's archive key
+   * (`directory-lake-archive.ts`), minting a key on first use. Positional; a `null` cell is an owner
+   * whose key was shredded, and is never minted one again. Records one access row (K-24): it reads
+   * tenants' admin records in the clear on their way out.
+   */
+  sealAdminArchive?(actor: PlatformActorId, items: readonly AdminArchiveSealItem[]): Promise<(SealedSecret | null)[]>;
+
+  /**
+   * K-70: destroy one owner's archive key (`tenant:<id>` or `platform`) and keep its tombstone, so every
+   * sealed whole admin row of that owner in the lake is unreadable for good, and no later row is sealed
+   * readable. Audited (`shredAdminArchive`). Nothing calls it on its own: when an owner's archive is
+   * shredded is a person's decision.
+   */
+  shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 
   /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one

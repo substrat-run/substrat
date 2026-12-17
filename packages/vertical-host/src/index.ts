@@ -1531,7 +1531,10 @@ const lifecycleBody = z.object({
 const verticalInvokeBody = z
   .object({
     // `asks` is not read from here: a caller's own `asks` is dropped, and the body's below is the one.
-    caller: verticalCaller.omit({ asks: true }),
+    caller: verticalCaller.omit({ asks: true }).extend({
+      // D-96: the broker's write facts are covered by the body signature. Older doors strip this nested field.
+      personWrite: z.object({ oneOwner: z.literal(true).optional(), boundHost: z.literal(true).optional() }).strict().optional(),
+    }),
     /**
      * D-96 (#3436): the router reached this install only as the one whose call the caller is serving,
      * so the caller asks the person contract's questions and nothing else. A field of the strict body
@@ -1837,11 +1840,13 @@ export interface PlatformSurfaceDeps<Env> {
 
 /**
  * What the router says about a call for a person beside it, read off its request (D-96). `oneOwner`:
- * the registry says one owner holds the calling app and this one (`PEER_CALL_OWNER_HEADER`), so an
- * app that owns its people may let the call write. Absent from a router from before: the call reads.
+ * the registry says one owner holds the calling app and this one, so an
+ * call may write. `boundHost`: this install's people binding names the caller, so its call as
+ * the declared people master may write. Without either fact, the call reads.
  */
 export interface DelegatedPeerFacts {
   oneOwner?: true;
+  boundHost?: true;
 }
 
 /**
@@ -3353,7 +3358,8 @@ export function mountPlatformSurface<Env extends object>(
     if (body.asks === 'person' && body.onBehalf !== undefined) {
       throw substratError('forbidden', 'a question about a person is asked as the app, never for a person (D-96)');
     }
-    const caller: VerticalCaller = body.asks === 'person' ? { ...body.caller, asks: 'person' } : body.caller;
+    const { personWrite, ...identity } = body.caller;
+    const caller: VerticalCaller = body.asks === 'person' ? { ...identity, asks: 'person' } : identity;
     if (body.operation === PEER_CLIENT_OPERATION) {
       const answer = deps.peerClient ? peerClientAnswer.parse(await deps.peerClient(c.env, node)) : { clientId: null };
       return externalJson(c, { result: answer });
@@ -3413,9 +3419,12 @@ export function mountPlatformSurface<Env extends object>(
         }
       } else {
         if (!deps.delegatedPeer) throw substratError('forbidden', 'this app does not take calls for a person');
-        // D-96: the router's word, on the request it built; only `one` is a fact, anything else none.
-        const oneOwner = c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
-        const admitted = await deps.delegatedPeer(c.env, node, body.caller, onBehalf.token, oneOwner ? { oneOwner: true } : {});
+        // The header preserves calls from older routers on the legacy credential.
+        const oneOwner = personWrite?.oneOwner === true || c.req.header(PEER_CALL_OWNER_HEADER) === PEER_CALL_ONE_OWNER;
+        const admitted = await deps.delegatedPeer(c.env, node, caller, onBehalf.token, {
+          ...(oneOwner ? { oneOwner: true } : {}),
+          ...(personWrite?.boundHost === true ? { boundHost: true } : {}),
+        });
         if (!admitted.admitted) {
           // The reason is for the operator, on this line; the caller learns only that it was refused.
           console.warn(JSON.stringify({ host: 'peer-on-behalf-refused', ...node, caller: body.caller.vertical, reason: admitted.reason }));
@@ -3432,7 +3441,7 @@ export function mountPlatformSurface<Env extends object>(
           delegation: {
             actor: admitted.actor,
             scope: admitted.scope,
-            via: body.caller,
+            via: caller,
             ...(admitted.readOnly ? { readOnly: true as const } : {}),
             ...(admitted.roles !== undefined && admitted.roles.length > 0 ? { roles: admitted.roles } : {}),
             ...(admitted.bound !== undefined && admitted.bound.length > 0 ? { bound: admitted.bound } : {}),

@@ -1181,7 +1181,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * not say which client it is fails closed, as `unavailable`.
    */
   const delegatedPeer = (master: DoorPeople): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // A push pinned to the tenant registers `<tenantSlug>/<slug>`: the same master, spelled as
       // `substrat.calls` and the peer door spell it.
       const callerVertical = samePeerVertical(caller.vertical, master.master, caller.tenantSlug ?? null) ? master.master : caller.vertical;
@@ -1204,7 +1204,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
       // Admitted only from the master, whose entry was found above.
-      return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+      return answer.admitted ? {
+        ...answer,
+        scope: answer.scope.filter((k) => ceiling!.has(k)),
+        ...(facts?.boundHost === true || facts?.oneOwner === true ? {} : { readOnly: true as const }),
+      } : answer;
     };
 
   /**

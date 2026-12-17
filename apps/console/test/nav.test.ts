@@ -45,6 +45,12 @@ describe('navPath', () => {
     expect(navPath('scopes', undefined, '?view=scopes&actor=staff-1').url).toBe('/scopes?actor=staff-1');
   });
 
+  it('keeps the scope filters on the list and a scope opened from it, and drops them elsewhere', () => {
+    const search = '?actor=staff-1&status=archived&tenant=acme&sort=-name';
+    expect(navPath('scopes', '01H1', search).url).toBe(`/scopes/01H1${search}`);
+    expect(navPath('tenants', undefined, search).url).toBe('/tenants?actor=staff-1');
+  });
+
   it('omits the detail segment when there is none', () => {
     expect(navPath('verticals', undefined, '').path).toBe('/verticals');
   });

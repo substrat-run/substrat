@@ -129,6 +129,7 @@ import {
   type EmittedAppContracts,
   type TenantId,
   foldDependencies,
+  peopleDeclaration,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
@@ -962,7 +963,7 @@ export function parsePeerSpec(spec: string): ServePeer {
  * identity for the worker, never anything the worker says. `calls` undeclared is `[]`, which a push
  * sends too, so such a vertical's every peer call is refused.
  */
-export function servedIdentity(project: string): { slug: string; calls: string[] } {
+export function servedIdentity(project: string): { slug: string; calls: string[]; peopleMaster?: string } {
   const meta = readVerticalMeta(project);
   if (!meta.slug) throw new Error(`nothing names ${project}: declare substrat.slug in its package.json`);
   // Target §3: a dependency on an app is a peer call to it, here as at push.
@@ -970,7 +971,8 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   if (folded.problems.length > 0) throw new Error(`${project}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
   const declared = folded.calls;
   const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
-  return { slug: meta.slug, calls };
+  const people = peopleDeclaration.safeParse(folded.people);
+  return { slug: meta.slug, calls, ...(people.success ? { peopleMaster: people.data.master } : {}) };
 }
 
 /** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
@@ -1020,6 +1022,7 @@ interface Served {
   project: string;
   slug: string;
   calls: string[];
+  peopleMaster?: string;
   secret: string;
   innerPort: number;
   publicPort: number | undefined;
@@ -1063,7 +1066,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ];
     const innerPorts = await chooseInnerPorts(projects.map((p) => p.publicPort), issuer);
     for (const [i, p] of projects.entries()) {
-      const { slug, calls } = servedIdentity(p.dir);
+      const { slug, calls, peopleMaster } = servedIdentity(p.dir);
       // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
       const broker = servesBrokerLocally(p.dir);
       // A declared generated entry is held to its declarations before workerd starts (#3525): a
@@ -1074,10 +1077,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       mkdirSync(p.local, { recursive: true });
       const { outbound, problem } = localOutboundOf(p.dir);
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(peopleMaster ? { peopleMaster } : {}), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
       { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
     );
     const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
