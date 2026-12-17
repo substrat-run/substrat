@@ -609,7 +609,21 @@ function keysetPage<R>(
 
 const envKey = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'env keys are UPPER_SNAKE_CASE');
 
+// Encrypted by the worker before it enters the dashboard scope. This reserved row is
+// never part of Environment, and is needed only until activation or deletion.
+const PENDING_INSTALL = 'substrat:pending-install';
+const pendingInstallInput = z.object({ appScopeId: z.string().min(1) });
+const pendingInstallOp: OperationHandler<z.infer<typeof pendingInstallInput>, { sealed: string | null }> = async (ctx, input) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
+  return { sealed: storedEnvValue(ctx, input.appScopeId, PENDING_INSTALL) ?? null };
+};
+
+function clearPendingInstall(ctx: OperationContext, scope: string) {
+  ctx.sql.exec('DELETE FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [scope, PENDING_INSTALL]);
+}
+
 const provisionAppInput = z.object({
+  sealedInstall: z.string().optional(),
   /** The scope id the app will run under (minted by the caller). */
   appScopeId: z.string().min(1),
   /** Which vertical this app runs — 'meridian', 'callout', … (catalog slug). */
@@ -637,6 +651,12 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
      VALUES (?, ?, ?, ?, 'provisioning', NULL, ?, ?)`,
     [id, input.appScopeId, input.verticalSlug, input.name, ctx.principal, ctx.now()],
   );
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      'INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, ctx.now()],
+    );
+  }
   if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
   recordAppEvent(ctx, input.appScopeId, 'created', input.verticalSlug);
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
@@ -690,6 +710,7 @@ const markAppActiveOp: OperationHandler<z.infer<typeof markAppActiveInput>, Dash
        provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ?`,
     [input.hostname ?? null, input.provisionResult ? JSON.stringify(input.provisionResult) : null, input.appScopeId],
   );
+  clearPendingInstall(ctx, input.appScopeId);
   recordAppEvent(ctx, input.appScopeId, 'active', input.hostname ?? null);
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
     input.appScopeId,
@@ -1047,6 +1068,7 @@ const deleteAppOp: OperationHandler<z.infer<typeof deleteAppInput>, DashboardApp
     ctx.now(),
     named,
   ]);
+  clearPendingInstall(ctx, named);
   // Only record on the transition (first delete), not on an idempotent repeat.
   if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, named, 'deleted');
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
@@ -1113,6 +1135,7 @@ function rememberModelKeys(ctx: OperationContext, appScopeId: string, given: rea
 }
 
 const setAppEnvInput = z.object({
+  sealedInstall: z.string().optional(),
   appScopeId: z.string().min(1),
   /**
    * The vertical's `kind: 'model'` keys, from its env-spec — required, so no caller can leave the
@@ -1136,6 +1159,15 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+       SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
+         SELECT 1 FROM dashboard_apps WHERE app_scope_id = ? AND status IN ('failed', 'provisioning') AND deleted_at IS NULL
+       ) ON CONFLICT (app_scope_id, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, now, input.appScopeId],
+    );
+  }
   const saved: string[] = [];
   const modelKeys = rememberModelKeys(ctx, input.appScopeId, input.modelKeys);
   refuseUnlistedModels(input.entries, modelKeys, (key) => storedEnvValue(ctx, input.appScopeId, key));
@@ -1983,6 +2015,12 @@ export const DASHBOARD_PERMISSIONS = [
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
+  'dashboard/pending-install': {
+    summary: 'Read the sealed configuration for an unfinished installation',
+    permission: DASHBOARD_PERM.provisionApp,
+    input: pendingInstallInput,
+    output: z.object({ sealed: z.string().nullable() }),
+  },
   'dashboard/provision-app': {
     summary: 'Record a new app in this team, before its scope is provisioned',
     permission: DASHBOARD_PERM.provisionApp,
@@ -2329,6 +2367,7 @@ export const dashboardModule: ModuleRegistration = {
   manifest: dashboardManifest,
   migrations: dashboardMigrations,
   ...operationsFor(dashboardOperations)({
+    'dashboard/pending-install': pendingInstallOp,
     'dashboard/provision-app': provisionAppOp,
     'dashboard/adopt-app': adoptAppOp,
     'dashboard/mark-app-active': markAppActiveOp,

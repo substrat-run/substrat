@@ -19,12 +19,7 @@ export interface ConfigEntry {
   value: string;
 }
 
-/**
- * What the SPA reads before anyone is signed in — which of the three pre-auth screens to
- * show. Deliberately the ONLY unauthenticated read: it reveals whether the issuer has an
- * administrator yet and whether sign-up is open, both of which a visitor could establish by
- * posting to `/api/setup` or `/api/auth/sign-up/email` anyway.
- */
+/** Public status used to select the initial screen. */
 export interface IssuerState {
   needsSetup: boolean;
   signupEnabled: boolean;
@@ -47,8 +42,7 @@ export type PreviewClientOutcome<T> = { ok: true; value: T } | { ok: false; stat
 export type AuthServerStub = {
   fetch(request: Request): Promise<Response>;
   issuerState(): Promise<IssuerState>;
-  setupFirstAdmin(origin: string, creds: { email: string; password: string; name: string }): Promise<{ id: string }>;
-  provisionInstance(meta: InstanceMeta, config?: ConfigEntry[]): Promise<void>;
+  provisionInstance(meta: InstanceMeta, config?: ConfigEntry[], installer?: string): Promise<void>;
   /**
    * Wake this issuer and report what `provisionInstance` recorded for it — `null` when it
    * never was (#1660). Writes nothing: a reconcile carries no slug or name to record.
@@ -59,7 +53,7 @@ export type AuthServerStub = {
    * no secret held, a held secret rotated out, or a delivered one older than the held one. Null
    * when it was applied, or there was none.
    */
-  setInstanceConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: import('./social-relay.js').SocialRelayRefusal | null }>;
+  setInstanceConfig(entries: ConfigEntry[], installer?: string): Promise<{ socialRelayRefused: import('./social-relay.js').SocialRelayRefusal | null }>;
   /** §5.4 admin-query reads (the dashboard Data tab); secrets are redacted inside the DO. */
   introspectTables(): Promise<import('@substrat-run/contracts').ScopeTable[]>;
   introspectTable(

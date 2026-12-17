@@ -1,0 +1,136 @@
+// `node:sqlite`, as directory-lake.test.ts: the kernel declares no better-sqlite3.
+import { DatabaseSync } from 'node:sqlite';
+import { describe, expect, it } from 'vitest';
+import { platformActorId } from '@substrat-run/contracts';
+import { ADMIN_ARCHIVE_KEYS_DDL, adminArchiveKeyRecords, type DirectoryLakeArchiveCell } from '../src/directory-lake-archive.js';
+import {
+  DIRECTORY_LAKE_DDL,
+  ackDirectoryOutbox,
+  readDirectoryOutbox,
+  setDirectoryLakeCapture,
+  sweepDirectoryLake,
+  type DirectoryLakeRow,
+  type DirectoryLakeSweepReport,
+} from '../src/directory-lake.js';
+import type { HostAdmin } from '../src/scope-host.js';
+import { webCryptoSecretBox } from '../src/secret-box.js';
+import { createSubjectKeys } from '../src/subject-keys.js';
+import type { RedactionSql } from '../src/subject-redaction.js';
+
+/**
+ * K-70: with `archiveAdminLog`, each admin row reaches the lake twice over: its projection, readable,
+ * and its whole source row, sealed under its owner's archive key, which only the directory holds.
+ */
+const NOW = '2026-12-17T10:00:00.000Z';
+const actor = platformActorId.parse('01JCSYSTEM0000000000000000');
+const report = (): DirectoryLakeSweepReport => ({ capture: null, shipped: 0, acked: 0, ref: null });
+
+function directory() {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`
+    CREATE TABLE _substrat_admin_log (id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, tenant_id TEXT,
+      scope_id TEXT, vertical TEXT, before TEXT, after TEXT, caused_by TEXT, on_behalf_of TEXT, at TEXT NOT NULL);
+    ${DIRECTORY_LAKE_DDL}
+    ${ADMIN_ARCHIVE_KEYS_DDL}
+  `);
+  const sql: RedactionSql = (q, params) => {
+    const stmt = db.prepare(q);
+    return stmt.columns().length > 0 ? stmt.all(...(params as (string | number | null)[])) : (stmt.run(...(params as (string | number | null)[])), []);
+  };
+  // A link carries an identity provider's subject id, which the projection drops (#3481).
+  const link = (id: string, tenant: string | null) =>
+    sql(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, after, at) VALUES (?, 'staff', 'linkIdentity', ?, ?, ?)`, [
+      id, tenant, JSON.stringify({ provider: 'issuer', externalId: `sub-of-${id}`, principal: 'P1' }), NOW,
+    ]);
+  const box = webCryptoSecretBox('wrap-1', crypto.getRandomValues(new Uint8Array(32)));
+  const keys = () => createSubjectKeys(box, adminArchiveKeyRecords(sql));
+  const admin = {
+    setDirectoryLakeCapture: async (_a, ds) => setDirectoryLakeCapture(sql, ds, NOW),
+    directoryOutbox: async (_a, limit, options) => readDirectoryOutbox(sql, limit, options),
+    ackDirectoryOutbox: async (_a, upTo, _ref, keep) => ackDirectoryOutbox(sql, upTo, keep),
+    sealAdminArchive: async (_a, items) => keys().sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext }))),
+    shredAdminArchive: async (_a, owner) => adminArchiveKeyRecords(sql).tombstone(owner, NOW),
+  } as Partial<HostAdmin> as HostAdmin;
+  /** Open a shipped row's sealed whole copy with the directory's key, or null where none opens it. */
+  const open = async (row: DirectoryLakeRow): Promise<string | null> => {
+    const cell = JSON.parse(row.row)._archive as DirectoryLakeArchiveCell;
+    if (!('ciphertext' in cell)) return null;
+    const [plain] = await keys().openMany([{ subjectId: cell.owner, sealed: { keyId: cell.keyId, ciphertext: cell.ciphertext } }]);
+    return plain ?? null;
+  };
+  return { sql, link, admin, open };
+}
+
+async function pass(d: ReturnType<typeof directory>, archiveAdminLog = true) {
+  const shipped: DirectoryLakeRow[] = [];
+  const out = report();
+  await sweepDirectoryLake(d.admin, actor, { sink: { ship: async (rows) => (shipped.push(...rows), { ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog }, out);
+  return { shipped, out };
+}
+
+describe('the admin log\'s whole archive in the lake (K-70)', () => {
+  it('ships each admin row as its projection and its whole row sealed under its owner\'s key, which opens it back', async () => {
+    const d = directory();
+    await pass(d);
+    d.link('A1', 'T1');
+    d.link('A2', null);
+    const { shipped, out } = await pass(d);
+
+    expect(out.archive).toEqual({ archived: 2, shredded: 0 });
+    expect(shipped.map((r) => JSON.parse(r.row)._archive.owner)).toEqual(['tenant:T1', 'platform']);
+    for (const r of shipped) {
+      expect(r).not.toHaveProperty('whole');
+      // The readable part is the projection, and the sealed part does not carry the subject id in the clear.
+      expect(JSON.parse(JSON.parse(r.row).after)).toEqual({ provider: 'issuer', principal: 'P1' });
+      expect(r.row).not.toContain(`sub-of-${r.rowKey}`);
+    }
+    // The key opens the whole row, free text and all: the archive is the record, not a projection of it.
+    const whole = JSON.parse((await d.open(shipped[0]!))!);
+    expect(JSON.parse(whole.after)).toEqual({ provider: 'issuer', externalId: 'sub-of-A1', principal: 'P1' });
+    expect(whole).toMatchObject({ id: 'A1', action: 'linkIdentity', tenant_id: 'T1' });
+
+    // Off, an admin row is its projection alone, as before.
+    d.link('A3', 'T1');
+    expect(JSON.parse((await pass(d, false)).shipped[0]!.row)).not.toHaveProperty('_archive');
+  });
+
+  it('a shredded owner\'s rows already in the lake no longer open, and its later rows ship with no key minted again', async () => {
+    const d = directory();
+    await pass(d);
+    d.link('A1', 'T1');
+    d.link('A2', 'T2');
+    const before = (await pass(d)).shipped;
+
+    expect(await d.admin.shredAdminArchive!(actor, 'tenant:T1')).toEqual({ existed: true });
+    expect(await d.open(before[0]!)).toBeNull();
+    expect(await d.open(before[1]!)).not.toBeNull();
+
+    d.link('A3', 'T1');
+    const { shipped, out } = await pass(d);
+    expect(out.archive).toEqual({ archived: 0, shredded: 1 });
+    expect(JSON.parse(shipped[0]!.row)._archive).toEqual({ version: 1, owner: 'tenant:T1', shredded: true });
+    expect(d.sql(`SELECT owner, wrapped_dek, shredded_at FROM _substrat_admin_archive_keys WHERE owner = 'tenant:T1'`, [])).toEqual([
+      { owner: 'tenant:T1', wrapped_dek: null, shredded_at: NOW },
+    ]);
+  });
+
+  it('a batch it cannot seal, or that came without its whole rows, ships nothing and stays queued', async () => {
+    const breaks: ((d: ReturnType<typeof directory>) => Partial<HostAdmin>)[] = [
+      () => ({ sealAdminArchive: async () => Promise.reject(new Error('no wrapping key')) }),
+      // A directory still on the code before the archive: it ignores the option.
+      (d) => ({ directoryOutbox: async (_a, limit) => readDirectoryOutbox(d.sql, limit) }),
+    ];
+    for (const broken of breaks) {
+      const d = directory();
+      await pass(d);
+      d.link('A1', 'T1');
+      const admin = { ...d.admin, ...broken(d) } as HostAdmin;
+      const shipped: DirectoryLakeRow[] = [];
+      await expect(sweepDirectoryLake(admin, actor, {
+        sink: { ship: async (rows) => (shipped.push(...rows), { ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true,
+      }, report())).rejects.toThrow(/no wrapping key|without its whole copy/);
+      expect(shipped).toEqual([]);
+      expect(readDirectoryOutbox(d.sql, 10).map((r) => r.rowKey)).toEqual(['A1']);
+    }
+  });
+});

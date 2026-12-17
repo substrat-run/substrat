@@ -49,6 +49,13 @@ import {
   issueEntry,
   findingEntry,
   findingRuleEntry,
+  supportGrantEntry,
+  supportGrantInput,
+  supportReadInput,
+  type SupportGrantEntry,
+  type SupportGrantInput,
+  type SupportReadInput,
+  type SupportReadOpening,
   type FindingEntry,
   type FindingFilter,
   type FindingRuleEntry,
@@ -505,6 +512,8 @@ import {
   isSecretBoxConfigured,
   unconfiguredSecretBox,
   createSubjectKeys,
+  isAdminArchiveOwner,
+  type DirectoryOutboxReadOptions,
   guardSecretBox,
   assertEnvironmentSetting,
   openEnvironmentSecretRows,
@@ -1676,7 +1685,12 @@ export interface ControlPlaneStub {
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
   setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
-  directoryOutbox(limit: number): Promise<DirectoryLakeRow[]>;
+  directoryOutbox(limit: number, options?: DirectoryOutboxReadOptions): Promise<DirectoryLakeRow[]>;
+  // K-70: the admin archive's keys, one per owner. Storage only; the crypto is the kernel's.
+  readAdminArchiveKey(owner: string): Promise<{ keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined>;
+  readAdminArchiveKeys(owners: readonly string[]): Promise<{ owner: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[]>;
+  insertAdminArchiveKey(owner: string, row: { keyId: string; wrappedDek: string; createdAt: string }): Promise<void>;
+  shredAdminArchiveKey(owner: string, at: string, audit: AdminEntry): Promise<{ existed: boolean }>;
   ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntry): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
@@ -1755,6 +1769,11 @@ export interface ControlPlaneStub {
     audit: AdminEntry,
   ): Promise<{ before: FindingRuleEntry; after: FindingRuleEntry } | undefined>;
   listFindingRules(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): Promise<FindingRuleEntry[]>;
+  // D-92 Q3 — support grants; audited in the DO's unit, as the findings rules are.
+  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntry): Promise<SupportGrantEntry>;
+  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntry): Promise<SupportGrantEntry | undefined>;
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): Promise<SupportGrantEntry[]>;
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntry): Promise<SupportReadOpening>;
   setIssueStatus(
     fingerprint: string,
     status: 'new' | 'resolved' | 'ignored',
@@ -13540,10 +13559,31 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'directoryLakeCapture', { tenantId: null }, null, state.length);
         return state;
       },
-      directoryOutbox: async (actor, limit) => {
-        const rows = await this.cp.directoryOutbox(assertRowLimit('limit', limit));
+      directoryOutbox: async (actor, limit, options) => {
+        // The option only where asked: a directory still on the code before it ignores it, and the
+        // archive then refuses the rows that came without their whole copy (`sealAdminArchive`).
+        const rows = options ? await this.cp.directoryOutbox(assertRowLimit('limit', limit), options) : await this.cp.directoryOutbox(assertRowLimit('limit', limit));
         await this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
+      },
+      // K-70: the admin log's whole archive, sealed per owner (`directory-lake-archive.ts`).
+      sealAdminArchive: async (actor, items) => {
+        const sealed = await createSubjectKeys(this.secretBox, {
+          read: (owner) => this.cp.readAdminArchiveKey(owner),
+          readMany: async (owners) => new Map((await this.cp.readAdminArchiveKeys(owners)).map(({ owner, ...row }) => [owner, row])),
+          insert: (owner, row) => this.cp.insertAdminArchiveKey(owner, row),
+          tombstone: () => Promise.reject(new Error('the archive is shredded through shredAdminArchive, never while sealing')),
+        }).sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext })));
+        await this.recordAccess(actor, 'sealAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size }, items.length);
+        return sealed;
+      },
+      shredAdminArchive: async (actor, owner) => {
+        if (!isAdminArchiveOwner(owner)) throw substratError('validation_failed', `not an archive owner: ${owner}`);
+        const { existed } = await this.cp.shredAdminArchiveKey(owner, new Date().toISOString(),
+          this.adminEntry(actor, 'shredAdminArchive', { tenantId: null }, null, null));
+        // Both logs, as a subject's shred: it destroys evidence.
+        await this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
+        return { existed };
       },
       // Rows to keep travel inside the first argument, never beside it. During a deploy this host can
       // reach a directory object still on the code before it: that ignores an extra argument and would
@@ -13751,6 +13791,29 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         await this.recordAccess(actor, 'listFindingRules', { tenantId }, filter, rows.length);
         return rows.map((r) => findingRuleEntry.parse(r));
+      },
+      // D-92 Q3: each change and each opened read writes its admin row in the DO's own unit, from the
+      // row minted here (actor, attribution), so a failed audit write takes the change with it.
+      giveSupportGrant: async (actor, tenantId, input) => {
+        const parsed = supportGrantInput.parse(input);
+        const audit = this.adminEntry(actor, 'giveSupportGrant', { tenantId, vertical: parsed.vertical }, null, null);
+        return supportGrantEntry.parse(await this.directory('giveSupportGrant', tenantId, parsed, actor, new Date().toISOString(), audit));
+      },
+      revokeSupportGrant: async (actor, tenantId, grantId) => {
+        const audit = this.adminEntry(actor, 'revokeSupportGrant', { tenantId }, null, null);
+        const grant = await this.cp.revokeSupportGrant(tenantId, grantId, actor, new Date().toISOString(), audit);
+        return grant ? supportGrantEntry.parse(grant) : undefined;
+      },
+      listSupportGrants: async (actor, tenantId, filter) => {
+        const rows = await this.cp.listSupportGrants(tenantId, filter?.active ? new Date().toISOString() : undefined, filter?.limit);
+        await this.recordAccess(actor, 'listSupportGrants', { tenantId }, filter, rows.length);
+        return rows.map((r) => supportGrantEntry.parse(r));
+      },
+      openSupportRead: async (actor, input) => {
+        const parsed = supportReadInput.parse(input);
+        const audit = this.adminEntry(actor, 'readUnderSupportGrant', { tenantId: parsed.tenantId }, null, null);
+        const opening = await this.cp.openSupportRead(parsed, new Date().toISOString(), audit);
+        return opening.ok ? { ok: true, grant: supportGrantEntry.parse(opening.grant) } : opening;
       },
       recordScopeStorage: async (_actor, readings: readonly ScopeStorageReadingInput[]) =>
         this.cp.recordScopeStorage(readings),

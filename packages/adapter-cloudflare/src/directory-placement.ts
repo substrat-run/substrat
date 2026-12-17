@@ -173,6 +173,15 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
   _substrat_findings: { to: 'tenant', rfc: 'D' },
   _substrat_finding_rules: { to: 'tenant', rfc: 'D' },
+  _substrat_support_grants: {
+    to: 'tenant',
+    rfc: 'not covered (D-92 Q3, after the RFC)',
+    ambiguous:
+      'A tenant’s time-bound trace read for one app’s developer, given and revoked by the tenant: D. Every call names the ' +
+      'granting tenant, so a read under one finds it in that tenant’s object. Giving one and each read also read the app’s ' +
+      'owner team (`verticals.owner_tenant`, G), a read across objects that decides nothing in G. No ledger family carries ' +
+      'it yet, so a cut-over tenant’s grants stay in this directory until one does.',
+  },
   _substrat_scope_storage: { to: 'tenant', rfc: 'D window + L' },
   _substrat_scope_storage_attempts: { to: 'tenant', rfc: 'D window + L' },
   _substrat_scope_attachment_storage: { to: 'tenant', rfc: 'D window + L' },
@@ -231,6 +240,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     to: 'both',
     rfc: '(not named; #3403’s per-data-set capture switch)',
     ambiguous: 'Added by #3403. Goes with the outbox it switches: assumed one switch per object, set per object.',
+  },
+  _substrat_admin_archive_keys: {
+    to: 'both',
+    rfc: '(not named; K-70’s admin archive, one key per owner)',
+    ambiguous:
+      'Added by K-70’s admin archive. A key is minted where an admin row is sealed, which is where it is shipped: ' +
+      'assumed each object keeps the keys of the rows it ships, a tenant’s in its object and the platform’s in the ' +
+      'registry. Under the split a shred must reach every object holding the owner’s key.',
   },
 };
 
