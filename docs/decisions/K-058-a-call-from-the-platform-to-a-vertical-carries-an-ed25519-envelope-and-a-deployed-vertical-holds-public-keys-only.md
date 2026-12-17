@@ -25,7 +25,7 @@ tracking: []
 >
 > **Owner's answer, 2026-12-17.** Production goes `signed-only` for the scripts that speak envelope version
 > 2, while apps that verify version 1 only stay `dual`. The fleet walk holds a version-1-only or unknown
-> script by itself ([#4760](https://github.com/substrat-run/substrat/pull/4760), open on this date).
+> script by itself ([#4760](https://github.com/substrat-run/substrat/pull/4760)).
 > Refusing version 1 altogether ([#4347](https://github.com/substrat-run/substrat/pull/4347)) waits until
 > those apps are rebuilt.
 

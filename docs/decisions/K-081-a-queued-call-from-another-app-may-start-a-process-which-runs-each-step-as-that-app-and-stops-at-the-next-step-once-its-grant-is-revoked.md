@@ -19,7 +19,7 @@ tracking: ["#3475"]
 > **Owner's answer, 2026-12-17 ([#4732](https://github.com/substrat-run/substrat/issues/4732)).** The
 > queued-call mark is proven by the platform's signed envelope: it rides the target the envelope signs. An
 > unsigned header never proves it, and the mark's header is not in `WIRE_UNSIGNED_HEADERS`. Built in
-> [#4748](https://github.com/substrat-run/substrat/pull/4748), open on this date.
+> [#4748](https://github.com/substrat-run/substrat/pull/4748).
 
 **K-77 named two starters: a person, and the app itself for a process the system starts.** A call from
 another app was neither, and the kernel refused it (`job_start_not_principal`). This record adds a

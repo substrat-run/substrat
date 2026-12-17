@@ -30,7 +30,8 @@ tracking: ["#2994"]
 >
 > **Owner's answer, 2026-12-17.** Refusing version 1 altogether
 > ([#4347](https://github.com/substrat-run/substrat/pull/4347)) waits until the apps whose entry verifies
-> version 1 only are rebuilt, as well as for the week of version 2 below. Meanwhile production goes
+> version 1 only are rebuilt, as well as for 24 hours with only version 2. The 24 hours replace the week in
+> the body below (owner, 2026-12-11). Meanwhile production goes
 > `signed-only` for the scripts that speak version 2, and those apps stay `dual`
 > ([K-58](./K-058-a-call-from-the-platform-to-a-vertical-carries-an-ed25519-envelope-and-a-deployed-vertical-holds-public-keys-only.md)).
 
