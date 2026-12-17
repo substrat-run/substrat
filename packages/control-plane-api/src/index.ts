@@ -306,6 +306,7 @@ export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
+  hostUsesBoundBy,
   offeredHostsOf,
   oneInstallChoice,
   refusalText,
@@ -316,6 +317,8 @@ export {
   type ContractBindingRefusal,
   type StandingBinding,
   type ContractBindingTarget,
+  type HostUse,
+  type HostUseRef,
   type InstallChoice,
   type PeopleChoice,
   type PlannedUse,
