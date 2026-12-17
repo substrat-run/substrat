@@ -5813,8 +5813,16 @@ export class CloudflareScopeHost implements ScopeHost {
    * the row; this end just destroys its own bytes.
    */
   async deleteScopeLocal(scopeId: ScopeId, tenantId?: TenantId): Promise<void> {
-    if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
-    await this.scopeStub(scopeId).destroyStorage();
+    if (this.platformProof !== undefined) {
+      // #3466: a supervisor may refuse the call at `destroyStorage`, so that runs first and the stores
+      // are wiped only once it was admitted: a refusal then leaves the scope whole, stores included.
+      // A failed wipe after it is retried as a whole, and destroying a destroyed scope is a no-op.
+      await this.scopeStub(scopeId).destroyStorage();
+      if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
+    } else {
+      if (tenantId) await this.wipeScopeStores(tenantId, scopeId);
+      await this.scopeStub(scopeId).destroyStorage();
+    }
     // #1819: a deleted scope runs nothing; its claims go with it. Best effort, never a failed reap.
     await this.switchHoldsStub()
       .switchHoldRelease(scopeId, null, null)
@@ -14572,17 +14580,21 @@ export class CloudflareScopeHost implements ScopeHost {
     return servingScopeStub<ScopeStubRpc>(this.scopeNs, scopeId, this.supervisedNs, this.platformProof);
   }
 
-  /** #3466, Track B row 25: the control plane's proof of the door call this view serves, if any. */
-  private platformProof: SignedPlatformProof | undefined;
+  /**
+   * #3466, Track B row 25: the control plane's proof of the door call this view serves; `null` when the
+   * door holds the call to one and it carries none, `undefined` on a host that is no such view.
+   */
+  private platformProof: SignedPlatformProof | null | undefined;
 
   /**
    * #3466, Track B row 25: this host as it serves one door call the control plane made: every scope
    * call it makes hands a supervisor the control plane's proof of that call, for the methods the
    * supervisor holds to it (`PLATFORM_HELD_SCOPE_METHODS`). A view for the one request: it shares
    * everything with this host but the proof. The platform's door makes it only while
-   * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on.
+   * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on, with `null` for a call that carries no envelope, so a
+   * held method is still made as held (and refused at a supervisor) and a delete still asks first.
    */
-  withPlatformProof(proof: SignedPlatformProof): this {
+  withPlatformProof(proof: SignedPlatformProof | null): this {
     const view = Object.create(this) as this;
     view.platformProof = proof;
     return view;

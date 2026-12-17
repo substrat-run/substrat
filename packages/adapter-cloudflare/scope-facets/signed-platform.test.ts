@@ -21,7 +21,7 @@ import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { principalId, scopeId, tenantId, type ScopeId, type SignedPlatformProof, type TenantId } from '@substrat-run/contracts';
 import { importWireSigningKey, signWireEnvelope } from '@substrat-run/contracts/wire-signing';
-import { ulid } from '@substrat-run/kernel';
+import { ulid, type ScopeStoreRunner } from '@substrat-run/kernel';
 import { OWNER_ROLE_KEY } from './fixture/module.js';
 import { PLATFORM_ROLES } from './fixture/platform-module.js';
 import { PLATFORM_APP, platformHost, SIGNED_RELAY_AUDIENCE, type SignedRelayEnv } from './fixture/worker.js';
@@ -71,6 +71,18 @@ async function signed(t: string, s: string, call: Call, change: Change = {}): Pr
 
 const exportCall = (s: string): Call => ({ method: 'GET', target: `/internal/export?scopeId=${s}` });
 const deleteCall = (t: string, s: string): Call => ({ method: 'POST', target: '/internal/delete-scope', body: JSON.stringify({ scopeId: s, tenantId: t }) });
+const post = (target: string, body: unknown): Call => ({ method: 'POST', target, body: JSON.stringify(body) });
+
+/** A store runner that records each reserved call, as the store suite's does. */
+const recordingRunner = (log: string[]): ScopeStoreRunner => ({
+  driver: 'counter',
+  async start() {},
+  async stop() {},
+  async invoke(address, request) {
+    log.push(`${request.operation} ${address.vertical}/${address.scopeId}`);
+    return { result: {} };
+  },
+});
 
 /** A provisioned scope, pinned by the platform's own call (its first invoke) unless `pinned` is false. */
 async function freshScope(pinned = true): Promise<{ t: TenantId; s: ScopeId }> {
@@ -111,6 +123,40 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(changed).deleteScopeLocal(s, t)).rejects.toThrow(FINALLY);
     // Nothing was exported or destroyed: the scope still answers its own reads.
     expect(await (await host.getScope(owner, t, s)).invoke('facets/touch', { noteId: 'after' })).toBeDefined();
+  });
+
+  it("holds a call's arguments to its signed body, refusing others before the nonce is spent", async () => {
+    const { t, s } = await freshScope();
+    // A redaction of another person than the signed one; the signed one is then admitted on the same proof.
+    const redact = await signed(t, s, post('/internal/redact-subject', { scopeId: s, subjectId: 'person-a' }));
+    await expect(host.withPlatformProof(redact).redactSubjectLocal(s, 'person-b')).rejects.toThrow(FINALLY);
+    await host.withPlatformProof(redact).redactSubjectLocal(s, 'person-a');
+    // A rewind to another bookmark, or forced; the signed one gets past the supervisor, to the facet's
+    // own refusal of a bookmark it never recorded before a migration.
+    const rewind = await signed(t, s, post('/internal/rewind', { scopeId: s, bookmark: 'bm-1', force: false, tenantId: t }));
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(FINALLY);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
+    // A restore of other tables than the signed dump; the signed dump is then loaded.
+    const tables = await host.withPlatformProof(await signed(t, s, exportCall(s))).exportScopeLocal(s);
+    const restore = await signed(t, s, post('/internal/restore', { tenantId: t, scopeId: s, tables }));
+    await expect(host.withPlatformProof(restore).restoreScopeLocal(s, tables.slice(1), { tenantId: t })).rejects.toThrow(FINALLY);
+    expect((await host.withPlatformProof(restore).restoreScopeLocal(s, tables, { tenantId: t })).tables).toBe(tables.length);
+  });
+
+  it("wipes a declared store only once the supervisor admitted the delete, and holds a call with no envelope", async () => {
+    const log: string[] = [];
+    const stored = platformHost(e.SIGNED_RELAY_SCOPE, { vertical: PLATFORM_APP, runners: [{ binding: 'GRAPH', runner: recordingRunner(log) }] });
+    const { t, s } = await freshScope();
+    // The door's view of a call with no envelope, and of one signed for another tenant: refused, no store touched.
+    await expect(stored.withPlatformProof(null).deleteScopeLocal(s, t)).rejects.toThrow(FOR_NOW);
+    await expect(stored.withPlatformProof(await signed(t, s, deleteCall(t, s), { tenantId: ulid() })).deleteScopeLocal(s, t)).rejects.toThrow(FINALLY);
+    expect(log).toEqual([]);
+    await stored.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+    expect(log).toEqual([`substrat.wipe ${PLATFORM_APP}/${s}`]);
+    // A retry, newly signed, after a wipe that failed: the destroyed scope is destroyed again, the store wiped again.
+    await stored.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+    expect(log).toEqual([`substrat.wipe ${PLATFORM_APP}/${s}`, `substrat.wipe ${PLATFORM_APP}/${s}`]);
   });
 
   it('admits the signed tenant before any platform call has pinned one', async () => {

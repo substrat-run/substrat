@@ -164,19 +164,21 @@ type AnyRpc = Record<string, (...args: unknown[]) => Promise<unknown>>;
  * isolate calls it, and none after: the isolate asks the supervisor first, whose facet refuses a call
  * once a rollback has sealed it or another move has loaded it. Never thenable, so it can be returned from an async function as itself.
  *
- * `platformProof` (#3466, Track B row 25) is the control plane's proof of the door call being served:
+ * `platformProof` (#3466, Track B row 25) is the control plane's proof of the door call being served
+ * (`null`: the door holds the call to one and it carries none):
  * a method a supervisor holds to it (`PLATFORM_HELD_SCOPE_METHODS`) is then made through `serveSigned`
  * on whichever class serves the scope, which hands the supervisor the proof and the object form
- * nothing more than `serveCall` would. Every other method is made as without it.
+ * nothing more than `serveCall` would, never under a moved hint, so the proof is sent to a
+ * supervisor once. Every other method is made as without it.
  */
 export function servingScopeStub<T extends object>(
   scopes: DurableObjectNamespace,
   scopeId: string,
   supervised: DurableObjectNamespace | undefined,
-  platformProof?: SignedPlatformProof,
+  platformProof?: SignedPlatformProof | null,
 ): T {
   const objectForm = scopes.get(scopes.idFromName(scopeId)) as unknown as T;
-  if (!supervised && !platformProof) return objectForm;
+  if (!supervised && platformProof === undefined) return objectForm;
   const object = objectForm as unknown as AnyRpc;
   const signed = (method: string) => platformProof !== undefined && PLATFORM_HELD_SCOPE_METHODS.has(method);
   const served = (answer: ServedCall, method: string): unknown => {
@@ -203,10 +205,11 @@ export function servingScopeStub<T extends object>(
     }
     const hints = movedHints.get(supervised) ?? new Map<string, number>();
     const under = hints.get(scopeId);
-    if (under !== undefined) {
-      const answer = (
-        signed(method) ? await supervisor().serveSigned!(method, args, under, platformProof) : await supervisor().serveCall!(method, args, under)
-      ) as ServedCall;
+    // A held method skips the hint: the supervisor spends the proof's nonce before its facet can answer
+    // that the route moved, and a second send of the same proof is a replay. The object form answers
+    // first instead, and the supervisor is asked once, under the record (#3466). Held calls are rare.
+    if (under !== undefined && !signed(method)) {
+      const answer = (await supervisor().serveCall!(method, args, under)) as ServedCall;
       if ('served' in answer) return answer.served;
       hints.delete(scopeId);
     }

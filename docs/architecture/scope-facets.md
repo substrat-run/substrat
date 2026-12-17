@@ -528,22 +528,27 @@ call, which a cache would have to bound without letting a route outlive a move.
   `destroyStorage`). With `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` set to `on`, `vertical-host`'s door
   reads the exact body before it parses it and hands the control plane's two wire headers, the body,
   the method and the target (`SignedPlatformProof`) to the host (`withPlatformProof`), which makes a
-  held method through `serveSigned` on whichever class serves the scope. The supervisor verifies it
+  held method through `serveSigned` on whichever class serves the scope, never under a moved hint, so
+  a proof reaches a supervisor once. A call with no envelope is held too, and refused there. The
+  platform entry hands a `call`'s envelope and signature on as it verified them, in every gate state,
+  so the door has them however the call was admitted. The supervisor verifies it
   before the facet is called (`admitSignedPlatform`), with the platform's keys
   (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and the deployment's audience from its own env: only a version 2
   `call` the platform signed as itself, naming its pinned tenant (any before a pin, since a restore
   can be a fresh scope's first call) and its own scope, at a target whose path reaches the method, so
-  a signed export cannot be spent on a delete, with the request line and body the signed ones. A
-  platform call names no app; the audience, which is the deployment's own, binds it to this one. The
-  nonce is spent in the supervisor's storage. With no signature, or only a version 1 one, a held
+  a signed export cannot be spent on a delete, with the request line and body the signed ones, and
+  with the arguments the body asks for: the subject of a redaction, the bookmark and `force` of a
+  rewind, and a restore's tables (as the door's schema keeps them), scope and load options, every
+  option the door derives from the body and no other. The app's code shares the isolate with the door,
+  so without that it could spend a proof it saw first on arguments of its own. A platform call names
+  no app; the audience, which is the deployment's own, binds it to this one. Every refusal is made
+  before the nonce is spent, in the supervisor's storage. A delete through a door view destroys the
+  scope before it wipes the app's declared stores, so a refused delete leaves both whole. With no signature, or only a version 1 one, a held
   method is refused for now; one signed for another instance, route or body is refused finally. Both
   are a throw, which the control plane sees as its call failing: unlike a relay, nothing retries it.
   So this switch is turned on for a deployment only once the control plane signs version 2 for it
   (`WIRE_SIGN_VERSION`), or every export, restore and delete of its supervised scopes fails. A
-  scope served as an object runs the call as `serveCall` would. A proof is spent at the supervisor
-  even when the facet then answers that the scope moved back to the object form, which runs it; only
-  if it has moved again since does the host send the same proof twice, and the second is refused as
-  a replay, which the control plane's next, newly signed attempt clears. Shown in local workerd
+  scope served as an object runs the call as `serveCall` would. Shown in local workerd
   (`scope-facets/signed-platform.test.ts`). The control plane's other calls (the queries, history,
   migrations, size, role state, journals, snapshots, copies and the member doors) are not held yet.
 - **Edge figures.** Everything above was run in local workerd only, since there is no test account

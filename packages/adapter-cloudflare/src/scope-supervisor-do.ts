@@ -1051,7 +1051,7 @@ export function defineScopeSupervisorDO(
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
       if (PLATFORM_HELD_SCOPE_METHODS.has(method) && supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)) {
-        await this.#signedPlatform(method, platformProof);
+        await this.#signedPlatform(method, args, platformProof);
       }
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
       // runs beside another, has cleared it too. Nothing writes it again after this.
@@ -1224,16 +1224,18 @@ export function defineScopeSupervisorDO(
      * Refused, it throws, before anything is spent on what it can see first: only an error's message
      * crosses the hop, so the door answers 503 and the control plane sees its call fail. A call with
      * no signature or only a version 1 one says the control plane does not sign version 2 for this
-     * deployment yet, and is refused for now; one signed for another instance, route or method is
-     * refused finally. A proof is admitted once: its nonce is spent here.
+     * deployment yet, and is refused for now; one signed for another instance, route or method, or
+     * run with arguments other than its signed body's, is refused finally. A proof is admitted once:
+     * its nonce is spent here.
      */
-    async #signedPlatform(method: string, proof: unknown): Promise<void> {
+    async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<void> {
       const scopeId = this.ctx.id.name;
       if (!scopeId) throw new Error("scope supervisor: a control plane's call refused: this object has no scope name");
       const now = () => Math.floor(Date.now() / 1000);
       const verdict = await admitSignedPlatform({
         proof,
         method,
+        args,
         keys: await supervisorPlatformKeys(this.env.SUBSTRAT_WIRE_PLATFORM_KEYS),
         audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
         serves: { tenantId: this.#tenant(), scopeId },

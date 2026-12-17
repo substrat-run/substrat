@@ -310,9 +310,15 @@ export class ScopeWorkScopeDO extends ScopeWorkBase {
 /** The broker the supervised scope hands off to: one per (tenant, app), holding what it is given. */
 export const FacetBrokerDO = defineDeliveryBrokerDO();
 
-/** The host the suite and the sweeper share: CP-less, over the supervised scopes, the facet's modules. */
-export function platformHost(scope: DurableObjectNamespace): CloudflareScopeHost {
-  const host = new CloudflareScopeHost({ scope, permissions: platformPermissions });
+/**
+ * The host the suite and the sweeper share: CP-less, over the supervised scopes, the facet's modules.
+ * `scopeStores` declares the stores a suite records (the signed delete's wipe).
+ */
+export function platformHost(
+  scope: DurableObjectNamespace,
+  scopeStores?: ConstructorParameters<typeof CloudflareScopeHost>[0]['scopeStores'],
+): CloudflareScopeHost {
+  const host = new CloudflareScopeHost({ scope, permissions: platformPermissions, ...(scopeStores ? { scopeStores } : {}) });
   for (const m of PLATFORM_MODULES) host.registerModule(m);
   return host;
 }

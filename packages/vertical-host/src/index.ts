@@ -296,7 +296,7 @@ export interface VerticalScopeHost {
    * #3466, Track B row 25: this host as it serves one door call of the control plane's, handing a
    * scope's supervisor the control plane's proof of it. Where it is absent, the door's calls carry none.
    */
-  withPlatformProof?(proof: SignedPlatformProof): VerticalScopeHost;
+  withPlatformProof?(proof: SignedPlatformProof | null): VerticalScopeHost;
   /** Delivered connector grants, read where the target scope is served. */
   connectionGrantsInScope?(tenantId: TenantId, scopeId: ScopeId): Promise<ProjectedConnectionGrant[]>;
 
@@ -1942,7 +1942,8 @@ export function mountPlatformSurface<Env extends object>(
     }
     const body = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.text();
     const proof = signedPlatformProofOf(c.req.raw, body);
-    return proof ? host.withPlatformProof(proof) : host;
+    // A call with no envelope is still held: the supervisor refuses it, and a delete asks before it wipes.
+    return host.withPlatformProof(proof);
   }
 
   app.get('/internal/export', async (c) => {
