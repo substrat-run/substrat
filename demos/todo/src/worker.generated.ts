@@ -133,7 +133,8 @@ const door = workerDoor<Env>({
   // declare it. The person is who this app's own directory knows, and the call only reads.
   delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
   // A call an install bound here makes for a person whose use is as the person (D-89): the keys each
-  // contract this app offers opens, as the modules declare it. It only reads.
+  // contract this app offers opens, as the modules declare it. It only reads, unless one owner holds
+  // both apps (D-96).
   offers: MODULES.flatMap((m) => m.manifest.offers ?? []),
   // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in
   // holding this role.

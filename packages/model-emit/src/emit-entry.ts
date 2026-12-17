@@ -706,7 +706,8 @@ export function renderEntry(config: EntryConfig): string {
   }
   if (config.offers) {
     line('  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each');
-    line('  // contract this app offers opens, as the modules declare it. It only reads.');
+    line('  // contract this app offers opens, as the modules declare it. It only reads, unless one owner holds');
+    line('  // both apps (D-96).');
     line('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),');
   }
   if (signUp !== undefined) {

@@ -745,8 +745,9 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       ...(offers.some((o) => o.permissions.length > 0)
         ? [
             `An install whose use of a contract acts **as the person** may also read here for the person`,
-            `signed in to it, with the keys shown and within what that person holds here, never writing,`,
-            `unless the delegations section names the contract, whose keys then stand instead.`,
+            `signed in to it, with the keys shown and within what that person holds here. It writes with them`,
+            `only when one owner holds both apps. Where the delegations section names the contract, its keys`,
+            `stand instead.`,
           ]
         : []),
       ...(receives
