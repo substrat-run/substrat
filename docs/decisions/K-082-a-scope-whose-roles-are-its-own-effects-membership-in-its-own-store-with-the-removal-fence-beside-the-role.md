@@ -46,12 +46,19 @@ today any removal raises it, staff's and one that took nothing included. At a sc
 mount, the same holds for every door that takes a scope role away, in the same task as the write: the
 executor's removal, `HostAdmin.unassignRole` at the scope node, `revokeScopeRolesBounded`,
 `changeScopeRoleBounded` for the role it takes, and so the dashboard's leaving and team deletion, which
-reach one of them. Each raises it to a position minted in that task (the id of the row it records
-there), never to a time. Otherwise an add still retrying, or held, when such a removal lands would be written
+reach one of them. Otherwise an add still retrying, or held, when such a removal lands would be written
 after it, and the access would come back.
 
+**Every write of a scope role there records a scope event, and its id is the position.** At a scope
+with a scope-level mount, each door that gives or takes a scope role (the executor's add and removal,
+and every door above, the bounded doors included, though today they write nothing but the tuple)
+records, in the same task, a scope event on the person's `membership` entity. The fence a removal
+raises, and the position a copy carries, are that event's id from the scope's own event-id mint. They
+are never an id from the process-wide `ulid()`, from an admin-log row or from any other mint, since
+only the scope's event ids are floored at its highest one and so ordered against the add's request.
+
 **Removal wins by position, never by time.** The fence holds a position in the scope's own event
-order: the id of the scope event the removal wrote. The scope mints those ids floored at its highest
+order: the id of the scope event the removal recorded (above). The scope mints those ids floored at its highest
 one, so they only grow, across restarts of the object and steps of its wall clock alike (#1335). An
 add is refused when the person's fence is at a later position than its own request event, and lands
 when the fence is earlier. Two ids are never equal, so there is no tie, and no clock is compared, so
@@ -64,11 +71,10 @@ decision and never re-decides it.** A host moving to a scope-level mount behind 
 dashboard's phase 2b) also writes the local directory, so that switching off finds it current. That
 second write is a copy of state, not a replay of the request: once a scope-level add or removal
 commits, the same delivery copies the person's scope roles into the directory, stamped with the
-person's position, the id of the latest scope event that changed their roles, and the directory
+person's position, the id of the latest scope event recorded on their `membership` entity, and the directory
 applies a copy only when its position is later than the one it holds. It asks no bound and applies no fence or skew, since the scope has decided, so a re-invite
 within five minutes of a removal is kept on switch-off, and a stale copy arriving after a newer one
-changes nothing. Every door that takes a scope role there records the same copy request in its own
-task. **A delivery is journaled as delivered only once its copy has landed**; until then the executor
+changes nothing. The scope event every door records (above) is also its copy request, so no door's write goes uncopied. **A delivery is journaled as delivered only once its copy has landed**; until then the executor
 retries it, the scope half being idempotent and the fence it raised being the removal's own event id,
 so a retry raises the same fence. What switching off then guarantees: the directory decides as the
 scope last decided for every person, once no scope-level delivery is pending or dead-lettered. The
@@ -123,7 +129,8 @@ them. This record adds the first and reuses the second.
 - The kernel: `MembershipExecutorOptions.level` admits `'scope'`. The executor resolves the scope from
   the delivery's own scope, and reads and raises a removal fence held in that scope's store, beside its
   tuples. The fence is a new spine table in the scope, so the pull request that adds it is a migration
-  checkpoint. For a host still writing its old store, the directory gains a copy write that applies a
+  checkpoint. At such a scope, every write of a scope role, the bounded doors' included, records a
+  scope event on the person's `membership` entity in its task. For a host still writing its old store, the directory gains a copy write that applies a
   person's scope roles only when their position is later, asking no bound and applying no fence.
 - Both hosts: a scope-level add and removal each run as one task of the scope's object; every door
   that takes a scope role at a scope with a scope-level mount raises the person's fence in its task; a scope-level
@@ -137,7 +144,8 @@ them. This record adds the first and reuses the second.
   seam (each door above, and one that took nothing) wins over a pending add; a removal whose copy
   failed stays pending, and once its retry lands, switching off leaves the person without the role; a
   re-invite within five minutes of a removal is kept on switch-off; a removal made after the object
-  restarted with its clock behind still refuses an add requested before it, and an add requested in
+  restarted with its clock behind still refuses an add requested before it, through each door,
+  `revokeScopeRolesBounded` and `changeScopeRoleBounded` included, and an add requested in
   the same millisecond after a removal lands; a stale copy after a newer one
   changes nothing; and a scope-level mount on a projected scope is refused.
 
