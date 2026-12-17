@@ -1,6 +1,6 @@
 /**
- * A shared issuer's partitions as Durable Objects (K-71, `src/partition-do.ts`): Better Auth over
- * the partitioned adapter, with each partition a real object reached by RPC, as the worker is
+ * A shared issuer's partitions as Durable Objects (K-71, `AuthPartitionDO` in `src/auth-do.ts`):
+ * Better Auth over the partitioned adapter, with each partition a real object reached by RPC, as the worker is
  * uploaded. The node suite (`test/partitioned-adapter.test.ts`) holds the routing over stores in
  * one process; this holds what only workerd has: the object, its own schema, and a query and
  * its dates crossing RPC.

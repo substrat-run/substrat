@@ -87,8 +87,8 @@ export function pruneSettingsOf(cfg: Record<string, string | undefined>): PruneS
 export type PruneKind = 'oauth_access_token' | 'oauth_refresh_token' | 'session' | 'verification' | 'oauth_client_assertion';
 
 /**
- * The kinds a shared issuer's partition holds (K-71, `src/partition-do.ts`): a person's tokens,
- * sessions and verifications. Client assertions are configuration, and stay in the issuer object.
+ * The kinds a shared issuer's partition holds (K-71, `AuthPartitionDO` in `src/auth-do.ts`): a
+ * person's tokens, sessions and verifications. Client assertions are configuration, and stay in the issuer object.
  */
 export const PARTITION_PRUNE_KINDS: readonly PruneKind[] = ['oauth_access_token', 'oauth_refresh_token', 'session', 'verification'];
 
