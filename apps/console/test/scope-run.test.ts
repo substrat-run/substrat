@@ -53,8 +53,24 @@ describe('takeBackup', () => {
     expect(backupScope.mock.calls).toEqual([['t', 'a'], ['t', 'a', capturedAt], ['t', 'a', capturedAt], ['t', 'a', capturedAt]]);
   });
 
-  it('does not repeat the first call, which would start a second backup', async () => {
-    const backupScope = vi.fn().mockRejectedValue(unanswered());
+  it('continues polling the same capture after a transient 503 between progress responses', async () => {
+    const backupScope = vi.fn().mockResolvedValueOnce(copying).mockRejectedValueOnce(new ApiError(503, 'unavailable'))
+      .mockResolvedValueOnce(copying).mockResolvedValueOnce(backup);
+    expect(await takeBackup({ backupScope }, scope('a'), () => {}, timing)).toEqual(backup);
+    expect(backupScope.mock.calls).toEqual([['t', 'a'], ...Array(3).fill(['t', 'a', capturedAt])]);
+  });
+
+  it('reports an uncertain outcome after five consecutive unanswered polls including server errors', async () => {
+    const backupScope = vi.fn().mockResolvedValueOnce(copying).mockRejectedValueOnce(unanswered())
+      .mockRejectedValueOnce(new ApiError(500, 'read failed')).mockRejectedValue(new ApiError(502, 'gateway'));
+    const detail = await takeBackup({ backupScope }, scope('a'), () => {}, timing).catch(sayFailure);
+    expect(detail).toContain(capturedAt);
+    expect(detail).toContain('may still be running. Check backup history');
+    expect(backupScope.mock.calls).toEqual([['t', 'a'], ...Array(5).fill(['t', 'a', capturedAt])]);
+  });
+
+  it.each([unanswered(), new ApiError(503, 'unavailable')])('does not repeat the first call after %s', async error => {
+    const backupScope = vi.fn().mockRejectedValue(error);
     await expect(takeBackup({ backupScope }, scope('a'), () => {}, timing)).rejects.toThrow();
     expect(backupScope).toHaveBeenCalledTimes(1);
   });
@@ -65,7 +81,7 @@ describe('takeBackup', () => {
     expect(await attempt()).toContain('may or may not have happened');
     expect(backupScope).toHaveBeenCalledTimes(1);
     backupScope.mockClear().mockResolvedValueOnce(copying);
-    expect(await attempt()).toContain('may or may not have happened');
+    expect(await attempt()).toContain('Check backup history');
     expect(backupScope.mock.calls.slice(1)).toEqual(Array(5).fill(['t', 'a', capturedAt]));
     backupScope.mockClear().mockResolvedValueOnce(copying).mockRejectedValueOnce(new ApiError(403, 'refused'));
     expect(await attempt()).toBe('refused');

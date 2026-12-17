@@ -99,7 +99,11 @@ export async function takeBackup(
       unanswered = 0;
     } catch (e) {
       const error = unconfirmed(e);
-      if (error.status !== 0 || ++unanswered >= ASKS_UNANSWERED) throw error;
+      // A server error reading the job does not establish whether the copy finished.
+      if (error.status !== 0 && (error.status < 500 || error.status >= 600)) throw error;
+      if (++unanswered >= ASKS_UNANSWERED) {
+        throw new Error(`Capture ${capture} may still be running. Check backup history before trying again.`);
+      }
     }
   }
   const result = scopeBackup.safeParse(answer);
