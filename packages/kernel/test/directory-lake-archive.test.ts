@@ -55,6 +55,7 @@ function directory() {
     ackDirectoryOutbox: async (_a, upTo, _ref, keep) => ackDirectoryOutbox(sql, upTo, keep),
     sealAdminArchive: async (_a, items) => keys().sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext }))),
     shredAdminArchive: async (_a, owner) => adminArchiveKeyRecords(sql).tombstone(owner, NOW),
+    pruneDirectoryLakeWindow: async (_a, ds, before, limit) => pruneDirectoryLakeWindow(sql, ds, before, limit),
   } as Partial<HostAdmin> as HostAdmin;
   /** Open a shipped row's sealed whole copy with the directory's key, or null where none opens it. */
   const open = async (row: DirectoryLakeRow): Promise<string | null> => {
@@ -181,5 +182,28 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
       .toEqual({ since: CUT, backfillUntil: 4, backfillAfter: 0, backfilledAt: null });
     expect(setDirectoryLakeCapture(d.sql, ['admin_log'], CUT, { archive: false }).archive).toBe('disabled');
     expect(() => advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 4, done: true }, CUT)).toThrow(/archive is off/);
+  });
+
+  it('prunes the admin log only to its own window, never the default, and only once its archive is whole', async () => {
+    const d = directory();
+    d.link('A1', 'T1');
+    await pass(d);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 1, done: true }, NOW);
+    const nowMs = Date.parse(NOW) + 50 * 86_400_000;
+    const prune = async (windows?: { admin_log: number }) => {
+      const out = report();
+      await sweepDirectoryLake(d.admin, actor, {
+        sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'], nowMs,
+        ...(windows ? { windows } : {}),
+      }, out);
+      return out.pruned;
+    };
+    // 50 days on, the default window would take A1; the admin log has none until one is chosen.
+    expect(await prune()).toEqual({ admin_log: 'no-window' });
+    expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 'not-archived' });
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 1, done: true }, NOW);
+    expect(await prune({ admin_log: 60 })).toEqual({ admin_log: 0 });
+    expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 1 });
+    expect(d.sql(`SELECT id FROM _substrat_admin_log`, [])).toEqual([]);
   });
 });

@@ -17,8 +17,9 @@ because the rest can carry names, external ids and typed text that no erasure re
 lake file (#3481). So the lake's copy is not the record, and the owner decided on 2026-12-08 that the
 directory keeps every admin row until the lake holds a whole archive of it.
 
-This is that archive, and the proof it is whole. Nothing here deletes or moves a row out of the
-directory. A window on the admin log is a later switch, and the owner's choice.
+This is that archive, the proof it is whole, and the window that may follow it. The archive deletes
+nothing from the directory. The window does, behind switches that are off in every environment, and
+its length is the owner's choice.
 
 ## What the archive is
 
@@ -95,5 +96,55 @@ resumed. Run it in TEST first and read the result before PROD.
 already in the lake keep their sealed copies, which only the directory's keys open. Switching it on
 again starts a new walk from row 0.
 
-**Not part of this runbook.** Shredding an owner's archive, and any window that deletes admin rows from
-the directory. Both are decisions for the owner, and neither has a switch yet.
+**Not part of this runbook.** Shredding an owner's archive is the owner's decision, and has no switch.
+
+## The admin log's window
+
+Once the archive is whole, the directory may keep only a window of the admin log, the rest being in
+the lake: its projection for every reader, and its whole row sealed for whoever holds the key. **No
+window is chosen.** `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset in every environment, and with it unset
+nothing of the admin log is pruned, whatever else is switched on.
+
+The prune takes the admin log only when every one of these holds, and the pass logs the first that
+does not (`prunableDirectoryDatasets`):
+
+1. `DIRECTORY_LAKE_PRUNE` names `admin_log`. `all` does not count: the switch is set after the census.
+2. `DIRECTORY_LAKE_ADMIN_ARCHIVE=on`.
+3. `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is a whole number of days, at least 35 (the window every other
+   data set keeps) and at most 3650. There is no default.
+4. `DIRECTORY_LAKE_READS` is `on` for `admin_log`, so a staff read of its history turns to the lake for
+   the rows the prune takes. Without a window the admin log's reads stay `compare` under `on`, as
+   before.
+
+Then the kernel's verdict decides, row by row, as for every data set. It deletes nothing unless the
+admin log captures, its capture backfill and the **archive's** backfill have both ended (`not-archived`
+otherwise), and none of its rows older than the cut is still queued. The cut is
+`DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` before now. The history reads and the census's default cut use the
+same window, because the worker hands the pass and the API the same windows.
+
+What a read of a pruned admin row returns is its **projection**: `before` and `after` without the
+fields #3481 drops. The whole row is in the sealed archive, and no staff read opens it yet.
+
+## Runbook: the window
+
+**A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
+They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
+and only after the archive runbook above has ended there.
+
+1. **The owner chooses the length**, and the reason is recorded where the decision is (K-70's record,
+   or its issue).
+2. **Census, with that length.** `GET /api/directory-lake/census?dataset=admin_log&before=<now − days>`,
+   walked from `after=0` until `done`. Every page must have `missing: []`, and `verdict.refused` must be
+   null. Missing keys mean the lake does not hold rows the prune would delete: stop and find out why.
+3. **Check one sealed row by hand** (the archive runbook's step 6), for a row older than the cut.
+4. **Switch the reads.** `DIRECTORY_LAKE_READS` with `admin_log:on` (in the list form, beside whatever
+   it already names). Deploy and read `GET /admin-log` across the cut: older rows come from the lake.
+5. **Switch the window.** Set `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS=<days>`, and add `admin_log` by name to
+   `DIRECTORY_LAKE_PRUNE`, in one reviewed change. Deploy. The next pass logs either a refusal or
+   `pruned.admin_log` with a count. Each pass deletes at most a pass's batches, oldest first, each with a
+   `pruneDirectoryLake` admin row.
+6. **Watch** the first passes' `pruned.admin_log`, and the console's admin log, for a day.
+
+**To stop.** Unset `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, or take `admin_log` off `DIRECTORY_LAKE_PRUNE`.
+The next pass prunes nothing more of it. Rows already pruned are not brought back: they are in the
+lake, as their projection and, sealed, whole.

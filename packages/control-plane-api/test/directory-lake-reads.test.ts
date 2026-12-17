@@ -7,6 +7,7 @@ import type { AuditLogFilter, HostAdmin } from '@substrat-run/kernel';
 import {
   compileDirectoryLakeQuery,
   parseDirectoryLakeReads,
+  parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   queryDirectoryLake,
   readAdminLogHistory,
@@ -109,6 +110,19 @@ describe('admin log history across the window (K-70)', () => {
     expect(reported[0]).toEqual({ compare: 'admin_log', directory: 2, lake: 1, missing: ['A2'], first: 'A2' });
   });
 
+  it('once its window is allowed, on reads the admin rows before that window from the lake, cut at its own length', async () => {
+    // Pruned to 60 days: the directory keeps B0 (46 days old, past the default 35) and the new rows.
+    const MID = '2026-10-10T00:00:00.000Z';
+    const kept = [entry('B0', MID), entry('B1', NEW), entry('B2', NEW)];
+    const { admin } = adminOf(kept);
+    const lake = lakeOf([entry('A1', OLD), entry('A2', OLD), ...kept]);
+    const windowed = { ...deps(admin, lake.engine, 'on'), windows: { admin_log: 60 } };
+    expect((await readAdminLogHistory(windowed, { limit: 10 })).map((e) => e.id)).toEqual(['A1', 'A2', 'B0', 'B1', 'B2']);
+    expect(lake.queries.every((q) => q.includes(`at < '${new Date(NOW - 60 * 86_400_000).toISOString()}'`))).toBe(true);
+    // Without its window, the admin log is read as compare: the rows the prune took are not there.
+    expect((await readAdminLogHistory(deps(admin, lake.engine, 'on'), { limit: 10 })).map((e) => e.id)).toEqual(['B0', 'B1', 'B2']);
+  });
+
   it('compare answers from the directory and reports the rows the lake does not hold', async () => {
     const { admin } = adminOf(all);
     const lake = lakeOf([all[0]!]);
@@ -131,7 +145,7 @@ describe('the reads switch (K-70)', () => {
 
 describe('which data sets the prune may take (K-70)', () => {
   it('allows only a data set whose history is read from the lake and whose lake row is whole, and only while reads are on', () => {
-    const projection = 'its lake row is a projection, so the directory keeps the whole record (#3481)';
+    const projection = 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)';
     expect(prunableDirectoryDatasets(['admin_log', 'ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'], 'on')).toEqual({
       allowed: ['ops_failures', 'sweep_runs', 'model_usage', 'cost_days', 'access_log'],
       refused: [{ dataset: 'admin_log', reason: projection }],
@@ -151,5 +165,25 @@ describe('which data sets the prune may take (K-70)', () => {
       allowed: ['sweep_runs'],
       refused: [{ dataset: 'access_log', reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' }],
     });
+  });
+
+  it('allows the admin log only when named, archived whole, given a window and read on, and refuses it with the first that is missing', () => {
+    const ready = { archive: true, windowDays: 90 };
+    const judge = (setting: Parameters<typeof prunableDirectoryDatasets>[1], adminLog: { archive: boolean; windowDays: number | null }, all = false) =>
+      prunableDirectoryDatasets(['admin_log'], setting, all, adminLog).refused[0]?.reason ?? 'allowed';
+    expect(judge('on', ready, true)).toBe('the admin log is pruned only when the switch names it, after its census; all does not');
+    expect(judge('on', { ...ready, archive: false })).toMatch(/whole archive is off/);
+    expect(judge('on', { ...ready, windowDays: null })).toBe('no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)');
+    expect(judge(parseDirectoryLakeReads('admin_log:compare'), ready)).toBe('DIRECTORY_LAKE_READS is compare for it, not on');
+    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toBe('allowed');
+  });
+
+  it('reads the admin window as off unless it is a whole number of days no shorter than the default window', () => {
+    for (const off of [undefined, '', ' off ']) expect(parseDirectoryLakeAdminWindow(off)).toBeNull();
+    expect(parseDirectoryLakeAdminWindow('35')).toBe(35);
+    expect(parseDirectoryLakeAdminWindow(' 400 ')).toBe(400);
+    for (const bad of ['34', '0', '-40', '40.5', '1e3', '3651', 'on', '90d']) {
+      expect(() => parseDirectoryLakeAdminWindow(bad), bad).toThrow(/admin window/);
+    }
   });
 });
