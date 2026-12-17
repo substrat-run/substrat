@@ -1,47 +1,31 @@
 /**
- * K-69, step 4: the switch that hands the intent and lake drains to the scopes' own wakes, and what
- * a scope's kick is answered (`src/scope-wake.ts`).
+ * K-69, step 4: who owns the intent and lake drains, the scopes' own wakes or the pass, and what a
+ * scope's kick is answered (`src/scope-wake.ts`). The lake is the pass's in code.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { MAX_PENDING_PLATFORM_REQUESTS, platformRequestId, principalId, scopeId, tenantId, type PlatformRequest } from '@substrat-run/contracts';
 import { drainScopePlatformRequests, type PlatformRequestHandler } from '@substrat-run/control-plane-api';
 import { ulid } from '@substrat-run/kernel';
-import { SCOPE_WAKE_CHECK_GRACE_MS, intentCheckTally, scopeWakeAnswerOf, scopeWakeCheckLogOf, scopeWakePhasesOf } from '../src/scope-wake.js';
+import { SCOPE_WAKE_CHECK_GRACE_MS, intentCheckTally, scopeWakeAnswerOf, scopeWakeCheckLogOf } from '../src/scope-wake.js';
 
-describe('SCOPE_WAKE_PHASES', () => {
-  it('names nothing by default, and a word it does not know leaves that phase with the pass', () => {
-    expect(scopeWakePhasesOf(undefined)).toEqual({ platformRequests: false, events: false });
-    expect(scopeWakePhasesOf(' platform-requests , events ')).toEqual({ platformRequests: true, events: true });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect(scopeWakePhasesOf('event,platform-requests')).toEqual({ platformRequests: true, events: false });
-    expect(warn).toHaveBeenCalledOnce();
-    warn.mockRestore();
-  });
-
-  it('hands a phase to the scope only when this deployment can run it from the drain object', () => {
-    const both = { platformRequests: true, events: true };
-    expect(scopeWakeAnswerOf(both, { kick: true, ship: true })).toEqual({ platformRequests: 'scope', events: 'scope' });
-    expect(scopeWakeAnswerOf(both, { kick: true, ship: false })).toEqual({ platformRequests: 'scope', events: 'pass' });
-    expect(scopeWakeAnswerOf(both, { kick: false, ship: true })).toEqual({ platformRequests: 'pass', events: 'pass' });
-    expect(scopeWakeAnswerOf({ platformRequests: false, events: false }, { kick: true, ship: true })).toEqual({
-      platformRequests: 'pass',
-      events: 'pass',
-    });
+describe('who owns each phase', () => {
+  it('hands the intents to the scope wherever the drain object is bound, and the lake to the pass always', () => {
+    expect(scopeWakeAnswerOf({ kick: true })).toEqual({ platformRequests: 'scope', events: 'pass' });
+    expect(scopeWakeAnswerOf({ kick: false })).toEqual({ platformRequests: 'pass', events: 'pass' });
   });
 });
 
 describe('the pass check', () => {
-  it('counts each kind of scope apart, and logs only the phases it checked, zeros included', () => {
+  it('counts each kind of scope apart, and logs the intent phase only when it is checked', () => {
     const tally = intentCheckTally();
     tally.add({});
     tally.add({ leftToScope: 2 });
     tally.add({ leftToScope: 1, overdue: 1, unwoken: 3 });
     tally.add({ crowded: 16 });
-    expect(scopeWakeCheckLogOf(tally, null)).toEqual({
+    expect(scopeWakeCheckLogOf(tally)).toEqual({
       platformRequests: { held: 2, heldIntents: 3, rescued: 1, rescuedIntents: 1, unwoken: 1, unwokenIntents: 3, crowded: 1, crowdedIntents: 16 },
     });
-    expect(scopeWakeCheckLogOf(null, { held: 0, heldEvents: 0, rescued: 0 })).toEqual({ events: { held: 0, heldEvents: 0, rescued: 0 } });
-    expect(scopeWakeCheckLogOf(null, undefined)).toBeNull();
+    expect(scopeWakeCheckLogOf(null)).toBeNull();
   });
 });
 
@@ -134,7 +118,7 @@ describe('check mode over a mixed fleet (#3461)', () => {
       for (const s of scopes) {
         tally.add(await drain(s, { holdFrom, scopeWokeAt: async () => s.wokeAt }));
       }
-      tallies.push(scopeWakeCheckLogOf(tally, null)!.platformRequests as Record<string, number>);
+      tallies.push(scopeWakeCheckLogOf(tally)!.platformRequests as Record<string, number>);
     }
     return { scopes, tallies, refused: Object.fromEntries(scopes.filter((s) => s.refused > 0).map((s) => [s.name, s.refused])) };
   };

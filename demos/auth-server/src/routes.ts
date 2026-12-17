@@ -21,8 +21,7 @@
  * and removes an app's machine client (#3134), and `/internal/managed-client` ensures and
  * removes a managed tenant's sign-in client (#3261), and `/internal/studio-client` ensures
  * and removes the studio's sign-in client for a tenant (D-94), and `/internal/platform-requests` (list,
- * history, settle) is the platform's drain over the issuer's intent journal (#3374), and
- * `/internal/delivery-comparison` is the staff shadow comparison over its broker (#3695);
+ * history, settle) is the platform's drain over the issuer's intent journal (#3374);
  * every OTHER `/internal/*` path answers a JSON 501 — NEVER the SPA fallback. (A platform
  * call once fell through to the SPA catch-all, returned 200 text/html, and surfaced as
  * "Provisioning failed — internal error" in the dashboard. The fallback route and its
@@ -31,6 +30,7 @@
 import { Hono, type Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
+import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import {
   tenantId,
   scopeId,
@@ -57,14 +57,13 @@ import {
   previewClientRetire,
   substratError,
   TOKEN_EXCHANGE_GRANT_TYPE,
-  DELIVERY_COMPARISON_PATH,
   ISSUER_DELIVERY_MODE_PATH,
   ISSUER_MAIL_BROKER_AFTER_HEADER,
   ISSUER_MAIL_BROKER_START,
   environmentName,
 } from '@substrat-run/contracts';
-import { brokerName, comparisonSince } from '@substrat-run/kernel';
-import { isToldDeliveryMode } from './broker-handoff.js';
+import { brokerName } from '@substrat-run/kernel';
+import { toldDeliveryModeOf } from './broker-handoff.js';
 import {
   readRoutedNode,
   RouterAssertionError,
@@ -146,7 +145,28 @@ function assertPlatform(env: Env, req: Request): void {
   }
 }
 
+// Accepted only inside an authenticated platform call. Never read from config.
+const installerSetup = z.object({ scopeId, principal: principalId, predecessor: principalId.optional(), expiresAt: z.number().int() });
+
+function checkSetup(scope: string, entries: { key: string; value: string }[], proof?: z.infer<typeof installerSetup>, owner?: string) {
+  const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
+  if (!proof && !Object.hasOwn(values, 'ADMIN_PASSWORD')) return;
+  const now = Date.now();
+  if (!proof || !secretMatches(proof.scopeId, scope) || (owner && !secretMatches(proof.principal, owner)) ||
+      proof.expiresAt <= now || proof.expiresAt > now + 60_000) {
+    throw new HTTPException(403, { message: 'Save the initial credentials from the installing account.' });
+  }
+  if (values.ADMIN_PASSWORD === undefined) return;
+  if (!z.string().email().safeParse(values.ADMIN_EMAIL?.trim()).success) {
+    throw new HTTPException(400, { message: 'Provide the admin email with the password.' });
+  }
+  if (values.ADMIN_PASSWORD.length < 8 || values.ADMIN_PASSWORD.length > 128) {
+    throw new HTTPException(400, { message: 'Admin password must be at least 8 and at most 128 characters.' });
+  }
+}
+
 const provisionInstanceBody = z.object({
+  installerSetup: installerSetup.optional(),
   tenantId,
   scopeId,
   owner: principalId,
@@ -157,6 +177,7 @@ const provisionInstanceBody = z.object({
 });
 
 const configureInstanceBody = z.object({
+  installerSetup: installerSetup.optional(),
   scopeId,
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
@@ -184,35 +205,10 @@ app.use('*', async (c, next) => {
   await next();
 });
 
-/**
- * Pre-auth state: is the issuer awaiting its first administrator, and is self-service
- * sign-up open? The SPA picks between "create the first admin", "sign in" and "sign up"
- * from this one read — all three screens are reachable by someone with no session, so it
- * is the one route here that authenticates nobody.
- */
 app.get('/api/setup-state', async (c) => c.json(await issuerFor(c.env, c.req.raw).issuerState()));
 
-/**
- * Create the first administrator — allowed only while the issuer has zero users (the DO
- * enforces this fail-closed). After this, all account creation goes through the admin API,
- * which requires an existing admin.
- */
-app.post('/api/setup', async (c) => {
-  const body = await c.req.json<{ email?: string; password?: string; name?: string }>();
-  if (!body.email || !body.password || !body.name) {
-    throw new HTTPException(400, { message: 'email, password and name are required' });
-  }
-  if (body.password.length < 8) throw new HTTPException(400, { message: 'password must be at least 8 characters' });
-  try {
-    const { id } = await issuerFor(c.env, c.req.raw).setupFirstAdmin(new URL(c.req.url).origin, {
-      email: body.email,
-      password: body.password,
-      name: body.name,
-    });
-    return c.json({ ok: true, id }, 201);
-  } catch (e) {
-    throw new HTTPException(409, { message: e instanceof Error ? e.message : 'setup failed' });
-  }
+app.post('/api/setup', () => {
+  throw new HTTPException(403, { message: 'The installer completes setup in the dashboard.' });
 });
 
 /**
@@ -446,11 +442,16 @@ app.all('/scim/v2/*', (c) => issuerFor(c.env, c.req.raw).fetch(c.req.raw));
 app.post('/internal/provision', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = provisionInstanceBody.parse(await c.req.json());
-  await stubFor(c.env, body.scopeId).provisionInstance(
+  const config = body.config ? Object.entries(body.config).map(([key, value]) => ({ key, value })) : undefined;
+  checkSetup(body.scopeId, config ?? [], body.installerSetup, body.owner);
+  const issuer = stubFor(c.env, body.scopeId);
+  await issuer.provisionInstance(
     { tenantId: body.tenantId, scopeId: body.scopeId, slug: body.slug, name: body.name },
-    body.config ? Object.entries(body.config).map(([key, value]) => ({ key, value })) : undefined,
+    config,
+    body.installerSetup?.principal,
   );
-  return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, owner: body.owner }, 201);
+  const result = body.installerSetup ? { administratorReady: !(await issuer.issuerState()).needsSetup } : undefined;
+  return c.json({ tenantId: body.tenantId, scopeId: body.scopeId, owner: body.owner, result }, 201);
 });
 
 /**
@@ -502,12 +503,16 @@ app.post('/internal/reconcile', async (c) => {
 app.post('/internal/configure', async (c) => {
   assertPlatform(c.env, c.req.raw);
   const body = configureInstanceBody.parse(await c.req.json());
-  const outcome = await stubFor(c.env, body.scopeId).setInstanceConfig(body.entries);
+  checkSetup(body.scopeId, body.entries, body.installerSetup);
+  const issuer = stubFor(c.env, body.scopeId);
+  const proof = body.installerSetup;
+  const outcome = await issuer.setInstanceConfig(body.entries, proof?.predecessor ?? proof?.principal);
   // Everything else in the delivery is applied. The relay entry was not, and the detail says why:
   // no secret held or one rotated out (the platform rotates and sends it again), or a secret older
   // than the one held (`@substrat-run/contracts`, social-relay.ts; #3275).
   if (outcome?.socialRelayRefused) return problemResponse(c, substratError('conflict', outcome.socialRelayRefused));
-  return c.json({ applied: body.entries.length });
+  const administratorReady = proof ? !(await issuer.issuerState()).needsSetup : undefined;
+  return c.json({ applied: body.entries.length, administratorReady });
 });
 
 /**
@@ -721,9 +726,10 @@ app.get('/internal/platform-requests', async (c) => {
   const q = platformRequestsQuery.parse({ tenantId: c.req.query('tenantId'), scopeId: c.req.query('scopeId') });
   // #3695: the delivery mode the drain tells on its read. A value this issuer does not know is
   // ignored, never refused: the read is the drain's, and the mode is told again on the next one.
-  const told = c.req.query('broker');
+  // Shadow, from a control plane from before K-74 retired it, is off.
+  const told = toldDeliveryModeOf(c.req.query('broker'));
   const named = environmentName.safeParse(c.req.query('brokerEnvironment'));
-  const broker = isToldDeliveryMode(told) ? {
+  const broker = told ? {
     mode: told,
     ...(named.success ? { environment: named.data } : {}),
     ...(c.req.query('issuerMailBroker') === 'true' ? { issuerMail: true as const } : {}),
@@ -766,38 +772,6 @@ app.post('/internal/platform-requests/settle', async (c) => {
     failure: body.failure ?? null,
   });
   return moved === null ? notThisIssuer(c, body.scopeId) : c.json({ ok: true });
-});
-
-/**
- * K-74, A5 (#3695): the staff shadow comparison for this deployment's tenant, the door vertical-host
- * answers for a kernel vertical (`DELIVERY_COMPARISON_PATH`), over the same broker: the one the
- * uploader supplies, forwarding to the shadow-only broker `worker.ts` registers, whose witness is
- * each issuer's journal. Ids, types and times; nothing of a mail. Gated like every route here.
- */
-app.get(DELIVERY_COMPARISON_PATH, async (c) => {
-  assertPlatform(c.env, c.req.raw);
-  const tenant = tenantId.parse(c.req.query('tenantId'));
-  const cursor = c.req.query('cursor') || undefined;
-  const named = c.req.query('environment');
-  const environment = named ? environmentName.parse(named) : undefined;
-  const scopeAsked = c.req.query('scopeId') || undefined;
-  const scope = scopeAsked === undefined ? undefined : scopeId.parse(scopeAsked);
-  const sinceAsked = c.req.query('since') || undefined;
-  const since = sinceAsked === undefined ? undefined : comparisonSince(sinceAsked);
-  if (since === null) return refuseStatus(c, 400, `since must be an ISO 8601 instant with a zone, not '${sinceAsked}'`);
-  if (scope !== undefined && cursor !== undefined) return refuseStatus(c, 400, 'a comparison of one scope takes no cursor');
-  const ns = c.env.SUBSTRAT_DELIVERY_BROKER;
-  if (!ns) return refuseStatus(c, 404, 'this deployment runs no delivery broker (K-74)');
-  const broker = ns.get(ns.idFromName(brokerName(tenant, c.env.SUBSTRAT_VERTICAL ?? 'vertical', environment))) as {
-    deliveryComparison(o: { cursor?: string; scopeId?: string; since?: string }): Promise<unknown>;
-  };
-  const out = await broker.deliveryComparison({
-    ...(cursor ? { cursor } : {}),
-    ...(scope !== undefined ? { scopeId: scope } : {}),
-    ...(since !== undefined ? { since } : {}),
-  });
-  if (out == null) return refuseStatus(c, 501, "this deployment's delivery broker records nothing to compare (#3471). Redeploy it");
-  return c.json(out as object);
 });
 
 app.all('/internal/*', (c) =>

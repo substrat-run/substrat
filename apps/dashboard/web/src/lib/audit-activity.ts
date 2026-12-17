@@ -18,14 +18,14 @@ import { shortId } from './format';
 const PAST: Record<string, string> = {
   activate: 'activated', add: 'added', admit: 'admitted', approve: 'approved', archive: 'archived', assign: 'assigned', backfill: 'backfilled',
   begin: 'began', bind: 'bound', clear: 'cleared', confirm: 'confirmed', consume: 'consumed', create: 'created', define: 'defined', delete: 'deleted',
-  discard: 'discarded', drain: 'drained', end: 'ended', erase: 'erased', grant: 'granted', import: 'imported', link: 'linked',
+  discard: 'discarded', drain: 'drained', end: 'ended', erase: 'erased', give: 'gave', grant: 'granted', import: 'imported', link: 'linked',
   manage: 'managed', mark: 'marked', mint: 'minted', move: 'moved', promote: 'promoted', provision: 'provisioned',
   prune: 'pruned', publish: 'published', put: 'put', reap: 'reaped', reassert: 'reasserted', reconcile: 'reconciled', record: 'recorded',
   rebuild: 'rebuilt', redrain: 'redrained', redrive: 'redrove', register: 'registered', reject: 'rejected', remove: 'removed', roll: 'rolled',
   request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', resume: 'resumed', revoke: 'revoked', rewind: 'rewound',
-  send: 'sent', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
+  send: 'sent', select: 'selected', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
   unassign: 'unassigned', unbind: 'unbound', unlink: 'unlinked', unsuspend: 'unsuspended', update: 'updated', upload: 'uploaded',
-  walk: 'walked',
+  walk: 'walked', withdraw: 'withdrew',
 };
 
 /**
@@ -36,6 +36,8 @@ const PAST: Record<string, string> = {
 export const WRITTEN_SENTENCES: ReadonlyMap<string, { words: string; app: string }> = new Map([
   ['issueProjectClone', { words: 'received read access to clone the source', app: 'of' }],
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
+  // D-92 Q3: an app's developer read one of the team's traces under a support grant the team gave.
+  ['readUnderSupportGrant', { words: 'read a trace under a support grant', app: 'in' }],
 ]);
 
 /** An action key split into lower-case words: `bindScopeVersion` → `['bind', 'scope', 'version']`. */

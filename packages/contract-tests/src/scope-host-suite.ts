@@ -48,6 +48,7 @@ import {
   MAX_PLATFORM_REQUEST_KIND_BYTES,
   SCOPE_TABLE_PAGE_MAX,
   type ScopeId,
+  type ConnectionId,
   type TenantId,
   type ModelUsageLine,
   unheldMigrationDigest,
@@ -12287,6 +12288,80 @@ export function scopeHostContractSuite(
           expect(rows[0]!.actor).toBe(staff);
           expect(rows[0]!.after).toEqual(step);
         }
+      });
+
+      it('moves a connection between releases by compare-and-set, and revokes one only while no live connection holds it', async () => {
+        const tenant = ulid() as TenantId;
+        const id = ulid() as ConnectionId;
+        const provider = `docbox-${id.slice(-10).toLowerCase()}`;
+        const [first, second] = ['a'.repeat(64), 'b'.repeat(64)] as [string, string];
+        await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'Acme' });
+        await host.admin.createConnection(staff, { id, tenantId: tenant, vertical: 'todo', provider, label: 'Docbox', secret: { apiKey: 'k' } });
+        const held = async () => (await host.admin.listConnections(staff, { tenantId: tenant, includeRevoked: true }))[0]!.releaseDigest;
+        const move = (from: string | null, to: string) =>
+          host.admin.selectOutsideConnectorRelease!(staff, { connectionId: id, from, to, approvalId: 'A1' });
+        const moves = () => host.admin.auditLog(staff, { tenantId: tenant, action: 'selectOutsideConnectorRelease' });
+        const revoke = async (digest: string) => (await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        })).connections;
+        const revokes = async (digest: string) =>
+          (await host.admin.auditLog(staff, { action: 'revokeOutsideConnectorRelease' })).filter((r) => (r.after as { digest?: string }).digest === digest).length;
+
+        expect(await held()).toBeNull();
+        expect(await move(first, second)).toBe(false);
+        expect(await moves()).toEqual([]);
+        expect(await move(null, first)).toBe(true);
+        expect(await held()).toBe(first);
+        expect(await revoke(first)).toEqual([id]);
+        expect(await revokes(first)).toBe(0);
+        expect(await move(first, second)).toBe(true);
+        expect((await moves()).map((r) => [r.before, r.after]).find(([before]) => (before as { digest: unknown }).digest === first))
+          .toEqual([{ digest: first }, { id, provider, digest: second, approvalId: 'A1' }]);
+        expect(await revoke(first)).toEqual([]);
+        expect(await revokes(first)).toBe(1);
+
+        // A revoked connection holds nothing back, and is moved no more.
+        await host.admin.revokeConnection(staff, id);
+        expect(await move(second, first)).toBe(false);
+        expect(await revoke(second)).toEqual([]);
+        expect(await held()).toBe(second);
+      });
+
+      it('stamps a delivery with the release of its first start, holds a revoke on it until it settles, and keeps start leases', async () => {
+        const tenant = ulid() as TenantId;
+        const id = ulid() as ConnectionId;
+        const provider = `docbox-${id.slice(-10).toLowerCase()}`;
+        const [first, second] = ['c'.repeat(64), 'd'.repeat(64)] as [string, string];
+        const key = `${tenant}/scope/${ulid()}`;
+        const start = (digest: string, delivery = true) =>
+          host.admin.beginOutsideConnectorStart!({ provider, digest, connectionId: id, leaseMs: 5_000, ...(delivery ? { delivery: { key, tenantId: tenant } } : {}) });
+        const revoke = (digest: string) => host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        });
+
+        // The first start stamps the release; a retry after the connection moved still runs it.
+        const a = await start(first);
+        expect(a.digest).toBe(first);
+        const b = await start(second);
+        expect(b.digest).toBe(first);
+        expect(Date.parse(b.leaseExpiresAt)).toBeGreaterThanOrEqual(Date.parse(a.leaseExpiresAt));
+
+        // Both starts are in flight; ending one leaves the other's lease as what a revoke waits for.
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBe(b.leaseExpiresAt >= a.leaseExpiresAt ? b.leaseExpiresAt : a.leaseExpiresAt);
+        await host.admin.endOutsideConnectorStart!(a.startId);
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBe(b.leaseExpiresAt);
+        await host.admin.endOutsideConnectorStart!(b.startId);
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBeNull();
+
+        // The stamp holds a normal revoke back until the delivery settles; another release is not held.
+        expect(await revoke(first)).toEqual({ connections: [], deliveries: [key] });
+        expect(await revoke(second)).toEqual({ connections: [], deliveries: [] });
+        await host.admin.settleOutsideConnectorDelivery!(key);
+        expect(await revoke(first)).toEqual({ connections: [], deliveries: [] });
+
+        // A start for no delivery stamps nothing, and runs the release it names.
+        expect((await start(second, false)).digest).toBe(second);
+        await expect(() => host.admin.beginOutsideConnectorStart!({ provider, digest: first, connectionId: id, leaseMs: 60_000 })).rejects.toThrow(/lease/);
       });
     });
 

@@ -687,7 +687,14 @@ The writes still recording their row as a separate step, after the mutation, are
   `recordOutsideConnectorRelease` (`uploadOutsideConnectorRelease`,
   `approveOutsideConnectorRelease`, `revokeOutsideConnectorRelease`, #2614) writes only the row,
   and the row is the whole record: the bytes it names are in an object store, and a release's live
-  approval is read back from the newest approval or revoke row naming its digest.
+  approval is read back from the newest approval or revoke row naming its digest. A normal revoke is
+  instead judged and written in one directory unit, refused while a live connection holds the release
+  or a delivery stamped with it is still owed (`revokeOutsideConnectorReleaseUnlessSelected`), and a
+  connection's move between releases (`selectOutsideConnectorRelease`) writes its digest and its row in
+  one unit. The provider's hold around a release (`beginOutsideConnectorStart`,
+  `endOutsideConnectorStart`, `settleOutsideConnectorDelivery`, `outsideConnectorStartsPending`) writes
+  no row: a start's lease and a delivery's stamp are fleet machinery, as the drain's own records are,
+  and each is deleted when its call returns or its delivery settles.
 - **Mutations outside the directory**, which no directory transaction reaches: the scope-node
   `assignRole`, `grant`, `grantToOrg` and `grantToSystem` (the tuple lives in the scope's
   store), `mintCapability`, and anything that lands in D1 or R2. These stay two writes.

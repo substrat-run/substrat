@@ -455,8 +455,8 @@ export class TenantPlane {
    * deployment holding the scope's DO. 501 means "this app has no live-config support";
    * the caller treats that as authored-but-not-delivered, not as a failure.
    */
-  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>): Promise<void> {
-    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries });
+  configureInstance(scopeId: ScopeId, entries: Array<{ key: string; value: string }>, installer?: PrincipalId, predecessor?: PrincipalId): Promise<void> {
+    return this.post(`/tenants/${this.tenantId}/scopes/${scopeId}/configure`, { entries, installer, predecessor });
   }
 
   /**

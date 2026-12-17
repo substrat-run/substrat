@@ -167,7 +167,7 @@ How the platform works **today** — present tense. A document here may not open
 | document | status | |
 |---|---|---|
 | [api-surface.md](architecture/api-surface.md) | `built` | Every app serves its own OpenAPI; Scalar renders it. |
-| [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `built` | The protocol that proves one controlled event of the pilot app reaches the lake through its broker, once, sealed and within seconds, with the drain shipping nothing; the read-only check behind it. |
+| [broker-lake-pilot.md](architecture/broker-lake-pilot.md) | `historical` | The protocol that proved one controlled event of the pilot app reached the lake through its broker, once, sealed and within seconds, with the drain shipping nothing. A record: the pilot is signed off and its check removed. |
 | [connections.md](architecture/connections.md) | `built` | The integrations hub: connections, connectors, executor runtime. |
 | [console-data-source.md](architecture/console-data-source.md) | `building` | One query-first contract the console's views read; each source declares what it can answer. |
 | [control-plane.md](architecture/control-plane.md) | `built` | The shared platform layer N per-app deployments sit on. |
@@ -175,6 +175,7 @@ How the platform works **today** — present tense. A document here may not open
 | [dashboard-teams.md](architecture/dashboard-teams.md) | `built` | One login, many teams; team = tenant. |
 | [dashboard.md](architecture/dashboard.md) | `built` | The tenant-facing self-service surface. apps/dashboard. |
 | [dependency-policy.md](architecture/dependency-policy.md) | `built` | Peer vs direct dependencies, and the declared-deps gate. |
+| [directory-object-export.md](architecture/directory-object-export.md) | `building` | Where a directory object's export goes, one set of destinations per jurisdiction, and the runbook for giving a jurisdiction its own. |
 | [error-model.md](architecture/error-model.md) | `built` | One error model — RFC 9457 problem+json, a closed code taxonomy, typed throws that survive the RPC hop. |
 | [generated-entry.md](architecture/generated-entry.md) | `building` | An app's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
 | [kernel-design.md](architecture/kernel-design.md) | `canonical` | Technical shape of the plan's decisions, and the K log. |

@@ -110,6 +110,7 @@ export * from './control-plane.js';
 export * from './lake.js';
 export * from './trace.js';
 export * from './findings.js';
+export * from './support-grants.js';
 export * from './permission.js';
 // #2762: the id half of a tuple ref, which the kernel holds a noted transition's record to.
 export { OBJECT_ID } from './object-ref.js';
@@ -124,6 +125,7 @@ export * from './issuer-mail-broker.js';
 export * from './lake-sealer.js';
 export * from './supervisor-relay.js';
 export * from './supervisor-signed-relay.js';
+export * from './scope-facet-move.js';
 export * from './broker-dead-letters.js';
 export * from './broker-queue.js';
 export * from './relay-caller.js';

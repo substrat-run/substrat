@@ -13,6 +13,7 @@ import {
   ISSUE_RETENTION_DAYS,
   telemetryRetentionStatements,
   FINDINGS_DDL,
+  SUPPORT_GRANTS_DDL,
   SCOPE_STORAGE_DDL,
   retireScopeStorage,
   storageRetentionHorizon,
@@ -94,10 +95,21 @@ import {
   type MeterDayTakeInput,
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   type ConnectLinkKeyRow,
   assertFindingPage,
   assertFindingRuleExpiry,
   createFindingRule,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
   FINDING_RETENTION_DAYS,
   pruneFindings,
   listFindingRules,
@@ -120,6 +132,8 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  withPersonalUses,
+  withPersonalUsesOfTargets,
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
@@ -542,6 +556,7 @@ import {
   revokeConnectionIn,
   swapConnectorStateIn,
   tombstoneConnectionGrantsIn,
+  selectConnectorReleaseIn,
   updateConnectionSecretIn,
   type ConnectionAdminEntry,
   type ConnectionFilter,
@@ -651,9 +666,9 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
+import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
-import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
+import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
 /**
@@ -722,6 +737,7 @@ export interface ConnectionDoRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** `grantToConnection`'s directory half, as the coordinator hands it in (#2526). */
@@ -1655,7 +1671,8 @@ const DIRECTORY_DDL = `
     created_by           TEXT NOT NULL,
     created_at           TEXT NOT NULL,
     revoked_at           TEXT,
-    owner_scope_id       TEXT
+    owner_scope_id       TEXT,
+    release_digest       TEXT
   );
   -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
   -- kernel's fragment. Held back by planDirectoryDdl until owner_scope_id exists; on a
@@ -1720,6 +1737,9 @@ const DIRECTORY_DDL = `
   -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
   -- both adapters build the same table.
   ${CONNECT_LINKS_DDL}
+  -- #2614: the provider's hold around an outside connector release, and the release stamped on
+  -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+  ${OUTSIDE_CONNECTOR_HOLD_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -1849,6 +1869,8 @@ const DIRECTORY_DDL = `
   CREATE INDEX IF NOT EXISTS _substrat_issues_seen ON _substrat_issues (last_seen);
   -- #1748: tenant findings and their suppress rules - kernel-owned DDL (findings.ts).
   ${FINDINGS_DDL}
+  -- D-92 Q3: support grants - kernel-owned DDL (support-grants.ts).
+  ${SUPPORT_GRANTS_DDL}
   -- The durable sweep record (#1232): one row per unit outcome per pass - a
   -- connection swept/skipped/failed, a schedule fired/skipped/failed. What makes
   -- "when was this last swept" answerable after the log line rolls off. Pruned on
@@ -2157,6 +2179,9 @@ export const REPLIED_METHODS = [
   'linkIdentity',
   // #1748: refuses an expiry outside its bounds with validation_failed.
   'createFindingRule',
+  // D-92 Q3: refuses a window out of bounds or an app with no other developer (validation_failed),
+  // an app the tenant has no scope of (not_found), and one live grant too many (conflict).
+  'giveSupportGrant',
   // #2286: refuses a scope-store binding moved to another driver with conflict, and an unreadable manifest with unavailable.
   'insertVersion',
   'verticalScopeStores',
@@ -2240,6 +2265,8 @@ export const REPLIED_METHODS = [
   'insertConnectionAndAudit',
   'updateConnectionSecretAndAudit',
   'revokeConnectionAndAudit',
+  'selectConnectorReleaseAndAudit',
+  'revokeOutsideReleaseUnlessSelected',
   'linkIdentityAndAudit',
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
@@ -3487,6 +3514,9 @@ export class ControlPlaneDO extends DurableObject {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.addColumn('_substrat_connections', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.addColumn('_substrat_connections', 'release_digest TEXT');
     // builder-plane.md: which tenant owns a vertical (NULL = platform-owned).
     this.addColumn('verticals', 'owner_tenant TEXT');
     // The vertical's declared env-spec (moduleManifest.envSpec) as JSON, for config forms.
@@ -5694,14 +5724,18 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  // D-89 (row 14 step 3-3): each with the contracts its caller runs a use of with personal data, read
+  // here from the versions, which the tenant's own object does not hold (`withPersonalUses`).
   contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
-    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'contractsTo', targetScopeId });
-    return this.whenLevel(tenantId, () => contractBindingsToIn(this.kernelSql, tenantId, targetScopeId));
+    if (this.peersCutOver(tenantId)) {
+      return this.peerRead<ContractBindingTo[]>(tenantId, { kind: 'contractsTo', targetScopeId }).then((rows) => withPersonalUses(this.kernelSql, rows));
+    }
+    return this.whenLevel(tenantId, () => withPersonalUses(this.kernelSql, contractBindingsToIn(this.kernelSql, tenantId, targetScopeId)));
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
   contractBindingTargets(): ContractBindingsOfTarget[] {
-    return contractBindingTargetsIn(this.kernelSql);
+    return withPersonalUsesOfTargets(this.kernelSql, contractBindingTargetsIn(this.kernelSql));
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
@@ -8684,6 +8718,59 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * #2614 (outside-connectors.md §3, Q2): a connection's move to a release, when it is live and still
+   * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
+   */
+  selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id);
+    if (cut !== null) {
+      return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
+        .then((r) => 'changed' in r && r.changed);
+    }
+    return this.writeAndAudit(() => selectConnectorReleaseIn({ sql: this.sql }, id, from, to), audit);
+  }
+
+  /**
+   * A normal revoke of an outside release (§3): its row, only while no live connection holds the digest,
+   * judged and written in one unit. Answers the holders, at most `max`; none is a written revoke. For a
+   * cut-over tenant this reads the directory's copy of its connections, behind by at most a write still
+   * owed: a selection that slips past it is refused at every use, since the digest has no live approval.
+   */
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): { connections: string[]; deliveries: string[] } {
+    let holders: { connections: string[]; deliveries: string[] } = { connections: [], deliveries: [] };
+    this.writeAndAudit(() => {
+      const held = outsideReleaseHoldersIn(this.kernelSql, provider, digest, max, Date.now());
+      holders = { connections: [...held.connections], deliveries: [...held.deliveries] };
+      return holders.connections.length === 0 && holders.deliveries.length === 0;
+    }, audit);
+    return holders;
+  }
+
+  /**
+   * #2614 (outside-connectors.md §3): a start of a call into an outside release, the provider's shared
+   * hold. Its statements run in one turn with no await between them, so they commit together. Fleet
+   * machinery, unaudited, as the drain is.
+   */
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): OutsideConnectorStart {
+    return beginOutsideConnectorStartIn(this.kernelSql, ask, { nowMs: Date.now(), startId: ulid() });
+  }
+
+  /** #2614: a start's call returned. */
+  endOutsideConnectorStart(startId: string): void {
+    endOutsideConnectorStartIn(this.kernelSql, startId);
+  }
+
+  /** #2614: a delivery settled, and the release it was stamped with is no longer held by it. */
+  settleOutsideConnectorDelivery(key: string): void {
+    settleOutsideConnectorDeliveryIn(this.kernelSql, key);
+  }
+
+  /** #2614: what a written revoke waits for, the latest lease end of the release's starts in flight. */
+  outsideConnectorStartsPending(provider: string, digest: string): string | null {
+    return outsideConnectorStartsPendingIn(this.kernelSql, provider, digest, Date.now());
+  }
+
+  /**
    * Tombstone the connection and DELETE the sealed blob.
    *
    * The row is evidence that a grant existed (K-21); the usable credential would
@@ -10198,7 +10285,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #1748: a findings mutation and the audit rows it hands back, in ONE unit (`auditedFindings`). */
-  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
+  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit | SupportGrantAudit) => void) => R): R {
     return this.ctx.storage.transactionSync(() => auditedFindings(this.ledgerStore(), entryOf(audit), run));
   }
 
@@ -10251,6 +10338,29 @@ export class ControlPlaneDO extends DurableObject {
       return this.ledgerFirst<FindingRuleChange | null>(tenantId, { kind: 'endFindingRule', ruleId, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
     }
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
+  }
+
+  /**
+   * D-92 Q3: a tenant's support grant for one app's developer, audited in the same unit. Kept in this
+   * directory for a tenant cut over too: no ledger family carries it yet (`directory-placement.ts`).
+   */
+  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry {
+    return this.audited(audit, (sql, write) => giveSupportGrant(sql, tenantId, input, grantedBy, at, write));
+  }
+
+  /** D-92 Q3: end one of a tenant's support grants now, audited in the same unit. */
+  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry | undefined {
+    return this.audited(audit, (sql, write) => revokeSupportGrant(sql, tenantId, grantId, revokedBy, at, write));
+  }
+
+  /** D-92 Q3: a tenant's support grants, newest first. */
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): SupportGrantEntry[] {
+    return listSupportGrants(doRedactionSql(this.sql), tenantId, activeAt, limit);
+  }
+
+  /** D-92 Q3: judge one read under a support grant, and write its admin row in the same unit on a yes. */
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntryInput): SupportReadOpening {
+    return this.audited(audit, (sql, write) => openSupportRead(sql, input, now, write));
   }
 
   /** #1748: a tenant's suppress rules. */

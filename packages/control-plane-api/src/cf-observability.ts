@@ -1,5 +1,6 @@
 import { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 import type { WireUpCallCountRow } from './wire-readiness.js';
+import type { PeerCallCountRow, PeerCallQueuedRow, PeerCallUnnamedRow } from './peer-call-read.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { cachedSource, cutOverSource, type AggregateSource, type CubeQuery, type CubeStore, type EgressCubeRow, type RequestCubeRow } from './aggregate-source.js';
 import { stableDeploymentRefFor } from './deploy.js';
@@ -231,6 +232,11 @@ interface CalculationPoint {
 interface Calculation {
   /** The alias the calculation was asked under (D-86 asks two at once and matches them by it). */
   alias?: string;
+  /**
+   * The query's Adaptive Bit Rate level (`result.statistics.abr_level`), copied onto each of its
+   * calculations; above 1 the store answered from a sample whatever each point's `sampleInterval` says.
+   */
+  abrLevel?: number;
   aggregates?: CalculationPoint[];
   series?: Array<{ time?: string; data?: CalculationPoint[] }>;
 }
@@ -1407,6 +1413,97 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
       const unattributed = Math.max(0, sum(total, () => true) - sum(attributed, (groups) => text(groups.get('deploymentRef')) !== null));
       return { since, until, rows, unattributed, sampled: estimated, complete: page.complete && total.complete && attributed.complete };
     },
+    /**
+     * D-90: the lines a target's door writes on a call another app made (`/internal/vertical-invoke`,
+     * `principalKind: 'vertical'`), counted, never fetched. A group-by drops a line whose field is
+     * null, so each count is its own filter grouped by the same keys, and what no group holds is the
+     * total less what the groups hold: lines naming no calling app (a target built before the field),
+     * and lines naming no target. A queued call (`peerQueued`) names its caller and is counted apart,
+     * out of `calls` and `emitted`, since the switch never refuses one.
+     */
+    async peerCallCounts({ since, until }) {
+      const timeframe = { from: Date.parse(since), to: Date.parse(until) };
+      const base: TelemetryFilter[] = [
+        { key: 'substrat', operation: 'eq', type: 'string', value: 'invocation' },
+        { key: 'path', operation: 'eq', type: 'string', value: '/internal/vertical-invoke' },
+        { key: 'principalKind', operation: 'eq', type: 'string', value: 'vertical' },
+      ];
+      let estimated = false;
+      let complete = true;
+      const text = (v: unknown) => (typeof v === 'string' && v !== '' ? v : null);
+      /** Counts by the keys' values, joined with NUL; a row missing any key is dropped. */
+      const grouped = async (extra: TelemetryFilter[], by: readonly string[]) => {
+        const calc = await queryCalculation([...base, ...extra], timeframe, { groupBys: by.map((value) => ({ type: 'string', value })), granularity: 1, chartType: 'timeseries', limit: GROUP_PAGE });
+        const counts = new Map<string, number>();
+        let points = 0;
+        estimated ||= (calc.abrLevel ?? 1) > 1;
+        for (const point of calc.series ?? []) {
+          for (const d of point.data ?? []) {
+            points += 1;
+            const n = countOf(d);
+            if (n === 0) continue;
+            estimated ||= sampled(d);
+            const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+            const values = by.map((k) => text(groups.get(k)));
+            if (values.some((v) => v === null)) continue;
+            const key = values.join('\u0000');
+            counts.set(key, (counts.get(key) ?? 0) + n);
+          }
+        }
+        complete &&= points < GROUP_PAGE;
+        return counts;
+      };
+      const named = ['vertical', 'operation', 'peerCaller'] as const;
+      const isQueued: TelemetryFilter = { key: 'peerQueued', operation: 'eq', type: 'boolean', value: true };
+      const wrote: TelemetryFilter = { key: 'eventCount', operation: 'gte', type: 'number', value: 1 };
+      // A queued line the control plane delivers names no target (a platform call carries none), so
+      // queued calls are counted by operation and caller, and kept out of `untargeted`.
+      const [calls, queued, queuedByCaller, query, notQuery, emitted, emittedQueued, targeted, total] = await Promise.all([
+        grouped([], named),
+        grouped([isQueued], named),
+        grouped([isQueued], ['operation', 'peerCaller']),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: true }], named),
+        grouped([{ key: 'peerQuery', operation: 'eq', type: 'boolean', value: false }], named),
+        grouped([wrote], named),
+        grouped([wrote, isQueued], named),
+        grouped([], ['vertical', 'operation']),
+        grouped([], ['principalKind']),
+      ]);
+      const rows: PeerCallCountRow[] = [];
+      const namedByTarget = new Map<string, number>();
+      for (const [key, n] of calls) {
+        const [target, operation, caller] = key.split('\u0000') as [string, string, string];
+        const pair = `${target}\u0000${operation}`;
+        namedByTarget.set(pair, (namedByTarget.get(pair) ?? 0) + n);
+        const sync = n - (queued.get(key) ?? 0);
+        if (sync <= 0) continue;
+        rows.push({
+          target,
+          operation,
+          caller,
+          calls: sync,
+          query: query.get(key) ?? 0,
+          notQuery: notQuery.get(key) ?? 0,
+          emitted: Math.max(0, (emitted.get(key) ?? 0) - (emittedQueued.get(key) ?? 0)),
+        });
+      }
+      const queuedRows: PeerCallQueuedRow[] = [...queuedByCaller].map(([key, n]) => {
+        const [operation, caller] = key.split('\u0000') as [string, string];
+        return { operation, caller, calls: n };
+      });
+      const unnamed: PeerCallUnnamedRow[] = [];
+      let targetedSum = 0;
+      for (const [key, n] of targeted) {
+        targetedSum += n;
+        const rest = n - (namedByTarget.get(key) ?? 0);
+        const [target, operation] = key.split('\u0000') as [string, string];
+        if (rest > 0) unnamed.push({ target, operation, calls: rest });
+      }
+      const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+      // Synchronous lines only: every line, less the queued ones, less the targeted synchronous ones.
+      const untargeted = sum(total) - sum(queuedByCaller) - (targetedSum - sum(queued));
+      return { since, until, rows, queued: queuedRows, unnamed, untargeted: Math.max(0, untargeted), sampled: estimated, complete };
+    },
     async serviceMetrics({ hours }) {
       const to = new Date();
       const from = new Date(to.getTime() - hours * 3_600_000);
@@ -2545,10 +2642,12 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     const json = JSON.parse(text) as {
       success?: boolean;
       errors?: Array<{ message?: string }>;
-      result?: { calculations?: Calculation[] };
+      result?: { calculations?: Calculation[]; statistics?: { abr_level?: unknown } };
     };
     if (json.success === false) throw telemetryFailure(502, text);
-    return json.result?.calculations ?? [];
+    const abr = json.result?.statistics?.abr_level;
+    const calcs = json.result?.calculations ?? [];
+    return typeof abr === 'number' ? calcs.map((c) => ({ ...c, abrLevel: abr })) : calcs;
   }
 
   /** A telemetry `events` query returning the raw events, filters passed through. */

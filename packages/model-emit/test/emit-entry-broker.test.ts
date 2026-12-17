@@ -22,13 +22,16 @@ describe('renderEntry with a supervised broker (#3466)', () => {
     expect(scopes).not.toMatch(/DeliveryBroker|brokerFacetCodeFrom|SUBSTRAT_BROKER_FACET/);
 
     const broker = renderEntry({ ...BASE, supervisor: { app: 'todo', broker: true } });
-    expect(broker).toContain("export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({ code: brokerFacetCodeFrom, app: 'todo' });");
-    expect(broker).toContain('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n');
+    expect(broker).toContain(
+      "export const DeliveryBrokerDO = defineDeliveryBrokerSupervisorDO({\n  code: brokerFacetCodeFrom,\n  app: 'todo',\n" +
+        '  relayHost: { modules: MODULES, permissions },\n});\nregisterSupervisedDeliveryBroker(DeliveryBrokerDO);',
+    );
+    expect(broker).toContain('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n  registerSupervisedDeliveryBroker,\n');
     expect(broker).toContain('  SUBSTRAT_BROKER_FACET?: string;\n  SUBSTRAT_DELIVERY_BROKER?: DurableObjectNamespace;\n');
     // Nothing else moves: removing the three blocks it adds gives the scope-only entry back.
     const without = broker
-      .replace('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n', '')
-      .replace(/\n\n\/\*\*\n \* The delivery broker[^]*?app: 'todo' \}\);/, '')
+      .replace('  brokerFacetCodeFrom,\n  defineDeliveryBrokerSupervisorDO,\n  registerSupervisedDeliveryBroker,\n', '')
+      .replace(/\n\n\/\*\*\n \* The delivery broker[^]*?registerSupervisedDeliveryBroker\(DeliveryBrokerDO\);/, '')
       .replace(/  \/\*\* The packaged broker facet[^\n]*\n  SUBSTRAT_BROKER_FACET\?: string;\n  SUBSTRAT_DELIVERY_BROKER\?: DurableObjectNamespace;\n/, '');
     expect(without).toBe(scopes);
   });

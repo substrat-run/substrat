@@ -241,7 +241,7 @@ async function openFor(deps: Pick<VerticalConnectorDeps, 'host'>, row: Connectio
 type OwnedConnection = Pick<Connection, 'id' | 'tenantId'>;
 
 /** The connector's state for one call — the connection's, or one scope's — without its storage prefix. */
-async function stateOf(host: ScopeHost, connection: OwnedConnection, scopeId: string | null): Promise<ConnectorCallState> {
+export async function stateOf(host: ScopeHost, connection: OwnedConnection, scopeId: string | null): Promise<ConnectorCallState> {
   const prefix = verticalConnectorStatePrefix(scopeId);
   const rows = await host.admin.listConnectorState(connection.id, prefix, { tenantId: connection.tenantId });
   const parsed = connectorCallState.safeParse(
@@ -346,7 +346,7 @@ async function answerOf(
  * Why `writes` may not land on the stored state of `scopeId` (null for the connection's own), or
  * null when the merged state (stored, then the writes, a `null` deleting) fits one call's cap.
  */
-async function stateCapAfter(
+export async function stateCapAfter(
   host: ScopeHost,
   connection: OwnedConnection,
   scopeId: string | null,
@@ -368,7 +368,7 @@ async function stateCapAfter(
 }
 
 /** The bindings the platform holds for a connection, tombstones and unreadable rows left out. */
-async function storedBindings(host: ScopeHost, connection: OwnedConnection): Promise<VerticalConnectorBinding[]> {
+export async function storedBindings(host: ScopeHost, connection: OwnedConnection): Promise<VerticalConnectorBinding[]> {
   const rows = await host.admin.listConnectorState(connection.id, VERTICAL_CONNECTOR_BINDING_PREFIX, { tenantId: connection.tenantId });
   return rows.flatMap((r) => {
     if (r.value === null) return [];
@@ -391,9 +391,13 @@ type BindingSweep = { skipped: true } | { busy: true } | { failed: string } | { 
  * since rows written under it exist. Fifteen minutes, a scheduled invocation's ceiling: a holder that
  * died blocks the scope's connector calls for at most one pass.
  */
-const SWEEP_LEASE_PREFIX = 'vc:sweep:';
+export const SWEEP_LEASE_PREFIX = 'vc:sweep:';
 const SWEEP_LEASE_MS = 15 * 60_000;
 const sweepLease = z.object({ holder: z.string(), until: z.string() });
+/** A scope's state lease as its holder keeps it: who holds it, and until when. */
+export type StateLease = z.infer<typeof sweepLease>;
+/** What taking and giving back a state lease reads: the directory, and the clock. Shared with the outside connectors' calls. */
+export type LeaseDeps = Pick<VerticalConnectorDeps, 'host' | 'now'>;
 
 /**
  * How long the call made under a state lease may run, from the lease's taking. The answer must
@@ -438,7 +442,7 @@ async function answeredBy<T>(deps: VerticalConnectorDeps, call: () => Promise<T>
 }
 
 /** Take the scope's state lease, or `null` when another call holds a live one. */
-async function claimStateLease(deps: VerticalConnectorDeps, connection: OwnedConnection, scopeId: string): Promise<z.infer<typeof sweepLease> | null> {
+export async function claimStateLease(deps: LeaseDeps, connection: OwnedConnection, scopeId: string): Promise<StateLease | null> {
   const key = `${SWEEP_LEASE_PREFIX}${scopeId}`;
   const held = await deps.host.admin.getConnectorState(connection.id, key, { tenantId: connection.tenantId });
   const now = Date.parse(deps.now());
@@ -450,7 +454,7 @@ async function claimStateLease(deps: VerticalConnectorDeps, connection: OwnedCon
 }
 
 /** Give the lease back, only if it is still this call's; a failed release just runs out. */
-async function releaseStateLease(deps: VerticalConnectorDeps, connection: OwnedConnection, scopeId: string, mine: z.infer<typeof sweepLease>): Promise<void> {
+export async function releaseStateLease(deps: LeaseDeps, connection: OwnedConnection, scopeId: string, mine: StateLease): Promise<void> {
   await deps.host.admin.swapConnectorState(connection.id, `${SWEEP_LEASE_PREFIX}${scopeId}`, mine, null, { tenantId: connection.tenantId }).catch(() => false);
 }
 
@@ -790,7 +794,7 @@ function probeOf(outcome: CallOutcome): ConnectionProbe {
   return probe.success ? probe.data : probeFailure('the connector answered a probe that does not read as one');
 }
 
-function scopeBindingOf(connection: Connection, b: VerticalConnectorBinding): ConnectionScopeBinding {
+export function scopeBindingOf(connection: Connection, b: VerticalConnectorBinding): ConnectionScopeBinding {
   return {
     ...b.options,
     operation: b.operation,

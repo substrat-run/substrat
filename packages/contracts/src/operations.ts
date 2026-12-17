@@ -4110,6 +4110,40 @@ export function declaredSurfaceOf(operationInputs: object | undefined): Declared
   return operationInputs === undefined ? undefined : DECLARED_SURFACES.get(operationInputs);
 }
 
+/**
+ * Track B (scope-facets.md §9): the inputs map of a module a host holds as its declaration rather than
+ * its code, as the script of an app whose scopes run as facets does. It records `surface`, where the
+ * module's map carried one, as `operationInputsOf` records the one it derives, so the host finds the
+ * same targets; a map with none, from the test seam, stays without. It has one
+ * entry for each of `withInput`, the operations that declared an input or a page. Every entry refuses
+ * to parse with `refusal(name)`: the facet holds the module's code and parses there. A `purges`
+ * operation's entry keeps the one strict field the host's purge check reads, and refuses the same way.
+ */
+export function declaredOperationInputs(
+  surface: DeclaredOperationSurface | undefined,
+  withInput: readonly string[],
+  refusal: (name: string) => string,
+): Readonly<Record<string, z.ZodType>> {
+  const refuse = (name: string) => () => {
+    throw new Error(refusal(name));
+  };
+  const inputs: Record<string, z.ZodType> = {};
+  for (const name of withInput) {
+    const target = surface?.targets[name];
+    inputs[name] =
+      target?.trashed === 'purges'
+        ? // The refusal sits in the field, which is read first whatever the input holds: on the object it
+          // would wait for the object to parse.
+          z.strictObject({ [target.idFrom]: z.unknown().superRefine(refuse(name)) })
+        : z.unknown().superRefine(refuse(name));
+  }
+  if (surface !== undefined) {
+    const targets = Object.fromEntries(Object.entries(surface.targets).map(([name, t]) => [name, Object.freeze({ ...t })]));
+    DECLARED_SURFACES.set(inputs, Object.freeze({ operations: Object.freeze([...surface.operations]), targets: Object.freeze(targets) }));
+  }
+  return Object.freeze(inputs);
+}
+
 // ---------------------------------------------------------------------------
 // Binding a composed engine's operations to this vertical's URLs.
 // ---------------------------------------------------------------------------

@@ -2689,10 +2689,10 @@ describe('drainScopePlatformRequests — the pending read names the delivery mod
       platformSecret: 'secret',
     });
     const ctx = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), vertical: 'auth-server', versionId: null, scope: INSTALL, lifecycle: LIVE } as never;
-    await drainScopePlatformRequests(client, { ...(ctx as object), broker: { mode: 'shadow', environment: 'staging' } } as never, {});
+    await drainScopePlatformRequests(client, { ...(ctx as object), broker: { mode: 'live', environment: 'staging' } } as never, {});
     await drainScopePlatformRequests(client, ctx, {});
     const [told, silent] = urls.map((u) => new URL(u, 'http://vertical').searchParams);
-    expect([told!.get('broker'), told!.get('brokerEnvironment')]).toEqual(['shadow', 'staging']);
+    expect([told!.get('broker'), told!.get('brokerEnvironment')]).toEqual(['live', 'staging']);
     expect([silent!.has('broker'), silent!.has('brokerEnvironment')]).toEqual([false, false]);
   });
 });

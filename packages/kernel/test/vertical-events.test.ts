@@ -43,6 +43,18 @@ describe('CrossVerticalRegistry — wiring refused at registration (#1705)', () 
     expect(r.handlersFor('acme/crm', 'crm.a').map((i) => i.moduleId)).toEqual(['@test/a']);
   });
 
+  it('recognizes a possible bare import without treating it as an exact handler', () => {
+    const r = new CrossVerticalRegistry();
+    const m = manifest('@test/a', { emits: [], consumes: [{ from: 'shop', type: 'shop.paid', schemaVersion: 1 }] });
+    r.register(m, { shop: { 'shop.paid': handler } });
+    const row = { type: 'shop.paid' };
+    for (const batch of [{ events: [row], withheld: [] }, { events: [], withheld: [row] }]) {
+      expect(r.wants('acme/shop', batch)).toEqual({ peerHandled: false, useHandled: false, bareImport: true });
+      expect(r.wants('shop', batch)).toEqual({ peerHandled: true, useHandled: false });
+      expect(r.wants('acme/other', batch)).toEqual({ peerHandled: false, useHandled: false });
+    }
+  });
+
   it('refuses a handler for a (source, type) the manifest does not declare', () => {
     const r = new CrossVerticalRegistry();
     expect(() => r.register(importing('@test/a'), { 'acme/crm': { 'crm.a': handler, 'crm.b': handler } })).toThrow(
