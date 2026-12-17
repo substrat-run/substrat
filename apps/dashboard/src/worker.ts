@@ -95,6 +95,7 @@ import {
   type TeamIdentityTally,
 } from './identity-mirror.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
+import { reconcileProjections } from './projection-reconcile.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -228,6 +229,13 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * answers 404, as if it did not exist (`directory-inventory.ts`).
    */
   DIRECTORY_INVENTORY_TOKEN?: string;
+  /**
+   * The credential `POST /api/internal/projection-reconcile` asks for (#1343, phase 1), a secret
+   * set per environment by the operator who reconciles the teams' scope-local permissions. A
+   * credential of its own, not the inventory's: that route reads counts, this one writes into
+   * every team's scope. Unset ⇒ the route answers 404 (`directory-inventory.ts`'s gate).
+   */
+  PROJECTION_RECONCILE_TOKEN?: string;
   /**
    * REQUIRED: a service binding to `substrat-control-plane` — the shared directory
    * the router reads. Apps are provisioned there through the tenant-narrowed seam
@@ -7400,6 +7408,34 @@ app.get('/api/internal/directory-inventory', async (c) => {
     identities: tallyIdentityInventory(rows),
     nextCursor: teams.length === page.limit ? teams[teams.length - 1]!.id : null,
   });
+});
+
+/**
+ * Phase 1 of the directory's retirement (#1343): re-project a page of teams' permissions into
+ * their dashboard scopes (`projection-reconcile.ts`), the walk that makes every active scope read
+ * locally and the repair for one that did not converge. `?limit` (1–50) and `?cursor` (the last
+ * team id seen) page it; walk until `nextCursor` is null. With scope-local permissions off it
+ * answers that it is off and reaches no scope. Gated like the inventory, on a credential of its
+ * own: unset or wrong, it answers 404.
+ */
+app.post('/api/internal/projection-reconcile', async (c) => {
+  if (!(await inventoryCallerAllowed(c.env.PROJECTION_RECONCILE_TOKEN, c.req.header('authorization')))) {
+    throw new HTTPException(404, { message: 'not found' });
+  }
+  const host = hostFor(c.env);
+  const answer = await reconcileProjections(
+    {
+      enabled: c.env.SCOPE_LOCAL_PERMISSIONS === '1',
+      teams: (page) => host.admin.listTenants(STAFF, page),
+      reconcile: (teamId) => host.reconcileTenantProjection(tenantId.parse(teamId)),
+    },
+    inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
+  );
+  // Counts only on the line; the failed teams are in the answer, for the operator who asked.
+  console.log(JSON.stringify(answer.enabled
+    ? { event: 'dashboard.projection-reconcile', reconciled: answer.reconciled, converged: answer.converged, inactive: answer.inactive, failed: answer.failed.length }
+    : { event: 'dashboard.projection-reconcile', enabled: false }));
+  return c.json(answer);
 });
 
 app.post('/api/github/webhook', async (c) => {
