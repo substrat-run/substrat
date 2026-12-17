@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -272,6 +272,7 @@ import {
   type NoticeVersionFacts,
   isExportBreakUnjudged,
   isPrimaryScope,
+  seatedEntitlementsOf,
   environmentOfPreviewSlug,
   promoteReviewDigest,
   assertPromoteReviewCurrent,
@@ -333,6 +334,7 @@ import {
   boundUseBreaksOf,
   builtForScopeOf,
   contractInstallsOf,
+  hostUsesOf,
   installBoundRefusal,
   installPreflightOf,
   namedAppsOf,
@@ -347,9 +349,10 @@ import {
   CONTRACT_BACKFILL_PAGE_MAX, backfillUndecided, boundContractsWith, choiceHeld, contractBindingPlan, contractBindingTargets, heldBindingsOf, peopleAtHomeScopeText, sameContracts,
   targetsWithOtherContracts, usesMovedBy,
   type ContractBackfillEntry, type ContractBackfillPage, type ContractBindingAnswer, type ContractBindingChoice, type ContractBindingPlan,
-  type ContractBindingTarget, type ContractBindingWrite, type HeldBinding,
+  type ContractBindingTarget, type ContractBindingWrite, type HeldBinding, type HostUseRef,
 } from './contract-binding.js';
 import { seatContractTarget } from './contract-binding-reconcile.js';
+import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
@@ -4261,6 +4264,22 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- entitlements (§4.3) ---------------------------------------------------
+  /**
+   * #4795: the tenant's list after a write, delivered to its installs past the response when the write
+   * moved it. The sweep compares every receipt with the list, so this only spares the wait for a pass.
+   */
+  const deliveredIfChanged = async (
+    c: ReqCtx & Parameters<typeof afterResponse>[0],
+    tenantId: TenantId,
+    before: EntitlementGrant[],
+  ) => {
+    const after = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
+    if (seatedEntitlementsOf(before).join('\n') !== seatedEntitlementsOf(after).join('\n')) {
+      const actor = c.get('actor');
+      afterResponse(c, deliverEntitlements({ admin: c.var.admin, actor, deploymentFor: (s) => deploymentForScope(c, s) }, tenantId));
+    }
+    return after;
+  };
 
   app.get('/tenants/:tenantId/entitlements', async (c) =>
     c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantIdSchema.parse(c.req.param('tenantId')))),
@@ -4597,15 +4616,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         return refuse(c, 'forbidden', `entitlement '${key}' is not declared by an app this tenant can install`);
       }
     }
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.grantEntitlement(c.get('actor'), tenantId, key, plan);
     if (key === PAYMENT_METHOD_ENTITLEMENT) await releaseServingHoldOnCard(c.var.admin, c.get('actor'), tenantId);
-    return c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantId));
+    return c.json(await deliveredIfChanged(c, tenantId, before));
   });
 
   app.delete('/tenants/:tenantId/entitlements/:key', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const before = await c.var.admin.listEntitlements(c.get('actor'), tenantId);
     await c.var.admin.revokeEntitlement(c.get('actor'), tenantId, c.req.param('key'));
-    return c.json(await c.var.admin.listEntitlements(c.get('actor'), tenantId));
+    return c.json(await deliveredIfChanged(c, tenantId, before));
   });
 
   // -- the meters (§5, #38) --------------------------------------------------
@@ -8884,7 +8905,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // `versionReachedAt`, from the deployment each actually reached.
       // #2185: with whether it finished the version's retirements, from the deployment's answer.
       if (ranAs) {
-        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, reconcileOutcomeOf(entityGrants, result));
+        await c.var.admin.markScopeProvisioned(actor, tenantId, scopeId, ranAs, reconcileOutcomeOf(entityGrants, result, entitlements));
       }
       // The reconcile succeeded; a store that did not mint rides back as a diagnosis
       // (`substrat scope provision` prints it, and `/health` keeps reporting the gap
@@ -12827,11 +12848,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ((await notReadable(p, vertical)) || !(await verticalOf(c.var.admin, actor, vertical))) return crossingNotFound(c);
     const review = await installReviewOf({ admin: c.var.admin, actor }, vertical, { withholdSql: await notOwned(p, vertical) });
     if (!review) return refuseStatus(c, 409, `app '${vertical}' has no version an install would bind yet — promote a version to prod first`);
-    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs.
+    // Guard 2 (app-contracts §5): what each use would bind to among this tenant's active installs, and
+    // the other installs' optional uses an install would be bound for (D-89), so the review shows both.
+    const offers = review.contracts?.offers ?? {};
+    const installs = usesContracts(review.contracts) || Object.keys(offers).length > 0
+      ? await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)
+      : [];
     const binding = usesContracts(review.contracts)
-      ? contractBindingPlan(review.contracts, offeringInstallsIn(await contractInstallsOf({ admin: c.var.admin, actor }, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(c.var.admin, actor, vertical))
+      ? contractBindingPlan(review.contracts, offeringInstallsIn(installs), await builtForScopeOf(c.var.admin, actor, vertical))
       : null;
-    return c.json({ ...review, binding });
+    const hostUses = await hostUsesOf({ admin: c.var.admin, actor }, tenantId, { scopeId: '', app: vertical, plugin: review.contracts?.plugin === true, child: false, offers }, installs);
+    return c.json({ ...review, binding, hostUses });
   });
 
   // Backfill EVERY still-legacy active scope of a vertical in one call — the vertical-wide
@@ -13593,10 +13620,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const delivered = { seatedContracts: instance.seatedContracts };
         const outcome = provisioned.vertical
           ? await reviewedEntityGrants(c.var.admin, c.get('actor'), provisioned.vertical, provisioned.verticalVersionId).then(
-              (shapes) => reconcileOutcomeOf(shapes, delivered),
+              (shapes) => reconcileOutcomeOf(shapes, delivered, entitlements),
               () => ({ retirementsFinished: false }),
             )
-          : reconcileOutcomeOf(undefined, delivered);
+          : reconcileOutcomeOf(undefined, delivered, entitlements);
         await c.var.admin.markScopeProvisioned(
           c.get('actor'),
           input.tenantId,
@@ -20539,14 +20566,57 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       { tenantId, scopeId: scopeIdSchema.parse(targetScopeId) },
     );
 
+  /**
+   * D-89 (owner decision 2026-12-17): the other installs' optional uses `scope`, an install just made,
+   * is bound for. Only those the admin installed on (`approved`, as the install's review showed them),
+   * and of those only the ones `hostUsesBoundBy` still names now: a use another install has come to fit
+   * meanwhile, or that a row has come to carry, is left for the peers panel. Each is written as the
+   * using install's row, audited as a person's pick there is, and so removed there. `bound`: written,
+   * or already held; `left`: not written, for the peers panel; `failed`: the directory refused the row.
+   */
+  const bindHostUses = async (c: ReqCtx, scope: Scope, approved: readonly HostUseRef[]) => {
+    const deps = { admin: c.var.admin, actor: c.get('actor') };
+    const installs = await contractInstallsOf(deps, scope.tenantId, BINDABLE_INSTALL_STATUSES);
+    const [offering] = offeringInstallsIn(installs.filter((i) => i.scope.id === scope.id));
+    const now = offering ? await hostUsesOf(deps, scope.tenantId, offering, installs) : [];
+    const answer: { scopeId: string; contract: string; outcome: 'bound' | 'left' | 'failed'; operationId?: string; reason?: string }[] = [];
+    const byHost = new Map<string, string[]>();
+    for (const asked of approved) {
+      if (now.some((u) => u.scopeId === asked.scopeId && u.contract === asked.contract)) {
+        byHost.set(asked.scopeId, [...new Set([...(byHost.get(asked.scopeId) ?? []), asked.contract])].sort());
+      } else {
+        answer.push({ ...asked, outcome: 'left', reason: 'not_the_one_candidate: the use is bound already, another install fits it too, or this install does not; choose on its peers panel' });
+      }
+    }
+    for (const [hostId, contracts] of byHost) {
+      const host = installs.find((i) => i.scope.id === hostId)!.scope;
+      const name = await bindingNameOf(c, host, offering!.app);
+      const done = await auditedPeerBinding(c, scope.tenantId, host.id, name, scope.id, contracts, { keepHeld: true });
+      for (const contract of contracts) {
+        answer.push('error' in done
+          ? { scopeId: hostId, contract, outcome: 'failed', reason: done.error instanceof Error ? done.error.message : String(done.error) }
+          : { scopeId: hostId, contract, outcome: 'bound', operationId: done.operationId });
+      }
+    }
+    // The offering install's door admits the hosts at once, as the install's own bindings are seated.
+    const seated = answer.some((a) => a.outcome === 'bound') ? await seatContractBindingTarget(c, scope.tenantId, scope.id) : undefined;
+    return { hostUses: answer, ...(seated ? { hostUsesSeated: seated } : {}) };
+  };
+
   // D-84, D-89, app-contracts §6: the install binding each contract the app USES to one live install
   // that offers it with a fitting shape, written as the scope's peer binding for that install's app
   // (`contract-binding.ts` says what the row means). The tenant's alone, as people-master. The body
   // names the admin's choice: a plugin's `host`, or the install per use (`uses`); without one, only a
   // single fitting candidate is bound. Anything the plan refuses, a choice it does not offer, two
   // installs of one app, or a binding already held to another install is a 409 and writes nothing.
+  // `hostUses` names the other installs' optional uses the install's review showed (`bindHostUses`):
+  // written after the install's own, and only where its own bound or it has none.
   const contractBindingBody = z
-    .object({ host: scopeIdSchema.optional(), uses: z.record(z.string(), scopeIdSchema).optional() })
+    .object({
+      host: scopeIdSchema.optional(),
+      uses: z.record(z.string(), scopeIdSchema).optional(),
+      hostUses: z.array(z.object({ scopeId: scopeIdSchema, contract: z.string().min(1) }).strict()).max(CONTRACT_BACKFILL_PAGE_MAX).optional(),
+    })
     .strict();
   app.post('/tenants/:tenantId/scopes/:scopeId/contract-bindings', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -20557,7 +20627,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const judged = await judgeContractBindings(c, scope, () => body);
-    if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [] } satisfies ContractBindingAnswer);
+    const hosts = async () => (body.hostUses?.length ? await bindHostUses(c, scope, body.hostUses) : {});
+    if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [], ...(await hosts()) } satisfies ContractBindingAnswer);
     if ('refused' in judged) return refuse(c, 'conflict', judged.refused);
     const { written, failed } = await writeContractBindings(c, scope, judged.toWrite);
     if (failed) return auditedAnswer(c, failed, 'the contract binding', () => c.body(null));
@@ -20569,7 +20640,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const seated = await seatContractBindingTarget(c, tenantId, target.targetScopeId);
       bindings.push({ ...target, written: written.find((w) => w.app === target.app) ?? null, seated });
     }
-    const answer: ContractBindingAnswer = { outcome: 'bound', bindings };
+    const answer: ContractBindingAnswer = { outcome: 'bound', bindings, ...(await hosts()) };
     return c.json(answer);
   });
 

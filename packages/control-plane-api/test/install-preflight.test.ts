@@ -102,8 +102,9 @@ describe('the install preflight (#3611)', () => {
       // Its own slug in `calls` is not a dependency.
       named: [{ app: 'todo', via: ['calls', 'people'], installs: [] }],
       missing: ['todo'],
-      // It declares no contract, so there is nothing to bind.
+      // It declares no contract, so there is nothing to bind, and offers none, so it binds no other install's use.
       contracts: null,
+      hostUses: [],
     });
 
     // An archived install, and another tenant's live one, are not this tenant's live install.

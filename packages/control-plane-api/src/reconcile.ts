@@ -16,6 +16,7 @@ import {
   mayHoldBound,
   retiredKeysOf,
   storedDeployManifest,
+  type EntitlementGrant,
   type EntityGrantShape,
   type ModuleId,
   type PlatformActorId,
@@ -23,12 +24,12 @@ import {
   type SwitchedOffInUnit,
   type TenantId,
 } from '@substrat-run/contracts';
-import { switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
+import { seatedEntitlementsOf, switchSubjectOf, type ContractBindingTo, type HostAdmin, type ReconcileOutcome } from '@substrat-run/kernel';
 import { connectionGrantsForScope } from './vertical-client.js';
 
 /** The slice of `HostAdmin` a gather needs. Narrow on purpose: this reads, never writes. */
 export interface ReconcileGatherAdmin {
-  listEntitlements: (actor: PlatformActorId, tenantId: TenantId) => Promise<unknown[]>;
+  listEntitlements: (actor: PlatformActorId, tenantId: TenantId) => Promise<EntitlementGrant[]>;
   listIdentityLinks: (
     actor: PlatformActorId,
     tenantId: TenantId,
@@ -39,7 +40,7 @@ export interface ReconcileGatherAdmin {
 }
 
 export interface ReconcilePayload {
-  entitlements: unknown[];
+  entitlements: EntitlementGrant[];
   identityLinks: unknown[];
   connectionGrants: unknown[];
   connectionKeys: unknown[];
@@ -83,16 +84,26 @@ export async function reviewedEntityGrants(
  * the sweep finds the install due again as soon as the directory's list is another one. A deployment
  * built before the field counts as delivered: only its next version can take the list, and that
  * version's receipt is behind anyway.
+ *
+ * #4795: and the entitlements it carried, so the sweep finds the install due again once the tenant's
+ * list is another one. Likewise counted as delivered whatever the deployment did with them.
  */
 export function reconcileOutcomeOf(
   sent: readonly EntityGrantShape[] | undefined,
   answer: { retirementsLeftOpen?: number; boundShapeTypes?: readonly string[]; seatedContracts?: readonly string[] } | null,
+  /** #4795: the tenant's entitlements the call carried, which the receipt names. */
+  entitlements: readonly EntitlementGrant[],
 ): ReconcileOutcome {
   const retires = (sent ?? []).some((shape) => retiredKeysOf(shape).length > 0);
   const holding = [...new Set((sent ?? []).filter(mayHoldBound).map((s) => s.entityType))].sort();
   const reported = answer?.boundShapeTypes;
   const boundShapes = holding.length === 0 ? [] : reported ? holding.filter((t) => reported.includes(t)) : undefined;
-  return { retirementsFinished: !retires || answer?.retirementsLeftOpen === 0, ...(boundShapes ? { boundShapes } : {}), ...(answer?.seatedContracts ? { contracts: [...answer.seatedContracts] } : {}) };
+  return {
+    retirementsFinished: !retires || answer?.retirementsLeftOpen === 0,
+    ...(boundShapes ? { boundShapes } : {}),
+    ...(answer?.seatedContracts ? { contracts: [...answer.seatedContracts] } : {}),
+    entitlements: seatedEntitlementsOf(entitlements),
+  };
 }
 
 /**
