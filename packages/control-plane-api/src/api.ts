@@ -9378,10 +9378,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     refuse(c, 'conflict', `app '${vertical ?? '(none)'}' is not selected for scope moves into a facet (SCOPE_FACET_MOVE_APPS); nothing was asked`);
 
   /**
-   * One scope asked to register, withdraw or roll back its move, and the answer written to the admin
-   * log with the scope's own outcome. A deployment that refused the call (a `ControlPlaneError`) leaves
-   * no row for a registration or a withdrawal, since nothing changed, and one for a rollback, which
-   * may have moved rows the next one meets. Any other error is thrown.
+   * One scope asked to register, withdraw or roll back its move, written to the admin log around the
+   * call: an `asked` row first, whose failed write stops the call, so nothing changes with no row; then
+   * the scope's own outcome, or `failed`/`failed-<status>` when the call threw, since a refusal or a
+   * timeout does not prove nothing changed. A failed outcome write after an applied call keeps the
+   * applied answer (logged at error level, the `asked` row standing); after a failed call the call's
+   * own error is the answer. A non-`ControlPlaneError` is thrown.
    */
   type FacetMoveStep =
     | { ok: true; outcome: string; class?: ScopeClassName; answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack }
@@ -9393,28 +9395,39 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   ): Promise<FacetMoveStep> => {
     const record = (outcome: string, cls?: ScopeClassName) =>
       c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, ...(cls ? { class: cls } : {}) });
+    const unwritten = (outcome: string) => (e: unknown) =>
+      console.error(
+        JSON.stringify({ substrat: 'facet-move-outcome-unrecorded', tenantId: at.tenantId, scopeId: at.scopeId, action, outcome, error: e instanceof Error ? e.message : String(e) }),
+      );
+    await record('asked');
+    let answer: FacetMoveRequested | FacetMoveWithdrawn | FacetRolledBack;
     try {
-      if (action === 'request') {
-        const answer = await at.vertical.requestFacetMove(at.scopeId);
-        const outcome = 'registered' in answer ? 'registered' : answer.refused;
-        await record(outcome);
-        return { ok: true, outcome, answer };
-      }
-      if (action === 'withdraw') {
-        const answer = await at.vertical.withdrawFacetMove(at.scopeId);
-        const outcome = 'refused' in answer ? answer.refused : answer.withdrawn ? 'withdrawn' : 'not-registered';
-        const cls = 'class' in answer ? answer.class : undefined;
-        await record(outcome, cls);
-        return { ok: true, outcome, ...(cls ? { class: cls } : {}), answer };
-      }
-      const answer = await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
-      await record('rolled-back', 'object');
-      return { ok: true, outcome: 'rolled-back', class: 'object', answer };
+      answer =
+        action === 'request'
+          ? await at.vertical.requestFacetMove(at.scopeId)
+          : action === 'withdraw'
+            ? await at.vertical.withdrawFacetMove(at.scopeId)
+            : await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
     } catch (e) {
-      if (action === 'rollback') await record(e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed');
-      if (e instanceof ControlPlaneError) return { ok: false, outcome: `failed-${e.status}`, error: e };
+      const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
+      await record(outcome).catch(unwritten(outcome));
+      if (e instanceof ControlPlaneError) return { ok: false, outcome, error: e };
       throw e;
     }
+    let outcome: string;
+    let cls: ScopeClassName | undefined;
+    if (action === 'request') {
+      outcome = 'registered' in answer ? 'registered' : (answer as { refused: string }).refused;
+    } else if (action === 'withdraw') {
+      const w = answer as FacetMoveWithdrawn;
+      outcome = 'refused' in w ? w.refused : w.withdrawn ? 'withdrawn' : 'not-registered';
+      cls = 'class' in w ? w.class : undefined;
+    } else {
+      outcome = 'rolled-back';
+      cls = 'object';
+    }
+    await record(outcome, cls).catch(unwritten(outcome));
+    return { ok: true, outcome, ...(cls ? { class: cls } : {}), answer };
   };
 
   app.get('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
@@ -9476,7 +9489,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.post('/facet-moves', async (c) => {
     if (confinedTenant(c.get('principal')) !== null) return refuse(c, 'forbidden', 'forbidden: a wave of scope moves is staff-only');
-    const input = facetMoveWaveInput.parse(await c.req.json());
+    const input = await readJsonBody(c, facetMoveWaveInput);
     if (input.action !== 'withdraw' && !facetMovesAllowedFor(input.vertical)) return facetMovesRefused(c, input.vertical);
     const tenantIds = [...new Set(input.tenantIds)].map((t) => tenantIdSchema.parse(t));
     const scopes = await facetMoveWaveScopes(c, input.vertical, tenantIds);
@@ -9489,7 +9502,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const answered = await mapConcurrent(scopes, FACET_MOVE_WAVE_CONCURRENCY, async (scope): Promise<FacetMoveWaveScope> => {
-      const vertical = await verticalForScope(c, scope);
+      // One scope's failure stays in its own entry: a deployment that cannot be resolved is `failed`.
+      const vertical = await verticalForScope(c, scope).catch(() => 'failed' as const);
+      if (vertical === 'failed') return { tenantId: scope.tenantId, scopeId: scope.id, outcome: 'failed' };
       if (!vertical) return { tenantId: scope.tenantId, scopeId: scope.id, outcome: 'unbound' };
       if (input.action === 'rollback') {
         // Only a moved scope is rolled back. One its object still serves is not asked, and leaves no
@@ -9534,7 +9549,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const scopes = await mapConcurrent(page.entries, FACET_MOVE_WAVE_CONCURRENCY, async (scope): Promise<FacetMoveProgress['scopes'][number]> => {
       const at = { tenantId: scope.tenantId, scopeId: scope.id };
-      const vertical = await verticalForScope(c, scope);
+      const vertical = await verticalForScope(c, scope).catch(() => null);
       if (!vertical) return { ...at, standing: 'unreachable' };
       const state = await vertical.facetMoveState(scope.id).catch(() => null);
       if (!state) return { ...at, standing: 'unreachable' };

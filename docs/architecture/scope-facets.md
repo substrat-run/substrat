@@ -291,8 +291,12 @@ scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers 
 since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Registering and rolling back are refused for an app the setting does not name, before the
 app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
-Each write is in the admin log with the scope's own answer (`requestScopeFacetMove`,
-`withdrawScopeFacetMove`, `rollBackScopeFacet`). The door's answers are held to one vocabulary,
+Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
+`rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
+the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
+does not prove nothing changed. An `asked` row with no answer after it is a call whose outcome was not
+written; the applied answer still reaches the caller. Each call is bounded (`AUDITED_CALL_DEADLINE_MS`),
+so a stalled deployment answers 504 rather than holding the request. The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
@@ -301,13 +305,14 @@ scopes in up to 20 named tenants (a preview or a fork is never moved): `request`
 reads each scope's class first and asks only those a facet serves: one its object still serves answers
 `not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
 neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
-own admin-log row, and the answer lists every
+own admin-log rows, and one scope's failure (its deployment unresolved, `failed`) stays in its own
+entry; the answer lists every
 scope's outcome and counts them. A wave over 100 scopes is refused before any is asked, so a wave is
 split by tenants. Nothing records a wave: a wave is the tenants named, so pausing one is withdrawing
 the same tenants, and stopping one is withdrawing them and rolling back what moved. `GET
 /facet-moves/progress?vertical&tenantId…` reads a page of at most 50 of those scopes, each from its
 deployment, as `object`, `registered`, `retrying` (a wake tried and the move did not finish),
-`supervised` or `unreachable`, with counts and a cursor: progress is asked for, never kept by a pass
+`supervised` or `unreachable` (its deployment unresolved or not answering), with counts and a cursor: progress is asked for, never kept by a pass
 over the fleet.
 
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own

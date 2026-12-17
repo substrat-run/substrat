@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
 
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
@@ -27,10 +27,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
   const registered = new Map<string, number>();
   /** The scopes a facet serves now. */
   const moved = new Set<string>();
+  /** Scopes whose deployment cannot be resolved (a directory read that throws), and those whose deployment refuses. */
+  const unresolvable = new Set<string>();
+  const refusing = new Set<string>();
   const registration = (s: string) => ({ scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: registered.get(s)! });
   const deployment = {
     requestFacetMove: async (s: string) => {
       calls.push(`request ${s}`);
+      if (refusing.has(s)) throw new ControlPlaneError(503, 'the scope could not arm its wake');
       registered.set(s, 0);
       return { registered: registration(s) };
     },
@@ -54,6 +58,9 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     (await host.admin.auditLog(staff, { tenantId: tenant, scopeId: s }))
       .filter((r) => ['requestScopeFacetMove', 'withdrawScopeFacetMove', 'rollBackScopeFacet'].includes(r.action))
       .map((r) => [r.action, r.after]);
+  /** The same rows as a set: two rows of one request share a timestamp, so their order is not asserted. */
+  const auditedSet = async (s: string, tenant = t) => (await audited(s, tenant)).map((r) => JSON.stringify(r)).sort();
+  const rowsOf = (...rows: unknown[]) => rows.map((r) => JSON.stringify(r)).sort();
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-scope-facet-move-'));
@@ -61,7 +68,10 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     app = createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
-      resolveVertical: async () => deployment,
+      resolveVertical: async (_slug, _actor, on) => {
+        if (on && unresolvable.has(on.id)) throw new Error('the directory read failed');
+        return deployment;
+      },
       scopeFacetMoveApps: new Set(['acme/named']),
     });
     await host.admin.createTenant(staff, { id: t, slug: 'facet-co', name: 'Facet Co' });
@@ -106,7 +116,8 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect((await post(other, 'facet-rollback')).status).toBe(409);
     expect((await post(other, 'facet-move/withdraw')).status).toBe(200);
     expect(calls).toEqual([`withdraw ${other}`]);
-    expect(await audited(other)).toEqual([['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }]]);
+    // An `asked` row before the call, then the scope's answer.
+    expect(await auditedSet(other)).toEqual(rowsOf(['withdrawScopeFacetMove', { outcome: 'asked' }], ['withdrawScopeFacetMove', { outcome: 'not-registered', class: 'object' }]));
   });
 
   const wave = (body: object) => app.request('/facet-moves', { method: 'POST', headers: auth, body: JSON.stringify(body) });
@@ -119,7 +130,7 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect(await asked.json()).toMatchObject({ action: 'request', counts: { registered: 2 } });
     // The preview is not a scope a wave moves: it is never asked.
     expect(calls.sort()).toEqual([`request ${named}`, `request ${named2}`].sort());
-    expect(await audited(named2, t2)).toEqual([['requestScopeFacetMove', { outcome: 'registered' }]]);
+    expect(await auditedSet(named2, t2)).toEqual(rowsOf(['requestScopeFacetMove', { outcome: 'asked' }], ['requestScopeFacetMove', { outcome: 'registered' }]));
 
     registered.set(named2, 2); // a wake tried it twice
     const first = await progress(`tenantId=${t}&tenantId=${t2}&limit=1`);
@@ -149,6 +160,29 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     expect((await (await wave({ vertical: 'acme/named', tenantIds: [t], action: 'rollback' })).json()).scopes).toEqual([
       { tenantId: t, scopeId: named, outcome: 'not-moved', class: 'object' },
     ]);
+  });
+
+  it("keeps one scope's failure in its own entry, audits a failed call, and refuses a malformed wave with 400", async () => {
+    calls.length = 0;
+    registered.clear();
+    unresolvable.add(named);
+    refusing.add(named2);
+    const answer = await (await wave({ vertical: 'acme/named', tenantIds: [t, t2], action: 'request' })).json();
+    expect(answer.counts).toEqual({ failed: 1, 'failed-503': 1 });
+    // A failed call may have changed the scope, so it leaves a row; an unresolved deployment was never asked.
+    expect(await auditedSet(named2, t2)).toEqual(
+      expect.arrayContaining(rowsOf(['requestScopeFacetMove', { outcome: 'asked' }], ['requestScopeFacetMove', { outcome: 'failed-503' }])),
+    );
+    expect(calls).toEqual([`request ${named2}`]);
+    const page = await progress(`tenantId=${t}&tenantId=${t2}`);
+    expect(page.counts).toMatchObject({ unreachable: 1, object: 1 });
+    unresolvable.clear();
+    refusing.clear();
+
+    calls.length = 0;
+    const malformed = await app.request('/facet-moves', { method: 'POST', headers: auth, body: '{"vertical":' });
+    expect(malformed.status).toBe(400);
+    expect(calls).toEqual([]);
   });
 
   it('refuses to register or roll back a wave of an app the selection does not name, asking nothing', async () => {
