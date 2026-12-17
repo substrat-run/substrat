@@ -444,6 +444,7 @@ import {
   type ScopePlatformCall,
   type ScopePlatformSwitches,
 } from './scope-facets.js';
+import { argsWithSignedTables } from './signed-dump.js';
 import {
   FACET_MOVE_KEY,
   SCOPE_CLASS_KEY,
@@ -13333,12 +13334,26 @@ function scopeClass(
      */
     async serveCall(method: string, args: unknown[]): Promise<ServedCall> {
       this.assertObjectForm('serveCall');
-      if (!SCOPE_RPC.has(method) || method === 'serveCall') throw new Error(`scope: no method '${String(method)}' to serve`);
+      if (!SCOPE_RPC.has(method) || method === 'serveCall' || method === 'serveSigned') throw new Error(`scope: no method '${String(method)}' to serve`);
       if ((await this.scopeClassHere()) === 'supervised') {
         const under = (await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY))?.under;
         return { moved: true, ...(under !== undefined ? { under } : {}) };
       }
       return { served: await (this as unknown as Record<string, (...a: unknown[]) => unknown>)[method]!(...args) };
+    }
+
+    /**
+     * #3466, Track B row 25: `serveCall` as a supervisor's `serveSigned` is called, with the control
+     * plane's proof of the door call beside it. The object form checks no proof (the supervisor holds
+     * the control plane's calls to one; an object is not Track B's), so it serves the call as
+     * `serveCall` does.
+     */
+    async serveSigned(method: string, args: unknown[], _routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+      this.assertObjectForm('serveSigned');
+      // A held restore's dump travels in the proof's body alone (`SIGNED_DUMP_METHODS`); read it back
+      // only where this object serves the call, so a moved scope's answer costs no parse.
+      if ((await this.scopeClassHere()) === 'supervised') return this.serveCall(method, args);
+      return this.serveCall(method, argsWithSignedTables(method, args, proof));
     }
 
     /**

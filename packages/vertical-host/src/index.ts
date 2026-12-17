@@ -248,6 +248,7 @@ import {
   type SubjectReadRequest,
   BROKER_RELAY_PATH,
   SUPERVISOR_SIGNED_PEER_VAR,
+  SUPERVISOR_SIGNED_PLATFORM_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
   facetMoveRequested,
   facetMoveState,
@@ -256,8 +257,10 @@ import {
   type FacetMoveRequested,
   type FacetMoveStateWire,
   type FacetMoveWithdrawn,
+  signedPlatformProofOf,
   signedRelayProofOf,
   supervisorSignedRelayOn,
+  type SignedPlatformProof,
   type SignedRelayProof,
   PLATFORM_BROKER_BINDING,
   BROKER_DEAD_LETTERS_PATH,
@@ -298,6 +301,11 @@ import {
  * the introspection + platform-request reads).
  */
 export interface VerticalScopeHost {
+  /**
+   * #3466, Track B row 25: this host as it serves one door call of the control plane's, handing a
+   * scope's supervisor the control plane's proof of it. Where it is absent, the door's calls carry none.
+   */
+  withPlatformProof?(proof: SignedPlatformProof | null): VerticalScopeHost;
   /** Delivered connector grants, read where the target scope is served. */
   connectionGrantsInScope?(tenantId: TenantId, scopeId: ScopeId): Promise<ProjectedConnectionGrant[]>;
 
@@ -1937,9 +1945,29 @@ export function mountPlatformSurface<Env extends object>(
   // #1722: `stamp=1` is a carry's export. The store's load stamp then rides a header, read with
   // the dump in one DO call (and minted when the store has none, which is a write: only a carry
   // asks for it), so the body stays the bare table list every platform reads.
+  /**
+   * #3466, Track B row 25: the host a door route the control plane calls serves it with. While
+   * `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on, it hands the scope's supervisor what the door
+   * received (the control plane's envelope and signature, the request line and the exact body) on
+   * the calls the supervisor holds to it, which then verifies them itself: the script's isolate runs
+   * the app's code, so what the platform entry verified here is not believed there. Off, or on a host
+   * that takes no proof, it is the route's host as before. The body is read once, as text, and the
+   * route's own read of it is answered from Hono's cache.
+   */
+  async function signedHostFor(c: Context<{ Bindings: Env }>): Promise<VerticalScopeHost> {
+    const host = deps.hostFor(c.env);
+    if (!host.withPlatformProof || !supervisorSignedRelayOn((c.env as Record<string, unknown> | undefined)?.[SUPERVISOR_SIGNED_PLATFORM_VAR])) {
+      return host;
+    }
+    const body = c.req.method === 'GET' || c.req.method === 'HEAD' ? '' : await c.req.text();
+    const proof = signedPlatformProofOf(c.req.raw, body);
+    // A call with no envelope is still held: the supervisor refuses it, and a delete asks before it wipes.
+    return host.withPlatformProof(proof);
+  }
+
   app.get('/internal/export', async (c) => {
     const scopeId = scopeIdOf.parse(c.req.query('scopeId'));
-    const host = deps.hostFor(c.env);
+    const host = await signedHostFor(c);
     if (c.req.query('stamp') !== '1' || !host.exportScopeStampedLocal) {
       return c.json(await host.exportScopeLocal(scopeId));
     }
@@ -1955,8 +1983,8 @@ export function mountPlatformSurface<Env extends object>(
   // tuples but no role definitions, so without the repair every check denies while /me
   // still names the role. Roles are code-defined, so re-projecting is always safe.
   app.post('/internal/restore', async (c) => {
+    const host = await signedHostFor(c);
     const body = restoreBody.parse(await c.req.json());
-    const host = deps.hostFor(c.env);
     // #2447: the role set the repair below defines, judged before the dump is imported, against the
     // dump's own roles and seats, which are what the scope will store.
     const roleRefusal = (await host.roleSetRefusalLocal?.(body.scopeId, deps.roles, { tenantId: body.tenantId, tables: body.tables })) ?? null;
@@ -2598,13 +2626,15 @@ export function mountPlatformSurface<Env extends object>(
   // pre-migration bookmark. The DO enforces the freshness window (24h without force) and
   // restarts itself to complete the restore; the control plane is the gate and the auditor.
   app.post('/internal/rewind', async (c) => {
+    // Before the body is parsed: the proof holds its exact text, which a parse would not give back.
+    const host = await signedHostFor(c);
     const body = z
       // #2314: `tenantId` names the bucket the orphan sweep's fence goes in, for a scope from
       // before provision receipts. A control plane that predates it sends none.
       .object({ scopeId: scopeIdOf, bookmark: z.string().min(1), force: z.boolean().optional(), tenantId: tenantIdOf.optional() })
       .parse(await c.req.json());
     return c.json(
-      await deps.hostFor(c.env).rewindScopeLocal(body.scopeId, body.bookmark, {
+      await host.rewindScopeLocal(body.scopeId, body.bookmark, {
         force: body.force,
         ...(body.tenantId ? { tenantId: body.tenantId } : {}),
       }),
@@ -2623,8 +2653,9 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/delete-scope', async (c) => {
+    const host = await signedHostFor(c);
     const body = z.object({ scopeId: scopeIdOf, tenantId: tenantIdOf.optional() }).parse(await c.req.json());
-    await deps.hostFor(c.env).deleteScopeLocal(body.scopeId, body.tenantId);
+    await host.deleteScopeLocal(body.scopeId, body.tenantId);
     // #1902: a reaped scope's alarm must never wake it again.
     await platformSweeperOf(c.env)?.forgetScope(body.scopeId);
     await deps.onDeleteScope?.(c.env, body.scopeId, body.tenantId);
@@ -2654,8 +2685,8 @@ export function mountPlatformSurface<Env extends object>(
   });
 
   app.post('/internal/redact-subject', async (c) => {
+    const host = await signedHostFor(c);
     const body = z.object({ scopeId: scopeIdOf, subjectId: z.string().min(1) }).strict().parse(await c.req.json());
-    const host = deps.hostFor(c.env);
     if (!host.redactSubjectLocal) return refuseStatus(c, 501, 'subject redaction is unavailable in this deployment');
     return c.json(await host.redactSubjectLocal(body.scopeId, body.subjectId));
   });
