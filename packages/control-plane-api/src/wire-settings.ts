@@ -10,7 +10,9 @@
  * NAMES only.
  *
  * It writes nothing when they already match. Otherwise it re-reads before it writes and verifies
- * after. It writes nothing from a read it cannot recognise as the script's own (`unidentified`): an
+ * after. It writes nothing from a read showing a service binding without the props its upload gave it
+ * (`propsUnread`): the endpoint cannot be trusted to carry them, and a binding written back without
+ * them refuses every call over it. It writes nothing from a read it cannot recognise as the script's own (`unidentified`): an
  * empty list, or one carrying neither identity setting its upload gives it, or another script's. The
  * write sends back what was read, so a read missing the script's bindings would otherwise be written
  * over the script and then verify, and the walk would record a stripped script as current.
@@ -19,6 +21,20 @@
  * The walk is not run while a push or promote of the same vertical is in flight, and every walk ends
  * with a confirming pass, which is mandatory.
  */
+import {
+  EGRESS_GATE_BINDING,
+  EGRESS_GATE_ENTRYPOINT,
+  ISSUER_MAIL_BROKER_BINDING,
+  ISSUER_MAIL_BROKER_ENTRYPOINT,
+  LAKE_SEALER_BINDING,
+  LAKE_SEALER_ENTRYPOINT,
+  PASS_PUBLIC_READS_BINDING,
+  PASS_PUBLIC_READS_ENTRYPOINT,
+  SCOPE_PROMPTS_BINDING,
+  SCOPE_PROMPTS_ENTRYPOINT,
+  SUPERVISOR_RELAY_BINDING,
+  SUPERVISOR_RELAY_ENTRYPOINT,
+} from '@substrat-run/contracts';
 import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { SCOPE_WORK_VERTICAL_BINDING } from '@substrat-run/kernel';
 
@@ -32,6 +48,40 @@ const OWNED = new Set(WIRE_SETTING_NAMES);
 /** Binding types whose values the endpoint never returns: carried by `keep_bindings`, never sent. */
 export const SECRET_BINDING_TYPES: readonly string[] = Object.freeze(['secret_text', 'secret_key']);
 const SECRET = new Set(SECRET_BINDING_TYPES);
+
+/**
+ * The service bindings an upload gives a script with `props` naming who calls (the app, and for some its
+ * version and hosts), by name, with the entrypoint each reaches (`wfp.ts`). The entrypoint behind each
+ * reads the caller from those props alone, so one written back without them refuses every call: the
+ * drain door answers each of the script's drain asks 503, and the script never falls back.
+ */
+export const UPLOAD_PROPS_BINDINGS: ReadonlyMap<string, string> = new Map([
+  [SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT],
+  [LAKE_SEALER_BINDING, LAKE_SEALER_ENTRYPOINT],
+  [SUPERVISOR_RELAY_BINDING, SUPERVISOR_RELAY_ENTRYPOINT],
+  [ISSUER_MAIL_BROKER_BINDING, ISSUER_MAIL_BROKER_ENTRYPOINT],
+  [PASS_PUBLIC_READS_BINDING, PASS_PUBLIC_READS_ENTRYPOINT],
+  [EGRESS_GATE_BINDING, EGRESS_GATE_ENTRYPOINT],
+]);
+
+const hasProps = (b: ScriptBinding) => typeof b['props'] === 'object' && b['props'] !== null;
+
+/**
+ * The service bindings, by name, not read as an upload gives them: one with an entrypoint and no props
+ * (every entrypoint binding the platform gives carries them), or one the upload gives with props read
+ * without its entrypoint or its props. A write sends back what was read, so such a read is never written
+ * from; and since the read written from carries them, a read after the write that lost them differs.
+ */
+export function propsUnread(bindings: readonly ScriptBinding[]): string[] {
+  const names = bindings.filter((b) => {
+    if (b.type !== 'service') return false;
+    const entrypoint = b['entrypoint'];
+    if (typeof entrypoint === 'string' && entrypoint !== '' && !hasProps(b)) return true;
+    const given = UPLOAD_PROPS_BINDINGS.get(b.name);
+    return given !== undefined && (entrypoint !== given || !hasProps(b));
+  });
+  return [...new Set(names.map((b) => b.name))].sort();
+}
 
 /** The version a script runs, as its upload injected it (#1242). */
 export const VERSION_ID_VAR = 'SUBSTRAT_VERSION_ID';
@@ -89,7 +139,12 @@ export type WireSettingsOutcome =
    */
   | { readonly outcome: 'secret-held'; readonly bindings: readonly string[] }
   /** A read before the write is not recognisably the script's own (`recognised`): nothing was written. */
-  | { readonly outcome: 'unidentified' };
+  | { readonly outcome: 'unidentified' }
+  /**
+   * A read before the write shows service bindings, by name, without the props (or entrypoint) their
+   * upload gave them (`propsUnread`): nothing was written, since the write would send them back so.
+   */
+  | { readonly outcome: 'props-unread'; readonly bindings: readonly string[] };
 
 /** One differing name after a write: the binding types expected under it, and those read. Never a value. */
 export interface WireBindingTypes {
@@ -211,6 +266,8 @@ export async function applyWireSettings(
   if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
   const secret = secretHeld(current);
   if (secret.length > 0) return { outcome: 'secret-held', bindings: secret };
+  const unread = propsUnread(current);
+  if (unread.length > 0) return { outcome: 'props-unread', bindings: unread };
   if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
   let changes = wireSettingsChanges(current, wanted);
   if (changes.length === 0) return { outcome: 'unchanged' };
@@ -224,6 +281,8 @@ export async function applyWireSettings(
     if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
     const secretNow = secretHeld(current);
     if (secretNow.length > 0) return { outcome: 'secret-held', bindings: secretNow };
+    const unreadNow = propsUnread(current);
+    if (unreadNow.length > 0) return { outcome: 'props-unread', bindings: unreadNow };
     if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
     changes = wireSettingsChanges(current, wanted);
     if (changes.length === 0) return { outcome: 'unchanged' };
@@ -232,6 +291,8 @@ export async function applyWireSettings(
   const body = bodyOf(current, wanted);
   await api.write(script, body);
   // What the read after must hold: the body as sent, and every secret read before (kept, not sent).
+  // The read it was built from carried every upload-given binding as the upload gave it (`propsUnread`
+  // refused one that did not), so this is also what the upload set, props included.
   const expected = snapshot([...body.bindings, ...current.filter((b) => SECRET.has(b.type))]);
   let read = snapshot(await api.read(script));
   let differing = differingNames(expected, read);
