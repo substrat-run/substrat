@@ -26,7 +26,7 @@ import { handleMcpLine, handlePeerCall, type Env, type PeerCallOutcome } from '.
  */
 export class PeerCalls extends WorkerEntrypoint<Env> {
   invoke(caller: unknown, request: unknown, context?: unknown): Promise<PeerCallOutcome> {
-    return handlePeerCall(this.env, caller, request, context);
+    return handlePeerCall(this.env, caller, request, context, this.ctx);
   }
 
   mcp(caller: unknown, request: Request): Promise<Response> {

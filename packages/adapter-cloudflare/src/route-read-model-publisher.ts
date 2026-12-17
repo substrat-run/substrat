@@ -26,7 +26,7 @@
  * re-publishes the restored directory AND deletes every route it no longer holds.
  */
 import { ROUTE_SCOPE_HOSTNAMES_MAX } from '@substrat-run/contracts';
-import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow } from '@substrat-run/kernel';
+import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow, SCRIPT_SERVING_VERSION_SQL } from '@substrat-run/kernel';
 import {
   peerCallKeyPart,
   publicReadOf,
@@ -269,17 +269,18 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
 
-/**
- * D-96: a marked people binding seeds its two peer routes without a request to the directory.
- * Queue both by-name and exact-scope keys. The normal route resolver still determines whether
- * each spelling reaches an install and whether its answer may be published.
- */
-const peoplePeerKeys = (where: string) => append(`
+/** Queue both by-name and exact-scope keys. The normal resolver judges which can be published. */
+const seedPeerKeys = (pairs: string) => append(`
   SELECT DISTINCT 'c:' || tenant_id || '/' || caller_scope || '/' || replace(caller_app, '/', '%2F') || '/' ||
     replace(CASE WHEN bare AND substr(target_app, 1, length(tenant_slug) + 1) = tenant_slug || '/'
       THEN substr(target_app, length(tenant_slug) + 2) ELSE target_app END, '/', '%2F') ||
     CASE WHEN named THEN '/' || target_scope ELSE '' END
-  FROM (
+  FROM (${pairs})
+  CROSS JOIN (SELECT 0 AS bare UNION ALL SELECT 1)
+  CROSS JOIN (SELECT 0 AS named UNION ALL SELECT 1)`);
+
+/** D-96: a marked people binding seeds both directions of the pair. */
+const peoplePeerKeys = (where: string) => seedPeerKeys(`
     SELECT b.tenant_id, t.slug AS tenant_slug,
       CASE WHEN reverse THEN plugin.scope_id ELSE host.scope_id END AS caller_scope,
       CASE WHEN reverse THEN plugin.vertical ELSE host.vertical END AS caller_app,
@@ -291,9 +292,7 @@ const peoplePeerKeys = (where: string) => append(`
     JOIN scopes host ON host.scope_id = b.target_scope_id AND host.tenant_id = b.tenant_id
     CROSS JOIN (SELECT 0 AS reverse UNION ALL SELECT 1)
     WHERE b.people = 1 AND b.invalidated = 0 AND plugin.vertical IS NOT NULL AND host.vertical IS NOT NULL AND (${where})
-  )
-  CROSS JOIN (SELECT 0 AS bare UNION ALL SELECT 1)
-  CROSS JOIN (SELECT 0 AS named UNION ALL SELECT 1)`);
+  `);
 
 const peoplePeersOfBinding = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND b.caller_scope_id = NEW.caller_scope_id AND b.vertical = NEW.vertical');
 const peoplePeersOfScope = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND (b.caller_scope_id = NEW.scope_id OR b.target_scope_id = NEW.scope_id)');
@@ -303,6 +302,55 @@ const PEOPLE_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_people_peers_scope_au', `AFTER UPDATE OF status, serving_ref, vertical_version_id, vertical, jurisdiction ON scopes
     BEGIN ${peoplePeersOfScope} END`],
 ];
+
+/** D-96: re-evaluate a tenant's declared peer delegations in the publisher, off directory writes. */
+const DELEGATION_WORK_PREFIX = 'd:';
+const delegationWork = (tenants: string) => append(`SELECT '${DELEGATION_WORK_PREFIX}' || tenant_id FROM (${tenants})`);
+const allDelegationWork = () => delegationWork("SELECT DISTINCT tenant_id FROM scopes WHERE status = 'active' AND vertical IS NOT NULL");
+const scopeDelegationWork = delegationWork('SELECT NEW.tenant_id AS tenant_id');
+const verticalDelegationWork = (vertical: string) => delegationWork(
+  `SELECT DISTINCT tenant_id FROM scopes WHERE vertical = ${vertical} AND status = 'active'`,
+);
+const DELEGATION_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_delegation_scopes_ai', `AFTER INSERT ON scopes WHEN NEW.status = 'active' AND NEW.vertical IS NOT NULL BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_scopes_au', `AFTER UPDATE OF status, vertical, vertical_version_id, serving_ref, jurisdiction ON scopes
+    WHEN NEW.status = 'active' AND NEW.vertical IS NOT NULL BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_tenants_au', `AFTER UPDATE OF status, slug ON tenants WHEN NEW.status = 'active' BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${verticalDelegationWork('NEW.vertical_slug')} END`],
+  ['rrm_delegation_versions_au', `AFTER UPDATE OF manifest_json, deployment_ref ON vertical_versions
+    BEGIN ${verticalDelegationWork('NEW.vertical_slug')} END`],
+  ['rrm_delegation_verticals_au', `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals
+    BEGIN ${verticalDelegationWork('NEW.slug')} END`],
+];
+
+/** The receiving version's registry names the apps allowed to delegate on the peer channel. */
+const delegatedPeerKeys = seedPeerKeys(`
+  WITH targets AS (
+    SELECT s.tenant_id, t.slug AS tenant_slug, s.scope_id, s.vertical,
+      CASE WHEN s.serving_ref IS NULL THEN vv.manifest_json ELSE sv.manifest_json END AS manifest
+    FROM scopes s
+    JOIN tenants t ON t.tenant_id = s.tenant_id AND t.status = 'active'
+    LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+    LEFT JOIN verticals vr ON vr.slug = s.vertical
+    LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+    ${ENVIRONMENT_SCRIPT_JOIN_SQL}
+    WHERE s.tenant_id = ? AND s.status = 'active' AND s.vertical IS NOT NULL AND ae.serving_ref IS NULL
+  ), grants AS (
+    SELECT targets.*, CASE WHEN d.type = 'object' THEN d.value ELSE '{}' END AS terms
+    FROM targets
+    JOIN json_each(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.registry.delegations') d
+  )
+  SELECT d.tenant_id, d.tenant_slug, caller.scope_id AS caller_scope, caller.vertical AS caller_app,
+    d.scope_id AS target_scope, d.vertical AS target_app
+  FROM grants d
+  JOIN scopes caller ON caller.tenant_id = d.tenant_id AND caller.status = 'active'
+    AND caller.vertical IN (
+      json_extract(d.terms, '$.actor'),
+      d.tenant_slug || '/' || json_extract(d.terms, '$.actor')
+    )
+  WHERE caller.scope_id <> d.scope_id AND json_type(d.terms, '$.permissions') = 'array'
+    AND EXISTS (SELECT 1 FROM json_each(d.terms, '$.channels') WHERE value = 'peer')
+`);
 
 /** Every published or queued login key (`login-teams-read-model.ts`). */
 const ALL_LOGIN_KEYS = `key >= 'm:' AND key < 'm;'`;
@@ -947,6 +995,13 @@ export class RouteReadModelPublisher {
       this.sql.exec(peoplePeerKeys('1'));
       this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
     }
+    let delegationPeersFresh = false;
+    for (const [name, ddl] of DELEGATION_PEER_TRIGGERS) {
+      if (present.has(name)) continue;
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      delegationPeersFresh = true;
+    }
+    if (delegationPeersFresh && !fresh) this.sql.exec(allDelegationWork());
     // K-65 (#3539 part 2): no vertical held an earlier major before this trigger existed, so its
     // arrival re-marks nothing.
     for (const [name, ddl] of MAJOR_TRIGGERS) {
@@ -977,6 +1032,7 @@ export class RouteReadModelPublisher {
     this.sql.exec(append(`SELECT 'h:' || hostname FROM hostnames WHERE status = 'active'`));
     this.sql.exec(append(`SELECT 'v:' || slug FROM verticals`));
     this.sql.exec(peoplePeerKeys('1'));
+    this.sql.exec(allDelegationWork());
     this.sql.exec(append(`SELECT key FROM route_read_model_published`));
   }
 
@@ -1118,6 +1174,11 @@ export class RouteReadModelPublisher {
   }
 
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
+    if (key.startsWith(DELEGATION_WORK_PREFIX)) {
+      this.sql.exec(delegatedPeerKeys, key.slice(DELEGATION_WORK_PREFIX.length));
+      this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
+      return;
+    }
     let value: Entry | null;
     let read = true;
     try {

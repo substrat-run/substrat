@@ -586,10 +586,10 @@ const resolverFor = (
 /**
  * The peer resolver's read-model options (#3395 follow-up, K-72). App calls can fill missing keys
  * from the directory and share cached serving policies with routes. Person calls use published
- * entries and a separate, shorter cache, and fail closed when `ROUTES` is unbound.
+ * entries and a separate, shorter cache. On a miss they can ask for publication in the background.
  */
-const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
-  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
+const peerReadModelOf = (env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>): PeerReadModelOptions | undefined =>
+  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on', ...(ctx ? { waitUntil: (work) => ctx.waitUntil(work) } : {}) } : undefined;
 
 /**
  * #3395: one isolate's memory of routes, kept across requests. Unlike the memoised resolver the
@@ -1246,6 +1246,7 @@ export async function handlePeerCall(
    * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<PeerCallOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1262,7 +1263,7 @@ export async function handlePeerCall(
   const { serving: _serving, ...unserving } = caller;
   const resolveAs = request.onBehalf === undefined ? caller : unserving;
   const personCall = request.onBehalf !== undefined;
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
   if (decision.outcome === 'refused') {
     return {
       ok: false,

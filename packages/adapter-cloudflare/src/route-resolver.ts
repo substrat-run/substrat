@@ -518,7 +518,7 @@ export interface PeerReadModelOptions {
   /** Module-scope, shared across requests: it holds plain data only. */
   cache: RouteMemoryCache;
   mode: Exclude<RouteReadModelMode, 'off'>;
-  /** `compare` runs its read model half here, off the call's path. */
+  /** `compare` checks the read model here. A person's cold miss asks for publication here. */
   waitUntil?: (promise: Promise<unknown>) => void;
   /** `compare`'s report of each comparison, agreements included. Defaults to one JSON log line. */
   report?: (comparison: PeerReadModelComparison) => void;
@@ -680,6 +680,10 @@ export function createPeerCallResolver(
     if (personCall === true) {
       const answer = await readPerson?.(key).catch(() => undefined);
       if (!answer || answer.row === 'miss') {
+        if (answer?.row === 'miss' && readModel?.waitUntil) {
+          // Ask only after a genuine KV miss. The directory's reply never decides this request.
+          readModel.waitUntil(Promise.resolve().then(() => directory(true)(key)).catch(() => undefined));
+        }
         return { outcome: 'refused', code: 'unavailable', message: `no published peer route is available for a person's call to '${target}'` };
       }
       const decision = peerCallDecisionOf(caller, target, answer.row, scopeId, false, true);

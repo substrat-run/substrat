@@ -277,6 +277,34 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
     });
   });
 
+  it('seeds person-only peer delegations from serving manifests, including same-owner writes (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const owner = ulid();
+      const reader = seed(sql, { owners: [owner, ulid()] });
+      const writer = seed(sql, { owners: [owner, owner] });
+      const mcpOnly = seed(sql);
+      await dir.settleRouteReadModel();
+      const get = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      expect(await get(reader.key)).toBeNull();
+      expect(await get(writer.key)).toBeNull();
+      for (const [w, channel] of [[reader, 'peer'], [writer, 'peer'], [mcpOnly, 'mcp']] as const) {
+        const manifest = { registry: { delegations: [{ actor: w.from, permissions: ['items:read'], channels: [channel] }] } };
+        // A serving promote can add a delegation without updating either scope.
+        sql.exec('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?', JSON.stringify(manifest), `${w.to}-v2`);
+        sql.exec('UPDATE verticals SET serving_version_id = ? WHERE slug = ?', `${w.to}-v2`, w.to);
+      }
+      await dir.settleRouteReadModel();
+      expect(await get(reader.key)).toMatchObject({ target: { scope_id: reader.target } });
+      expect(await get(reader.key)).not.toHaveProperty('one_owner');
+      expect(await get({ ...reader.key, scopeId: reader.target })).toMatchObject({ target: { scope_id: reader.target } });
+      expect(await get(writer.key)).toMatchObject({ one_owner: true, target: { scope_id: writer.target } });
+      expect(await get({ ...writer.key, scopeId: writer.target })).toMatchObject({ one_owner: true });
+      expect(await get(mcpOnly.key)).toBeNull();
+    });
+  });
+
   it('prepublishes both routes of a marked people binding and moves write authority to the new host (D-96)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory;

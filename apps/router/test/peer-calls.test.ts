@@ -176,8 +176,8 @@ const request = (over: Record<string, unknown> = {}) => ({
  * runtime import stays out of every module these node tests load.
  */
 const entrypoint = (env: Partial<Env>) => ({
-  invoke: (caller: unknown, request: unknown, context?: unknown) =>
-    handlePeerCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, caller, request, context),
+  invoke: (caller: unknown, request: unknown, context?: unknown, ctx?: Pick<ExecutionContext, 'waitUntil'>) =>
+    handlePeerCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, caller, request, context, ctx),
 });
 
 describe('the calling request’s id reaches the target as a header (#2192)', () => {
@@ -312,6 +312,49 @@ describe('the router’s peer entrypoint (#1706)', () => {
     expect(await invoke.invoke(caller(), request({ onBehalf: { token: 't' } }))).toMatchObject({ ok: false, status: 503 });
     expect(cp.asked()).toEqual([]);
     expect(d.seen()).toEqual([]);
+  });
+
+  it('refuses a cold person-only route while scheduling publication, then uses the published answer on retry', async () => {
+    let entry: ReturnType<typeof published> | null = null;
+    let completePublication!: () => void;
+    const pending = new Promise<void>((resolve) => { completePublication = resolve; });
+    const route = vi.fn(async () => {
+      await pending;
+      entry = published({ one_owner: true });
+      return { outcome: 'not-installed' };
+    });
+    const cp = { idFromName: () => 'id', get: () => ({ peerCallTarget: route }) } as unknown as DurableObjectNamespace;
+    const d = dispatch();
+    const invoke = entrypoint({ CONTROL_PLANE: cp, DISPATCH: d as never, ROUTES: { get: async () => entry } as never });
+    const waitUntil = vi.fn();
+    const forPerson = request({ scopeId: TARGET_SCOPE, onBehalf: { token: 't' } });
+    try {
+      expect(await invoke.invoke(caller(), forPerson, undefined, { waitUntil })).toMatchObject({ ok: false, status: 503 });
+      expect(d.seen()).toEqual([]);
+      expect(waitUntil).toHaveBeenCalledOnce();
+      expect(route).toHaveBeenCalledWith(
+        TENANT, CALLER_SCOPE, 'acme/board-room', 'acme/crm', expect.objectContaining({ publish: true, scopeId: TARGET_SCOPE }),
+      );
+    } finally {
+      completePublication();
+    }
+    await waitUntil.mock.calls[0]![0];
+    expect(await invoke.invoke(caller(), forPerson, undefined, { waitUntil })).toMatchObject({ ok: true });
+    expect(await d.seen()[0]!.request!.json()).toHaveProperty('caller.personWrite', { oneOwner: true });
+    expect(route).toHaveBeenCalledOnce();
+  });
+
+  it('does not request publication on KV failure', async () => {
+    const cp = directory();
+    const waitUntil = vi.fn();
+    const invoke = entrypoint({
+      CONTROL_PLANE: cp,
+      DISPATCH: dispatch() as never,
+      ROUTES: { get: async () => { throw new Error('KV unavailable'); } } as never,
+    });
+    expect(await invoke.invoke(caller(), request({ onBehalf: { token: 't' } }), undefined, { waitUntil })).toMatchObject({ ok: false, status: 503 });
+    expect(waitUntil).not.toHaveBeenCalled();
+    expect(cp.asked()).toEqual([]);
   });
 
   it('does not stamp the bound-host marker on a call made as the app', async () => {
