@@ -53,12 +53,13 @@ interface World {
 }
 
 /** A tenant, the caller's vertical and the target's (two versions, serving the first), one scope each. */
-function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; owners?: readonly [string | null, string | null] } = {}): World {
+function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; owners?: readonly [string | null, string | null]; teamSlug?: string } = {}): World {
   const id = ulid().toLowerCase();
-  const from = `from-${id}`;
-  const to = `to-${id}`;
+  const prefix = opts.teamSlug === undefined ? '' : `${opts.teamSlug}/`;
+  const from = `${prefix}from-${id}`;
+  const to = `${prefix}to-${id}`;
   const w = { tenant: ulid(), caller: ulid(), target: ulid(), from, to };
-  sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, `t-${id}`, AT);
+  sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, opts.teamSlug ?? `t-${id}`, AT);
   const version = (slug: string, n: string, host: string) =>
     sql.exec(
       `INSERT INTO vertical_versions (id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
@@ -317,6 +318,32 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
       await dir.settleRouteReadModel();
       expect(await kv(second)).toMatchObject({ target: { scope_id: w.target } });
       expect(await kv(second)).not.toHaveProperty('bound_host');
+    });
+  });
+
+  it('publishes people bindings and their bare peer names for a long tenant slug (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const teamSlug = `long-team-${ulid().toLowerCase()}-${'a'.repeat(32)}`;
+      const w = seed(sql, { teamSlug });
+      sql.exec(
+        'INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, 1)',
+        w.tenant, w.target, w.from, w.caller,
+      );
+      await dir.settleRouteReadModel();
+      const bare = { ...w.key, vertical: w.to.slice(teamSlug.length + 1) };
+      const get = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      expect(await get(w.key)).toMatchObject({ bound_host: true });
+      expect(await get(bare)).toMatchObject({ bound_host: true });
+
+      sql.exec('UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?', w.target);
+      new RouteReadModelPublisher(sql, env.TEST_ROUTES).markAll();
+      await dir.settleRouteReadModel();
+      expect(await get({ ...bare, scopeId: w.target })).toMatchObject({
+        bound_host: true,
+        target: { dispatch: { kind: 'version' } },
+      });
     });
   });
 

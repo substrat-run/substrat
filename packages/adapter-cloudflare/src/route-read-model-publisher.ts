@@ -276,7 +276,7 @@ const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
  */
 const peoplePeerKeys = (where: string) => append(`
   SELECT DISTINCT 'c:' || tenant_id || '/' || caller_scope || '/' || replace(caller_app, '/', '%2F') || '/' ||
-    replace(CASE WHEN bare AND instr(target_app, '/') > 0 AND target_app LIKE tenant_slug || '/%'
+    replace(CASE WHEN bare AND substr(target_app, 1, length(tenant_slug) + 1) = tenant_slug || '/'
       THEN substr(target_app, length(tenant_slug) + 2) ELSE target_app END, '/', '%2F') ||
     CASE WHEN named THEN '/' || target_scope ELSE '' END
   FROM (
