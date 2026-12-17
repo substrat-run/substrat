@@ -926,7 +926,8 @@ writes an entry that:
 - hands its door the door module's data and runs each hook the module names in the facet
   (`bridgedDoorOptions` over `routesDoorHooks`). Any other code in the door module would run in the
   script, so it is refused as the worker starts, and `storeCalls` is the entry's own to write.
-- asks the facet first when no platform routes module stands in front of it, as in a local run: through
+- asks the facet, behind the door and ahead of the declared operations as `mountRoutes` stood, when no
+  platform routes module stands in front of it, as in a local run: through
   the same loader, from the `ROUTES_FACET` text `substrat serve` binds (`localRoutesFacet`, over the
   script's own env and loopback exports). Deployed, the platform's routes module has dispatched before
   the entry is asked, and the entry tells the two apart by the hooks the module publishes.

@@ -44,8 +44,9 @@ describe('renderEntry with the routes facet (25d A)', () => {
       'const door = workerDoor<Env>({',
       'registerRoutesDoor({ live: RoutesLiveDoor, door: RoutesDoorHandle });',
       "app.use(\n  '*',\n  invocationLog<Env>({",
-      "app.use('*', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));",
+      // Behind the door, as the in-script routes are: the door's paths are never the routes'.
       'door.mount(app);',
+      "app.use('*', (c, next) => (routesFacetHooksFrom() === undefined ? dispatchRoutes(c, next) : next()));",
       'mountOperations(app, todoOperations, stub,',
     ].map((s) => out.indexOf(s));
     expect(order.every((at) => at >= 0)).toBe(true);
