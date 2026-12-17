@@ -725,12 +725,22 @@ forge within its own tenant. What it costs: one isolate per (release, tenant, ap
 own routes (declared operations go straight through the dispatcher), a cold start per tenant after
 eviction (not measured), and one hop inside the process per route call.
 
-**Shown so far:** the WebSocket path, in local workerd (`scope-facets/routes-isolate.test.ts`). The
-fixture's main module loads a routes module as text with no network and an env holding one loopback
-entrypoint pinned to the tenant. Through it, a live read reaches the scope's supervisor; the reader
-gets the scope's pushes, its `ping` is answered, a second socket goes through the same cached isolate,
-and both close. The same `101` returned from an RPC method is refused. Nothing else of A is built. Its
-steps: the uploader's main module with the app's code as text, behind the switch; the split in
-`renderEntry` and the CLI's packing; the dispatcher and the pinned handles; then a workerd proof that a
-route reaches no other tenant's scope, that the network is closed and that only the exit writes the
-tenant claim, and after it TEST.
+**Built so far:** the live read's half, in `@substrat-run/adapter-cloudflare`, called by nothing yet.
+`loadRoutesFacet` loads a routes facet under `routesFacetId` (release, tenant, app) with the handles
+alone in its env and the network the platform passes. `defineRoutesLiveDoor` is the live handle (bound
+as `SUBSTRAT_LIVE`), a fetcher whose props pin the tenant. It reads the ask, opens the subscription
+with the platform's host as that tenant, and answers a host refusal as its problem document, since a
+typed error does not survive the hop. `liveReadsThrough`, from the `./routes-facet` subpath, imports no
+host. It is the app's `live.subscribe(…)` over the handle: the upgrade as it came, with the scope, the
+principal, the expiry and the narrowing in one header. A vouched or checked root travels with its kind
+named and is branded again by the kernel's own constructors, and the tenant is not sent.
+
+Shown in local workerd (`scope-facets/routes-isolate.test.ts`): the fixture's main module loads an app's
+routes facet, bundled as a release would carry it, with no network. Through the handle a live read
+reaches the scope's supervisor. The reader gets the scope's pushes, its `ping` is answered, a second
+socket goes through the same cached isolate, and both close. Another tenant's scope is `404` whatever
+tenant the routes name. The same `101` returned from an RPC method is refused. Still to build: the
+uploader's main module with the app's code as text, behind the switch; the split in `renderEntry` and
+the CLI's packing; the dispatcher and the other handles (`door`, `stub`, `nodeFor`, the door hooks);
+then a workerd proof that a route reaches no other tenant's scope through them, that the network is
+closed and that only the exit writes the tenant claim, and after it TEST.

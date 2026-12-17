@@ -19,7 +19,8 @@
 import { env, SELF } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { PROBLEM_CONTENT_TYPE, principalId, scopeId, tenantId, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { checkedWithin, isCheckedWithin, isVouchedWithin, ulid, vouchedWithin } from '@substrat-run/kernel';
+import { liveReadsThrough, readRoutesLiveAsk, ROUTES_LIVE_ASK_HEADER } from '../src/routes-live.js';
 import { CloudflareScopeHost } from '../src/host.js';
 import { MODULES, OWNER_ROLE_KEY, ROLES, permissions } from './fixture/module.js';
 import { ASSERTED_TENANT_HEADER, ROUTES_PREFIX, routesLoads } from './fixture/routes-isolate.js';
@@ -113,6 +114,32 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     expect(own.status).toBe(101);
     own.webSocket!.accept();
     own.webSocket!.close(1000, 'reader left');
+  });
+
+  it('carries each kind of narrowing across the hop, branded again on the platform side, and names no tenant', async () => {
+    const entity = { entityType: 'note', entityId: 'n1' };
+    const sent: Request[] = [];
+    const live = liveReadsThrough({ fetch: async (request) => (sent.push(request), new Response(null, { status: 204 })) });
+    const base = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), principal: owner };
+    const upgrade = () => new Request('https://app.test/api/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } });
+    for (const within of [entity, vouchedWithin(entity, { because: 'the widget redeemed its session' }), checkedWithin(entity, 'facets:read')]) {
+      await live.subscribe({ ...base, request: upgrade(), within, expiresAt: '2026-12-17T03:00:00.000Z' });
+    }
+    expect(sent.map((r) => r.headers.get(ROUTES_LIVE_ASK_HEADER)).every((h) => h !== null && !h.includes(base.tenantId))).toBe(true);
+    const [plain, vouched, checked] = sent.map((r) => readRoutesLiveAsk(r)!);
+    expect(plain).toMatchObject({ scopeId: base.scopeId, principal: owner, within: entity, expiresAt: '2026-12-17T03:00:00.000Z' });
+    expect(isVouchedWithin(plain!.within) || isCheckedWithin(plain!.within)).toBe(false);
+    expect(isVouchedWithin(vouched!.within)).toBe(true);
+    expect(vouched!.within).toMatchObject({ entity, because: 'the widget redeemed its session' });
+    expect(isCheckedWithin(checked!.within)).toBe(true);
+    expect(checked!.within).toMatchObject({ entity, permission: 'facets:read' });
+    // The upgrade goes on as it came, without the ask; a request with none, or a malformed one, is no ask.
+    expect(plain!.request.headers.get('upgrade')).toBe('websocket');
+    expect(plain!.request.headers.has(ROUTES_LIVE_ASK_HEADER)).toBe(false);
+    expect(readRoutesLiveAsk(upgrade())).toBeNull();
+    const malformed = upgrade();
+    malformed.headers.set(ROUTES_LIVE_ASK_HEADER, JSON.stringify({ scopeId: base.scopeId, principal: owner, tenantId: base.tenantId }));
+    expect(readRoutesLiveAsk(malformed)).toBeNull();
   });
 
   it('does not carry a socket across an RPC method, so the live handle has to be a fetcher', async () => {
