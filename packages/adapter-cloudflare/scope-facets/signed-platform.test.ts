@@ -135,8 +135,11 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     // A rewind to another bookmark, or forced; the signed one gets past the supervisor, to the facet's
     // own refusal of a bookmark it never recorded before a migration.
     const rewind = await signed(t, s, post('/internal/rewind', { scopeId: s, bookmark: 'bm-1', force: false, tenantId: t }));
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(FINALLY);
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(FINALLY);
+    // Each a definite refusal (`REWIND_REFUSED`), so the host drops the switch-hold claim it wrote for it.
+    const definite = (refusal: RegExp) => new RegExp(`^rewind refused: .*${refusal.source}`);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(definite(FINALLY));
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(definite(FINALLY));
+    await expect(host.withPlatformProof(null).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(definite(FOR_NOW));
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
     // A restore's dump travels once, in the signed body: a call that carries a dump of its own (the
     // app's code asking the supervisor itself) is refused; the host's, which leaves it out, loads the signed one.
@@ -180,6 +183,18 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     // A retry, newly signed, after a wipe that failed: the destroyed scope is destroyed again, the store wiped again.
     await stored.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
     expect(log).toEqual([`substrat.wipe ${PLATFORM_APP}/${s}`, `substrat.wipe ${PLATFORM_APP}/${s}`]);
+  });
+
+  it('deletes again, signed, on a warm object form whose storage a first delete already wiped', async () => {
+    // An app with the object form alone: a held call carries its proof through `serveSigned`, and a
+    // retried delete finds no meta table, only the reaped marker and the nonce tables.
+    const objectOnly = new CloudflareScopeHost({ scope: e.OBJECT_SCOPE, permissions });
+    for (const m of MODULES) objectOnly.registerModule(m);
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await objectOnly.provisionScopeLocal({ tenantId: t, scopeId: s, owner, roles: ROLES, ownerRoleKey: OWNER_ROLE_KEY });
+    await objectOnly.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
+    await objectOnly.withPlatformProof(await signed(t, s, deleteCall(t, s))).deleteScopeLocal(s, t);
   });
 
   it('admits the signed tenant before any platform call has pinned one', async () => {

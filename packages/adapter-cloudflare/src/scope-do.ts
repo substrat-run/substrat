@@ -13317,12 +13317,14 @@ function scopeClass(
      * Which class serves this scope, in an app that runs both (`scope-facet-move.ts`): the record in
      * this object's key-value storage, which no load drops. With none, a tombstone a move to the
      * supervisor wrote answers for it (the moment between the wipe and the record's write), and
-     * anything else is this object.
+     * anything else is this object. A reaped store (`destroyStorage`) is this object's and has no meta
+     * table, so a delete retried on it, signed, reaches the delete again rather than a missing table.
      */
     async scopeClassHere(): Promise<ScopeClass> {
       this.assertObjectForm('scopeClassHere');
       const record = await this.ctx.storage.get<ScopeClassRecord>(SCOPE_CLASS_KEY);
       if (record?.class === 'supervised') return 'supervised';
+      if (await this.isReaped()) return 'object';
       const away = this.metaValue(CARRIED_AWAY_KEY);
       return away !== null && (JSON.parse(away) as CarriedAway).to === classMoveTarget('supervised') ? 'supervised' : 'object';
     }
