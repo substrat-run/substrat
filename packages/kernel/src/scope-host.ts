@@ -228,6 +228,10 @@ import type {
   FindingRuleEntry,
   FindingRuleInput,
   FindingStatusInput,
+  SupportGrantEntry,
+  SupportGrantInput,
+  SupportReadInput,
+  SupportReadOpening,
   DeclaredMigration,
   CheckSubject,
   EntityGrantShape,
@@ -290,7 +294,9 @@ import type {
   DirectoryLakeDataset,
   DirectoryLakePruneRefusal,
   DirectoryLakeRow,
+  DirectoryOutboxReadOptions,
 } from './directory-lake.js';
+import type { AdminArchiveSealItem } from './directory-lake-archive.js';
 // Type-only, and the cycle it completes is therefore not one at runtime: `job-run.ts`
 // imports only types from here.
 import type {
@@ -5638,6 +5644,30 @@ export interface HostAdmin {
   ): Promise<FindingRuleEntry[]>;
 
   /**
+   * D-92 Q3: `tenantId` gives one app's developer (the team that owns the app) a time-bound read of
+   * the tenant's traces (`support-grants.ts`). Refused with `validation_failed` for a window out of
+   * bounds or an app the tenant develops itself or nobody does, `not_found` for an app the tenant has
+   * no scope of, `conflict` past `SUPPORT_GRANT_LIVE_MAX` live grants. Audited in the same unit.
+   * Optional like every member a host may predate: a caller answers "not supported" without it.
+   */
+  giveSupportGrant?(actor: PlatformActorId, tenantId: TenantId, input: SupportGrantInput): Promise<SupportGrantEntry>;
+  /** End one of `tenantId`'s support grants now. Undefined for one it does not hold; an ended one comes back unchanged. Audited. */
+  revokeSupportGrant?(actor: PlatformActorId, tenantId: TenantId, grantId: string): Promise<SupportGrantEntry | undefined>;
+  /** `tenantId`'s support grants, newest first; `active` keeps the live ones. Access-logged. */
+  listSupportGrants?(
+    actor: PlatformActorId,
+    tenantId: TenantId,
+    filter?: { active?: boolean; limit?: number },
+  ): Promise<SupportGrantEntry[]>;
+  /**
+   * Judge one read under a support grant, and on a yes write its `readUnderSupportGrant` row in the
+   * GRANTING tenant's admin log in the same unit, before anything is read (`openSupportRead`). The
+   * caller reads nothing on a refusal. `granteeTenantId` must be the caller's own tenant, which the
+   * caller takes from its credential, never from the request.
+   */
+  openSupportRead?(actor: PlatformActorId, input: SupportReadInput): Promise<SupportReadOpening>;
+
+  /**
    * Meter 3's ledger (#1054): one line per model call a vertical made through the
    * platform's model host, drained here as a `model-usage` intent. Idempotent on the
    * intent id — a retried drain records nothing twice — and retention-bounded
@@ -5867,7 +5897,23 @@ export interface HostAdmin {
    * The oldest `limit` rows queued in the directory's outbox to the lake. A staff read of
    * tenants' logs, so it records one access row (K-24), which itself queues and ships next pass.
    */
-  directoryOutbox?(actor: PlatformActorId, limit: number): Promise<DirectoryLakeRow[]>;
+  directoryOutbox?(actor: PlatformActorId, limit: number, options?: DirectoryOutboxReadOptions): Promise<DirectoryLakeRow[]>;
+
+  /**
+   * K-70: seal a batch of admin rows, each whole, under its owner's archive key
+   * (`directory-lake-archive.ts`), minting a key on first use. Positional; a `null` cell is an owner
+   * whose key was shredded, and is never minted one again. Records one access row (K-24): it reads
+   * tenants' admin records in the clear on their way out.
+   */
+  sealAdminArchive?(actor: PlatformActorId, items: readonly AdminArchiveSealItem[]): Promise<(SealedSecret | null)[]>;
+
+  /**
+   * K-70: destroy one owner's archive key (`tenant:<id>` or `platform`) and keep its tombstone, so every
+   * sealed whole admin row of that owner in the lake is unreadable for good, and no later row is sealed
+   * readable. Audited (`shredAdminArchive`). Nothing calls it on its own: when an owner's archive is
+   * shredded is a person's decision.
+   */
+  shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 
   /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one

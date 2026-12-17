@@ -494,6 +494,9 @@ export async function wireReadinessReport(
     if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
     // Follow-on 7: what the flip gives a script on its own bundle (`wireSignedOnlyHolds`), named here.
     if (record.envelope !== null && record.nonceStore === undefined) signedOnly.push(named(R.noNonceStore));
+    // K-66: the signers send version 2, which an entry that verifies version 1 only refuses as malformed;
+    // the shared credential is all that serves it, so the flip holds it (`wireSignedOnlyHolds`) and so does this.
+    if (record.envelope === 1) signedOnly.push(named(R.versionOneOnly));
     // The cutover criterion over its own lines, as a walk judges it. Counts that judge nothing are named
     // once for the fleet until a walk admitted the flip, and after that on each script they still hold.
     const usable = wireCountsUnusable(counts).length === 0;

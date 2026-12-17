@@ -66,6 +66,15 @@ export interface ScopeDelegation {
    * next call holds only what it carries itself. Only a peer call (`via`) carries them.
    */
   readonly roles?: readonly string[];
+  /**
+   * D-89 (row 14): keys delegated not to the calling app by name but to whichever install a tenant
+   * bound here for a contract (a `delegations` entry naming `contract`). They are not in `scope`: the
+   * scope host adds a contract's keys to the ceiling only once it has admitted the call (`via`) and
+   * found a live bound marker for that contract naming the calling install, in the same task
+   * (`delegationThroughBindings`). A host that does not know the field leaves them out, so it fails
+   * closed. Only a peer call (`via`) carries them.
+   */
+  readonly bound?: readonly { readonly contract: string; readonly keys: readonly string[] }[];
 }
 
 const refused = (path: string, message: string) =>
@@ -81,7 +90,8 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw refused('delegation', 'expected { actor, scope }');
   }
-  const { actor, scope, via, ownKeys, client, readOnly, roles } = value as {
+  const { actor, scope, via, ownKeys, client, readOnly, roles, bound } = value as {
+    bound?: unknown;
     actor?: unknown;
     scope?: unknown;
     via?: unknown;
@@ -110,6 +120,18 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
     // A role answered about a person comes with a call another app made for them, and only then.
     if (via === undefined) throw refused('delegation.roles', 'only a peer call carries roles');
   }
+  let boundEntries: { contract: string; keys: readonly string[] }[] | undefined;
+  if (bound !== undefined) {
+    const ok = Array.isArray(bound) && bound.every((b): b is { contract: string; keys: string[] } =>
+      typeof b === 'object' && b !== null && typeof (b as { contract?: unknown }).contract === 'string' &&
+      ((b as { contract: string }).contract).length > 0 && Array.isArray((b as { keys?: unknown }).keys) &&
+      ((b as { keys: unknown[] }).keys).every((k) => typeof k === 'string'));
+    if (!ok) throw refused('delegation.bound', 'expected an array of { contract, keys }');
+    // A binding is a peer call's: the host reads the calling install's markers, which only `via` names.
+    if (via === undefined) throw refused('delegation.bound', 'only a peer call carries keys delegated through a binding');
+    if (ownKeys === true) throw refused('delegation.bound', 'expected no keys beside ownKeys');
+    boundEntries = (bound as { contract: string; keys: string[] }[]).map((b) => Object.freeze({ contract: b.contract, keys: Object.freeze([...b.keys]) }));
+  }
   const base = {
     actor,
     scope: Object.freeze([...scope]),
@@ -117,6 +139,7 @@ export function parseScopeDelegation(value: unknown): ScopeDelegation | undefine
     ...(typeof client === 'string' ? { client } : {}),
     ...(readOnly === true ? { readOnly: true as const } : {}),
     ...(Array.isArray(roles) ? { roles: Object.freeze([...new Set(roles as string[])]) } : {}),
+    ...(boundEntries !== undefined && boundEntries.length > 0 ? { bound: Object.freeze(boundEntries) } : {}),
   };
   if (via === undefined) return Object.freeze(base);
   const caller = verticalCaller.safeParse(via);
