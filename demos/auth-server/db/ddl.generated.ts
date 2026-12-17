@@ -402,14 +402,17 @@ export const SCHEMA_STATEMENTS: string[] = [
  * its people in partitions (`src/partition-schema.ts`), and in no object of one that does not.
  * A claim is the row a lookup by a value nothing can carry a bucket in goes through: kept in the
  * partition the value hashes to, naming the bucket of the partition the row is in, or NULL for
- * the configuration object (a machine client's token). `expires_at` (epoch ms) is a token's own
- * expiry; NULL holds until released (an email, a provider account).
+ * the configuration object (a machine client's token). `owner` is the id of the person whose row
+ * holds the value, or NULL when nobody's does (a reservation, a machine client's token): a claim
+ * is kept, and given back, only by its owner. `expires_at` (epoch ms) is a token's own expiry;
+ * NULL holds until released (an email, a provider account).
  */
 export const PARTITION_CLAIM_STATEMENTS: string[] = [
   `CREATE TABLE IF NOT EXISTS partition_claim (
     kind TEXT NOT NULL,
     key TEXT NOT NULL,
     bucket INTEGER,
+    owner TEXT,
     expires_at INTEGER,
     PRIMARY KEY (kind, key)
   ) WITHOUT ROWID`,

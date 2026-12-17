@@ -125,7 +125,7 @@ import type {
 import { log, noteVersion } from './log.js';
 import { PAGE_PATH_HEADER, pageTemplateFor } from './page-template-data.js';
 import { indexHtml } from './assets.js';
-import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimedBucket } from './partition-claims.js';
+import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimAnswer, type ClaimedBucket, type ClaimOwner } from './partition-claims.js';
 import type { PartitionRpc } from './partition-rpc.js';
 import { runPersonOp, type PersonOpName } from './person-ops.js';
 import type { Claim, QueryMethod } from './partition-route.js';
@@ -1413,14 +1413,14 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
     return findClaim(this.ctx.storage.sql, kind, value);
   }
 
-  async claimPut(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean> {
-    const claimed = putClaim(this.ctx.storage.sql, kind, value, bucket, expiresAt);
+  async claimPut(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner, expiresAt?: number): Promise<ClaimAnswer> {
+    const claimed = putClaim(this.ctx.storage.sql, kind, value, bucket, owner, expiresAt);
     if (expiresAt !== undefined) await this.armPrune(Date.now());
     return claimed;
   }
 
-  async claimRelease(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void> {
-    releaseClaim(this.ctx.storage.sql, kind, value, bucket);
+  async claimRelease(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): Promise<void> {
+    releaseClaim(this.ctx.storage.sql, kind, value, bucket, owner);
   }
 
   async personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown> {
