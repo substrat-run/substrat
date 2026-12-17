@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-179 decisions · 97 plan · 82 kernel
+180 decisions · 97 plan · 83 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -160,7 +160,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-68](decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md) | 2026-11-25 | kernel | The control-plane directory is a small global registry and one directory object per tenant, and a change across them commits its intent first | #3325, #3326, #1343 |
 | [K-69](decisions/K-069-nothing-iterates-over-every-tenant-on-a-schedule-work-starts-from-an-event-or-the-owning-object-s-alarm.md) | 2026-11-25 | kernel | Nothing iterates over every tenant on a schedule: work starts from an event or the owning object's alarm, and a fleet-wide change is applied on each scope's next wake, warmed by a queue and counted <br>*amends K-33* <br>*amended by K-74* | #3324, #3331, #3376, #3388, #3367, #3369, #1653 |
 | [K-70](decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md) | 2026-11-25 | kernel | Data that grows with tenants times time leaves the SQLite objects: each object keeps a bounded recent window, and the admin log is written where the change is made and shipped onward | #3326, #3325, #3316, #2501, #1232 |
-| [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire |  |
+| [K-71](decisions/K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) | 2026-11-25 | kernel | A shared hosted issuer partitions its people by person, and prunes the sessions and tokens that expire <br>*amended by K-83* |  |
 | [K-72](decisions/K-072-the-router-reads-routes-from-a-kv-read-model-the-directory-publishes.md) | 2026-11-25 | kernel | The router reads routes from a KV read model the directory publishes <br>*amends K-26* | #3395 |
 | [K-73](decisions/K-073-the-platform-s-own-bookkeeping-reads-are-recorded-as-one-access-log-row-per-pass.md) | 2026-11-26 | kernel | The platform's own bookkeeping reads are recorded as one access-log row per pass <br>*amends K-24* | #3326 |
 | [D-80](decisions/D-080-any-tenant-may-own-apps-a-host-it-depends-on-never-co-owns-them-and-a-managed-tenant-is-billed-through-its-manager.md) | 2026-11-27 | plan | Any tenant may own apps, a host it depends on never co-owns them, and a managed tenant is billed through its manager <br>*amends D-33* <br>*amended by D-84* <br>*amended by D-94* | #3439 |
@@ -190,3 +190,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-81](decisions/K-081-a-queued-call-from-another-app-may-start-a-process-which-runs-each-step-as-that-app-and-stops-at-the-next-step-once-its-grant-is-revoked.md) | 2026-12-12 | kernel | A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked <br>*amends K-77* | #3475 |
 | [D-97](decisions/D-097-a-proof-on-the-deployed-edge-that-needs-a-migration-runs-in-test-with-a-migration-a-person-acknowledges.md) | 2026-12-17 | plan | A proof on the deployed edge that needs a migration runs in TEST, with a migration a person acknowledges | #3466 |
 | [K-82](decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md) | 2026-12-17 | kernel | A scope whose roles are its own effects membership in its own store, with the removal fence beside the role <br>*awaiting ratification* <br>*amends K-22* | #1343 |
+| [K-83](decisions/K-083-a-shared-issuer-runs-better-auth-in-its-stateless-worker-and-its-configuration-object-keeps-configuration-only.md) | 2026-12-17 | kernel | A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only <br>*amends K-71* |  |
