@@ -859,6 +859,13 @@ describe('the platform\'s routes module in front of a routes facet (25d A, scope
     expect(platformRoutesFacetDecision(bundle([older, scopeFacet, { ...routesFacet, contentType: 'application/javascript+module' }]), supervised)).toEqual({
       refuse: expect.stringMatching(/predates registering the routes door/),
     });
+    // Flags that take away the module's loopback handles, or the env its hooks loader reads.
+    for (const flag of ['disable_ctx_exports', 'disallow_importable_env']) {
+      expect(platformRoutesFacetDecision({ ...bundle([current, scopeFacet, routesFacet]), compatibilityFlags: ['nodejs_compat', flag] }, supervised)).toEqual({
+        refuse: expect.stringContaining(`'${flag}'`),
+      });
+    }
+    expect(platformRoutesFacetDecision({ ...bundle([current, scopeFacet, routesFacet]), compatibilityFlags: ['nodejs_compat'] }, supervised)).toEqual({ supply: true });
   });
 
   it('stands between the platform entry and the app\'s, under the release\'s compatibility, and only beside a scope facet', () => {

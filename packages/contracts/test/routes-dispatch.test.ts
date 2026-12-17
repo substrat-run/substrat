@@ -22,4 +22,14 @@ describe('the request handed on after an unmatched answer (25d A)', () => {
       expect(wireVerifiedCallerOf(outcome.onward)).toMatchObject({ callerApp: 'todo' });
     }
   });
+
+  it('keeps the live-read mode a refused live read names, and drops the platform\'s other headers a route sets', async () => {
+    const outcome = await dispatchToRoutesFacet(new Request('https://acme.example/api/live'), node, async () =>
+      new Response('{}', { status: 501, headers: { 'x-substrat-live': 'poll', 'x-substrat-invocation-record': 'forged' } }),
+    );
+    if (!('answered' in outcome)) throw new Error('expected an answer');
+    expect(outcome.answered.status).toBe(501);
+    expect(outcome.answered.headers.get('x-substrat-live')).toBe('poll');
+    expect(outcome.answered.headers.has('x-substrat-invocation-record')).toBe(false);
+  });
 });

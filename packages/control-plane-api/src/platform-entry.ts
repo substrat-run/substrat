@@ -422,6 +422,9 @@ export function platformBrokerFacetDecision(
   return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
 }
 
+/** The compatibility flags a release with a routes facet may not declare ({@link platformRoutesFacetDecision}). */
+const ROUTES_FACET_REFUSED_FLAGS: readonly string[] = ['disable_ctx_exports', 'disallow_importable_env'];
+
 /**
  * Whether the platform puts its routes module in front of a version's entry (25d A, scope-facets.md §9).
  * Read from the bundle, as the scope facet's decision is, so every upload of the version gives the same
@@ -431,17 +434,25 @@ export function platformBrokerFacetDecision(
  *
  * - the version's scopes are not supervised (`facet`): the routes facet is loaded through the scope
  *   facet's Worker Loader, and the switch applies only to an app on Track B;
+ * - its compatibility flags take away what the platform's routes module runs on: `disable_ctx_exports`
+ *   (the routes' handles are the module's loopback exports) or `disallow_importable_env` (the door
+ *   hooks' loader reads the script's env from `cloudflare:workers`, where no request's is in reach);
  * - or its adapter-cloudflare predates registering the routes handles the platform's module forwards
  *   to: no own script carries {@link PLATFORM_ROUTES_DOOR_KEY}, the `Symbol.for` key
  *   `registerRoutesDoor` writes.
  */
 export function platformRoutesFacetDecision(
-  bundle: Pick<VerticalBundle, 'modules'>,
+  bundle: Pick<VerticalBundle, 'modules'> & { readonly compatibilityFlags?: readonly string[] },
   facet: { supply: boolean },
 ): { supply: boolean } | { refuse: string } {
   if (!bundle.modules.some((m) => m.name === PLATFORM_ROUTES_FACET_MODULE)) return { supply: false };
   const refuse = (why: string) => ({ refuse: `cannot serve this version's routes facet: ${why}` });
   if (!facet.supply) return refuse('its scopes are not served through the supervisor, whose loader the routes facet is loaded through');
+  for (const flag of ROUTES_FACET_REFUSED_FLAGS) {
+    if (bundle.compatibilityFlags?.includes(flag)) {
+      return refuse(`it declares the compatibility flag '${flag}', and the platform's routes module needs what it turns off: remove it`);
+    }
+  }
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_ROUTES_DOOR_KEY)) return { supply: true };
   return refuse('its @substrat-run/adapter-cloudflare predates registering the routes door the platform\'s routes module forwards to: update it');
 }
