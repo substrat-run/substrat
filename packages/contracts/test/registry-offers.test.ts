@@ -172,4 +172,15 @@ describe('pushedOfferProblems holds registry.offers to the module declarations (
   it('cannot cross-check a push from a CLI that sends no module offers', () => {
     expect(pushedOfferProblems(modules(), { offers: [row] })).toEqual([]);
   });
+
+  // Each module's offer stays within its own bound; their union is what a delegation pass would carry.
+  it('refuses a contract whose offers merge past the keys a delegation carries, on every push and at build', () => {
+    const keys = (from: number, n: number) => Array.from({ length: n }, (_, i) => `lists:k${from + i}`);
+    const split = [keys(0, 32), keys(32, 32), keys(64, 1)].map((permissions, i) => ({ id: `@fixture/m${i}`, offers: [{ ...offer, permissions }] }));
+    const wide = { ...offer, permissions: keys(0, 65), declaredBy: split.map((m) => m.id) } as unknown as PermissionRegistryOffer;
+    const refusal = `offers '@todo/lists@1': @fixture/m0, @fixture/m1, @fixture/m2 offer 65 keys together, more than 64, the most the delegation it implies can carry`;
+    expect(pushedOfferProblems(modules(), { offers: [wide] })).toEqual([refusal]);
+    expect(pushedOfferProblems(modules(), { offers: [{ ...wide, permissions: keys(0, 64) }] })).toEqual([]);
+    expect(() => buildPermissionRegistry(surface(split))).toThrow(refusal);
+  });
 });

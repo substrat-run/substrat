@@ -2599,7 +2599,9 @@ export function pushedOfferProblems(
   modules: readonly DeployModuleDeclaration[] | undefined,
   registry: Pick<PermissionRegistry, 'offers'>,
 ): string[] {
-  if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return [];
+  // Judged on every push, an older CLI's too: the row is what a delegation pass reads.
+  const counted = offerKeyCountProblems(registry.offers ?? []);
+  if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return counted;
   const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
   const rows = registry.offers ?? [];
   // `personal` too: a row dropping a field the modules mark would let a door hand it to a use without
@@ -2609,7 +2611,7 @@ export function pushedOfferProblems(
   const shape = (o: PermissionRegistryOffer) => JSON.stringify([
     [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(), personal(o),
   ]);
-  const problems: string[] = [];
+  const problems: string[] = [...counted];
   for (const row of rows) {
     const declared = expected.find((e) => e.contract === row.contract);
     if (!declared) problems.push(`offers '${row.contract}': registry lists an offer no module declares`);
@@ -2871,6 +2873,8 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   const delegations = delegationRowsOf(input.modules);
   const uses = widenedUsesOf(input.modules);
   const offers = offerRowsOf(input.modules);
+  const offerProblems = offerKeyCountProblems(offers);
+  if (offerProblems.length > 0) throw new Error(`buildPermissionRegistry: ${offerProblems.join('; ')}`);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
   if (storeProblems.length > 0) throw new Error(`buildPermissionRegistry: ${storeOperationKeyMessage(storeProblems)}`);
@@ -3063,6 +3067,18 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  * are: one module's `own` would hand the actor every other module's keys, which only that module's
  * list consented to.
  */
+/**
+ * D-89 (row 14 step 3-2): a contract's offer row past `MAX_DELEGATED_PERMISSIONS` keys. Its keys are the
+ * ceiling of the delegation it implies for an install that uses it as the person (`offerDelegations`),
+ * and no delegation carries more, so such a row would leave the host's every grant undelivered. Each
+ * module's offer is bounded on its own; it is their union across modules that can pass the bound.
+ */
+function offerKeyCountProblems(rows: readonly Pick<PermissionRegistryOffer, 'contract' | 'permissions' | 'declaredBy'>[]): string[] {
+  return rows
+    .filter((r) => new Set(r.permissions).size > MAX_DELEGATED_PERMISSIONS)
+    .map((r) => `offers '${r.contract}': ${r.declaredBy.join(', ')} offer ${new Set(r.permissions).size} keys together, more than ${MAX_DELEGATED_PERMISSIONS}, the most the delegation it implies can carry`);
+}
+
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
   const rows = new Map<
