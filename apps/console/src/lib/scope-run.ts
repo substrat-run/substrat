@@ -85,7 +85,9 @@ export async function takeBackup(
   say: (detail: string) => void,
   timing: StepTiming = STEP_TIMING,
 ): Promise<ScopeBackup> {
-  let answer = await api.backupScope(scope.tenantId, scope.id);
+  // The transport can reject while decoding a successful response body.
+  const unconfirmed = (error: unknown) => error instanceof ApiError ? error : new ApiError(0, 'Backup response incomplete');
+  let answer = await api.backupScope(scope.tenantId, scope.id).catch(error => { throw unconfirmed(error); });
   const capture = answer.capturedAt;
   let unanswered = 0;
   while (isCopying(answer)) {
@@ -96,7 +98,8 @@ export async function takeBackup(
       answer = await api.backupScope(scope.tenantId, scope.id, capture);
       unanswered = 0;
     } catch (e) {
-      if (!(e instanceof ApiError && e.status === 0) || ++unanswered >= ASKS_UNANSWERED) throw e;
+      const error = unconfirmed(e);
+      if (error.status !== 0 || ++unanswered >= ASKS_UNANSWERED) throw error;
     }
   }
   const result = scopeBackup.safeParse(answer);

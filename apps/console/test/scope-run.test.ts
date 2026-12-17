@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ApiError } from '../src/lib/api';
-import { backupStep, runOneByOne, takeBackup, type RunItem, type StepTiming } from '../src/lib/scope-run';
+import { backupStep, runOneByOne, sayFailure, takeBackup, type RunItem, type StepTiming } from '../src/lib/scope-run';
 
 const scope = (id: string) => ({ id: id as ScopeId, tenantId: 't' as TenantId, slug: id }) as Scope;
 const timing: StepTiming = { sleep: () => Promise.resolve(), askMs: 0 };
@@ -57,6 +57,19 @@ describe('takeBackup', () => {
     const backupScope = vi.fn().mockRejectedValue(unanswered());
     await expect(takeBackup({ backupScope }, scope('a'), () => {}, timing)).rejects.toThrow();
     expect(backupScope).toHaveBeenCalledTimes(1);
+  });
+
+  it('never retries an unreadable initial response and bounds retries of the named poll', async () => {
+    const backupScope = vi.fn().mockRejectedValue(new TypeError('body interrupted'));
+    const attempt = () => takeBackup({ backupScope }, scope('a'), () => {}, timing).catch(sayFailure);
+    expect(await attempt()).toContain('may or may not have happened');
+    expect(backupScope).toHaveBeenCalledTimes(1);
+    backupScope.mockClear().mockResolvedValueOnce(copying);
+    expect(await attempt()).toContain('may or may not have happened');
+    expect(backupScope.mock.calls.slice(1)).toEqual(Array(5).fill(['t', 'a', capturedAt]));
+    backupScope.mockClear().mockResolvedValueOnce(copying).mockRejectedValueOnce(new ApiError(403, 'refused'));
+    expect(await attempt()).toBe('refused');
+    expect(backupScope).toHaveBeenCalledTimes(2);
   });
 
   it('shows the actual capture time when it joins a running backup', async () => {

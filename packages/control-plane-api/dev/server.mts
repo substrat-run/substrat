@@ -146,7 +146,7 @@ if (firstTenant) {
 // What the Scopes page reads beside the directory: a kept copy and a preview of a live scope, some
 // routed requests, and a daily report that finds the copy has no expiry.
 const DAY_MS = 86_400_000;
-const live = firstTenant && (await host.admin.listScopes(staff, { tenantId: firstTenant.id })).find((s) => s.status === 'active');
+const live = !process.env.CP_SKIP_SEED && firstTenant && (await host.admin.listScopes(staff, { tenantId: firstTenant.id })).find((s) => s.status === 'active');
 if (firstTenant && live) {
   await host.snapshotScope(staff, firstTenant.id, live.id);
   await host.snapshotScope(staff, firstTenant.id, live.id, { kind: 'preview', expiresAt: new Date(Date.now() + 14 * DAY_MS).toISOString() });

@@ -12,6 +12,7 @@ import {
   STALE_LABEL,
   daysFound,
   filterScopes,
+  groupFindings,
   hostnamesByScope,
   readFilters,
   readLastUse,
@@ -75,13 +76,9 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
   const lastUse = useRequest(() => readLastUse(api), [api]);
   const usedOn = lastUse.state.state === 'ok' ? lastUse.state.value : null;
 
-  const findings = useMemo(() => {
-    const m = new Map<ScopeId, StaleScope[]>();
-    for (const f of reading?.findings ?? []) m.set(f.scopeId, [...(m.get(f.scopeId) ?? []), f]);
-    return m;
-  }, [reading]);
+  const { findings, unlisted } = useMemo(() => groupFindings(scopes, reading?.findings ?? []), [scopes, reading]);
   const bound = useMemo(() => hostnamesByScope(hostnames), [hostnames]);
-  const { rows, hidden } = useMemo(() => filterScopes(scopes, filters, { tenants, findings }), [scopes, filters, tenants, findings]);
+  const { rows, hidden } = useMemo(() => filterScopes(scopes, filters, { tenants, findings: reading ? findings : null }), [scopes, filters, tenants, findings, reading]);
 
   // Only rows on screen count as picked: one a filter hides never rides along with an act.
   const picked = useMemo(() => rows.filter((s) => selected.has(s.id)), [rows, selected]);
@@ -108,11 +105,13 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
   const appOptions = useMemo(() => [...new Set(scopes.flatMap((s) => s.vertical ?? []))].sort(), [scopes]);
   const staleOptions = useMemo(() => {
     const counts = new Map<StaleScopeFindingKind, number>();
-    for (const f of reading?.findings ?? []) counts.set(f.finding, (counts.get(f.finding) ?? 0) + 1);
+    for (const matches of findings.values()) {
+      for (const f of matches) counts.set(f.finding, (counts.get(f.finding) ?? 0) + 1);
+    }
     return (Object.keys(STALE_LABEL) as StaleScopeFindingKind[])
       .filter((k) => counts.has(k) || filters.stale === k)
       .map((k) => ({ value: k, label: `${STALE_LABEL[k]} (${counts.get(k) ?? 0})` }));
-  }, [reading, filters.stale]);
+  }, [findings, filters.stale]);
 
   const columns: TableColumn<Scope>[] = [
     {
@@ -137,7 +136,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
     { header: 'Tenant', sort: (s) => tenants.get(s.tenantId)?.name.toLowerCase(), render: (s) => tenants.get(s.tenantId)?.name ?? s.tenantId },
     { header: 'App', sort: (s) => s.vertical, render: (s) => (s.vertical ? <Tag mono>{s.vertical}</Tag> : none) },
     { header: 'Kind', sort: (s) => shapeOf(s), render: (s) => madeFrom(s) },
-    ...(filters.stale
+    ...(reading && filters.stale
       ? ([
           {
             header: 'Stale',
@@ -241,7 +240,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
         {/* A finding can be about an archived scope, so asking for one looks at every status. */}
         <Select
           // Drawn anew once the report is read: the shown label keeps the count it was first drawn with.
-          key={reading ? 'read' : 'unread'}
+          key={reading ? JSON.stringify(staleOptions) : 'unread'}
           ariaLabel="Stale"
           options={[{ value: '', label: 'Stale or not' }, { value: 'any', label: `Any stale (${findings.size})` }, ...staleOptions]}
           value={filters.stale}
@@ -278,7 +277,8 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
         </span>
       </div>
 
-      {filters.stale && (
+      {filters.stale && stale.state.state === 'loading' && <p>Loading the daily report. The stale filter is paused.</p>}
+      {filters.stale && reading && (
         <p style={{ ...quiet, margin: 0, fontSize: 12.5, lineHeight: '18px' }}>
           {latest
             ? `From the daily report of ${latest.day}${latest.takenAt ? '' : `, which failed: ${latest.error ?? 'unknown error'}`}${reading?.truncated ? ', cut at 5000 findings' : ''}. ${
@@ -287,8 +287,21 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
             : 'No daily report has run yet.'}
         </p>
       )}
-      {stale.state.state === 'error' && !(stale.state.error instanceof ApiError && stale.state.error.status === 501) && (
-        <p style={{ ...quiet, margin: 0, fontSize: 12.5 }}>The stale report could not be read: {(stale.state.error as Error).message}</p>
+      {stale.state.state === 'error' && (
+        <p style={{ ...quiet, margin: 0, fontSize: 12.5 }}>
+          {stale.state.error instanceof ApiError && stale.state.error.status === 501
+            ? 'This control plane does not keep a stale report.'
+            : 'The stale report could not be read.'}
+          {filters.stale && ' The stale filter is paused.'}
+        </p>
+      )}
+      {unlisted.length > 0 && (
+        <details>
+          <summary>Report entries for scopes no longer listed ({unlisted.length})</summary>
+          <ul>{unlisted.map(f => (
+            <li key={`${f.tenantId}/${f.scopeId}/${f.finding}`}>{f.tenantSlug ?? f.tenantId}/{f.scopeId} · {STALE_LABEL[f.finding]} · {f.detail}</li>
+          ))}</ul>
+        </details>
       )}
 
       <Card padding={0}>
@@ -297,7 +310,7 @@ export function Scopes({ api, scopes, tenants, hostnames, retention, runs, onOpe
           rows={rows}
           rowKey={(s) => s.id}
           paged
-          resetKey={JSON.stringify(filters)}
+          resetKey={JSON.stringify([filters, !!reading])}
           sort={sort}
           onSort={setSort}
           onRowClick={(s) => onOpen(s.id)}

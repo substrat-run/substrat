@@ -19,7 +19,7 @@ export function MigrationProgressCard({ api, tenants }: { api: Api; tenants: Map
     return () => {
       current = false;
     };
-  }, [api]);
+  }, [api, tenants]); // The directory replaces the tenant map on refresh and focus.
 
   const { progress } = read;
   if (!progress) return <Card title="Migrations" description={read.error ? `Could not read it: ${read.error}` : 'Reading…'} />;

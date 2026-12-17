@@ -59,7 +59,7 @@ export function readFilters(search: string): ScopeFilters {
     tenant: p.get('tenant') ?? '',
     app: p.get('app') ?? '',
     kind: one<ScopeShape | ''>('kind', (v) => SHAPES.includes(v), ''),
-    stale: one<ScopeFilters['stale']>('stale', (v) => v === 'any' || v in STALE_LABEL, ''),
+    stale: one<ScopeFilters['stale']>('stale', (v) => v === 'any' || Object.hasOwn(STALE_LABEL, v), ''),
   };
 }
 
@@ -112,23 +112,34 @@ export interface FilteredScopes {
   hidden: { total: number; by: { label: string; count: number }[] };
 }
 
+export function groupFindings(scopes: readonly Scope[], report: readonly StaleScope[]) {
+  const directory = new Map(scopes.map(s => [s.id, s.tenantId]));
+  const findings = new Map<ScopeId, StaleScope[]>();
+  const unlisted: StaleScope[] = [];
+  for (const f of report) {
+    if (directory.get(f.scopeId) !== f.tenantId) unlisted.push(f);
+    else findings.set(f.scopeId, [...(findings.get(f.scopeId) ?? []), f]);
+  }
+  return { findings, unlisted };
+}
+
 export function filterScopes(
   scopes: readonly Scope[],
   f: ScopeFilters,
-  at: { tenants: Map<TenantId, Tenant>; findings: Map<ScopeId, StaleScope[]> },
+  at: { tenants: Map<TenantId, Tenant>; findings: Map<ScopeId, StaleScope[]> | null },
 ): FilteredScopes {
   const needle = f.q.trim().toLowerCase();
   const rows: Scope[] = [];
   const hidden = new Map<string, number>();
   for (const s of scopes) {
     const eff = effectiveStatus(s, at.tenants.get(s.tenantId));
-    const found = at.findings.get(s.id) ?? [];
+    const found = at.findings?.get(s.id) ?? [];
     const shown =
       passesStatus(eff, f.status) &&
       (f.tenant === '' || at.tenants.get(s.tenantId)?.slug === f.tenant) &&
       (f.app === '' || s.vertical === f.app) &&
       (f.kind === '' || shapeOf(s) === f.kind) &&
-      (f.stale === '' || (f.stale === 'any' ? found.length > 0 : found.some((x) => x.finding === f.stale))) &&
+      (at.findings === null || f.stale === '' || (f.stale === 'any' ? found.length > 0 : found.some((x) => x.finding === f.stale))) &&
       (needle === '' ||
         `${s.name} ${scopeHandle(s, at.tenants)} ${at.tenants.get(s.tenantId)?.name ?? ''} ${s.vertical ?? ''} ${s.kind} ${s.id}`
           .toLowerCase()
@@ -200,7 +211,11 @@ export function scopeExpiry(scope: Scope, retention: PlatformRetention | null): 
   const copy = snapshotReapDueAt(scope);
   if (scope.status !== 'archived') return copy ? `Expires ${sayMoment(copy)}` : null;
   if (!retention) return copy ? `Retention unknown · copy expires ${sayMoment(copy)}` : 'Archive retention unknown';
-  const archive = retentionReapDueAt(scope, retention.archivedScopeDays ?? undefined);
+  const days = retention.archivedScopeDays;
+  if (days !== null && (!scope.archivedAt || !Number.isFinite(new Date(Date.parse(scope.archivedAt) + days * DAY_MS).getTime()))) {
+    return copy ? `Archive date unknown · copy expires ${sayMoment(copy)}` : 'Archive date unknown';
+  }
+  const archive = retentionReapDueAt(scope, days ?? undefined);
   const first = [copy, archive].filter((at): at is string => at !== null).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   if (!first) return retention.archivedScopeDays === null ? 'No archive expiry set' : 'Archive date unknown';
   if (archive && retention.archivedScopeDays === 0) return 'Eligible for erasure at the next sweep';

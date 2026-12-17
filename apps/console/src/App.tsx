@@ -561,9 +561,8 @@ export function App() {
       <ScopeRunPanel runs={scopeRuns} tenants={tenantMap} />
 
       {toast && (
-        // Beside the run panel while there is one, never over its results.
-        <div style={{ position: 'fixed', right: scopeRuns.run ? 460 : 24, bottom: 24, zIndex: 50 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+        <div className={scopeRuns.run ? 'action-toast beside-run' : 'action-toast'}>
+          <Toast status={toast.status} title={toast.title} detail={toast.detail} style={{ maxWidth: '100%', overflowWrap: 'anywhere' }} />
         </div>
       )}
     </ConsoleShell>

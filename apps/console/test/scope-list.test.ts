@@ -3,6 +3,7 @@ import type { Scope, ScopeId, StaleScope, Tenant, TenantId } from '@substrat-run
 import {
   NO_FILTERS,
   filterScopes,
+  groupFindings,
   readFilters,
   readLastUse,
   readSort,
@@ -39,6 +40,21 @@ const findings = new Map<ScopeId, StaleScope[]>([['copy' as ScopeId, [{ finding:
 const shown = (f: Partial<ScopeFilters>) => filterScopes(fleet, { ...NO_FILTERS, ...f }, { tenants, findings }).rows.map((s) => s.slug);
 
 describe('filterScopes', () => {
+  it('pauses only the stale filter until a report is available', () => {
+    const f = { ...NO_FILTERS, kind: 'preview', stale: 'idle' } as const;
+    expect(filterScopes(fleet, f, { tenants, findings: null }).rows).toEqual([fleet[1]]);
+    expect(filterScopes(fleet, f, { tenants, findings: new Map() }).rows).toEqual([]);
+  });
+
+  it('keeps unlisted report entries separate from selectable rows', () => {
+    const live = { scopeId: fleet[0]!.id, tenantId: acme.id, finding: 'idle' } as StaleScope;
+    const missing = { ...live, scopeId: 'missing' as ScopeId };
+    const other = { ...live, tenantId: nordan.id };
+    expect(groupFindings(fleet, [live, missing, other])).toEqual({
+      findings: new Map([[live.scopeId, [live]]]), unlisted: [missing, other],
+    });
+  });
+
   it('shows what is neither archived nor reaped by default, and says what it hides', () => {
     const { rows, hidden } = filterScopes(fleet, NO_FILTERS, { tenants, findings });
     expect(rows.map((s) => s.slug)).toEqual(['live', 'copy', 'preview', 'paused', 'cascaded']);
@@ -71,6 +87,9 @@ describe('the URL', () => {
   it('is clean at the defaults, and reads a value it does not know as no filter', () => {
     expect(writeFilters('', NO_FILTERS, null)).toBe('');
     expect(readFilters('?status=nope&kind=x&stale=y')).toEqual(NO_FILTERS);
+    expect(readFilters('?stale=constructor')).toEqual(NO_FILTERS);
+    expect(readFilters('?stale=__proto__')).toEqual(NO_FILTERS);
+    expect(readFilters('?stale=any').stale).toBe('any');
     expect(readSort('?sort=nope', ['Name'])).toBeNull();
   });
 });
@@ -115,6 +134,13 @@ describe('scope backups and retention', () => {
     expect(backupExpiry({ ...named, expiresAt: early }, zero)).toBe(`Age unknown · copy expires ${sayMoment(early)}`);
     expect(backupExpiry({ ...named, expiresAt: early }, unset)).toBe(sayMoment(early));
     expect(backupExpiry({ ...copy, expiresAt: 'invalid' }, policy)).toBe('Unknown');
+  });
+
+  it('preserves a copy expiry when archive retention exceeds the date range', () => {
+    const excessive = { ...policy, archivedScopeDays: 100_000_000 };
+    expect(scopeExpiry(fleet[5]!, excessive)).toBe('Archive date unknown');
+    const preview = { ...fleet[5]!, kind: 'preview' as const, expiresAt: early as Scope['expiresAt'] };
+    expect(scopeExpiry(preview, excessive)).toBe(`Archive date unknown · copy expires ${sayMoment(early)}`);
   });
 
   it('shows the earlier of the actual expiry and the age policy', () => {
