@@ -86,9 +86,10 @@ describe('the peer declaration (#1706)', () => {
     });
   });
 
-  it('`permissions: []` is refused: a peer entry that grants nothing declares nothing', () => {
+  it('`permissions: []` is refused beside an operation, and is a name-only entry with none (D-89)', () => {
     expect(peerSpec.safeParse({ vertical: CALLER, operations: ['doc/list'], permissions: [] }).success).toBe(false);
-    expect(peerSpec.safeParse({ vertical: CALLER, operations: [], permissions: [] }).success).toBe(false);
+    // Grants nothing and admits no call; it keeps the app's name, so a pinned caller is still read under it.
+    expect(peerSpec.safeParse({ vertical: CALLER, operations: [], permissions: [] }).success).toBe(true);
   });
 
   it('a slug is the registry id — owner-prefixed or bare — and nothing else', () => {

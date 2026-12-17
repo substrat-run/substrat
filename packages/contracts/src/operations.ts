@@ -3685,7 +3685,8 @@ export function peersDeclaredBy<const Ops extends Record<string, object>>(
             'but is not given those keys — it would be refused at its own allowlisted calls',
         );
       }
-      if (permissions.length === 0) {
+      // D-89: a name-only entry, `{ operations: [], permissions: [] }` written out, grants nothing and keeps the name.
+      if (permissions.length === 0 && !(explicit !== undefined && named.length === 0)) {
         throw new Error(
           `peersDeclaredBy: peer '${vertical}' would hold no permission — its operations check none, so ` +
             'state the keys it needs, or do not declare it',
