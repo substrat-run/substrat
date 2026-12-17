@@ -51,6 +51,8 @@ export interface FixtureEnv extends ScopeSupervisorEnv {
   TWO_CLASS_BROKER: DurableObjectNamespace;
   /** The same, with the move switch off. */
   OBJECT_SCOPE_OFF: DurableObjectNamespace;
+  /** The same, switch on, whose wake copies one small page of a move and pauses (`ObjectScopePagedDO`). */
+  OBJECT_SCOPE_PAGED: DurableObjectNamespace;
   /** The typed twin (`typed-facet.ts`, bundled), as text, its supervisor and its object form. */
   TYPED_FACET_BUNDLE: string;
   TYPED_SCOPE: DurableObjectNamespace;
@@ -123,6 +125,17 @@ export const TypedScopeDO = defineScopeSupervisorDO({
 export class TypedObjectScopeDO extends defineScopeDO(MODULES, {}, { permissions: typedPermissions }) {
   constructor(ctx: DurableObjectState, env: FixtureEnv) {
     super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.TYPED_SCOPE } as ScopeDoEnv);
+  }
+}
+
+/**
+ * Row 27 step 4: the object form whose wake has no copy budget and 512-byte pages, so each wake copies
+ * one page of a registered move and pauses: the fixture's two notes stand for a scope too large for
+ * one wake.
+ */
+export class ObjectScopePagedDO extends defineScopeDO(MODULES, {}, { permissions, facetMoveWake: { budgetMs: 0, maxBytes: 512 } }) {
+  constructor(ctx: DurableObjectState, env: FixtureEnv) {
+    super(ctx, { ...env, SUBSTRAT_SCOPE_FACET_MOVE: 'on', SCOPE_SUPERVISED: env.SCOPE } as ScopeDoEnv);
   }
 }
 
