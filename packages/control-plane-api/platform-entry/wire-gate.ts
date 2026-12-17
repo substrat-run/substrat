@@ -485,10 +485,11 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
  * request, when its value passes its reader's own check, and dropped otherwise. `bound` is what the
  * envelope signed besides: on a streamed call, the metadata header its marker binds.
  *
- * A call keeps its envelope and signature, exactly as verified (#3466, Track B row 25): they assert
- * nothing a reader does not verify for itself, and a scope's supervisor verifies them again, since the
- * app's own code runs in this isolate. Without them a supervisor that holds the control plane's calls
- * to their signature would refuse every one the envelope alone admitted.
+ * The control plane's call keeps its envelope and signature, exactly as verified (#3466, Track B row
+ * 25): they assert nothing a reader does not verify for itself, and a scope's supervisor verifies them
+ * again, since the app's own code runs in this isolate. Without them a supervisor that holds the control
+ * plane's calls to their signature would refuse every one the envelope alone admitted. Only the
+ * platform's: a router's call (a peer invocation) is held to nothing further down, so it carries none.
  */
 function provenAs<Env>(
   request: Request,
@@ -501,7 +502,7 @@ function provenAs<Env>(
   for (const name of [...headers.keys()]) if (name.startsWith(ASSERTED_PREFIX)) headers.delete(name);
   for (const [name, value] of wireUnsignedHeadersOf(claims.kind, request.headers)) headers.set(name, value);
   for (const [name, value] of bound) headers.set(name, value);
-  if (claims.kind === 'call') {
+  if (claims.kind === 'call' && claims.iss === 'platform') {
     for (const name of [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER]) {
       const value = request.headers.get(name);
       if (value !== null) headers.set(name, value);
