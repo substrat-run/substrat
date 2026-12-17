@@ -697,7 +697,8 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * own that no window prunes, written in the same unit as its admin row.
  *
  * Moved to a record of their own: the down channel the newest applied fleet walk gave
- * (`wireDownChannel`, `_substrat_wire_down_channel`).
+ * (`wireDownChannel`, `_substrat_wire_down_channel`), and an outside connector release's upload and
+ * approval (`outsideConnectorReleases`, `outside_connector_releases`).
  *
  * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
  * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
@@ -711,7 +712,6 @@ export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: strin
   { reader: 'the pass receipts (reconcile-progress.ts)', decides: "the switch or receipt before a scope's pass receipt" },
   { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
   { reader: "lastSwitchedOffBy (both adapters' scope status read)", decides: "who switched a module's system or peer authority off, and why" },
-  { reader: 'the outside connector releases (outside-connectors.ts)', decides: "a release's upload, and whether its digest is approved or revoked: an approval pruned reads as none" },
 ];
 
 /**

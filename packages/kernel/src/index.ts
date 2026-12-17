@@ -1237,6 +1237,15 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export {
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsOf,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  OUTSIDE_CONNECTOR_RELEASE_READ_MAX,
+  readOutsideConnectorReleases,
+  type OutsideConnectorReleaseFilter,
+  type OutsideConnectorReleaseRecord,
+} from './outside-connector-release-record.js';
 export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,
