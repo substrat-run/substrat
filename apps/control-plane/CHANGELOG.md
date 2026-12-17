@@ -1,5 +1,72 @@
 # @substrat-run/control-plane
 
+## 0.22.8
+
+### Patch Changes
+
+- 805cfb9: A production install is live for its delivery broker while its running version hands everything to the broker, and the issuer whose mail the broker carries while that mail is routed to it: `DELIVERY_BROKER_SHADOW`, `DELIVERY_BROKER_LIVE` and `DELIVERY_BROKER_LIVE_TENANTS` are no longer read.
+- d6aa6cf: K-69: every script the hosted uploader uploads or serves is bound `SUBSTRAT_CADENCE_DUE=alarm`, so a schedule with a fixed cadence runs from its scope's own alarm with no setting. The `VERTICAL_CADENCE_DUE` switch, on in production since 12 December with no rollback, is no longer read. A script uploaded before keeps its bindings until its app is pushed or served again.
+- 3816de8: K-69: a scope's own wake drains its platform requests wherever the control plane binds the drain object, and the tenant due index is noted into, read and nudged from wherever it is bound. `SCOPE_WAKE_PHASES` now names only the lake drain (`events`; `platform-requests` is accepted and changes nothing), and `TENANT_DUE_INDEX_NOTES` is no longer read. Both were on in production since 9 and 11 December with no rollback.
+- Updated dependencies [05217cb]
+- Updated dependencies [fd59c8d]
+- Updated dependencies [805cfb9]
+- Updated dependencies [c29549e]
+- Updated dependencies [dc88b71]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [dd39c5c]
+- Updated dependencies [d6aa6cf]
+- Updated dependencies [3816de8]
+- Updated dependencies [f3c7c0c]
+- Updated dependencies [c1051f3]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [be75456]
+- Updated dependencies [7f597c6]
+- Updated dependencies [119f85d]
+- Updated dependencies [4a254e8]
+- Updated dependencies [9a80216]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [ffc1fae]
+- Updated dependencies [72f95ec]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [cbe21a1]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+- Updated dependencies [7c65f7d]
+- Updated dependencies [dc88b71]
+  - @substrat-run/kernel@0.270.0
+  - @substrat-run/contracts@0.264.0
+  - @substrat-run/adapter-cloudflare@0.270.0
+  - @substrat-run/control-plane-api@0.270.0
+  - @substrat-run/vertical-host@0.270.0
+
+## 0.22.7
+
+### Patch Changes
+
+- 39fbd5d: `substrat install <slug>` installs an app the workspace owns at its prod version, and `substrat update <slug|scopeId>` moves an install to the current prod version, with no visit to the dashboard. Both require the signed-in person to have permission to manage apps in the selected workspace. A resumed binding reports an unknown owner-seat reservation. An install that needs a choice the workspace leaves open is refused, naming the flag that makes it; an update that would break another install's imports is refused with the listing, unless `--ack-export-break`. Running `substrat install` again finishes an install an earlier attempt left part way. Installs made this way appear in the dashboard's Apps list once they finish. The kernel exports the home-scope rule over scope rows already read (`homeScopeAmong`, `isHomeScopeCandidate`).
+- c2adc52: The staff database drops the four tables of the old password sign-in, which nothing has read since staff sign in at the OIDC issuer. The staff roster is unchanged.
+- c978bdd: A promote whose answer is lost reports the current channel and any different serving version while leaving the request outcome unknown, and a promote may use more CPU time to copy a large app.
+- Updated dependencies [e7fa814]
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [aaad075]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/adapter-cloudflare@0.269.0
+  - @substrat-run/control-plane-api@0.269.0
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+  - @substrat-run/vertical-host@0.269.0
+
 ## 0.22.6
 
 ### Patch Changes

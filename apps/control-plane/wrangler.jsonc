@@ -237,8 +237,8 @@
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
 			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
-			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
+			// K-69's safety net (#3540): one index of the tenants' earliest due rows, which the tenants'
+			// due-work objects note into and the pass reads.
 			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
 			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.
@@ -345,6 +345,7 @@
 	// non-primary. Same deploy order as CONNECTOR_CALLS.
 	"services": [
 		{ "binding": "SOURCE_BUILDER", "service": "substrat-builder" },
+		{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard", "entrypoint": "StudioAccess" },
 		{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay" },
 		{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay", "entrypoint": "PlatformCalls" },
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
@@ -591,10 +592,6 @@
 				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
 				// it uses either. Production leaves it unset. Off again: remove the line.
 				"CREDENTIAL_RESOLVER": "on", // differs
-				// D-91 (#3476), TEST only: a person types a connection's credential into the platform's own form, which
-				// an app opens with a `connect-credential` intent; without this each intent is refused with its event.
-				// Production leaves it unset. Off again: remove the line.
-				"CONNECT_CREDENTIAL_FORM": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
 				// probe runs each both ways and logs one `connector-hop-probe` line per call. Merge only once the
@@ -648,6 +645,7 @@
 			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
+				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },
 				{ "binding": "SOCIAL_RELAY", "service": "substrat-social-relay-test" },
 				{ "binding": "SOCIAL_RELAY_CALLS", "service": "substrat-social-relay-test", "entrypoint": "PlatformCalls" },
 				{ "binding": "CONNECTOR_CALLS", "service": "substrat-router-test", "entrypoint": "ConnectorCalls" },

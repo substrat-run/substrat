@@ -38,9 +38,6 @@ import { deliveryBrokerSwitchesOf } from './delivery-broker-switch.js';
 
 /** The switches as the control plane's environment carries them. */
 export interface RetirementSwitches {
-  DELIVERY_BROKER_SHADOW?: string;
-  DELIVERY_BROKER_LIVE?: string;
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
   DELIVERY_BROKER_LAKE?: string;
   DELIVERY_BROKER_LAKE_ENVIRONMENTS?: string;
 }
@@ -52,6 +49,12 @@ export interface FleetScope {
   reach?: ConnectionReach;
   /** The serving version's recorded `platformBroker`. Absent: pushed before the decision existed. */
   platformBroker?: boolean;
+  /**
+   * K-74: the serving version is recorded as handing a sweeper's report to its broker too
+   * (`brokerRetirementVerdict` `leaves`), the proof a production install needs to be live. Absent: not
+   * proven, so such an install is not live, as the control plane tells it (`effectiveDeliveryOfScope`).
+   */
+  handsOffReports?: boolean;
 }
 
 /** The Auth Server's issuer of one tenant: its mail journal, which no kernel scope holds. */
@@ -73,9 +76,9 @@ export type FleetEntry = FleetScope | FleetIssuer;
 export type DrainReason =
   /** A preview, a fork, a snapshot, an inactive scope: it hands off nothing, and the drain settles what it queues (#2005). */
   | 'hands-off-nothing'
-  /** The tenant and app are in no switch. */
+  /** Not live: its running version is not recorded as leaving the drain (K-74). Before `DELIVERY_BROKER_LIVE` was deleted: in no switch. */
   | 'not-switched'
-  /** The broker records beside the drain; the drain delivers. */
+  /** Before `DELIVERY_BROKER_SHADOW` was deleted only: the broker recorded beside the drain. No control plane says it any more. */
   | 'shadow-only'
   /** The serving version was pushed before the broker decision: it has no broker. */
   | 'pushed-before-broker'
@@ -152,10 +155,10 @@ export function configuredPathsOf(
       reach === undefined && !!scope.vertical && scope.status === 'active' && !isPrimaryScope(scope) && environmentOfPreviewSlug(scope.vertical, scope.slug) !== null;
     return { ...at, environment, ...both(unread ? { path: 'unknown', why: 'reach-not-read' } : { path: 'drain', why: 'hands-off-nothing' }) };
   }
-  const mode = switches.modeFor(scope.tenantId, scope.vertical);
-  if (mode !== 'live') return { ...at, environment, ...both({ path: 'drain', why: mode === 'off' ? 'not-switched' : 'shadow-only' }) };
+  // What the version record says comes first: it is why an unproven install is not live (K-74).
   if (platformBroker === undefined) return { ...at, environment, ...both({ path: 'drain', why: 'pushed-before-broker' }) };
   if (platformBroker === false) return { ...at, environment, ...both({ path: 'unknown', why: 'no-platform-broker' }) };
+  if (switches.modeFor(scope.tenantId, scope.vertical) !== 'live') return { ...at, environment, ...both({ path: 'drain', why: 'not-switched' }) };
   if (environment !== PRODUCTION_ENVIRONMENT) return { ...at, environment, ...both({ path: 'unknown', why: 'environment-adapter-unrecorded' }) };
   const lake: ConfiguredPath = !switches.lakeFor(scope.tenantId, scope.vertical, environment)
     ? { path: 'drain', why: 'lake-not-switched' }
@@ -175,7 +178,12 @@ export function retirementReadiness(
   opts: { shipsLakeFromDrainObject: boolean },
 ): RetirementReadiness {
   const switches = deliveryBrokerSwitchesOf(env);
-  const entries = fleet.map((e) => configuredPathsOf(switches, e, opts.shipsLakeFromDrainObject));
+  // The readiness reader's rule: a production install is live only once its version is proven to leave
+  // the drain; without that proof it is read with the switches an unproven install gets.
+  const unproven = deliveryBrokerSwitchesOf(env, false);
+  const entries = fleet.map((e) =>
+    configuredPathsOf(!('issuer' in e) && isPrimaryScope(e.scope) && e.handsOffReports !== true ? unproven : switches, e, opts.shipsLakeFromDrainObject),
+  );
   const blockers = entries.flatMap(({ tenantId, app, environment, intents, lake }) =>
     (['intents', 'lake'] as const).flatMap((part) => {
       const path = part === 'intents' ? intents : lake;

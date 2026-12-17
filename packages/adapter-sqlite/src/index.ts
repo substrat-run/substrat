@@ -274,6 +274,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   redrainEventsInput,
@@ -301,6 +302,9 @@ import {
   type AccessLogMethod,
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
+  OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideReleaseHolders,
+  connectionId,
   type PeerBinding,
   studioBuilderAdmission,
   MAIL_IN_PROVIDER,
@@ -561,6 +565,12 @@ import {
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   consumeConnectLinkRow,
   insertConnectLink,
   listConnectLinks as listConnectLinkRows,
@@ -690,6 +700,10 @@ import {
   type RoleState,
   type DeclaredPermissions,
   admitImport,
+  bindingReleases,
+  boundContractsOfApp,
+  keysStillNeeded,
+  stampReleased,
   type ImportHandler,
   admitPeer,
   applyContractBindings,
@@ -1267,6 +1281,9 @@ import { canonicalInstant, type ConnectionNamedBy } from '@substrat-run/kernel';
 import {
   advanceMarks,
   handoffQueries,
+  eventsOwed,
+  NEWEST_EVENT_SQL,
+  pastUnowedEvents,
   messagesOf,
   senderDeliveryOf,
   type DeliveryBroker,
@@ -1279,10 +1296,7 @@ import {
   eventLakeStateOf,
   eventLakeStateQuery,
   type EventLakeState,
-  witnessesOf,
-  witnessQueries,
   type DeliveryMode,
-  type DeliveryWitness,
   type HandOffOptions,
   type IntentState,
 } from '@substrat-run/kernel';
@@ -1659,13 +1673,6 @@ export interface SqliteScopeHostOptions {
    */
   passRecords?: boolean;
   /**
-   * Process v1 (`process.ts` rules 10 and 11): a write a process's hold admitted on the entity it
-   * addresses is recorded on the run, and the process takes its failure path at its next step rather
-   * than go on over it; a process that holds nothing fails once its deadline passes. The hosted switch
-   * is the scope object's `SUBSTRAT_PROCESS_RESUME=on`. Default off: a process behaves as v0.
-   */
-  processResume?: boolean;
-  /**
    * B18 (K-74, owner decision 2026-12-08): `broker` lets a scope's pending-intent cap give way, so it
    * refuses at nothing (the drain reads in pages, #4183), while its intents are its broker's: `deliveryBroker` given, the scope's mode `live`
    * (`applyDeliveryMode`) and production's broker (`intentCapsLifted`). The hosted switch is the scope
@@ -1845,7 +1852,7 @@ export interface SqliteScopeHostOptions {
   /**
    * A5 (#3471): `always` (the default, and A1–A4's behaviour) hands off every commit naming no
    * mode, so the broker owes every receiver. `by-mode` hands off only while the scope's mode is
-   * shadow or live (`applyDeliveryMode`), as a hosted scope does under its control plane.
+   * live (`applyDeliveryMode`), as a hosted scope does under its control plane.
    */
   deliveryHandoff?: 'always' | 'by-mode';
 }
@@ -2170,6 +2177,7 @@ interface ConnectionRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** Row → contract shape. Never reads the secrets table — that is the point of the split. */
@@ -2191,6 +2199,7 @@ const toConnection = (r: ConnectionRow): Connection =>
     createdAt: r.created_at,
     revokedAt: r.revoked_at,
     ownerScopeId: r.owner_scope_id,
+    releaseDigest: r.release_digest,
   });
 
 interface TenantRow {
@@ -3044,8 +3053,6 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly containerPasses: ContainerPassLauncher | undefined;
   /** D-85: whether container passes are recorded (`SqliteScopeHostOptions.passRecords`). */
   private readonly passRecords: boolean;
-  /** Process v1: `SqliteScopeHostOptions.processResume`. */
-  private readonly processResume: boolean;
   /** B18: `SqliteScopeHostOptions.intentCaps`. */
   private readonly intentCaps: boolean;
   private readonly wrapBlobStore: (store: TenantBlobStore, ref: string) => TenantBlobStore;
@@ -3094,10 +3101,13 @@ export class SqliteScopeHost implements ScopeHost {
   private readonly handoffMarks = new Map<string, HandoffMarks>();
   /** #3639: the environment each scope last handed off to, so erasure reaches that broker after the rule moved. */
   private readonly handoffEnvironments = new Map<string, string>();
-  /** A5: `deliveryHandoff`, and each scope's mode with its window start (in memory, as the marks are). */
+  /** A5: `deliveryHandoff`, and each scope's mode (in memory, as the marks are). */
   private readonly deliveryHandoff: 'always' | 'by-mode';
-  /** A5: each scope's delivery mode; `lake` (A6, #3472) when the lake is its broker's, only beside live. */
-  private readonly deliveryModes = new Map<string, { mode: 'shadow' | 'live'; start: HandoffMarks; startPending: boolean; lake?: boolean; relay?: boolean }>();
+  /**
+   * A5: each live scope (absent: off); `lake` (A6, #3472) when the lake is its broker's, `relay`
+   * (K-74) when its events go to the app's relay as well.
+   */
+  private readonly deliveryModes = new Map<string, { lake?: boolean; relay?: boolean }>();
   private readonly migrationsDigest: string | undefined;
   /** #1746: where `ctx.log` lines go — the console unless a caller (a test) says otherwise. */
   private readonly logSink: ModuleLogSink;
@@ -3118,7 +3128,6 @@ export class SqliteScopeHost implements ScopeHost {
     this.attachmentExtractors = options.attachmentExtractors ?? [];
     this.containerPasses = options.containerPasses;
     this.passRecords = options.passRecords === true;
-    this.processResume = options.processResume === true;
     this.intentCaps = options.intentCaps === INTENT_CAPS_BROKER;
     this.wrapBlobStore = options.wrapBlobStore ?? ((store) => store);
     this.attachmentTextBounds = resolveAttachmentTextBounds(options.attachmentTextBounds);
@@ -3595,7 +3604,8 @@ export class SqliteScopeHost implements ScopeHost {
         created_by           TEXT NOT NULL,
         created_at           TEXT NOT NULL,
         revoked_at           TEXT,
-        owner_scope_id       TEXT
+        owner_scope_id       TEXT,
+        release_digest       TEXT
       );
       -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
       -- kernel's fragment. On a directory that already has the index this is a no-op
@@ -3665,6 +3675,9 @@ export class SqliteScopeHost implements ScopeHost {
       -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
       -- both adapters build the same table.
       ${CONNECT_LINKS_DDL}
+      -- #2614: the provider's hold around an outside connector release, and the release stamped on
+      -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+      ${OUTSIDE_CONNECTOR_HOLD_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -6508,44 +6521,42 @@ export class SqliteScopeHost implements ScopeHost {
       more: false,
     };
     if (plan.types.length === 0) return quiet;
-    const missing = await this.peerMissing(tenantId, scopeId, input.consumer, plan.keys);
-    if (missing.length > 0) return { ...quiet, paused: { missing } };
-    // The committed outbox (#1624): an in-flight operation's event must not reach another
-    // vertical before its transaction decides whether it exists.
-    const db = this.scopeReadDbFor(tenantId, scopeId);
-    const q = exportReadQuery(plan.types, input.after, input.limit);
-    const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
-    const hops = db.prepare(EXPORT_HOPS_SQL);
-    const previous = db.prepare(EXPORT_PREVIOUS_SQL);
-    const due = exportDue(this.crossVertical.exports(), input);
-    const batch = planExportBatch({
-      rows,
-      wanted: plan.wanted,
-      after: input.after,
-      limit: input.limit,
-      hopsBefore: (row) =>
-        row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
-      previousDue:
-        due === null
-          ? null
-          : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+    const rt = await this.openActiveScope(tenantId, scopeId);
+    // Keep binding changes and switch moves out of the turn between admission and the batch.
+    return rt.actor.enqueue(async () => {
+      const released = input.offered?.length
+        ? bindingReleases(
+            this.crossVertical.exports(),
+            this.scopeTypePlan.declared ? collectOffers(this.modulesOf(scopeId)) : this.offerDeclarations(),
+            input.offered,
+            boundContractsOfApp(switchSqlOf(rt.db), input.consumer),
+          )
+        : new Map<string, { contract: string; event: string }>();
+      const keys = keysStillNeeded(this.crossVertical.exports(), plan.types, released) as PermissionKey[];
+      const subject: CheckSubject = { kind: 'vertical', id: verticalSlugOf.parse(input.consumer), scope: scopeId };
+      const coverage = await this.checker.covers(subject, keys, { tenantId, scopeId });
+      if (!coverage.covered) return { ...quiet, paused: { missing: coverage.missing } };
+      // The committed reader can be evicted during an await. Use it only synchronously.
+      const db = this.scopeReadDbFor(tenantId, scopeId);
+      const q = exportReadQuery(plan.types, input.after, input.limit);
+      const rows = db.prepare(q.sql).all(...q.params) as ExportRow[];
+      const hops = db.prepare(EXPORT_HOPS_SQL);
+      const previous = db.prepare(EXPORT_PREVIOUS_SQL);
+      const due = exportDue(this.crossVertical.exports(), input);
+      const batch = planExportBatch({
+        rows,
+        wanted: plan.wanted,
+        after: input.after,
+        limit: input.limit,
+        hopsBefore: (row) =>
+          row.caused_by ? ((hops.get(row.caused_by) as { hops: number } | undefined)?.hops ?? 0) : 0,
+        previousDue:
+          due === null
+            ? null
+            : (row) => previous.get(row.entity_type, row.entity_id, row.id, due) as { number: number | null } | undefined,
+      });
+      return { ...batch, events: stampReleased(batch.events, released), unexported: plan.unexported, paused: null };
     });
-    return { ...batch, unexported: plan.unexported, paused: null };
-  }
-
-  /**
-   * #1705: the read keys `consumer`'s principal does NOT hold at this scope — #1706's
-   * `peerCovers`, the checker's own `covers`. A peer whose kill switch is off holds nothing,
-   * so it pauses the edge here with no marker read of its own.
-   */
-  private async peerMissing(
-    tenantId: TenantId,
-    scopeId: ScopeId,
-    consumer: string,
-    keys: readonly string[],
-  ): Promise<PermissionKey[]> {
-    const coverage = await this.peerCovers(tenantId, scopeId, consumer, keys as PermissionKey[]);
-    return coverage.filter((c) => !c.held).map((c) => c.permission);
   }
 
   /** #1705: this scope's watermark per producer, oldest source first. */
@@ -6627,6 +6638,7 @@ export class SqliteScopeHost implements ScopeHost {
         { vertical: source.vertical, scope: source.scopeId },
         this.offerDeclarations(),
         this.crossVertical.wants(source.vertical, batch),
+        edge === null,
       );
       if ('paused' in admission) return { ...result, paused: { reason: admission.paused } };
       const subject = admission.peer;
@@ -8656,7 +8668,7 @@ export class SqliteScopeHost implements ScopeHost {
             // Process v1 (rule 10): a process's invoke — a step's, or a compensation's — re-reads the
             // change mark in its own transaction, so an admitted write that committed after the step's
             // re-check stops it here, and a compensation addressing that entity never undoes over it.
-            if (processPass && this.processResume) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
+            if (processPass) assertProcessUnchanged(spineSql(rt.db), processPass, ctx.now(), target, parsed);
             // #129, and the SPLIT here is the whole subtlety: the version is
             // snapshotted before the handler, and compared after it.
             //
@@ -8709,7 +8721,7 @@ export class SqliteScopeHost implements ScopeHost {
             checks.calls = 0;
             // Process holds: an operation addressing a held entity is watched, so a write that
             // changes rows and announces nothing is refused like one that emits (`process.ts`).
-            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers, this.processResume);
+            const heldWatch = watchHeldTarget(spineSql(rt.db), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<I | undefined, O>)(ctx, parsed as I | undefined);
             // #2387: a declared-permission operation that asked nothing. Recorded; refused only
             // under a test run's flag, and then it rolls back like any throw from here.
@@ -9602,7 +9614,6 @@ export class SqliteScopeHost implements ScopeHost {
   private processHooks(run: JobRunRow, tenantId: TenantId, scopeId: ScopeId): ProcessPassHooks {
     return {
       approvals: new Set(Object.keys(this.declaredJobs.get(run.job)?.declaration.process?.approvals ?? {})),
-      resume: async () => this.processResume,
       openAs: (principal, _pass, approval) => this.processDoor(run, tenantId, scopeId, principal as PrincipalId, approval),
       openCompensation: async () => {
         if (!run.lease_owner) throw substratError('forbidden', PROCESS_NO_STARTER_NOTE);
@@ -9617,23 +9628,19 @@ export class SqliteScopeHost implements ScopeHost {
 
   /**
    * Process v0: the start key checked for the starter in the scope, in its own turn, and the hold's
-   * expiry. Process v1, under `processResume`: also a change the hold admitted and the deadline of a
+   * expiry. Process v1: also a change the hold admitted and the deadline of a
    * run that holds nothing, off the run's terms read fresh in the scope's turn — other operations
    * write the change while the pass runs, after the claim this row was read at.
    */
   private async processStepRefusalOf(rt: ScopeRuntime, run: JobRunRow): Promise<string | null> {
     const startKey = this.declaredJobs.get(run.job)?.declaration.start.permission;
-    const resume = this.processResume;
     return rt.actor.enqueue(async () => {
-      const fresh = resume
-        ? rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined
-        : undefined;
+      const fresh = rt.db.prepare('SELECT hold_terms FROM _substrat_job_runs WHERE id = ?').get(run.id) as { hold_terms: string | null } | undefined;
       const note = await processStepRefusal(
         fresh ? { ...run, hold_terms: fresh.hold_terms } : run,
         this.clock(),
         async (starter) => startKey !== undefined &&
           (await this.checker.check(starter, startKey, { tenantId: rt.tenantId, scopeId: rt.scopeId })).allowed,
-        resume,
       );
       if (note !== null || run.started_under == null) return note;
       // A callback may act before its first invoke, or never invoke the scope at all.
@@ -10339,38 +10346,29 @@ export class SqliteScopeHost implements ScopeHost {
     this.handoffEnvironments.set(key, environment);
     const options: HandOffOptions = mode
       ? {
-          mode: mode.mode,
+          mode: 'live',
           // A6 (#3472): the lake is the broker's, so each event is also owed the lake receiver.
-          ...(mode.mode === 'live' && mode.lake ? { lake: true } : {}),
+          ...(mode.lake ? { lake: true } : {}),
           // K-74: the relay is owed each event too, where the broker has one.
-          ...(mode.mode === 'live' && mode.relay ? { relay: true } : {}),
-          ...(mode.startPending ? { start: { ...ids, after: mode.start } } : {}),
+          ...(mode.relay ? { relay: true } : {}),
         }
       : {};
+    // K-74: events owed no receiver are not handed off; the mark moves past them (`pastUnowedEvents`).
+    const events = eventsOwed(options);
     /** #3474: the round now with the broker, so a throw reports what it tried. */
     let inFlight: { sent: BrokerMessage[]; startedAt: number } | null = null;
     try {
       const broker = this.deliveryBroker({ ...ids, environment });
       let marks = this.handoffMarks.get(key) ?? (await broker.marks(rt.tenantId, rt.scopeId));
+      if (!events) marks = pastUnowedEvents(marks, (rt.db.prepare(NEWEST_EVENT_SQL).get() as { id: string } | undefined)?.id);
       // A backlog larger than one batch follows in the next round; bounded, so a commit never spins.
       for (let round = 0; round < 20; round++) {
-        const sent = handoffQueries(marks).flatMap((q) =>
+        const sent = handoffQueries(marks, undefined, events).flatMap((q) =>
           messagesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[], ids, commit, this.senders),
         );
-        if (sent.length === 0) {
-          // A5: a window's start the broker has not acknowledged goes on its own.
-          if (options.start) {
-            await broker.handOff([], options);
-            if (mode) mode.startPending = false;
-          }
-          break;
-        }
+        if (sent.length === 0) break;
         inFlight = { sent, startedAt: Date.now() };
         const answer = await broker.handOff(sent, options);
-        if (options.start) {
-          if (mode) mode.startPending = false;
-          delete options.start;
-        }
         const next = advanceMarks(marks, sent, answer);
         this.reportHandoffRound(rt, inFlight, handoffOutcome(sent, answer), environment);
         inFlight = null;
@@ -10430,7 +10428,7 @@ export class SqliteScopeHost implements ScopeHost {
    * nothing (a preview, a fork) keeps the cap.
    */
   private intentCapsLiftedFor(rt: ScopeRuntime): boolean {
-    const mode = this.deliveryModes.get(`${rt.tenantId}/${rt.scopeId}`)?.mode ?? null;
+    const mode = this.deliveryModes.has(`${rt.tenantId}/${rt.scopeId}`) ? 'live' : null;
     if (!this.intentCaps || !this.deliveryBroker || mode !== 'live') return false;
     const environment = deliveryEnvironmentIn(switchSqlOf(this.directory), rt.tenantId, rt.scopeId);
     if (environment === null) return false;
@@ -10445,7 +10443,7 @@ export class SqliteScopeHost implements ScopeHost {
   /**
    * A5 (#3471): the delivery mode for one scope, as a hosted scope's control plane answers it. Going
    * on from off seeds the handoff at what the scope holds now, so nothing committed while it was off
-   * is handed off, and a new comparison window starts there. Off stops the handoff. Only under
+   * is handed off. Off stops the handoff. Only under
    * `deliveryHandoff: 'by-mode'` does it decide what is handed off; it is recorded either way.
    */
   async applyDeliveryMode(
@@ -10468,7 +10466,6 @@ export class SqliteScopeHost implements ScopeHost {
         return;
       }
       if (prior) {
-        prior.mode = mode;
         prior.lake = owned;
         prior.relay = relayed;
         return;
@@ -10484,25 +10481,9 @@ export class SqliteScopeHost implements ScopeHost {
         ...((known.event ?? '') > (seed.event ?? '') ? { event: known.event } : seed.event ? { event: seed.event } : {}),
         ...((known.intent ?? '') > (seed.intent ?? '') ? { intent: known.intent } : seed.intent ? { intent: seed.intent } : {}),
       });
-      this.deliveryModes.set(key, { mode, start: seed, startPending: true, lake: owned, relay: relayed });
+      this.deliveryModes.set(key, { lake: owned, relay: relayed });
       await this.handOffCommitted(rt);
     });
-  }
-
-  /**
-   * A5: the drain's witness for the shadow comparison: this scope's own messages past `after`
-   * (`witnessQueries`), and (#3684) none committed before `since`.
-   */
-  async deliveryWitness(
-    tenantId: TenantId,
-    scopeId: ScopeId,
-    after: HandoffMarks,
-    before: string,
-    limit: number,
-    since?: string,
-  ): Promise<DeliveryWitness[]> {
-    const rt = await this.openActiveScope(tenantId, scopeId);
-    return witnessQueries(after, before, limit, since).flatMap((q) => witnessesOf(q.kind, rt.db.prepare(q.sql).all(...q.params) as Record<string, unknown>[]));
   }
 
   /** A5: an intent's state, for a broker's live receiver. */
@@ -15101,6 +15082,46 @@ export class SqliteScopeHost implements ScopeHost {
       recordOutsideConnectorRelease: async (actor, entry) => {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
       },
+      revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
+        let holders: OutsideReleaseHolders = { connections: [], deliveries: [] };
+        this.directoryWriteAndAudit(
+          () => {
+            const held = outsideReleaseHoldersIn(switchSqlOf(this.directory), entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX, Date.parse(this.clock()));
+            holders = { connections: held.connections.map((id) => connectionId.parse(id)), deliveries: held.deliveries };
+            return holders.connections.length === 0 && holders.deliveries.length === 0;
+          },
+          () => this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry, this.clock()),
+        );
+        return holders;
+      },
+      beginOutsideConnectorStart: async (ask) =>
+        this.directory.transaction(() =>
+          beginOutsideConnectorStartIn(switchSqlOf(this.directory), ask, { nowMs: Date.parse(this.clock()), startId: ulid() }),
+        )(),
+      endOutsideConnectorStart: async (startId) => {
+        endOutsideConnectorStartIn(switchSqlOf(this.directory), startId);
+      },
+      settleOutsideConnectorDelivery: async (key) => {
+        settleOutsideConnectorDeliveryIn(switchSqlOf(this.directory), key);
+      },
+      outsideConnectorStartsPending: async (provider, digest) =>
+        outsideConnectorStartsPendingIn(switchSqlOf(this.directory), provider, digest, Date.parse(this.clock())),
+      selectOutsideConnectorRelease: async (actor, selection) => {
+        const row = this.connectionRow(selection.connectionId);
+        return this.directoryWriteAndAudit(
+          () => this.directory
+            .prepare('UPDATE _substrat_connections SET release_digest = ? WHERE id = ? AND revoked_at IS NULL AND release_digest IS ?')
+            .run(selection.to, selection.connectionId, selection.from).changes > 0,
+          () => this.recordAdmin(
+            actor,
+            'selectOutsideConnectorRelease',
+            { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
+            { digest: selection.from },
+            { id: selection.connectionId, provider: row.provider, digest: selection.to, approvalId: selection.approvalId },
+            this.clock(),
+          ),
+        );
+      },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
         const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
@@ -16676,6 +16697,11 @@ export class SqliteScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
       },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+      },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = brokerDeadLetterAudit.parse(entry);
@@ -17878,6 +17904,9 @@ export class SqliteScopeHost implements ScopeHost {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.ensureColumn(this.directory, '_substrat_connections', 'owner_scope_id', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.ensureColumn(this.directory, '_substrat_connections', 'release_digest', 'release_digest TEXT');
     const existing = new Set(
       (this.directory.prepare('PRAGMA table_info(scopes)').all() as { name: string }[]).map(
         (c) => c.name,
@@ -18195,7 +18224,7 @@ export class SqliteScopeHost implements ScopeHost {
       assertNoSecret('ctx.emit', input, minted);
       // Process v0: a write announcing itself on an entity a process holds is refused, unless it is
       // that process's own step or an operation the holding run admits.
-      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation, this.processResume);
+      refuseHeldEntity(spineSql(rt.db), input.entity, at, processPass, operation);
       const full = domainEvent.parse({
         ...input,
         // #956: from the operation's instant, not the wall clock. `ORDER BY id`
@@ -18595,7 +18624,6 @@ export class SqliteScopeHost implements ScopeHost {
           : {}),
         minted,
         ...(answers ? { answers } : {}),
-        processResume: this.processResume,
         // §6 row 30: the call's trace, recorded on a run it starts.
         traceId: rt.traceId,
         // D-90: noted for the call's `onProcessStarted`, when it asked.

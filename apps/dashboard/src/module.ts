@@ -667,22 +667,26 @@ const adoptAppInput = z.object({
   verticalSlug,
   name: z.string().min(1),
   hostname: z.string().min(1).nullable(),
+  /** Where it was installed: the studio (D-94), or the CLI (#4599). The studio when absent. */
+  createdBy: z.enum(['studio', 'cli']).optional(),
 });
 
 /**
  * Record an app that is already installed in this team's tenant and was not installed here: a plugin
- * one of its app's people built and confirmed in the studio (D-94, `studio-installs.ts`). From then on
+ * one of its app's people built and confirmed in the studio (D-94, `studio-installs.ts`), or an app
+ * the team owns that one of its people installed with `substrat install` (#4599). From then on
  * it is an app of the team like any other, so the team can see, disable and delete it. Same authority
  * as provisioning one. A scope the dashboard already knows, a deleted app's included, is left as it is.
- * Nobody here created it, so `created_by` says the studio, and the trail does not open with a
- * 'created' line naming whoever loaded the page: who confirmed it is in the tenant's admin log.
+ * Nobody here created it, so `created_by` says where it was (the studio or the CLI), and the trail does
+ * not open with a 'created' line naming whoever loaded the page: who installed it is in the tenant's
+ * admin log.
  */
 const adoptAppOp: OperationHandler<z.infer<typeof adoptAppInput>, DashboardAppRow> = async (ctx, input) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   ctx.sql.exec(
     `INSERT INTO dashboard_apps (id, app_scope_id, vertical_slug, name, status, hostname, created_by, created_at)
-     VALUES (?, ?, ?, ?, 'active', ?, 'studio', ?) ON CONFLICT (app_scope_id) DO NOTHING`,
-    [ulid(), input.appScopeId, input.verticalSlug, input.name, input.hostname, ctx.now()],
+     VALUES (?, ?, ?, ?, 'active', ?, ?, ?) ON CONFLICT (app_scope_id) DO NOTHING`,
+    [ulid(), input.appScopeId, input.verticalSlug, input.name, input.hostname, input.createdBy ?? 'studio', ctx.now()],
   );
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [input.appScopeId])[0]!;
 };
@@ -2024,7 +2028,7 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     output: dashboardAppRow,
   },
   'dashboard/adopt-app': {
-    summary: 'Record an app one of the team’s people installed from the studio',
+    summary: 'Record an app one of the team’s people installed from the studio or the CLI',
     permission: DASHBOARD_PERM.provisionApp,
     input: adoptAppInput,
     output: dashboardAppRow,

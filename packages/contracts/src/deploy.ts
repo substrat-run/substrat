@@ -2221,7 +2221,7 @@ export type PermissionRegistryDelegation = z.infer<typeof permissionRegistryDele
 /**
  * One contract this vertical offers (app-contracts §6, build step 5), as the module manifests'
  * `offers` for it, merged: the operations an install a tenant binds for the contract may call here,
- * and the keys that caller holds while it does. The door admits the caller on the binding, so this
+ * the keys that caller holds and the event types it may receive without a read key. The door admits the caller on the binding, so this
  * is authority handed to another app, and a widening is a permission change the promote checkpoint
  * acknowledges, as a delegation's is. `copied` is left out: it says which events carry an offered
  * entity on, which opens nothing.
@@ -2231,6 +2231,7 @@ export const permissionRegistryOffer = z.object({
   // May be empty: an offer serving only events admits no call (D-89, row 14 step 2).
   operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
+  events: z.array(eventType).min(1).optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
@@ -2996,13 +2997,14 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  */
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; declaredBy: Set<string> }>();
+  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; events: Set<string>; declaredBy: Set<string> }>();
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const o of m.manifest.offers ?? []) {
-      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), declaredBy: new Set() };
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), declaredBy: new Set() };
       for (const op of o.operations) row.operations.add(op);
       for (const p of o.permissions) row.permissions.add(p);
+      for (const type of o.events ?? []) row.events.add(type);
       row.declaredBy.add(m.manifest.id);
       rows.set(o.contract, row);
     }
@@ -3013,6 +3015,7 @@ function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | '
       contract,
       operations: [...r.operations].sort(cmp),
       permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
+      ...(r.events.size ? { events: [...r.events].sort(cmp) } : {}),
       declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
     }));
 }

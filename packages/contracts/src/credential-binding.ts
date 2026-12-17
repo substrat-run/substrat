@@ -27,10 +27,13 @@ export const credentialBindingPath = z
   .max(200)
   .regex(/^\/[^?#\s]*$/, 'a path prefix starts with / and carries no query, fragment or space');
 
+/** The most hosts one credential field's binding may name. */
+export const CREDENTIAL_BINDING_MAX_HOSTS = 8;
+
 export const credentialBinding = z
   .object({
     /** The hosts a value of the field may be sent to. Empty: it is sent nowhere. */
-    hosts: z.array(outboundHost).max(8),
+    hosts: z.array(outboundHost).max(CREDENTIAL_BINDING_MAX_HOSTS),
     /** Absent: any method. */
     methods: z.array(z.enum(CREDENTIAL_BINDING_METHODS)).min(1).max(CREDENTIAL_BINDING_METHODS.length).optional(),
     /** Absent: any path on those hosts. */

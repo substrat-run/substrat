@@ -56,14 +56,13 @@ import {
   handOffJournal,
   handoffDue,
   journalMarks,
-  journalWitness,
   type HandoffStorage,
   type IssuerBroker,
   type IssuerDeliveryMode,
   type IssuerHandoffState,
   type ToldDeliveryMode,
 } from './broker-handoff.js';
-import { brokerName, intentStateOf, type DeliveryWitness, type HandoffMarks, type IntentState } from '@substrat-run/kernel';
+import { brokerName, intentStateOf, type IntentState } from '@substrat-run/kernel';
 import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
@@ -448,9 +447,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: the delivery mode the platform told this issuer, kept in storage KV. Going on starts the
-   * comparison window at the journal's newest row; while on, a handoff runs now, so the window's
-   * start and anything a lost handoff left reach the broker without waiting for the next mail.
+   * #3695: the delivery mode the platform told this issuer, kept in storage KV. Going live fences at
+   * the journal's newest row; while live, a handoff runs now, so anything a lost handoff left
+   * reaches the broker without waiting for the next mail.
    */
   private async learnDeliveryMode(broker: { mode: ToldDeliveryMode; environment?: string; issuerMail?: true }): Promise<string | undefined> {
     const storage = this.handoffStorage();
@@ -486,15 +485,6 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (this.ownsScope(tenantId, scopeId) !== true) return 'absent';
     const rows = this.ctx.storage.sql.exec('SELECT status FROM platform_request WHERE id = ? AND kind = ?', id, SEND_EMAIL_KIND).toArray();
     return intentStateOf(rows);
-  }
-
-  /**
-   * #3695: the drain's half of the shadow comparison, which the app's broker asks this issuer for
-   * (`worker.ts`): the journal's rows past `after`, and when the drain settled each. Ids and times.
-   */
-  async deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]> {
-    if (!this.instanceMeta()) return [];
-    return journalWitness(this.ctx.storage.sql, after, before, limit, since);
   }
 
   /** #3695: the mode and the handoff's state, in this object's storage KV; the retry armed on its alarm. */
@@ -540,16 +530,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: while the mode is on, store a retry before anything else, so a handoff lost with the
+   * #3695: while the mode is live, store a retry before anything else, so a handoff lost with the
    * object still runs from the alarm, and start one now in the background, unless a failed one's
    * back-off is still running (`armedHandoff`). Never fails its caller.
    */
   private async armHandoff(): Promise<void> {
     const storage = this.handoffStorage();
     const mode = await storage.getMode();
-    if (!mode) return;
+    if (mode?.liveAfter === undefined) return;
     const state = await storage.getState();
-    const { due, runNow } = armedHandoff(state, mode, Date.now());
+    const { due, runNow } = armedHandoff(state, Date.now());
     if (state?.due !== due) await storage.putState({ ...state, due });
     await this.armAlarmBy(due);
     if (!runNow) return;
@@ -1103,7 +1093,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const transport = this.transport();
     const response = await this.serve(request, transport);
     if (!(transport instanceof IntentEmailTransport) || !transport.written) return response;
-    // #3695: in shadow, the new row is handed to the app's broker too: metadata only, never the mail.
+    // #3695: live, the new row is handed to the app's broker: metadata only, never the mail.
     await this.armHandoff().catch((error: unknown) => log.error('delivery handoff: arming failed', { error }));
     // #3374: this request wrote mail for the platform to send. The response asks the router for a
     // drain of this scope now (`PLATFORM_REQUEST_HEADER`, as a kernel scope's response does); the

@@ -891,6 +891,26 @@ describe('PERMISSIONS.md', () => {
     });
   });
 
+  it('flags received offer events separately from held keys when the first event adds a column', () => {
+    const offers = (events?: string, keys = '`customer:list`') => PERMS + [
+      '', '## 6. Offered to bound installs', '',
+      '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : ''),
+      '| --- | --- | --- | --- |' + (events ? ' --- |' : ''),
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/list\\|search` | ' + keys + ' |' + (events ? ' ' + events + ' |' : ''),
+      '| `@fixture/crm.orders@1` | `@fixture/crm` | `crm/orders` | `order:list` |' + (events ? ' — none — |' : ''),
+      '',
+    ].join('\n');
+    const path = 'offered contract @fixture/crm.customers@1 (declared by @fixture/crm)';
+    const first = '`crm.customer-created` (without `customer:read`)';
+    const more = first + ', `crm.customer-updated` (without `customer:read`)';
+    const change = (base: string, head: string, detail: string) =>
+      expect(classifyPermissions(base, head)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true, detail }] });
+    change(offers(), offers(first), 'now receives crm.customer-created — widening');
+    change(offers(first), offers(), 'no longer receives crm.customer-created — narrowing');
+    change(offers(first), offers(more), 'now receives crm.customer-updated — widening');
+    change(offers(first), offers(first, '`customer:list`, `customer:edit`'), 'now holds customer:edit — widening');
+  });
+
   it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
     const peers = (who: string, head: string) =>
       `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-ticket0-app",
-  "version": "0.1.120",
+  "version": "0.1.122",
   "private": true,
   "type": "module",
   "scripts": {

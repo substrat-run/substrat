@@ -23,6 +23,14 @@ verticalEventsContractSuite('adapter-sqlite', async () => {
   return {
     producer,
     consumer,
+    forgetBindingIdentity: async (t, s) => {
+      const db = new Database(join(dir, `${t}__${s}.sqlite`), { fileMustExist: true });
+      try {
+        db.exec("DELETE FROM _substrat_tuples WHERE substr(relation, 1, 10) = 'bound-app:'");
+      } finally {
+        db.close();
+      }
+    },
     refuseAdminRows: async (scope, phase) => {
       const { create, drop } = adminRowFaultSql(scope, phase);
       directory.exec(create);
@@ -34,6 +42,82 @@ verticalEventsContractSuite('adapter-sqlite', async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+describe('producer export admission', () => {
+  const staff = platformActorId.parse(ulid());
+  const wants = [{ type: 'crm.customer-created', schemaVersion: 1 }];
+
+  it('withholds stored events after the scope stops running the offering module', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-export-offer-'));
+    const t = tenantId.parse(ulid());
+    const p = scopeId.parse(ulid());
+    const r = scopeId.parse(ulid());
+    const writer = principalId.parse(ulid());
+    const contract = '@acme/crm.customers@1';
+    const open = (runs: boolean) => {
+      const host = new SqliteScopeHost({
+        dir, permissions: { modules: [crmExportMod], scopeTypes: [
+          { name: 'home', modules: runs ? [crmExportMod.manifest.id] : [], children: ['store'] },
+          { name: 'store', modules: [crmExportMod.manifest.id] },
+        ] },
+      });
+      host.registerModule(crmExportMod);
+      return host;
+    };
+    let host = open(true);
+    const read = () => host.admin.readExportedEvents(staff, t, p, {
+      wants, after: null, consumer: 'acme/reader', limit: 10,
+      offered: [{ type: 'crm.customer-created', contract, event: 'customer-created' }],
+    });
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'scope-offer', name: 'Scope offer' });
+      await host.admin.grantEntitlement(staff, t, 'crm-export');
+      for (const [s, vertical] of [[p, CRM_VERTICAL], [r, 'acme/reader']] as const) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+        await host.admin.activateScope(staff, t, s);
+      }
+      await host.admin.grant(staff, { principalId: writer, permission: permissionKey.parse('customer:write'), node: { tenantId: t, scopeId: p }, grantedBy: writer });
+      await (await host.getScope(writer, t, p)).invoke('crm/create', { name: 'Before' });
+      await host.admin.setPeerBinding(staff, t, r, CRM_VERTICAL, p, [contract]);
+      expect((await read()).events).toHaveLength(1);
+      // Removal is queued first. A read taking its release snapshot outside the queue leaks this batch.
+      const removal = host.admin.setPeerBinding(staff, t, r, CRM_VERTICAL, null);
+      const [, afterRemoval] = await Promise.all([removal, read()]);
+      expect(afterRemoval).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+      await host.admin.setPeerBinding(staff, t, r, CRM_VERTICAL, p, [contract]);
+      expect((await read()).events).toHaveLength(1);
+      await host.close();
+      host = open(false);
+      expect(await read()).toMatchObject({ events: [], paused: { missing: ['customer:read'] } });
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads more scopes concurrently than the committed reader cache holds', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-export-readers-'));
+    const host = new SqliteScopeHost({ dir });
+    const t = tenantId.parse(ulid());
+    try {
+      host.registerModule(crmExportMod);
+      await host.admin.createTenant(staff, { id: t, slug: 'export-readers', name: 'Export readers' });
+      await host.admin.grantEntitlement(staff, t, 'crm-export');
+      const scopes = Array.from({ length: 33 }, () => scopeId.parse(ulid()));
+      for (const s of scopes) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: CRM_VERTICAL });
+        await host.admin.activateScope(staff, t, s);
+      }
+      const batches = await Promise.all(scopes.map((s) => host.admin.readExportedEvents(staff, t, s, {
+        wants, after: null, consumer: BOARD_VERTICAL, limit: 10,
+      })));
+      expect(batches.every((batch) => batch.paused === null)).toBe(true);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 /**
