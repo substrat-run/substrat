@@ -464,3 +464,27 @@ export function assembleTrace(reads: TraceReads): TraceView {
     incomplete: reads.linesIncomplete || hops.length > TRACE_HOPS_MAX,
   });
 }
+
+/**
+ * D-92 Q3: a trace as a support grant lets an app's developer read it. Only the hops and the awaited
+ * hops placed in `scopes`, the granted app's scopes in the granting tenant, are kept: a hop in
+ * another of the tenant's apps, or one whose record names no scope, is left out, and nothing says how
+ * many were. A source keeps its state, and a source that was read loses its detail, which may count
+ * what the whole tenant's read held. An allowlist on the answer, so whatever a source read, the
+ * developer is shown the app's own hops and nothing else.
+ */
+export function narrowTraceToScopes(view: TraceView, scopes: ReadonlySet<string>): TraceView {
+  const inside = (h: { scopeId: string | null }) => h.scopeId !== null && scopes.has(h.scopeId);
+  const quiet = (s: TraceSource): TraceSource => (s.state === 'read' ? { ...s, detail: null } : s);
+  return traceView.parse({
+    ...view,
+    hops: view.hops.filter(inside),
+    awaiting: view.awaiting.filter(inside),
+    sources: {
+      logs: quiet(view.sources.logs),
+      lake: quiet(view.sources.lake),
+      broker: quiet(view.sources.broker),
+      ...(view.sources.deliveries ? { deliveries: quiet(view.sources.deliveries) } : {}),
+    },
+  });
+}

@@ -86,9 +86,10 @@ describe('the peer declaration (#1706)', () => {
     });
   });
 
-  it('`permissions: []` is refused: a peer entry that grants nothing declares nothing', () => {
+  it('`permissions: []` is refused beside an operation, and is a name-only entry with none (D-89)', () => {
     expect(peerSpec.safeParse({ vertical: CALLER, operations: ['doc/list'], permissions: [] }).success).toBe(false);
-    expect(peerSpec.safeParse({ vertical: CALLER, operations: [], permissions: [] }).success).toBe(false);
+    // Grants nothing and admits no call; it keeps the app's name, so a pinned caller is still read under it.
+    expect(peerSpec.safeParse({ vertical: CALLER, operations: [], permissions: [] }).success).toBe(true);
   });
 
   it('a slug is the registry id — owner-prefixed or bare — and nothing else', () => {
@@ -399,6 +400,24 @@ describe('the directory’s contract bindings converge a target scope’s marker
       ['bound:@acme/other.thing@1', 't3'],
       ['granted:person:read', 'op'],
     ]);
+  });
+
+  // D-89 (row 14 step 3-3): a contract the caller's running use takes personal data for.
+  it('marks a personal contract beside its marker, and tombstones that mark alone when the use stops taking it', () => {
+    const { db, sql } = fresh();
+    const binding = { callerScopeId: live, vertical: 'acme/notes', contracts: [CONTRACT, '@acme/other.thing@1'] };
+    const personal = () =>
+      db.prepare("SELECT relation, object, revoked_at FROM _substrat_tuples WHERE relation LIKE 'bound-personal:%'").all() as Record<string, unknown>[];
+    const apply = (b: typeof binding & { personal?: string[] }, at: string) =>
+      applyContractBindings(sql, { scopeId: S, bindings: [b], peers: new Map(), offers, at });
+    // The mark is no binding of its own: it counts as neither bound nor unbound.
+    expect(apply({ ...binding, personal: [CONTRACT] }, 't1')).toEqual({ bound: 2, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: null }]);
+    expect(apply(binding, 't2')).toEqual({ bound: 0, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: 't2' }]);
+    expect(db.prepare("SELECT COUNT(*) AS n FROM _substrat_tuples WHERE relation LIKE 'bound:%' AND revoked_at IS NULL").get()).toEqual({ n: 2 });
+    expect(apply({ ...binding, personal: [CONTRACT] }, 't3')).toEqual({ bound: 0, unbound: 0 });
+    expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: null }]);
   });
 
   it('replaces the registered identity when an install changes name under the same declaration', () => {

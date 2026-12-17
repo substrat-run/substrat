@@ -979,5 +979,33 @@ module and its operations are still evaluated there, and code there can reach th
 any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
 claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
 
-Still to build: the script's host from the version's declarations, so the app's code is no longer
-evaluated in the script, and the gate trusting the claim once it is; then TEST.
+**A module as data.** The registration the script's host takes without the module's code is built in
+the kernel. `moduleDeclarationOf` turns a module's registration into one JSON value: its manifest and
+migrations, which operations, consumers, imports, withheld handlers and predicates it has, its jobs
+without their payload schemas, whether it has its own erasure step, and what the host reads off its
+bound operations (which take an input, the declared surface the trash refusal is derived from, the
+concurrency map, the opt-outs, the queries, the checks and the process each operation waits for).
+What only the code can show is refused there: an `operations` the binder did not make, a misdeclared
+erasure, a purge whose input is not its one strict field. `moduleDeclaration` is the parse it is read
+back with, and `declaredModuleRegistration` the registration made from it, in which every handler,
+input, consumer, import, withheld handler, predicate, erasure step and job payload refuses, naming the
+facet. Held in workerd (`adapter-cloudflare/test/declared-modules.test.ts`): every contract fixture
+module, registered from its declaration as JSON, leaves `CloudflareScopeHost` the registries its code
+leaves, and the declaration round-trips. A declaration also carries the payloads the module states for
+the messages it sends and receives, as JSON Schema, so the event contract `/api/docs` offers reads the
+same from a declared registration as from the code.
+
+**The entry holding the declarations.** An app's declarations are every module's beside the rest of
+its permission surface (roles, entity grants, scope types, stores, keys), its `envSpec` and its
+service roles: `appDeclarationsOf` makes them, `declaredApp` reads them back, re-running
+`definePermissions` over the declared modules. Where every scope runs as a facet and so do the routes
+(`scopes: "supervised"` with `routesFacet`), `substrat entry` has the kernel the app pins make them and
+`renderEntry` writes them into the entry, which builds `MODULES`, `ROLES` and `permissions` from them
+and imports no provision module. `new-supervised` keeps the import: its object class runs the modules
+in the script. Todo's entry rendered so runs in local workerd: a scope provisioned through it, served
+from a host holding only the declarations, and a person's erasure through its platform surface
+(`demos/todo/test/workerd/supervised.test.ts`).
+
+Still to build: the rest of the app's code out of the script. The entry still imports the operation
+declarations it mounts, the door module, the world and the API document; then the uploader assembling
+the main module from the platform's build, the gate trusting the claim once it does; then TEST.

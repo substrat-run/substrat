@@ -255,8 +255,8 @@ listed them as deferred:
   `SUBSTRAT_CADENCE_DUE=alarm` beside it, which the hosted uploader binds too (unset in a self-hosted
   adapter's own configuration), a schedule with a fixed cadence runs
   from the same alarm, its cadence after its last run, and the sweeper's pass only re-arms it. The
-  platform-intent drain arms the scope's own wake too, and so can the lake drain (behind
-  `SCOPE_WAKE_PHASES=events`, unset by default). The `*/15` pass still runs, as the check.
+  platform-intent drain arms the scope's own wake too. The lake drain stays the hosted control
+  plane's pass, which answers a scope's ask for it `pass`. The `*/15` pass still runs, as the check.
 - **An erasure that reaches a master's dependents** — the `ControlPlaneDO` keeps a ledger of the
   erasures owed to apps that take their people from an erased person's app
   (`_substrat_dependent_erasures`, tenant-placed for the split). Each dependent is held as owed
