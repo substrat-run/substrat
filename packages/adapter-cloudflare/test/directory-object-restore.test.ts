@@ -12,8 +12,9 @@ import { insertOf, NOW } from './directory-split-fixture.js';
  * epoch. The export is the real one, written to a bucket in memory and read back from it. A fresh object
  * is one at another address here, since a test cannot empty the tenant's own without restarting it.
  */
+/** The object reading its `global` tenant's exports from `bucket`, and no other jurisdiction's. */
 const reading = (stub: DurableObjectStub<TenantDirectoryDO>, bucket: ExportReader) =>
-  runInDurableObject(stub, (instance) => void Object.assign(instance, { exportReader: bucket }));
+  runInDurableObject(stub, (instance) => void Object.assign(instance, { exportReader: (j: string) => (j === 'global' ? bucket : null) }));
 
 const freshObject = () => env.TENANT_DIRECTORY.get(env.TENANT_DIRECTORY.idFromName(`fresh-${ulid()}`)) as DurableObjectStub<TenantDirectoryDO>;
 

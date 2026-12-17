@@ -473,7 +473,7 @@ describe('the readiness report', () => {
     expect(only.fleetWide((p) => p.blockers.keyDrop).map((b) => b.reason)).toEqual(expect.arrayContaining([R.stillListed, R.listWouldEmpty]));
   });
 
-  it('a script with no standby key, and one uploaded without the entry, block signed-only by name; an entry that verifies version 1 only blocks version 2 alone', async () => {
+  it('a script with no standby key, one uploaded without the entry, and one whose entry verifies version 1 only, block signed-only by name', async () => {
     const single = fleet([keys.router[0]!], [keys.platform[0]!]);
     const app = appWith(single);
     const v = await vertical(app, 'ready-standby');
@@ -488,17 +488,19 @@ describe('the readiness report', () => {
     expect(reasonsFor(unwrapped.withdrawal, serving)).toEqual([R.noEntry]);
     // An entry that verifies nothing is not judged on which version it verifies (K-66, #3373).
     expect(reasonsFor(unwrapped.version2, serving)).toEqual([]);
-    // One uploaded before version 2 existed still verifies version 1, so only the switch waits on it.
+    // One uploaded before version 2 existed still verifies version 1. It refuses the signers' version 2,
+    // so the shared credential is all that serves it: it blocks the switch and signed-only alike.
     const [, served] = v.scripts as [string, string];
     await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     const older = await report(app);
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
-    expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(older.signedOnly, served)).toEqual([R.versionOneOnly, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(older.withdrawal, served)).toContain(R.versionOneOnly);
     // An entry built before the stream marker refuses the signed streamed upload, so it blocks signed-only by name.
     await rewrite(await recordOf(v.slug, served), { streamMarker: undefined });
     const unmarked = await report(app);
-    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.versionOneOnly, R.noRouterStandby, R.noPlatformStandby]);
     expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
@@ -642,6 +644,10 @@ describe('the readiness report', () => {
     // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
     const bare = await vertical(app, 'flip-c', 'export default {}');
     for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
+    // An idle app whose entry verifies version 1 only: no line holds it, and it would refuse every call
+    // the signers send on version 2, so its bundle holds it, by name.
+    const older = await vertical(app, 'flip-v1');
+    for (const s of older.scripts) await rewrite(await recordOf(older.slug, s), { envelope: 1, mcpLineCaller: undefined });
     // Past the window, so its age holds nothing and the bundle is what is left.
     hoursPass(1);
     const flipped = await report(app);
@@ -654,6 +660,10 @@ describe('the readiness report', () => {
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
     for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
+    for (const s of older.scripts) {
+      expect(reasonsFor(flipped.signedOnly, s), s).toContain(R.versionOneOnly);
+      expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.versionOne]);
+    }
     // The revert is the setting: an upload gives dual at once, and a walk takes every script back.
     const reverted = appWith(fleet(), observability);
     const after = await vertical(reverted, 'flip-d');

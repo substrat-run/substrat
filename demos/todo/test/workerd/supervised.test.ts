@@ -37,7 +37,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import { LOAD_STAMP_HEADER, WRITE_REVISION_HEADER } from '@substrat-run/contracts/wire-headers';
-import { checkedWithin, ulid } from '@substrat-run/kernel';
+import { appDeclarationsOf, checkedWithin, declaredApp, ulid } from '@substrat-run/kernel';
 import {
   CloudflareScopeHost,
   defineScopeDO,
@@ -588,6 +588,28 @@ describe('Todo\'s routes in their facet (25d A)', () => {
     const anyId = (b: object) => ({ ...b, requestId: expect.any(String) });
     expect([res.status, res.headers.get('content-type'), body]).toEqual([inScript.status, inScript.headers.get('content-type'), anyId(scriptBody)]);
     expect(scriptBody.requestId).toEqual(expect.any(String));
+  });
+
+  it('serves a scope from a host that holds Todo\'s modules as their declarations, running their code only in the facet', async () => {
+    // The host that entry builds: every module registered from its declaration, so a handler, consumer or
+    // erasure step the script reached would refuse, naming the facet.
+    const app = declaredApp(JSON.parse(JSON.stringify(appDeclarationsOf(permissions))));
+    const declared = new CloudflareScopeHost({ scope: e.SCOPE, permissions: app.permissions });
+    for (const m of app.modules) declared.registerModule(m);
+    const at = { t: tenantId.parse(ulid()), s: scopeId.parse(ulid()), owner: principalId.parse(ulid()) };
+    await provisionAt('routes.test', at);
+    const { scope, list } = await withList(at.t, at.s, at.owner, declared);
+    await scope.invoke('todo/add-item', { listId: list.id, text: 'Milk' });
+    const items = await scope.invoke<Page<{ text: string }>>('todo/list-items', { listId: list.id });
+    expect(items.entries.map((i) => i.text)).toEqual(['Milk']);
+    // A person's erasure, through the entry's own platform surface: each module's step runs in the facet.
+    const redacted = await SELF.fetch('https://routes.test/internal/redact-subject', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-substrat-platform': e.PLATFORM_SECRET },
+      body: JSON.stringify({ scopeId: at.s, subjectId: at.owner }),
+    });
+    expect(redacted.status).toBe(200);
+    expect(((await redacted.json()) as { events: number }).events).toBeGreaterThan(0);
   });
 
   it('hands a request no route of Todo\'s matched on to the entry, and refuses an unrouted or forged one as the entry does', async () => {

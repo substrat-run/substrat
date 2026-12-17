@@ -384,13 +384,15 @@ export async function emitEntry(
   }
   // D-96: an app that owns its people takes a call made for one of them from an app its modules delegate
   // to on the `peer` channel. The door asks that app which client it is, which is a peer call.
-  const delegated = people !== undefined
+  const onPeer = people !== undefined
     ? []
-    : (provision.MODULES as { manifest?: { delegations?: { actor: string; permissions: unknown; channels?: string[] }[] } }[])
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; permissions: unknown; channels?: string[] }[] } }[])
         .flatMap((m) => m.manifest?.delegations ?? [])
-        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'))
-        .map((d) => d.actor);
-  const unasked = delegated.find((actor) => !calls.includes(actor));
+        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'));
+  // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
+  // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
+  const delegated = onPeer.length > 0;
+  const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
       `${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call.\n` +
@@ -451,6 +453,12 @@ export async function emitEntry(
   if (routesFacetWhy) throw new CannotRun(routesFacetWhy);
   if (decl.routesFacet && supervisor) supervisor = { ...supervisor, routesFacet: true };
 
+  // 25d A (scope-facets.md §9): with every scope and the routes in their facets, no scope class over the
+  // modules runs in the script, and the entry holds them as their declarations, made by the app's kernel.
+  const declarations = supervisor?.routesFacet && !supervisor.newScopesOnly
+    ? await appDeclarationsFor(dir, s.permissions, { envSpec: 'envSpec' in provision, serviceRoles: decl.services !== undefined })
+    : undefined;
+
   // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
   // and who such a call is for is the platform's switch to say.
   const declaredStores = s.runtimeNeeds?.scopeStores;
@@ -474,12 +482,13 @@ export async function emitEntry(
       ...(host !== undefined ? { host } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
-      ...(delegated.length > 0 ? { delegations: true } : {}),
+      ...(delegated ? { delegations: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),
       ...(signUp !== undefined ? { signUp } : {}),
       ...(supervisor !== undefined ? { supervisor } : {}),
+      ...(declarations !== undefined ? { declarations } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -509,7 +518,7 @@ export async function emitEntry(
   }
 
   // An older emitter ignores the field: every call the declaration admits would be refused.
-  if (delegated.length > 0 && !content.includes('delegations')) {
+  if (delegated && !content.includes('delegations')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app that owns its people take a call made for one of them.`,
     );
@@ -571,6 +580,14 @@ export async function emitEntry(
     );
   }
 
+  // One that knows the routes facet but not the declarations would import the provision module, and run
+  // the modules' code in the script while the declaration says every scope runs it in its facet.
+  if (declarations !== undefined && !content.includes('declaredApp(')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's declarations.\n  Remedy: upgrade it to a release that holds the modules as data when every scope and the routes run in their facets.`,
+    );
+  }
+
   const artifact = join(dir, out);
   const raw = opts.check && opts.read ? opts.read(out) : existsSync(artifact) ? readFileSync(artifact, 'utf8') : undefined;
   // Compared with line endings normalised: a Windows checkout (git's autocrlf) holds the emitted
@@ -586,6 +603,41 @@ export async function emitEntry(
   if (current === content) return { code: 0, out, version, status: 'unchanged' };
   writeFileSync(artifact, content);
   return { code: 0, out, version, status: 'written' };
+}
+
+/**
+ * The app's declarations (25d A, scope-facets.md §9): what its provision module states, as data, made by the
+ * `@substrat-run/kernel` the app pins (`appDeclarationsOf`), since its modules were bound with that copy.
+ * Throws `CannotRun`, naming the remedy, when it does not resolve, predates them, or refuses a module.
+ */
+export async function appDeclarationsFor(dir: string, provision: string, data: { envSpec: boolean; serviceRoles: boolean }): Promise<unknown> {
+  // Spelled through `q`, as `pinnedModelEmit` spells its specifier: the kernel is the app's, not this CLI's.
+  const q = JSON.stringify;
+  const kernel = '@substrat-run/kernel';
+  const made = await importBundledAsData<{ declarations: unknown; missing: boolean; error: string | null; url: string | null }>(
+    dir,
+    'entry-declarations',
+    `import * as provision from ${q(join(dir, provision))};\n` +
+      `let declarations = null, missing = false, error = null;\n` +
+      `try {\n` +
+      `  const kernel = await import(${q(kernel)});\n` +
+      `  if (typeof kernel.appDeclarationsOf !== 'function') missing = true;\n` +
+      `  else declarations = kernel.appDeclarationsOf(provision.permissions, {` +
+      `${data.envSpec ? ' envSpec: provision.envSpec,' : ''}${data.serviceRoles ? ' serviceRoles: provision.SERVICE_ROLES,' : ''} });\n` +
+      `} catch (e) { error = String(e && e.message || e); }\n` +
+      `export { declarations, missing, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(kernel)}); } catch { return null; } })();\n`,
+  );
+  const version = made.url ? versionAt(made.url, kernel) : undefined;
+  const at = `${kernel}${version ? ` ${version}` : ''}`;
+  if (made.missing) {
+    throw new CannotRun(
+      `${at} cannot state the app's modules as data, and with every scope and the routes in their facets the entry holds them so.\n` +
+        '  Remedy: upgrade it to a release that exports appDeclarationsOf.',
+    );
+  }
+  if (made.error !== null) throw new CannotRun(`${at} cannot state ${provision}'s modules as data: ${made.error.split('\n')[0]}`);
+  return made.declarations;
 }
 
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */

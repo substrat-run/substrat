@@ -4,7 +4,8 @@
  * Two verticals, each on its own host, as each is its own deployment in production: Todo with
  * its seeded cast, and Notes installed in the SAME tenant with nobody in it. The local broker
  * stands in for the platform hop between them, so a call from Notes arrives at Todo's peer
- * door as `notes`, admitted by Todo's own `peers` declaration and nothing else.
+ * door as `notes`, admitted by the binding its install made to Todo for the contracts Notes uses
+ * (`bindNotes`) and nothing else: Todo names no plugin.
  *
  * Nobody is seated in Notes. Its scope starts empty and stays that way until a person signs in
  * and Todo says who they are.
@@ -26,7 +27,7 @@ import { principalId, scopeId, type ScopeId, type SubjectShredReceipt, type Tena
 import { holdDependents, reachDependents, ulid } from '@substrat-run/kernel';
 import type { DevOwnerDelegated, DevPeople } from '@substrat-run/dev-issuer';
 import { DEV_PROVIDER } from '@substrat-run/demo-todo/src/personas.js';
-import { buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
+import { bindNotes, buildHost as buildTodoHost, seed as seedTodo, type World as TodoWorld } from '@substrat-run/demo-todo/src/seed.js';
 import { notesManifest } from './manifest.js';
 import { MODULES, ROLES, permissions } from './provision.js';
 import { NOTES_CLIENT_ID, TODO_CLIENT_ID } from './delegations.js';
@@ -133,6 +134,8 @@ export async function seedPair(dir: string): Promise<Pair> {
   const { peerFor, ...pair } = buildPair(dir);
   const world = await seedTodo(pair.todo);
   const node = await installNotes(pair.notes, world);
+  // Todo admits this install by its binding for the contracts Notes uses, never by name.
+  await bindNotes(pair.todo, world, node.scopeId);
   return { ...pair, world, node, peer: peerFor(node) };
 }
 

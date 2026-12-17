@@ -3,7 +3,9 @@
  * facet module. Only `supervisor.routesFacet` changes the entry, so no checked-in entry, demo or
  * scaffold moves. What is asserted is what keeps the app's code out of the script: the entry imports no
  * routes module, asks the facet before its own routes, builds its door over the pinned node, and runs
- * the door module's hooks in the facet. That the rendered entry runs is Todo's workerd suite's.
+ * the door module's hooks in the facet. With every scope in its facet too (`supervised`), the entry holds
+ * the modules as their declarations and imports no provision module either. That the rendered entry runs
+ * is Todo's workerd suite's.
  */
 import { describe, expect, it } from 'vitest';
 import { EntryEmitError, renderEntry, renderRoutesFacet, type EntryConfig } from '../src/index.js';
@@ -18,13 +20,17 @@ const BASE: EntryConfig = {
   routes: './export-routes.js',
 };
 
+/** What `appDeclarationsOf` makes, as far as the emitter is concerned: a JSON value it writes in. */
+const DECLARATIONS = { format: 1, modules: [{ format: 1, manifest: { id: 'todo' } }], roles: [{ key: 'admin', permissions: ['todo:read'], source: 'vertical' }] };
+const FACETS: EntryConfig = { ...BASE, supervisor: { app: 'todo', routesFacet: true }, declarations: DECLARATIONS };
+
 describe('renderEntry with the routes facet (25d A)', () => {
   it('changes nothing unless asked', () => {
     expect(renderEntry({ ...BASE, supervisor: { app: 'todo', routesFacet: false } })).toBe(renderEntry({ ...BASE, supervisor: { app: 'todo' } }));
   });
 
   it('imports no routes module, asks the facet first, and serves its door through handles pinned to the tenant', () => {
-    const out = renderEntry({ ...BASE, supervisor: { app: 'todo', routesFacet: true } });
+    const out = renderEntry(FACETS);
     // The app's routes are never in the script.
     expect(out).not.toContain('export-routes');
     expect(out).not.toMatch(/mountRoutes/);
@@ -56,7 +62,7 @@ describe('renderEntry with the routes facet (25d A)', () => {
   });
 
   it('runs a door module\'s hooks in the facet, and leaves the module no other code to hand the door', () => {
-    const out = renderEntry({ ...BASE, door: './door.js', supervisor: { app: 'todo', routesFacet: true } });
+    const out = renderEntry({ ...FACETS, door: './door.js' });
     expect(out).toContain("import { bridgedDoorOptions, pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch } from '@substrat-run/vertical-host/routes-door';");
     expect(out).toContain('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant),\n  target: routesScopeTarget,\n');
     expect(out).toContain('  ...bridgedDoorOptions(DOOR satisfies EntryDoor, ROUTES_HOOKS),\n');
@@ -64,11 +70,32 @@ describe('renderEntry with the routes facet (25d A)', () => {
     expect(out.indexOf('const ROUTES_HOOKS')).toBeLessThan(out.indexOf('const door = workerDoor'));
   });
 
+  it('holds the modules as their declarations, importing no provision module, when every scope runs as a facet too', () => {
+    const out = renderEntry({ ...FACETS, envSpec: true, services: 'desk-services' });
+    expect(out).not.toContain("from './provision.js'");
+    expect(out).toContain("import { declaredApp, type ScopeStub } from '@substrat-run/kernel';");
+    expect(out).toContain(`const DECLARED_APP = declaredApp(${JSON.stringify(DECLARATIONS, null, 2)});\n`);
+    expect(out).toContain(
+      'const MODULES = DECLARED_APP.modules;\nconst permissions = DECLARED_APP.permissions;\nconst ROLES = permissions.roles;\n' +
+        'const envSpec = DECLARED_APP.envSpec;\nconst SERVICE_ROLES = DECLARED_APP.serviceRoles ?? [];\n',
+    );
+    // Before the first thing that reads them.
+    expect(out.indexOf('const DECLARED_APP')).toBeLessThan(out.indexOf('export const ScopeDO'));
+    // An app with existing scopes keeps the scope class over the modules in its script: their code, imported.
+    const both = renderEntry({ ...BASE, supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } });
+    expect(both).toContain("import { MODULES, ROLES, permissions } from './provision.js';");
+    expect(both).not.toMatch(/declaredApp|DECLARED_APP/);
+  });
+
   it.each([
     ['no routes', { routes: undefined }, /routesFacet runs the app's routes in their facet, and it declares no routes/],
     ['an operations bag named RoutesDoorHandle', { operations: [{ from: './a.js', names: ['RoutesDoorHandle'] }] }, /"RoutesDoorHandle" is a name/],
+    ['no declarations', { declarations: undefined }, /declarations: every scope and the routes run in their facets/],
+    ['declarations beside a scope class in the script', { supervisor: { app: 'todo', newScopesOnly: true, routesFacet: true } }, /declarations: only an entry whose scopes all run as facets/],
+    ['declarations with the routes in the script', { supervisor: { app: 'todo' } }, /declarations: only an entry whose scopes all run as facets/],
+    ['a master\'s people', { people: { master: 'todo', resolve: 'todo/resolve-person' } }, /rolesFromMaster is code/],
   ])('refuses %s', (_case, patch, message) => {
-    const config = { ...BASE, ...patch, supervisor: { app: 'todo', routesFacet: true } } as EntryConfig;
+    const config = { ...FACETS, ...patch } as EntryConfig;
     expect(() => renderEntry(config)).toThrow(EntryEmitError);
     expect(() => renderEntry(config)).toThrow(message);
   });

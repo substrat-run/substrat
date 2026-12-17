@@ -83,8 +83,11 @@ describe('an outside connection bound and swept through its release (#2614)', ()
       }) as OperationHandler<never, unknown>,
     }),
   };
+  /** Every call that reached the release, by role. */
+  const reached: string[] = [];
   /** The release answers: its modules written out, its entry imported. */
   const run: OutsideConnectorTransport = async (release: OutsideConnectorRelease, request: Request) => {
+    reached.push(((await request.clone().json()) as { role: string }).role);
     const at = join(dir, 'releases', release.digest);
     for (const m of release.modules) {
       mkdirSync(dirname(join(at, m.name)), { recursive: true });
@@ -160,10 +163,29 @@ describe('an outside connection bound and swept through its release (#2614)', ()
     expect(await binder.list(host, row)).toEqual([{ scopeId: a, operation: 'docs/land', permission: LAND, folder: '/Inbox' }]);
   });
 
+  it("refuses options outside its manifest's declaration before the release is called, at the binder and the staff door", async () => {
+    const binder = outsideConnectorBinder(deps());
+    const before = await binder.list(host, row);
+    reached.length = 0;
+    for (const [options, says] of [
+      [{}, /'folder': /],
+      [{ folder: 42 }, /'folder': /],
+      [{ folder: '/'.repeat(257) }, /'folder': /],
+      [{ folder: '/Inbox', currency: 'SEK' }, /it declares no option 'currency'/],
+    ] as const) {
+      await expect(binder.bind(host, row, target(a, options))).rejects.toMatchObject({ status: 422, message: expect.stringMatching(says) });
+    }
+    const res = await route('PUT', `/tenants/${tenant}/connections/${row.id}/bindings/${a}`, { operation: 'docs/land', permission: LAND, folder: '/Inbox', currency: 'SEK' });
+    expect(res.status, await res.clone().text()).toBe(422);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining("does not take these binding options: it declares no option 'currency'") });
+    expect(reached).toEqual([]);
+    expect(await binder.list(host, row)).toEqual(before);
+  });
+
   it('binds from the staff door with options only its release judges, and the relay reads them back as bound', async () => {
     const bind = (folder: string) =>
       route('PUT', `/tenants/${tenant}/connections/${row.id}/bindings/${a}`, { operation: 'docs/land', permission: LAND, folder });
-    // An option no built-in schema names reaches the release, whose own bind judges it.
+    // An option no built-in schema names reaches the release once its manifest declares it, and its own bind judges it.
     const res = await bind('/Docs');
     expect(res.status, await res.clone().text()).toBe(200);
     // The vertical's relay read (/internal/connections/bindings) lists it, with the options its bind answered, uncut.
