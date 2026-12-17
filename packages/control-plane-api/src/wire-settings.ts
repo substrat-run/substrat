@@ -11,8 +11,9 @@
  *
  * It writes nothing when they already match. Otherwise it re-reads before it writes and verifies
  * after. It writes nothing from a read showing a service binding without the props its upload gave it
- * (`propsUnread`): the endpoint cannot be trusted to carry them, and a binding written back without
- * them refuses every call over it. It writes nothing from a read it cannot recognise as the script's own (`unidentified`): an
+ * (`propsUnread`): the endpoint answers a service binding's type, name, service, environment and
+ * entrypoint and never its props (read on TEST, 17 Dec, on a script only an upload had written), so a
+ * write would send such a binding back without them, and the entrypoint behind it refuses every call. It writes nothing from a read it cannot recognise as the script's own (`unidentified`): an
  * empty list, or one carrying neither identity setting its upload gives it, or another script's. The
  * write sends back what was read, so a read missing the script's bindings would otherwise be written
  * over the script and then verify, and the walk would record a stripped script as current.
