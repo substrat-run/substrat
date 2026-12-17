@@ -2022,7 +2022,21 @@ export {
   type DirectoryLakeSink,
   type DirectoryLakeSweepOptions,
   type DirectoryLakeSweepReport,
+  type DirectoryOutboxReadOptions,
 } from './directory-lake.js';
+// K-70: the admin log's whole archive in the lake, sealed per owner (`DIRECTORY_LAKE_ADMIN_ARCHIVE`).
+export {
+  ADMIN_ARCHIVE_KEYS_DDL,
+  DIRECTORY_LAKE_ARCHIVED,
+  DIRECTORY_LAKE_ARCHIVE_VERSION,
+  adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
+  isAdminArchiveOwner,
+  sealAdminArchive,
+  type AdminArchiveKeyRecords,
+  type AdminArchiveSealItem,
+  type DirectoryLakeArchiveCell,
+} from './directory-lake-archive.js';
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
 export {
   REGISTRY_TENANTS_DDL,

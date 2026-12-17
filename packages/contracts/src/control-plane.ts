@@ -138,6 +138,10 @@ export const adminAction = z.enum([
   // K-70: directory rows older than the window deleted, once the lake held them. A deletion of the
   // record of tenants' activity from the directory, so it is recorded: how many, of what, before when.
   'pruneDirectoryLake',
+  // K-70: one owner's archive key destroyed (`tenant:<id>` or `platform`), so every whole admin row of
+  // that owner sealed into the lake is unreadable for good. A destruction of evidence, like
+  // `shredSubject`, so it is recorded in both logs.
+  'shredAdminArchive',
   'pruneAccessLog', // K-24 — deleting drained access rows is itself a mutation // K-23 — a provider declares its topology before it may link
   'createTenant', // §4.1
   // §4.1/§4.8 — before/after carry the transitioned status. Starting the delete grace
@@ -1113,7 +1117,7 @@ export const ACCESS_LOG_METHODS = [
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
-  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
+  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
   'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
   'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',

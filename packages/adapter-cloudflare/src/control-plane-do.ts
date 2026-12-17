@@ -82,6 +82,9 @@ import {
   readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
+  ADMIN_ARCHIVE_KEYS_DDL,
+  adminArchiveKeyRecords,
+  type DirectoryOutboxReadOptions,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
@@ -1775,6 +1778,9 @@ const DIRECTORY_DDL = `
   -- #3464: the canary every seal opens first when the host is told a mode (kernel secret-box-canary.ts).
   -- One row, sealed by the coordinator's SecretBox; this object holds only its ciphertext.
   ${SECRET_BOX_CANARY_DDL}
+  -- K-70: one key per owner of the admin log's whole archive in the lake (kernel directory-lake-archive.ts).
+  -- Wrapped by the coordinator's SecretBox; a shred keeps the row as the tombstone.
+  ${ADMIN_ARCHIVE_KEYS_DDL}
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
@@ -9458,8 +9464,33 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryLakeCapture(doRedactionSql(this.sql));
   }
 
-  directoryOutbox(limit: number): DirectoryLakeRow[] {
-    return readDirectoryOutbox(doRedactionSql(this.sql), limit);
+  directoryOutbox(limit: number, options?: DirectoryOutboxReadOptions): DirectoryLakeRow[] {
+    return readDirectoryOutbox(doRedactionSql(this.sql), limit, options);
+  }
+
+  // -- K-70: the admin archive's keys. Storage only; the crypto is the coordinator's (`createSubjectKeys`).
+
+  readAdminArchiveKey(owner: string): { keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined {
+    return adminArchiveKeyRecords(doRedactionSql(this.sql)).read(owner);
+  }
+
+  /** Several owners' rows at once; an owner with no row is absent. */
+  readAdminArchiveKeys(owners: readonly string[]): { owner: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] {
+    return [...adminArchiveKeyRecords(doRedactionSql(this.sql)).readMany(owners)].map(([owner, row]) => ({ owner, ...row }));
+  }
+
+  insertAdminArchiveKey(owner: string, row: { keyId: string; wrappedDek: string; createdAt: string }): void {
+    adminArchiveKeyRecords(doRedactionSql(this.sql)).insert(owner, row);
+  }
+
+  /** Destroy one owner's archive key and keep its tombstone, with its admin row in the same transaction. */
+  shredAdminArchiveKey(owner: string, at: string, audit: AdminEntryInput): { existed: boolean } {
+    let existed = false;
+    this.writeAndAudit(() => {
+      ({ existed } = adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(owner, at));
+      return true;
+    }, () => ({ ...audit, after: { owner, keyDestroyed: existed, tombstoned: true } }));
+    return { existed };
   }
 
   /** `upTo` is an object when the sink refused rows: see the host's `ackDirectoryOutbox`. */

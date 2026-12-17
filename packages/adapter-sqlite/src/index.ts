@@ -542,6 +542,9 @@ import {
   readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
+  ADMIN_ARCHIVE_KEYS_DDL,
+  adminArchiveKeyRecords,
+  isAdminArchiveOwner,
   setDirectoryLakeCapture,
   type DirectoryLakeCaptureResult,
   STALE_SCOPES_DDL,
@@ -3745,6 +3748,8 @@ export class SqliteScopeHost implements ScopeHost {
       );
       -- #3464: the canary every seal opens first when the host is told a mode (secret-box-canary.ts).
       ${SECRET_BOX_CANARY_DDL}
+      -- K-70: one key per owner of the admin log's whole archive in the lake (directory-lake-archive.ts).
+      ${ADMIN_ARCHIVE_KEYS_DDL}
       ${IMPERSONATION_DDL}
       ${SYSTEM_SWITCHES_DDL}
       ${MEMBERSHIP_FENCES_DDL}
@@ -16815,10 +16820,29 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'directoryLakeCapture', { tenantId: null }, null, state.length);
         return state;
       },
-      directoryOutbox: async (actor, limit) => {
-        const rows = readDirectoryOutbox(redactionSqlOf(this.directory), limit);
+      directoryOutbox: async (actor, limit, options) => {
+        const rows = readDirectoryOutbox(redactionSqlOf(this.directory), limit, options);
         this.recordAccess(actor, 'directoryOutbox', { tenantId: null }, { limit }, rows.length);
         return rows;
+      },
+      // K-70: the admin log's whole archive, sealed per owner (`directory-lake-archive.ts`).
+      sealAdminArchive: async (actor, items) => {
+        const sealed = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+          .sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext })));
+        this.recordAccess(actor, 'sealAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size }, items.length);
+        return sealed;
+      },
+      shredAdminArchive: async (actor, owner) => {
+        if (!isAdminArchiveOwner(owner)) throw substratError('validation_failed', `not an archive owner: ${owner}`);
+        const at = new Date().toISOString();
+        let existed = false;
+        this.directoryWriteAndAudit(() => {
+          ({ existed } = adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(owner, at));
+          return true;
+        }, () => this.recordAdmin(actor, 'shredAdminArchive', { tenantId: null }, null, { owner, keyDestroyed: existed, tombstoned: true }));
+        // Both logs, as a subject's shred: it destroys evidence.
+        this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
+        return { existed };
       },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;

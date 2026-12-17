@@ -173,6 +173,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
+  row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
+    'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
   row('createTenant', 'writeAndAudit → crossing', 'both', 'intent-first',
     'Claim id and slug in G, create the tenant object with its record, owner seat and admin row, confirm in G. ' +
     'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
