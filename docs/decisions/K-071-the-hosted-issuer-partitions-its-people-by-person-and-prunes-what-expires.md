@@ -15,6 +15,14 @@ tracking: []
 > [rfc/tenant-scale.md](../rfc/tenant-scale.md) (§10). Nothing in it is built.
 >
 > **Ratified 2026-12-09 by the owner.**
+>
+> **Owner's answer, 2026-12-17.** The shared issuer's partitioning is built now, behind a switch, without
+> waiting for measurements. This overrides the deferral of 2026-12-16. There are 256 partitions, keyed by
+> SHA-256 of the normalized email at creation, with 16 hash bits carried in the id. Better Auth stays in the
+> configuration object for now. It is built for the shared case whatever
+> [D-72](./D-072-a-managed-tenant-signs-in-at-its-provisioner-s-team-auth-server-and-the-platform-registers-its-client-and-place-there.md)
+> comes to. New issuers go first, and migrating an existing one is a person's step. The first step is
+> [#4762](https://github.com/substrat-run/substrat/pull/4762), open on this date.
 
 **An issuer that serves many tenants' people keeps them in partitions, not in one object.** The
 hosted auth server (`demos/auth-server`) keeps one Durable Object per issuer today, holding every
@@ -56,7 +64,8 @@ across partitions; partitioning by person keeps each person's rows and their uni
 
 ## Open choices for the owner
 
-- The partition count and key (email hash or subject hash), and the re-split procedure.
+- ~~The partition count and key (email hash or subject hash)~~ — decided 2026-12-17: 256, by email hash.
+  The re-split procedure.
 - Whether a provisioner's issuer should instead be one issuer per managed tenant, which removes the
   shared issuer and the account page's cross-tenant list.
 - Whether pruning ships before partitioning (recommended: it is needed at any size).

@@ -18,6 +18,26 @@ tracking: ["#3535", "#3611", "#3977", "#4170"]
 > there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Owner's answers, 2026-12-17.**
+>
+> - **Optional uses.** An app's use of a contract may be optional. The app works without a provider, and the
+>   use is bound when an install offering the contract appears: automatically if exactly one install is a
+>   candidate, otherwise on the peers panel. There is no backward binding from the plugin's install. For an
+>   optional use this replaces the body's rule that a use no live install offers refuses the install. Not
+>   built.
+>
+> - **Offers travel with a push (step 3-2).** A push sends each module's offers, and a bound use as the
+>   person gets the offer's keys. Offers are in the permission registry, so widening one stops at the
+>   permission checkpoint. Built in [#4747](https://github.com/substrat-run/substrat/pull/4747) and
+>   [#4752](https://github.com/substrat-run/substrat/pull/4752), both open on this date.
+>
+> - **Personal data (step 3-3), option A.** A personal output field is derived from the entity where
+>   possible and declared otherwise. The receiving app's entry strips it for a caller not bound for personal
+>   data. The people contract, `@substrat/identity.person@1`, is exempt. The declaration
+>   ([#4754](https://github.com/substrat-run/substrat/pull/4754)) and the binding
+>   ([#4758](https://github.com/substrat-run/substrat/pull/4758)) are open on this date, and the strip is
+>   not built.
 
 **Between two apps of a tenant there is one dependency, and nothing else.** An app that uses another
 declares one entry for it, in place of `calls`, consumed events with `from`, `delegations` and where it

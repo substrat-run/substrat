@@ -17,6 +17,12 @@ tracking: ["#3368", "#3628", "#3472"]
 > [target-architecture.md](../target-architecture.md) §11, and only there.
 >
 > **Ratified 2026-12-10 by the owner, with the recommended answer to each question below.**
+>
+> **Owner's answer, 2026-12-17, on the support grant of Q3.** A tenant admin gives it to one app's team. It
+> lasts at most 7 days, 24 hours by default, and reaches back at most 7 days, 24 hours by default. What is
+> read under it is narrowed to that app's hops, with other apps' hops omitted, and includes the lake's event
+> envelopes. In v1 it is found through a link carrying the grant id. Giving it, revoking it and every read
+> under it are admin-log rows in the granting tenant. Not built.
 
 **One W3C trace id per call, carried through every hop.** The router starts a trace or continues the
 one a caller sent (`traceparent`), and every hop after it carries it under its own span: the dispatch

@@ -54,9 +54,8 @@ The local DO has three independent jobs today:
 
 ## Target shape
 
-> **Target architecture — the target replaces this destination.** The tenant-scale RFC folds this
-> retirement into its step 3 and moves the dashboard's rows to the tenant objects directly, so that
-> the same data is not moved twice
+> **Target architecture — the target replaces this destination.** The destination is the tenant
+> objects, reached through the shared directory until the write cut-over (3f)
 > ([target §10](../target-architecture.md#10-the-platforms-own-data-at-scale)).
 
 The shared directory becomes the dashboard's only directory. Permissions are evaluated scope-locally (`scopeLocalPermissions` on), so no `ctx.check` reads the shared singleton per request. The remaining reads — which teams a login belongs to, scope admission, administration — go to the shared directory over a privileged path that only the platform's own dashboard holds, and builder-facing routes stay tenant-narrowed. The builtin catalog stops being written into a directory at all: it is already a deploy constant (`CATALOG`), merged at read.
@@ -165,7 +164,22 @@ No test runs against a live environment; the test environment is driven by the s
 
 ## Decisions
 
-Settled with this revision:
+**Owner's answers, 2026-12-17**, recorded on
+[K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md).
+Where the text above or below differs, these hold.
+
+- The dashboard reaches the tenant objects through the shared directory now, since a tenant object has
+  one writer, and points at the object after step 3f.
+- Roles, tuples and entitlements stay owned by the dashboard scope, never tenant-wide rows. Phase 4 does
+  not copy them as such.
+- The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
+- GitHub connections are re-sealed during the copy: opened with the dashboard's key inside the dashboard
+  worker, and sealed under the control plane's key. No key sharing and no reconnect. This replaces
+  "copied sealed, never opened" below. The value is still never logged.
+- The work is code behind switches that are off, plus docs. Every run, flip and binding is the owner's
+  step.
+
+Settled with the earlier revision:
 
 - The plan is the staged dual-read and cutover (the first revision's option A), with the phases above. The one-shot copy (option B) and keeping login local (option C) are not pursued.
 - Historical embedded-mode rows are discarded (above).

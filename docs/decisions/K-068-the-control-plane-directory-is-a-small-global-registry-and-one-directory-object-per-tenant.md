@@ -42,6 +42,24 @@ tracking: ["#3325", "#3326", "#1343"]
 >   behind `LOGIN_TEAMS_FROM_KV`, off, with the team it lands in confirmed by that tenant's own reads
 >   (`apps/dashboard/src/account.ts`), and a namespace of the dashboard's own directory bound to it
 >   (`substrat-dashboard-routes`, inert until that switch).
+>
+> **Owner's answers, 2026-12-17, on retiring the dashboard's `ControlPlaneDO`
+> ([#1343](https://github.com/substrat-run/substrat/issues/1343)).** The plan is
+> [briefs/dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md).
+>
+> 1. The dashboard reaches the tenant objects through the shared directory now, since a tenant object has
+>    one writer, and points at the object after step 3f.
+>
+> 2. The dashboard's roles, tuples and entitlements stay owned by the dashboard scope. They never become
+>    tenant-wide rows.
+>
+> 3. The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
+>
+> 4. GitHub connections are re-sealed during the copy: opened with the dashboard's key inside the dashboard
+>    worker, and sealed under the control plane's key. No key is shared and no team reconnects.
+>
+> 5. The work is code behind switches that are off, plus docs. Every run, flip and binding is the owner's
+>    step.
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and
@@ -112,8 +130,9 @@ staff, which is what D1 is good at.
 - Whether the due index (K-69, no scheduled walk over tenants) lives in the registry or in the D1 index.
 - How long a tenant's reads stay on its object with the old directory dual-written as the fallback,
   before writes cut over (rfc §12, step 3e).
-- Whether #1343's dashboard directory is moved straight into the tenant objects (recommended) or
-  first into today's shared directory as its brief planned.
+- ~~Whether #1343's dashboard directory is moved straight into the tenant objects or first into
+  today's shared directory~~ — decided 2026-12-17: through the shared directory now, and at the
+  tenant object after 3f.
 
 ## Not built
 
