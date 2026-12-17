@@ -115,7 +115,7 @@ These are recorded rather than fixed:
 
 ## The decision log
 
-[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->177 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
+[`DECISIONS.md`](DECISIONS.md) is the whole log — <!-- DECISIONS:COUNT -->178 entries<!-- /DECISIONS:COUNT -->, both layers, oldest first —
 generated from [`decisions/`](decisions/), one file per decision. The tables in master plan
 §12 and kernel design §14 are generated from the same source and must not be hand-edited.
 
@@ -272,7 +272,7 @@ Handoffs with a short shelf life by design. They become `historical` once consum
 
 | document | status | |
 |---|---|---|
-| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `proposed` | Inventory of what the dashboard's own ControlPlaneDO holds, and the phased plan with rollback for moving it to the shared directory (#1343). Nothing here has been run. |
+| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `building` | Inventory of what the dashboard's own ControlPlaneDO holds and serves, and the phased plan with rollback for retiring it into the tenants' directory objects through the shared directory (#1343, K-68). No phase has been run in any environment. |
 | [dashboard-ui.md](briefs/dashboard-ui.md) | `historical` | Visual UI brief handed to a design tool. Consumed. |
 | [first-flow.md](briefs/first-flow.md) | `historical` | The first end-to-end flow. Milestone completed. |
 | [model-package-adoption.md](briefs/model-package-adoption.md) | `historical` | What an external adopter can generate from Substrat's model packages, and what it still cannot. Re-derived 2026-09-09. |

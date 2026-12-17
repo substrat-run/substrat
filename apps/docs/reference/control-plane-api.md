@@ -371,6 +371,21 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `PUT …/peer-bindings`), `no-master` and `no-version`. A `targetScopeId` that is not a live
   install of the master in the tenant is refused `409 conflict`, writing nothing. The tenant's
   own credential only; staff are refused 403.
+- **Contract bindings** — `POST /tenants/:t/scopes/:s/contract-bindings` (D-84, D-89): binds
+  each contract the app's running version uses to one live install that offers it with a
+  fitting shape, written as the scope's peer binding for that install's app and admin-logged.
+  The body names the admin's choice: `{ "host": … }` for a plugin, or `{ "uses": { contract:
+  scopeId } }` for an app; without one, a use binds only where a single install fits. A use
+  declared `optional` never refuses the call: where nothing fits, several do and none was
+  chosen, or its single candidate would contradict another use's install of the same app, a
+  row the app already holds (one whose install is gone included) or the install its people
+  come from, it is left unbound. Anything else the plan refuses, a choice it does not offer,
+  two installs of one app, or a row already held to another install is `409 conflict`, writing
+  nothing; a held row is changed on the peers panel (`PUT …/peer-bindings`). Answers
+  `{ "outcome": "no-uses" }`, or `bound` with each binding, its admin-log write (`null` where
+  the row was already current) and whether the offering install was `seated` now or is
+  `pending` for the sweep. The tenant's own credential only. Staff backfill the rows of
+  installs made before this route with `POST /contract-bindings/backfill`, a dry run by default.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were
