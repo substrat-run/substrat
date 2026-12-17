@@ -51,7 +51,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
-export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, VerticalConnectorDeclarationOf } from './connection-relay.js';
+export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
   verifyConnectState,
@@ -360,19 +360,25 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON,
+  OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON,
   OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
   OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
   OUTSIDE_CONNECTOR_SELECTED_REASON,
   OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
+  OUTSIDE_CONNECTOR_START_EXPIRED_REASON,
+  OUTSIDE_CONNECTOR_REVOKE_WAIT_MS,
   admitOutsideConnectorRelease,
+  awaitOutsideConnectorStarts,
   approveOutsideConnectorRelease,
   callOutsideConnector,
   decodeOutsideConnectorRelease,
   liveOutsideConnectorApproval,
   outsideConnectorMoveProblems,
   outsideConnectorReleaseKey,
+  outsideConnectorReleaseOf,
   readOutsideConnectorRelease,
   revokeOutsideConnectorRelease,
   selectOutsideConnectorRelease,
@@ -386,13 +392,21 @@ export {
 export {
   OUTSIDE_CONNECTOR_COMPATIBILITY_DATE,
   OUTSIDE_CONNECTOR_NOT_DEPLOYED_REASON,
+  OUTSIDE_CONNECTOR_START_MODULE,
   createOutsideConnectorScriptUploader,
+  outsideConnectorStartModule,
   outsideConnectorScriptMetadata,
   outsideConnectorWorkerTransport,
   type OutsideConnectorNamespace,
   type OutsideConnectorScriptUploader,
   type OutsideConnectorScriptUploaderOptions,
 } from './outside-connector-worker.js';
+// #2614 (RFC §3): a routed event delivered to the release its connection selects, stamped on the delivery.
+export {
+  outsideConnectorDeliveryKey,
+  outsideConnectorDispatchHandler,
+  type OutsideConnectorDispatchDeps,
+} from './outside-connector-dispatch.js';
 export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {

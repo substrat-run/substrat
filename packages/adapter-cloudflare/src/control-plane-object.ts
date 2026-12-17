@@ -59,6 +59,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'importDumpAndAudit', 'commitStagedRestoreAndAudit', 'registerIdentityPoolAndAudit',
   'insertConnectionAndAudit', 'updateConnectionSecretAndAudit', 'revokeConnectionAndAudit',
   'selectConnectorReleaseAndAudit', 'revokeOutsideReleaseUnlessSelected',
+  'beginOutsideConnectorStart', 'endOutsideConnectorStart', 'settleOutsideConnectorDelivery', 'outsideConnectorStartsPending',
   // #3917: the secret box's canary row and its first-wrapped-secret probe.
   'readSecretBoxCanary', 'insertSecretBoxCanary', 'oldestWrappedSecret',
   'linkIdentityAndAudit', 'unlinkIdentityAndAudit', 'markAccessLogDrainedAndAudit', 'pruneAccessLogAndAudit',

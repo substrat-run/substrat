@@ -282,3 +282,46 @@ export type OutsideConnectorEgressCall = z.infer<typeof outsideConnectorEgressCa
  * Platforms' custom limits), so the manifest does not choose them: CPU time and subrequests.
  */
 export const OUTSIDE_CONNECTOR_CALL_LIMITS = { cpuMs: 10_000, subRequests: 100 } as const;
+
+/**
+ * The provider's hold around a release's use (RFC §3). Every call into a release, a retried delivery
+ * among them, first writes a start: a lease row in the directory, naming the release the call will run.
+ * Only then is the release's approval read, so a start written after a revoke's row reads that revoke
+ * and is refused. A revoke, once its row is written, waits until every start written before it has
+ * ended or its lease has run out. The script's entry refuses a lease that has run out before any of the
+ * release's own code is loaded ({@link OUTSIDE_CONNECTOR_START_LEASE_HEADER}), so no call that read the
+ * approval as live can begin once the revoke has answered. A call that began before it may finish.
+ */
+export const OUTSIDE_CONNECTOR_START_LEASE_MS = 5_000;
+/** The lease's end, as an ISO instant, on the request the control plane sends into a release's script. */
+export const OUTSIDE_CONNECTOR_START_LEASE_HEADER = 'x-substrat-start-lease-expires';
+/** The status the script's entry answers a call whose lease has run out, before loading the release. */
+export const OUTSIDE_CONNECTOR_START_EXPIRED_STATUS = 412;
+/** The header the start module marks that refusal with, so it is told apart from an answer of the release's own. */
+export const OUTSIDE_CONNECTOR_START_REFUSED_HEADER = 'x-substrat-start';
+
+/**
+ * A start's ask (RFC §3): the connection a call is for and the release it holds now. A delivery names
+ * itself: the first start of a delivery stamps the release on it, and every later start of the same
+ * delivery runs that release, whatever the connection has moved to meanwhile, until it settles.
+ */
+export interface OutsideConnectorStartAsk {
+  readonly provider: string;
+  readonly digest: string;
+  readonly connectionId: ConnectionId;
+  readonly delivery?: { readonly key: string; readonly tenantId: string };
+  readonly leaseMs: number;
+}
+
+/** A start written: its id, the release the call runs (a delivery's stamped one) and when its lease ends. */
+export interface OutsideConnectorStart {
+  readonly startId: string;
+  readonly digest: string;
+  readonly leaseExpiresAt: string;
+}
+
+/** What holds a release against a normal revoke: live connections that select it, deliveries stamped with it. */
+export interface OutsideReleaseHolders {
+  readonly connections: readonly ConnectionId[];
+  readonly deliveries: readonly string[];
+}
