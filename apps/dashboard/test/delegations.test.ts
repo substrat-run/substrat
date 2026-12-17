@@ -348,6 +348,7 @@ describe("the running version's declaration", () => {
     const following = row({ vertical_slug: 'notes' });
     const loose = row({ vertical_slug: 'wiki' });
     const read = runningDelegationsReader({
+      releaseNotice: async () => null,
       boundVersionId: async (sid: string) => (sid === pinned.app_scope_id ? 'v1' : null),
       listChannels: async (slug: string) => (slug === 'notes' ? [{ channel: 'prod', versionId: 'v2' }] : []),
       versionDelegations: async (slug: string, v: string) => {
@@ -364,16 +365,26 @@ describe("the running version's declaration", () => {
   it("throws on a failed channel read of an app that follows prod, so a pass revokes nothing; a vertical it cannot see runs none", async () => {
     const app = row({ vertical_slug: 'notes' });
     const reader = (listChannels: (slug: string, onError?: string) => Promise<unknown>) =>
-      runningVersionReader({ boundVersionId: async () => null, listChannels } as never)(app);
+      runningVersionReader({ releaseNotice: async () => null, boundVersionId: async () => null, listChannels } as never)(app);
     await expect(reader(async (_s, onError) => (onError === 'throw' ? Promise.reject(new ControlPlaneError(503, 'down')) : []))).rejects.toThrow('down');
     await expect(reader(() => Promise.reject(new ControlPlaneError(404, 'not found')))).resolves.toBeNull();
     await expect(reader(async () => [{ channel: 'preview', versionId: 'v1' }])).resolves.toBeNull();
+  });
+
+  it('is what the serving script runs when a rollback left the pointer ahead, and a failed notice read throws', async () => {
+    const app = row({ vertical_slug: 'notes' });
+    const reader = (releaseNotice: () => Promise<unknown>) =>
+      runningVersionReader({ releaseNotice, boundVersionId: async () => 'v2', listChannels: async () => [] } as never)(app);
+    await expect(reader(async () => ({ running: { versionId: 'v1' } }))).resolves.toBe('v1');
+    await expect(reader(async () => ({ running: null }))).resolves.toBe('v2');
+    await expect(reader(() => Promise.reject(new ControlPlaneError(503, 'down')))).rejects.toThrow('down');
   });
 
   it('asks which version an app runs once, for both of a pass\'s readers (D-89)', async () => {
     const app = row({ vertical_slug: 'notes' });
     let bound = 0;
     const cp = {
+      releaseNotice: async () => null,
       boundVersionId: async () => (bound++, 'v1'),
       listChannels: async () => [],
       versionDelegations: async () => [],

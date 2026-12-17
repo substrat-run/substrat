@@ -61,9 +61,9 @@ import { PLACES_RECONCILE_EVERY_MS, PlacesReconcileGate } from './places.js';
  *
  * ## The one unknown
  *
- * The declaration is read from the RUNNING version (the bound one, else `prod`). A version
- * whose stored manifest does not say (`null`, pushed before the field was carried) is left
- * alone: nothing is delivered for it, so a grant from elsewhere is not revoked by a guess.
+ * The declaration is read from the RUNNING version (what the serving script runs, else the bound
+ * one, else `prod`: `runningVersionReader`). A version whose stored manifest does not say
+ * (`null`, pushed before the field was carried) is left alone: nothing is delivered for it, so a grant from elsewhere is not revoked by a guess.
  */
 
 /** A declared actor that is not a grant, and why. */
@@ -204,12 +204,12 @@ export function clearAppDelegations(
 }
 
 /**
- * The declaration of an app's RUNNING version: the version it is bound to, else the one `prod`
- * serves, as the Model tab resolves it. `null` when there is no running version or its stored
- * manifest does not say. Reads are shared across one pass, per vertical and per version.
+ * The declaration of an app's RUNNING version, as {@link runningVersionReader} resolves it. `null`
+ * when there is no running version or its stored manifest does not say. Reads are shared across
+ * one pass, per vertical and per version.
  */
 export function runningDelegationsReader(
-  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'versionDelegations'>,
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice' | 'versionDelegations'>,
   running: (app: DashboardAppRow) => Promise<string | null> = runningVersionReader(cp),
 ): (app: DashboardAppRow) => Promise<ManifestDelegation[] | null> {
   return perVersion(running, (slug, version) => cp.versionDelegations(slug, version));
@@ -221,7 +221,7 @@ export function runningDelegationsReader(
  * Pass both readers one `running`, so a pass asks which version an app runs once.
  */
 export function runningPersonCallsReader(
-  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'versionPersonCalls'>,
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice' | 'versionPersonCalls'>,
   running: (app: DashboardAppRow) => Promise<string | null> = runningVersionReader(cp),
 ): (app: DashboardAppRow) => Promise<PersonCalls | null> {
   return perVersion(running, (slug, version) => cp.versionPersonCalls(slug, version));
@@ -233,9 +233,15 @@ export interface PersonCalls {
   personUses: string[];
 }
 
-/** The version an app RUNS: the one it is bound to, else the one `prod` serves. Shared across one pass. */
+/**
+ * The version an app RUNS, shared across one pass: what its serving script runs, as the release notice
+ * names it, else the one it is bound to, else the one `prod` serves. The serving script comes first
+ * because a rollback within a major moves it back and leaves the scope's pointer ahead of it, and a pass
+ * reading the pointer would deliver what the app no longer runs. A plane that predates the notice, or a
+ * notice naming no version, falls back to the pointer as before.
+ */
 export function runningVersionReader(
-  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels'>,
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice'>,
 ): (app: DashboardAppRow) => Promise<string | null> {
   const prodOf = new Map<string, Promise<string | null>>();
   const runningOf = new Map<string, Promise<string | null>>();
@@ -243,6 +249,9 @@ export function runningVersionReader(
     let running = runningOf.get(app.app_scope_id);
     if (!running) {
       running = (async () => {
+        // A failed read throws, as below: it must not be taken for "runs the pointer".
+        const serving = (await cp.releaseNotice(scopeIdSchema.parse(app.app_scope_id)))?.running?.versionId;
+        if (serving) return serving;
         // Strict: a failed read must not be taken for "follows prod".
         const bound = await cp.boundVersionId(scopeIdSchema.parse(app.app_scope_id), { strict: true });
         const slug = app.vertical_slug;
