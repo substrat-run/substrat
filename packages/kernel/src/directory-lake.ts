@@ -220,6 +220,22 @@ export interface DirectoryLakeBackfillPage {
   next: number | null;
   /** Whether the walk reached the table's end with this page. */
   done: boolean;
+  /**
+   * The admin archive's walk only (`{ archive: true }`): which archive record the page was read
+   * against. Its advance hands it back, so a page read before the archive was switched off and on
+   * again cannot move, or finish, the new record's walk. ABSENT otherwise.
+   */
+  archive?: DirectoryLakeArchiveWalk;
+}
+
+/**
+ * One archive record, as a walk of it names it: when it began and the last admin rowid it must walk
+ * to. A record dropped and recorded again differs in both, since the reconcile that records it again
+ * writes an admin row of its own and runs later.
+ */
+export interface DirectoryLakeArchiveWalk {
+  since: string;
+  until: number;
 }
 
 /**
@@ -511,11 +527,13 @@ export function readDirectoryLakeBackfill(
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
   const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
   let until: number;
+  let walk: DirectoryLakeArchiveWalk | undefined;
   if (options.archive) {
     if (dataset !== DIRECTORY_LAKE_ARCHIVED) throw new Error(`directory lake: only ${DIRECTORY_LAKE_ARCHIVED} has a whole archive, not ${dataset}`);
     const archive = readDirectoryLakeArchive(sql);
     if (!archive) throw new Error('directory lake: the admin archive is off, so there is nothing for its backfill to walk to');
     until = archive.backfillUntil;
+    walk = { since: archive.since, until };
   } else {
     until = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)?.backfillUntil ?? maxRowid(sql, dataset);
   }
@@ -530,6 +548,7 @@ export function readDirectoryLakeBackfill(
     rows: rows.map(({ rid: _rid, ...r }) => fromOutbox({ ...r, seq: null as unknown as number, dataset }, { whole: options.archive === true })),
     next: rows.length === 0 ? null : rows[rows.length - 1]!.rid,
     done: rows.length < limit || rows[rows.length - 1]!.rid >= until,
+    ...(walk ? { archive: walk } : {}),
   };
 }
 
@@ -552,20 +571,37 @@ export function advanceDirectoryLakeBackfill(
   return { state: changed ? readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)! : held, changed };
 }
 
+/** One shipped page of the admin archive's walk, with the record it was read against. */
+export interface DirectoryLakeArchivePage {
+  after: number;
+  next: number | null;
+  done: boolean;
+  archive: DirectoryLakeArchiveWalk;
+}
+
 /**
  * `advanceDirectoryLakeBackfill`, for the admin archive's own backfill (`readDirectoryLakeBackfill`
  * with `{ archive: true }`): records that a page of whole admin rows, each sealed under its owner's
  * key, shipped. The same rules: no gap, and refused while the archive is off (a record dropped and
- * started again begins its walk at rowid 0).
+ * started again begins its walk at rowid 0). And refused for a page read against another record
+ * (`page.archive`): a page shipped while the archive went off and on again starts at rowid 0 like the
+ * new walk does, and would otherwise move it, or finish it short of the rows the new record covers.
  */
 export function advanceDirectoryLakeArchiveBackfill(
   sql: RedactionSql,
-  page: { after: number; next: number | null; done: boolean },
+  page: DirectoryLakeArchivePage,
   now: string,
 ): { state: DirectoryLakeArchiveState; changed: boolean } {
   const held = readDirectoryLakeArchive(sql);
   if (!held) throw new Error('directory lake: the admin archive is off, so a backfill of it vouches for nothing');
-  const changed = advanceMark(sql, '_substrat_directory_archive', DIRECTORY_LAKE_ARCHIVED, 'admin archive', held, page, now);
+  if (page.archive?.since !== held.since || page.archive.until !== held.backfillUntil) {
+    throw new Error(
+      `directory lake: the page was read against the admin archive recorded ${page.archive?.since ?? '(unnamed)'} up to rowid ` +
+        `${page.archive?.until ?? '?'}, and the archive now is the one recorded ${held.since} up to rowid ${held.backfillUntil}; read the page again`,
+    );
+  }
+  const { after, next, done } = page;
+  const changed = advanceMark(sql, '_substrat_directory_archive', DIRECTORY_LAKE_ARCHIVED, 'admin archive', held, { after, next, done }, now);
   return { state: changed ? readDirectoryLakeArchive(sql)! : held, changed };
 }
 

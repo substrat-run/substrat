@@ -2038,6 +2038,8 @@ export {
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
+  type DirectoryLakeArchiveWalk,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCensusPage,

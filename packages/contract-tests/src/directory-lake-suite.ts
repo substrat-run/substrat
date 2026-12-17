@@ -110,16 +110,22 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         await host.admin.advanceDirectoryLakeBackfill!(staff, 'admin_log', { after: 0, next: state!.backfillUntil, done: true });
         // K-70: the lake holds the admin log's projections now, but not its rows whole.
         expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: 'not-archived' });
-        await expect(host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: 1, done: true })).rejects.toThrow('archive is off');
+        await expect(host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: 1, done: true, archive: { since: 'x', until: 1 } }))
+          .rejects.toThrow('archive is off');
 
         const on = await host.admin.setDirectoryLakeCapture!(staff, ['admin_log'], { archive: true });
         expect(on.archive).toBe('enabled');
         const archive = on.current[0]!.archive!;
         expect(archive).toMatchObject({ backfillAfter: 0, backfilledAt: null });
         // The walk hands each row whole for the seal, and its mark is its own.
-        const [first] = (await host.admin.directoryLakeBackfill!(staff, 'admin_log', 0, 1, { archive: true })).rows;
-        expect(JSON.parse(first!.whole!)).toHaveProperty('action');
-        const walked = await host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true });
+        const read = await host.admin.directoryLakeBackfill!(staff, 'admin_log', 0, 1, { archive: true });
+        expect(JSON.parse(read.rows[0]!.whole!)).toHaveProperty('action');
+        // The page names the record it was read against, and only that record's walk takes it.
+        const walk = { since: archive.since, until: archive.backfillUntil };
+        expect(read.archive).toEqual(walk);
+        await expect(host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true, archive: { ...walk, until: walk.until - 1 } }))
+          .rejects.toThrow('read the page again');
+        const walked = await host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true, archive: walk });
         expect(walked.backfilledAt).not.toBeNull();
         expect((await host.admin.directoryLakeCapture!(staff))[0]).toMatchObject({ backfillAfter: state!.backfillUntil, archive: { backfillAfter: archive.backfillUntil } });
         expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: null });
@@ -127,7 +133,7 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const switched = await host.admin.auditLog(staff, { action: 'setDirectoryLakeCapture', actor: staff });
         expect(switched.map((r) => (r.after as { archive?: string }).archive)).toContain('enabled');
         const receipts = await host.admin.auditLog(staff, { action: 'backfillAdminArchive', actor: staff });
-        expect(receipts.map((r) => r.after)).toEqual([{ after: 0, next: archive.backfillUntil, done: true }]);
+        expect(receipts.map((r) => r.after)).toEqual([{ after: 0, next: archive.backfillUntil, done: true, archive: walk }]);
         expect(await host.admin.auditLog(staff, { action: 'pruneDirectoryLake', actor: staff })).toEqual([]);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
