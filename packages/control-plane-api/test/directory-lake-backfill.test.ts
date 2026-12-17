@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { platformActorId, tenantId } from '@substrat-run/contracts';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { UNSAFE_allowAllChecker, ulid, type DirectoryLakeRow } from '@substrat-run/kernel';
+import { UNSAFE_allowAllChecker, ulid, webCryptoSecretBox, type DirectoryLakeRow } from '@substrat-run/kernel';
 import { backfillDirectoryLake } from '../src/directory-lake-backfill.js';
 
 const staff = platformActorId.parse(ulid());
@@ -14,7 +14,8 @@ afterEach(() => close());
 /** A one-database host holding three admin rows (three tenants), and a sink that records. */
 async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-lake-backfill-'));
-  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  const secretBox = webCryptoSecretBox('test-wrap', crypto.getRandomValues(new Uint8Array(32)));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker, secretBox });
   close = async () => { await host.close(); rmSync(dir, { recursive: true, force: true }); };
   for (let i = 0; i < 3; i++) {
     const t = tenantId.parse(ulid());
@@ -22,7 +23,7 @@ async function world() {
   }
   const shipped: DirectoryLakeRow[][] = [];
   const sink = { ship: async (rows: DirectoryLakeRow[]) => (shipped.push(rows), { ref: `r${shipped.length}` }) };
-  const run = (over: { dryRun?: boolean; after?: number; limit?: number }) =>
+  const run = (over: { dryRun?: boolean; after?: number; limit?: number; archive?: boolean; dataset?: 'admin_log' | 'access_log' }) =>
     backfillDirectoryLake({ admin: host.admin, actor: staff, sink },
       { dataset: 'admin_log', dryRun: true, after: 0, limit: 2, ...over });
   return { host, shipped, run };
@@ -48,5 +49,27 @@ describe('the directory lake backfill (K-70)', () => {
     // walk writes were captured by the trigger, so the walk does not chase them.
     expect(shipped.map((page) => page.map((r) => r.kind))).toEqual([['createTenant', 'createTenant'], ['createTenant']]);
     expect(answer).toMatchObject({ done: true, resumeAfter: 3, backfilledAt: expect.any(String) });
+  });
+
+  it('walks the admin archive only while it is on, shipping each row sealed under its owner\'s key, under its own mark', async () => {
+    const { host, shipped, run } = await world();
+    await expect(run({ archive: true, dataset: 'access_log' })).rejects.toMatchObject({ reason: 'unfit' });
+    await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+    // Off, even a dry run is refused: only the archive's record says where its walk ends.
+    await expect(run({ archive: true })).rejects.toMatchObject({ reason: 'not-archiving' });
+
+    await host.admin.setDirectoryLakeCapture!(staff, ['admin_log'], { archive: true });
+    let answer = await run({ dryRun: false, archive: true });
+    while (!answer.done) answer = await run({ dryRun: false, archive: true, after: answer.next! });
+    // Every admin row up to where the archive began: the capture switch's own row, written before, too.
+    const rows = shipped.flat();
+    expect(rows.map((r) => r.kind)).toEqual(['createTenant', 'createTenant', 'createTenant', 'setDirectoryLakeCapture']);
+    for (const r of rows) {
+      expect(r).not.toHaveProperty('whole');
+      expect(JSON.parse(r.row)._archive).toMatchObject({ version: 1, owner: r.tenantId ? `tenant:${r.tenantId}` : 'platform', keyId: expect.any(String) });
+    }
+    expect(answer).toMatchObject({ done: true, resumeAfter: 4, backfilledAt: expect.any(String), archive: { archived: 2, shredded: 0 } });
+    // The capture's own mark did not move.
+    expect((await host.admin.directoryLakeCapture!(staff))[0]).toMatchObject({ backfillAfter: 0, backfilledAt: null, archive: { backfillAfter: 4 } });
   });
 });
