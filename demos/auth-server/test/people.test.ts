@@ -11,7 +11,7 @@ import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { hashedBucket, partitionOf } from '../src/partition-route.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
-import { partitionedPeople } from '../src/people.js';
+import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
@@ -160,5 +160,68 @@ describe("a partitioned issuer's own person rows", () => {
     home.prepare("UPDATE user SET image = 'https://people.test/ada.png' WHERE id = ?").run(id);
     expect(await people.ofUser(id, 'userAddress', id)).toMatchObject({ email: PERSON.email, banned: 0 });
     expect(await people.ofUser(id, 'userImage', id)).toBe('https://people.test/ada.png');
+  });
+
+  it("forgets a removed client's tokens, consents and activity in every partition", async () => {
+    // Two people in two partitions, each holding every kind of row for two clients.
+    const adaPartition = partitionOf(await hashedBucket(PERSON.email), COUNT);
+    let kit = '';
+    for (let n = 0; !kit; n += 1) if (partitionOf(await hashedBucket(`kit${n}@people.test`), COUNT) !== adaPartition) kit = `kit${n}@people.test`;
+    await auth.api.signUpEmail({ body: { email: kit, password: 'people-pass-9', name: 'Kit' } });
+    for (const email of [PERSON.email, kit]) {
+      const home = await homeOf(email);
+      const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(email) as { id: string }).id;
+      for (const clientId of ['removed-client', 'kept-client']) {
+        const tag = `${clientId}-${id}`;
+        await people.ofUser(id, 'recordClientToken', id, clientId);
+        home
+          .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+          .run(`consent-${tag}`, clientId, id);
+        home
+          .prepare("INSERT INTO oauth_refresh_token (id, token, client_id, user_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, 0, 0, '[]')")
+          .run(`refresh-${tag}`, `refresh-token-${tag}`, clientId, id);
+        // An access token names its refresh token, so the forget must take it first.
+        home
+          .prepare("INSERT INTO oauth_access_token (id, token, client_id, user_id, refresh_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, ?, 0, 0, '[]')")
+          .run(`access-${tag}`, `access-token-${tag}`, clientId, id, `refresh-${tag}`);
+      }
+    }
+    const TABLES = ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent', 'user_client_activity'];
+    const held = (clientId: string) =>
+      partitionDbs.map((db) => TABLES.map((t) => (db.prepare(`SELECT count(*) AS n FROM ${t} WHERE client_id = ?`).get(clientId) as { n: number }).n));
+    const keptBefore = held('kept-client');
+    expect(held('removed-client').filter((counts) => counts.every((n) => n > 0))).toHaveLength(2);
+
+    await people.everywhere('forgetClient', 'removed-client');
+
+    expect(held('removed-client').flat().every((n) => n === 0)).toBe(true);
+    expect(held('kept-client')).toEqual(keptBefore);
+  });
+
+  it('forgets removed clients before removing them, so a failed forget leaves them to retry', async () => {
+    const forgot: string[] = [];
+    let failures = 1;
+    const local = localPeople(sqlOver(partitionDbs[0]!));
+    const flaky: People = {
+      ...local,
+      everywhere: async (op, ...args) => {
+        if (failures-- > 0) throw new Error('a partition was reset');
+        forgot.push(String(args[0]));
+        return local.everywhere(op, ...args);
+      },
+    };
+    const removed: string[][] = [];
+    const remove = (ids: string[]) => () => {
+      removed.push(ids);
+      return { deleted: ids };
+    };
+
+    await expect(forgetThenRemove(flaky, ['a', null], remove(['a']), (r) => r.deleted)).rejects.toThrow('reset');
+    expect(removed).toEqual([]);
+    // The retry forgets first, and a client the removal took that was not read as a target (one
+    // recorded while the forget awaited) is forgotten after, once.
+    expect(await forgetThenRemove(flaky, ['a'], remove(['a', 'b']), (r) => r.deleted)).toEqual({ deleted: ['a', 'b'] });
+    expect(removed).toEqual([['a', 'b']]);
+    expect(forgot).toEqual(['a', 'b']);
   });
 });
