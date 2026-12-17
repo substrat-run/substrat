@@ -96,6 +96,7 @@ import {
 } from './identity-mirror.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
+import { directoryFor } from './directory-shadow.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -236,6 +237,19 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * every team's scope. Unset ⇒ the route answers 404 (`directory-inventory.ts`'s gate).
    */
   PROJECTION_RECONCILE_TOKEN?: string;
+  /**
+   * #1343 phase 3: which directory the host is handed (`directory-shadow.ts`). Unset or `local` is the
+   * `CONTROL_PLANE` binding itself; `shadow` also compares a sample of the team-record reads with the
+   * shared directory and logs the outcome, local still deciding. Any other value refuses.
+   */
+  DASHBOARD_DIRECTORY?: string;
+  /** The fraction of shadowed reads compared under `shadow`, in (0, 1]. Unset: none. */
+  DASHBOARD_DIRECTORY_SHADOW_RATE?: string;
+  /**
+   * The control plane's directory, through a direct Durable Object binding (#1343). Not in
+   * `wrangler.jsonc`: the owner adds it. Absent, `shadow` compares nothing.
+   */
+  SHARED_CONTROL_PLANE?: DurableObjectNamespace;
   /**
    * REQUIRED: a service binding to `substrat-control-plane` — the shared directory
    * the router reads. Apps are provisioned there through the tenant-narrowed seam
@@ -768,7 +782,8 @@ function secretBoxFor(env: Env): SecretBox | undefined {
 function hostFor(env: Env, opts: { membership?: boolean } = {}): CloudflareScopeHost {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
-    controlPlane: env.CONTROL_PLANE,
+    // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts).
+    controlPlane: directoryFor(env),
     secretBox: secretBoxFor(env),
     // See the Env field: off is today's behaviour exactly, and on takes every
     // permission check off the single shared control-plane DO as each scope is
