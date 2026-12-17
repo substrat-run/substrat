@@ -25,6 +25,7 @@ const METHODS: ReadonlySet<string> = new Set<QueryMethod>([
   'delete',
   'deleteMany',
   'consumeOne',
+  'incrementOne',
 ]);
 
 const unroutable = new Map<string, string>();

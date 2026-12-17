@@ -42,6 +42,7 @@ describe('routeQuery', () => {
     ['a model nobody placed', { method: 'findOne', model: 'organization', where: [eq('id')] }, 'unroutable'],
     ['a user by name', { method: 'findOne', model: 'user', where: [eq('name')] }, 'unroutable'],
     ['a write keyed by an OR', { method: 'update', model: 'user', where: [eq('id'), { ...eq('email'), connector: 'OR' }] }, 'unroutable'],
+    ['a guarded counter on a verification, by its id', { method: 'incrementOne', model: 'verification', where: [eq('id')] }, 'partition', { from: 'carried', field: 'id' }],
     ['a session joined to a client', { method: 'findOne', model: 'session', where: [eq('token')], join: ['oauthClient'] }, 'unroutable'],
     ['a new session with no user', { method: 'create', model: 'session', data: { token: 't' } }, 'unroutable'],
   ];

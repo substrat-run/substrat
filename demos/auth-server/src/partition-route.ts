@@ -93,7 +93,8 @@ export type QueryMethod =
   | 'updateMany'
   | 'delete'
   | 'deleteMany'
-  | 'consumeOne';
+  | 'consumeOne'
+  | 'incrementOne';
 
 export interface Query {
   method: QueryMethod;
