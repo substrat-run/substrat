@@ -1190,6 +1190,9 @@ export {
 } from './vertical-scope-stores.js';
 export {
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
+  type WireDownChannelRecord,
   assertWireAuthFilter,
   forgetVerticalWireAuth,
   deploymentWireAuthOf,
