@@ -122,15 +122,17 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     const live = liveReadsThrough({ fetch: async (request) => (sent.push(request), new Response(null, { status: 204 })) });
     const base = { tenantId: tenantId.parse(ulid()), scopeId: scopeId.parse(ulid()), principal: owner };
     const upgrade = () => new Request('https://app.test/api/live', { headers: { upgrade: 'websocket', connection: 'Upgrade' } });
-    for (const within of [entity, vouchedWithin(entity, { because: 'the widget redeemed its session' }), checkedWithin(entity, 'facets:read')]) {
+    for (const within of [entity, vouchedWithin(entity, { because: 'the widget redeemed this session’s token' }), checkedWithin(entity, 'facets:read')]) {
       await live.subscribe({ ...base, request: upgrade(), within, expiresAt: '2026-12-17T03:00:00.000Z' });
     }
     expect(sent.map((r) => r.headers.get(ROUTES_LIVE_ASK_HEADER)).every((h) => h !== null && !h.includes(base.tenantId))).toBe(true);
+    // A header is a ByteString: the reason's U+2019 travels escaped, whatever this runtime would admit.
+    expect(sent.every((r) => /^[\x21-\x7e]+$/.test(r.headers.get(ROUTES_LIVE_ASK_HEADER)!))).toBe(true);
     const [plain, vouched, checked] = sent.map((r) => readRoutesLiveAsk(r)!);
     expect(plain).toMatchObject({ scopeId: base.scopeId, principal: owner, within: entity, expiresAt: '2026-12-17T03:00:00.000Z' });
     expect(isVouchedWithin(plain!.within) || isCheckedWithin(plain!.within)).toBe(false);
     expect(isVouchedWithin(vouched!.within)).toBe(true);
-    expect(vouched!.within).toMatchObject({ entity, because: 'the widget redeemed its session' });
+    expect(vouched!.within).toMatchObject({ entity, because: 'the widget redeemed this session’s token' });
     expect(isCheckedWithin(checked!.within)).toBe(true);
     expect(checked!.within).toMatchObject({ entity, permission: 'facets:read' });
     // The upgrade goes on as it came, without the ask; a request with none, or a malformed one, is no ask.
@@ -139,6 +141,8 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     expect(readRoutesLiveAsk(upgrade())).toBeNull();
     const malformed = upgrade();
     malformed.headers.set(ROUTES_LIVE_ASK_HEADER, JSON.stringify({ scopeId: base.scopeId, principal: owner, tenantId: base.tenantId }));
+    expect(readRoutesLiveAsk(malformed)).toBeNull();
+    malformed.headers.set(ROUTES_LIVE_ASK_HEADER, '%E0%A4%A');
     expect(readRoutesLiveAsk(malformed)).toBeNull();
   });
 

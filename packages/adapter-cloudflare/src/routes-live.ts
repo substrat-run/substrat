@@ -81,7 +81,9 @@ export function liveReadsThrough(handle: RoutesLiveHandle): LiveReadSurface<Requ
         ...(expiresAt ? { expiresAt } : {}),
       };
       const headers = new Headers(request.headers);
-      headers.set(ROUTES_LIVE_ASK_HEADER, JSON.stringify(ask));
+      // A header value is a ByteString, and a reason or an entity id is free text: encoded, as the
+      // host's own live header is (`encodeLiveWithin`), so a character past U+00FF crosses intact.
+      headers.set(ROUTES_LIVE_ASK_HEADER, encodeURIComponent(JSON.stringify(ask)));
       return handle.fetch(new Request(request.url, { method: 'GET', headers }));
     },
   };
@@ -98,7 +100,7 @@ export function readRoutesLiveAsk(
   if (raw === null) return null;
   let parsed: RoutesLiveAsk;
   try {
-    parsed = routesLiveAsk.parse(JSON.parse(raw));
+    parsed = routesLiveAsk.parse(JSON.parse(decodeURIComponent(raw)));
   } catch {
     return null;
   }
