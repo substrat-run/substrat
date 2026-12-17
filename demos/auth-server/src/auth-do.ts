@@ -664,9 +664,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async retirePreviewClients(input: PreviewClientRetire): Promise<PreviewClientOutcome<RetiredPreviewClients>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => retirePreviewClients(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const retired = this.ctx.storage.transactionSync(() => retirePreviewClients(this.ctx.storage.sql, input));
+      await this.forgetClients(retired.deleted);
+      return retired;
+    });
+  }
+
+  /**
+   * A removed client's rows beside its people (K-71): its tokens, consents and activity, wherever
+   * each person is. On one object the removal already deleted them, so this deletes nothing.
+   */
+  private async forgetClients(clientIds: readonly (string | null)[]): Promise<void> {
+    for (const clientId of clientIds) if (clientId) await this.people().everywhere('forgetClient', clientId);
   }
 
   /**
@@ -687,9 +697,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeMachineClient(input: MachineClientRemove): Promise<PreviewClientOutcome<RemovedMachineClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeMachineClient(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const removed = this.ctx.storage.transactionSync(() => removeMachineClient(this.ctx.storage.sql, input));
+      await this.forgetClients([removed.removed]);
+      return removed;
+    });
   }
 
   /**
@@ -713,9 +725,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeManagedClient(this.ctx.storage.sql, input, Date.now())),
-    );
+    return this.previewCall(input, async () => {
+      const removed = this.ctx.storage.transactionSync(() => removeManagedClient(this.ctx.storage.sql, input, Date.now()));
+      await this.forgetClients([removed.removed]);
+      return removed;
+    });
   }
 
   /**
@@ -731,9 +745,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeStudioClient(input: StudioClientRemove): Promise<PreviewClientOutcome<RemovedStudioClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeStudioClient(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const removed = this.ctx.storage.transactionSync(() => removeStudioClient(this.ctx.storage.sql, input));
+      await this.forgetClients([removed.removed]);
+      return removed;
+    });
   }
 
   /**

@@ -1207,7 +1207,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * the right revocation — `userinfo` authenticates a bearer token against its own row, so a
    * token outliving its client would keep reading user data.
    */
-  app.delete('/clients/:clientId', (c) => {
+  app.delete('/clients/:clientId', async (c) => {
     const clientId = c.req.param('clientId');
     if (!readClientRow(deps.sql, clientId)) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
     /**
@@ -1225,6 +1225,8 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
     deps.sql.exec('DELETE FROM oauth_client WHERE client_id = ?', clientId);
+    // And what its people hold of it, wherever each is (K-71); on one object, nothing is left.
+    await people.everywhere('forgetClient', clientId);
     return c.json({ deleted: clientId });
   });
 

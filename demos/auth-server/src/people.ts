@@ -29,6 +29,8 @@ export interface People {
    * (an account's, by provider). One object keeps no claims, so there it is nothing.
    */
   release(kind: Claim, value: string, ownerId: string): Promise<void>;
+  /** `op` over every store that holds people: the issuer's own SQLite, or each partition. */
+  everywhere<K extends PersonOpName>(op: K, ...args: Rest<PersonOps[K]>): Promise<void>;
 }
 
 /** Everyone in the issuer's own SQLite. */
@@ -38,6 +40,9 @@ export function localPeople(sql: SqlExec): People {
     ofUser: (_userId, op, ...args) => run(op, args),
     ofEmail: (_email, op, ...args) => run(op, args),
     release: async () => undefined,
+    everywhere: async (op, ...args) => {
+      runPersonOp(sql, op, args);
+    },
   };
 }
 
@@ -66,6 +71,9 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
       const bucket = carriedBucket(ownerId);
       if (bucket === undefined) return;
       await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket);
+    },
+    async everywhere(op, ...args) {
+      await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)));
     },
   };
 }

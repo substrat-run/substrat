@@ -115,6 +115,18 @@ export function userImage(sql: SqlExec, userId: string): string | null {
   return row?.image ?? null;
 }
 
+/**
+ * Forget a removed client in this store: its tokens, consents and per-application activity. The
+ * issuer object deletes the client and its own rows of it; a person's rows of it are wherever the
+ * person is, and on one object they are already gone, so there this deletes nothing.
+ */
+export function forgetClient(sql: SqlExec, clientId: string): void {
+  // An access token names its refresh token, so it goes first.
+  for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent', 'user_client_activity']) {
+    sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
+  }
+}
+
 export const PERSON_OPS = {
   recordLogin,
   recordClientToken,
@@ -125,6 +137,7 @@ export const PERSON_OPS = {
   removeSignInMethod,
   userAddress,
   userImage,
+  forgetClient,
 } as const;
 
 export type PersonOps = typeof PERSON_OPS;

@@ -161,4 +161,27 @@ describe("a partitioned issuer's own person rows", () => {
     expect(await people.ofUser(id, 'userAddress', id)).toMatchObject({ email: PERSON.email, banned: 0 });
     expect(await people.ofUser(id, 'userImage', id)).toBe('https://people.test/ada.png');
   });
+
+  it("forgets a removed client's tokens, consents and activity in every partition", async () => {
+    const home = await homeOf(PERSON.email);
+    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
+    const held = (clientId: string) =>
+      partitionDbs.map(
+        (db) =>
+          (db.prepare('SELECT count(*) AS n FROM user_client_activity WHERE client_id = ?').get(clientId) as { n: number }).n +
+          (db.prepare('SELECT count(*) AS n FROM oauth_consent WHERE client_id = ?').get(clientId) as { n: number }).n,
+      );
+    for (const clientId of ['removed-client', 'kept-client']) {
+      await people.ofUser(id, 'recordClientToken', id, clientId);
+      home
+        .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+        .run(`consent-${clientId}`, clientId, id);
+    }
+    expect(held('removed-client').reduce((a, b) => a + b)).toBe(2);
+
+    await people.everywhere('forgetClient', 'removed-client');
+
+    expect(held('removed-client')).toEqual([0, 0, 0, 0]);
+    expect(held('kept-client').reduce((a, b) => a + b)).toBe(2);
+  });
 });
