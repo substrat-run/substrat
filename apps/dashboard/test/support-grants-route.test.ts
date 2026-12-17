@@ -10,7 +10,7 @@ import { MODULES, provisionDashboard } from '../src/index.js';
 /**
  * Support grants on the dashboard (D-92 Q3): `dashboard:give-support-access` (owner, admin) is
  * checked in the team's own scope before the plane is asked to give, list or revoke one, and
- * `dashboard:read-support-traces` (owner, admin, member) before a read under one. The plane behind
+ * `dashboard:read-support-traces` (owner, admin) before a read under one. The plane behind
  * the service binding is a recorder; its own half (judging the grant, narrowing the trace, the
  * admin-log rows) is control-plane-api's `support-trace.test.ts`. Driven through the WORKER, as
  * `broker-dead-letters-route.test.ts` is, because the fact under test is that each route calls its gate.
@@ -157,18 +157,18 @@ describe('the support-grant routes (D-92 Q3)', () => {
     expect(asks).toEqual([]);
   });
 
-  it('a member reads under a grant with the team’s own credential, an admin with the lake’s events; a viewer reaches no plane', async () => {
+  it('an owner and an admin read under a grant, with the lake’s events; a member and a viewer reach no plane', async () => {
     const q = `?grantorTeamId=${grantor}&grantId=${grant.id}&at=2026-12-17T09:00:00.000Z`;
-    const member = await call('member', `/support-traces/${TRACE}${q}`);
-    expect(member.status).toBe(200);
-    expect(await member.json()).toEqual(supportTrace);
+    const owner = await call('owner', `/support-traces/${TRACE}${q}`);
+    expect(owner.status).toBe(200);
+    expect(await owner.json()).toEqual(supportTrace);
     expect((await call('admin', `/support-traces/${TRACE}${q}`)).status).toBe(200);
-    expect(asks.map((a) => Object.fromEntries(new URL(a.slice(4), 'http://x').searchParams))).toEqual([
-      { grantorTenantId: grantor, grantId: grant.id, traceId: TRACE, at: '2026-12-17T09:00:00.000Z' },
-      { grantorTenantId: grantor, grantId: grant.id, traceId: TRACE, at: '2026-12-17T09:00:00.000Z', events: 'lake' },
-    ]);
+    const asked = { grantorTenantId: grantor, grantId: grant.id, traceId: TRACE, at: '2026-12-17T09:00:00.000Z', events: 'lake' };
+    expect(asks.map((a) => Object.fromEntries(new URL(a.slice(4), 'http://x').searchParams))).toEqual([asked, asked]);
     asks = [];
-    expect((await call('viewer', `/support-traces/${TRACE}${q}`)).status).toBe(403);
+    for (const role of ['member', 'viewer'] as const) {
+      expect((await call(role, `/support-traces/${TRACE}${q}`)).status, role).toBe(403);
+    }
     expect(asks).toEqual([]);
   });
 });

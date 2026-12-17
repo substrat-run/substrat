@@ -34,7 +34,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | Role | Permissions |
 | --- | --- |
 | `admin` | `dashboard:give-support-access`, `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:read-support-traces`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
-| `member` | `dashboard:manage-findings`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-findings`, `dashboard:read-support-traces` |
+| `member` | `dashboard:manage-findings`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-findings` |
 | `owner` | `dashboard:give-support-access`, `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:read-support-traces`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
 | `viewer` | `dashboard:read`, `dashboard:read-findings` |
 
@@ -51,7 +51,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `dashboard:read` | `admin`, `member`, `owner`, `viewer` |
 | `dashboard:read-event-lake` | `admin`, `owner` |
 | `dashboard:read-findings` | `admin`, `member`, `owner`, `viewer` |
-| `dashboard:read-support-traces` | `admin`, `member`, `owner` |
+| `dashboard:read-support-traces` | `admin`, `owner` |
 | `dashboard:restore-app-data` | `admin`, `owner` |
 | `dashboard:subject-access` | `admin`, `owner` |
 | `invites:read` | `admin`, `owner` |

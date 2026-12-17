@@ -86,6 +86,6 @@ The owner took each recommendation as the answer, ratifying on 2026-12-10.
 |---|---|---|
 | Q1 | Does the router continue a `traceparent` sent from the internet, or always start a new trace? | Continue it, as it does today. The id authorises nothing and reads stay within one tenant |
 | Q2 | How long is a trace readable? | As long as the lake keeps the events and delivery rows. The request lines stay at Workers Logs' retention; nothing extends it for tracing alone |
-| Q3 | May an app's developer read a tenant's trace? | Only under a time-bound support grant the tenant's admin gives, recorded in the admin log. Never by default |
+| Q3 | May an app's developer read a tenant's trace? | Only under a time-bound support grant the tenant's admin gives, recorded in the admin log. Never by default. In the developer's team, owners and admins read under it and members do not (the owner, 2026-12-17) |
 | Q4 | Do we export traces to a tenant's own OpenTelemetry collector? | Not now. The trace view first; an export is a later, per-tenant opt-in |
 | Q5 | Is anything about tracing sampled? | No. Every hop carries and records the id, and the request lines it is read from (Workers Logs) stay unsampled, as the owner decided on 2026-11-24. A trace with a sampled hop is a trace with a hole |
