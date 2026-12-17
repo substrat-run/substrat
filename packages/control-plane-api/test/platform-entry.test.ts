@@ -26,6 +26,8 @@ import {
   PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_ROUTES_HOOKS_KEY,
   PLATFORM_ROUTES_LIVE_ENTRYPOINT,
+  PLATFORM_ROUTES_EGRESS_ENTRYPOINT,
+  EGRESS_GATE_BINDING,
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
@@ -844,7 +846,16 @@ describe('the platform\'s routes module in front of a routes facet (25d A, scope
   const routesFacet = { name: PLATFORM_ROUTES_FACET_MODULE, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")`), contentType: TEXT_MODULE };
 
   it('spells contracts\' names as contracts does, in a module that imports none of contracts\' main entry', () => {
-    for (const name of [PLATFORM_ROUTES_DOOR_KEY, PLATFORM_ROUTES_HOOKS_KEY, PLATFORM_ROUTES_LIVE_ENTRYPOINT, PLATFORM_ROUTES_DOOR_ENTRYPOINT, PLATFORM_SCOPE_LOADER_BINDING, SCOPE_WORK_VERTICAL_BINDING]) {
+    for (const name of [
+      PLATFORM_ROUTES_DOOR_KEY,
+      PLATFORM_ROUTES_HOOKS_KEY,
+      PLATFORM_ROUTES_LIVE_ENTRYPOINT,
+      PLATFORM_ROUTES_DOOR_ENTRYPOINT,
+      PLATFORM_ROUTES_EGRESS_ENTRYPOINT,
+      EGRESS_GATE_BINDING,
+      PLATFORM_SCOPE_LOADER_BINDING,
+      SCOPE_WORK_VERTICAL_BINDING,
+    ]) {
       expect(PLATFORM_ROUTES_SOURCE).toContain(JSON.stringify(name));
     }
     expect(PLATFORM_ROUTES_SOURCE).toContain(`from "./${PLATFORM_ROUTES_FACET_MODULE}"`);
