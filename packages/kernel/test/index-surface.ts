@@ -411,7 +411,11 @@ export const INDEX_VALUE_EXPORTS = [
   'SCHEDULE_DUE_NONE',
   'SCHEDULE_STATE_DDL',
   'SCHEDULE_STATE_REBUILD',
+  // K-82: a scope that effects membership itself keeps its removal fence and admin log in its own storage.
+  'SCOPE_ADMIN_LOG_TABLE',
   'SCOPE_COPY_LEASE_MS',
+  'SCOPE_MEMBERSHIP_DDL',
+  'SCOPE_MEMBERSHIP_FENCES_TABLE',
   'SCOPE_SCRIPT_COPY_COLUMNS',
   // #2447: the role keys a scope seats anyone but a system principal in — a role set is judged against it.
   'SCOPE_SEATED_ROLES_SQL',
@@ -867,6 +871,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitlementsOfTenants',
   'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
@@ -917,6 +922,7 @@ export const INDEX_VALUE_EXPORTS = [
   'exportedSinceQuery',
   'facetEvents',
   'fenceAttachmentSweep',
+  'fencedOut',
   'fencedTables',
   // #2498: a runtime fetch as a FetchLike, converting a sized stream body; both hosts wrap their injected fetch.
   'fetchLikeOf',
@@ -1310,6 +1316,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #2498: both adapters land an upload's bytes through it, a buffer or a stream.
   'putAttachmentBytes',
   'queueAttachmentTextBackfill',
+  'raiseScopeMembershipFence',
   // K-63 (#3624): an erasure at a master reaches its dependents; both adapters keep what is owed.
   'reachDependents',
   'reachesWithin',
@@ -1381,6 +1388,7 @@ export const INDEX_VALUE_EXPORTS = [
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
   'recordRequestDayRows',
+  'recordScopeAdmin',
   'recordScopeObjectIdRow',
   'recordScopeObjectRow',
   'recordScopeStorageRows',
@@ -1534,6 +1542,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scheduleStateHasKind',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
+  'scopeMembershipFence',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
@@ -1569,6 +1578,7 @@ export const INDEX_VALUE_EXPORTS = [
   'seatWorldWith',
   'seatedContractsOf',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
+  'seatedEntitlementsOf',
   'secondHomeRefusal',
   // #3464: the canary's read-only preflight, behind a staff route on the control plane.
   'secretBoxCanaryPreflight',

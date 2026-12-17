@@ -43,11 +43,18 @@ writeFileSync(testEntry, `export { default } from ${uploadedPath};\nexport * fro
 const config = join(here, 'node_modules/.cache/workerd-test/wrangler.json');
 mkdirSync(dirname(config), { recursive: true });
 const compatibilityFlags = Array.isArray(derived.compatibility_flags) ? derived.compatibility_flags : [];
+// K-71's partition object, bound for the suite alone: `wrangler.jsonc` neither binds nor migrates
+// it until a shared issuer is switched onto its partitions, since a class migration is permanent.
+const durableObjects = derived.durable_objects as { bindings?: { name: string; class_name: string }[] } | undefined;
+const partitionBinding = { name: 'AUTH_PARTITION', class_name: 'AuthPartitionDO' };
+const partitionMigration = { tag: 'k71-partitions-test-only', new_sqlite_classes: ['AuthPartitionDO'] };
 writeFileSync(
   config,
   JSON.stringify({
     ...derived,
     main: testEntry,
+    durable_objects: { ...durableObjects, bindings: [...(durableObjects?.bindings ?? []), partitionBinding] },
+    migrations: [...(Array.isArray(derived.migrations) ? derived.migrations : []), partitionMigration],
     compatibility_flags: [...new Set([...compatibilityFlags, 'enable_ctx_exports'])],
     // The two shared secrets the platform and the router present. Test values; a real
     // deploy has its own injected.
