@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { api, type AppRow, type TraceView } from '../src/lib/api';
 import { ApiError } from '../src/lib/api.generated';
-import { readInstant } from '../src/lib/support-grants';
+import { SUPPORT_GRANT_MAX_DAYS, SUPPORT_GRANT_REACH_BACK_DAYS } from '@substrat-run/contracts';
+import { LASTS, REACHES, grantWindow, readInstant } from '../src/lib/support-grants';
 import { SupportAccess } from '../src/views/SupportAccess';
 import { SupportTrace } from '../src/views/SupportTrace';
 import { settle } from './settle';
@@ -133,6 +134,19 @@ it('asks a member of the developer team to find an owner or admin, and offers no
   expect(container.textContent).toContain('Ask a team owner or admin to read this trace');
   expect(button('Read the trace')).toBeUndefined();
   expect(read).not.toHaveBeenCalled();
+});
+
+it('keeps the longest picks inside the plane’s limits for a server clock a little after or before the browser’s', () => {
+  // The kernel's `assertSupportGrantWindow`, judged at the server's `at` with the contracts' limits.
+  const DAY = 24 * HOUR;
+  const reach = REACHES.at(-1)!.value;
+  const lasts = LASTS.at(-1)!.value;
+  const w = grantWindow(NOW, reach, lasts);
+  for (const skew of [2_000, -2_000, 5 * 60_000, -5 * 60_000]) {
+    const at = NOW + skew;
+    expect(Date.parse(w.readsFrom), `${skew}`).toBeGreaterThanOrEqual(at - SUPPORT_GRANT_REACH_BACK_DAYS * DAY);
+    expect(Date.parse(w.expiresAt), `${skew}`).toBeLessThanOrEqual(at + SUPPORT_GRANT_MAX_DAYS * DAY);
+  }
 });
 
 it('reads a time with no zone as UTC and refuses one that is not a time', () => {

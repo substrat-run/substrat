@@ -11,13 +11,19 @@ import { SUPPORT_GRANT_MAX_DAYS, SUPPORT_GRANT_REACH_BACK_DAYS } from '@substrat
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
+/**
+ * The plane judges a grant's window against its own clock when the request arrives, which is later
+ * than the browser's now and may disagree with it. A ceiling preset at exactly the limit would be
+ * refused by that difference, so each one stops this far short of it; its label stays the round number.
+ */
+export const CEILING_SLACK_MS = 10 * 60_000;
 
 /** How long a grant lasts from now. The longest is the plane's ceiling. */
 export const LASTS: readonly { value: string; label: string; ms: number }[] = [
   { value: '1h', label: '1 hour', ms: HOUR },
   { value: '24h', label: '24 hours', ms: DAY },
   { value: '3d', label: '3 days', ms: 3 * DAY },
-  { value: `${SUPPORT_GRANT_MAX_DAYS}d`, label: `${SUPPORT_GRANT_MAX_DAYS} days`, ms: SUPPORT_GRANT_MAX_DAYS * DAY },
+  { value: `${SUPPORT_GRANT_MAX_DAYS}d`, label: `${SUPPORT_GRANT_MAX_DAYS} days`, ms: SUPPORT_GRANT_MAX_DAYS * DAY - CEILING_SLACK_MS },
 ];
 
 /** How far back from now the developer may read. The furthest is the plane's limit. */
@@ -25,7 +31,7 @@ export const REACHES: readonly { value: string; label: string; ms: number }[] = 
   { value: '1h', label: 'The last hour', ms: HOUR },
   { value: '24h', label: 'The last 24 hours', ms: DAY },
   { value: '3d', label: 'The last 3 days', ms: 3 * DAY },
-  { value: `${SUPPORT_GRANT_REACH_BACK_DAYS}d`, label: `The last ${SUPPORT_GRANT_REACH_BACK_DAYS} days`, ms: SUPPORT_GRANT_REACH_BACK_DAYS * DAY },
+  { value: `${SUPPORT_GRANT_REACH_BACK_DAYS}d`, label: `The last ${SUPPORT_GRANT_REACH_BACK_DAYS} days`, ms: SUPPORT_GRANT_REACH_BACK_DAYS * DAY - CEILING_SLACK_MS },
 ];
 
 /** The grant's window from the two picks: `readsFrom` back from now, `expiresAt` ahead of it. */
