@@ -148,16 +148,29 @@ export {
   RoutesDoorEntrypoint,
   RoutesLiveDoorEntrypoint,
   loadRoutesFacet,
+  loadRoutesFacetHooks,
   routesFacetId,
+  routesScopeTarget,
   ROUTES_FACET_DOOR_BINDING,
   ROUTES_FACET_LIVE_BINDING,
   type RoutesDoorCallsLike,
   type RoutesDoorProps,
+  type RoutesScopeCallsLike,
   type RoutesFacetCode,
   type RoutesFacetPin,
   type RoutesLiveProps,
 } from './routes-facet.js';
-export { liveReadsThrough, ROUTES_LIVE_ASK_HEADER, routesLiveAsk, type RoutesLiveAsk, type RoutesLiveHandle } from './routes-live.js';
+export {
+  defineRoutesHooks,
+  liveReadsThrough,
+  ROUTES_FACET_HOOKS_ENTRYPOINT,
+  RoutesHooksEntrypoint,
+  ROUTES_LIVE_ASK_HEADER,
+  routesLiveAsk,
+  type RoutesHooksLike,
+  type RoutesLiveAsk,
+  type RoutesLiveHandle,
+} from './routes-live.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {

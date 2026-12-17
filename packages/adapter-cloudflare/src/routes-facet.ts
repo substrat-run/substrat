@@ -15,7 +15,7 @@
  *   platform's door, run by vertical-host's `RoutesDoorCalls` (`@substrat-run/vertical-host/routes-door`)
  *   on a request whose node is pinned. This package knows the calls by their names only.
  */
-import { WorkerEntrypoint } from 'cloudflare:workers';
+import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import {
   LIVE_MODE_HEADER,
   PROBLEM_CONTENT_TYPE,
@@ -27,7 +27,7 @@ import {
   type TenantId,
 } from '@substrat-run/contracts';
 import type { LiveReadSurface } from '@substrat-run/kernel';
-import { readRoutesLiveAsk } from './routes-live.js';
+import { readRoutesLiveAsk, ROUTES_FACET_HOOKS_ENTRYPOINT, type RoutesHooksLike } from './routes-live.js';
 
 /** The name the live-read handle has in a routes facet's env. */
 export const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
@@ -124,6 +124,7 @@ export interface RoutesDoorCallsLike {
   caller(request: unknown): Promise<unknown>;
   subject(request: unknown): Promise<unknown>;
   settings(scope: unknown): Promise<unknown>;
+  call(request: unknown, verb: string, args: unknown): Promise<unknown>;
 }
 
 /**
@@ -168,6 +169,36 @@ export class RoutesDoorEntrypoint extends WorkerEntrypoint<unknown, RoutesDoorPr
     const calls = this.#calls();
     return 'ok' in calls ? calls : calls.settings(scope);
   }
+
+  async call(request: unknown, verb: string, args: unknown): Promise<unknown> {
+    const calls = this.#calls();
+    return 'ok' in calls ? calls : calls.call(request, verb, args);
+  }
+}
+
+/** What a hook's scope answers: vertical-host's `routesScopeCalls` over the stub the door opened. */
+export interface RoutesScopeCallsLike {
+  invoke(operation: string, input: unknown, options: unknown): Promise<unknown>;
+}
+
+/** The scope handed to a door hook in the routes isolate, as RPC carries it: its invoke, made back here. */
+class RoutesScopeTargetRpc extends RpcTarget {
+  readonly #calls: RoutesScopeCallsLike;
+  constructor(calls: RoutesScopeCallsLike) {
+    super();
+    this.#calls = calls;
+  }
+  invoke(operation: string, input: unknown, options: unknown): Promise<unknown> {
+    return this.#calls.invoke(operation, input, options);
+  }
+}
+
+/**
+ * A hook's scope for RPC: `routesDoorHooks`' `target`. Made for one hook call; the routes isolate holds
+ * it only while the hook runs.
+ */
+export function routesScopeTarget<T extends RoutesScopeCallsLike>(calls: T): T {
+  return new RoutesScopeTargetRpc(calls) as unknown as T;
 }
 
 /**
@@ -200,7 +231,32 @@ export function loadRoutesFacet(
   handles: { readonly live: Fetcher; readonly door?: Fetcher },
   globalOutbound: Fetcher | null,
 ): Fetcher {
+  return routesFacetWorker(loader, pin, code, handles, globalOutbound).getEntrypoint();
+}
+
+/**
+ * The app's door hooks in its routes facet (`defineRoutesHooks`, exported as `RoutesHooks`), for
+ * `routesDoorHooks`' `hooksFor`. The same isolate as `loadRoutesFacet`'s, loaded once per id, so the
+ * handles are the ones its first load was given.
+ */
+export function loadRoutesFacetHooks(
+  loader: WorkerLoader,
+  pin: RoutesFacetPin,
+  code: () => RoutesFacetCode,
+  handles: { readonly live: Fetcher; readonly door?: Fetcher },
+  globalOutbound: Fetcher | null,
+): RoutesHooksLike {
+  return routesFacetWorker(loader, pin, code, handles, globalOutbound).getEntrypoint(ROUTES_FACET_HOOKS_ENTRYPOINT) as unknown as RoutesHooksLike;
+}
+
+function routesFacetWorker(
+  loader: WorkerLoader,
+  pin: RoutesFacetPin,
+  code: () => RoutesFacetCode,
+  handles: { readonly live: Fetcher; readonly door?: Fetcher },
+  globalOutbound: Fetcher | null,
+): WorkerStub {
   const env: Record<string, Fetcher> = { [ROUTES_FACET_LIVE_BINDING]: handles.live };
   if (handles.door !== undefined) env[ROUTES_FACET_DOOR_BINDING] = handles.door;
-  return loader.get(routesFacetId(pin), () => ({ ...code(), env, globalOutbound })).getEntrypoint();
+  return loader.get(routesFacetId(pin), () => ({ ...code(), env, globalOutbound }));
 }

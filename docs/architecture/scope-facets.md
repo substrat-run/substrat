@@ -824,11 +824,29 @@ The door, its first part, in `@substrat-run/vertical-host`, called by nothing ye
   `caller`, `subject` and `settings`. An answer is data; a refusal travels as `toWireFailure` with the
   HTTP status the door raised, and the stub's observers' notes (the drain kicks, the entity version, a
   replay) come back with the value.
+- The rest of the door goes through the same handle as one `call(request, verb, args)`, on the same
+  pinned request: `childScope` and `childInvoke` (`door.child`), `attachments` (one of the six file
+  verbs), `storeCall`, `peerAs`, `service` and `serviceInvoke`, `services`, `servicePrincipals`,
+  `inviteDesk` (the eight directory verbs and the five scope verbs the desk carries) and
+  `grantDeclaredShape`, which the entry hands the handle where its app gives one and which is
+  `unavailable` otherwise. A verb, a file verb or a desk verb the door has none of is refused before
+  any door function runs. The directory a desk verb reaches is the handle's tenant's, as the door's
+  `inviteDesk` opens it; the scope a directory verb names is the app's to say, as it is today.
+- The door hooks (`me`, `inviteLinks.admits`, `ownerClaim.onClaimed`, `invites.send` and `cancel`) run
+  in the routes facet: `routesDoorHooks` is what the entry spreads into its door where it names them
+  today. Each asks the routes facet's `RoutesHooks` entrypoint for the stub's tenant (the adapter's
+  `loadRoutesFacetHooks`, the same isolate `loadRoutesFacet` loads), handing it the scope the platform's
+  door opened as an RPC target made for that call (`routesScopeTarget`), which the hook invokes back
+  through. On the routes side `routesFacetHooks` serves the app's own hooks over it, and the adapter's
+  `defineRoutesHooks` (from `./routes-facet`) is the entrypoint. A hook the app does not name answers as
+  the door does without one, and a refusal travels both ways with its code.
 - The adapter's `defineRoutesDoor` is the handle's entrypoint, RPC, its props pinning the tenant, bound
   as `SUBSTRAT_DOOR` beside `SUBSTRAT_LIVE` by `loadRoutesFacet`.
 - `routesThrough` and `routesFacetApp` (`./routes-facet`, no host, no door, nothing of
-  `cloudflare:workers`) are the routes side: `door.scope`, `caller`, `subject`, `settings` and
-  `liveReads`, `stub` flagged as the entry's is, and `nodeFor` reading the dispatcher's node. The app's
+  `cloudflare:workers`) are the routes side: the whole `door` (`scope`, `child`, `attachments`,
+  `storeCall`, `peerAs`, `caller`, `subject`, `service`, `services`, `servicePrincipals`, `settings`,
+  `liveReads` and `inviteDesk`), `grantDeclaredShape`, `stub` flagged as the entry's is, and `nodeFor`
+  reading the dispatcher's node. The app's
   routes module is mounted over them, a request none of its routes matches answers `404` marked
   unmatched, and a throw answers its problem document.
 
@@ -838,16 +856,19 @@ its answer, reads the settings, and gets a `401` for nobody and the operation's 
 raised; another of the platform's response headers is dropped, a request no route matched reaches the
 platform's route with its body, a body a route reads is sent once with no copy, a control plane's call
 never reaches the app's routes, a forged tenant in the routes' facts names nothing, and a request that
-did not come through the dispatcher is `503`. In local workerd, the door handle answers RPC from the
-loaded routes for the tenant its props pin, whatever tenant the routes name.
+did not come through the dispatcher is `503`. Over a recording door
+(`vertical-host/test/routes-door-rest.test.ts`), each of the rest reaches the door function it names on
+the handle's tenant whatever tenant the routes assert, a door refusal answers with its code, an unknown
+verb reaches nothing, and the hooks run on the stub's tenant and invoke back through the scope they are
+handed. In local workerd, the door handle answers RPC from the loaded routes for the tenant its props
+pin, whatever tenant the routes name, `call` included, and the platform calls the loaded isolate's
+`RoutesHooks`, whose `me` invokes back through the RPC target it was handed.
 
 Shown in local workerd (`scope-facets/routes-isolate.test.ts`): the fixture's main module loads an app's
 routes facet, bundled as a release would carry it, with no network. Through the handle a live read
 reaches the scope's supervisor. The reader gets the scope's pushes, its `ping` is answered, a second
 socket goes through the same cached isolate, and both close. Another tenant's scope is `404` whatever
 tenant the routes name. The same `101` returned from an RPC method is refused. Still to build: the
-rest of the door through the handle (`child`, `attachments`, `storeCall`, `peerAs`, `service`,
-`services`, `inviteDesk`, `grantDeclaredShape`) and the door hooks; the uploader's main module with the
-app's code as text, behind the switch; the split in `renderEntry` and the CLI's packing; then a workerd
+uploader's main module with the app's code as text, behind the switch; the split in `renderEntry` and the CLI's packing; then a workerd
 proof that a route reaches no other tenant's scope through them, that the network is closed and that
 only the exit writes the tenant claim, and after it TEST.

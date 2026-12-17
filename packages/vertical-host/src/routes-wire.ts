@@ -12,7 +12,9 @@
  * The tenant is never sent. The door handle's props pin it, and the scope the routes name is the
  * platform host's to refuse when it is not that tenant's.
  */
-import { scopeId, tenantId, wireFailure, z, type ScopeId, type TenantId, type WireFailure } from '@substrat-run/contracts';
+import { HTTPException } from 'hono/http-exception';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { fromWireFailure, scopeId, tenantId, toWireFailure, wireFailure, z, type ScopeId, type TenantId, type WireFailure } from '@substrat-run/contracts';
 
 /** The name the door handle has in a routes facet's env. */
 export const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
@@ -97,6 +99,24 @@ export type RoutesAnswer<T> =
   | { readonly ok: true; readonly value: T; readonly notes?: RoutesNotes }
   | { readonly ok: false; readonly failure: WireFailure; readonly status?: number };
 
+/** A throw as an answer: its wire form, and the HTTP status when it was raised as one. */
+export function refusalOf(err: unknown): Extract<RoutesAnswer<never>, { ok: false }> {
+  const failure = toWireFailure(err);
+  return err instanceof HTTPException ? { ok: false, failure, status: err.status } : { ok: false, failure };
+}
+
+/** A refusal thrown again as it was thrown on the other side. */
+export function thrownFrom(answer: Extract<RoutesAnswer<unknown>, { ok: false }>): Error {
+  if (answer.status !== undefined) return new HTTPException(answer.status as ContentfulStatusCode, { message: answer.failure.message });
+  return fromWireFailure(answer.failure);
+}
+
+/** An answer's value, or its refusal thrown. */
+export function valueOf<T>(answer: RoutesAnswer<T>): T {
+  if (!answer.ok) throw thrownFrom(answer);
+  return answer.value;
+}
+
 /** A refusal's wire form, read back. A malformed one is refused as malformed. */
 export const routesFailure = z.strictObject({ ok: z.literal(false), failure: wireFailure, status: z.number().int().optional() });
 
@@ -120,4 +140,80 @@ export interface RoutesDoorHandle {
   subject(request: RoutesRequest): Promise<RoutesAnswer<Readonly<Record<string, unknown>> | null>>;
   /** The declared settings of `scope`, a scope of the handle's tenant. Asked with no request, as `door.settings` is. */
   settings(scope: ScopeId): Promise<RoutesAnswer<Readonly<Record<string, string | undefined>>>>;
+  /**
+   * The rest of the door, each by its verb (`ROUTES_DOOR_VERBS`): the arguments are the door
+   * method's after its context, as the routes side's `door` takes them.
+   */
+  call(request: RoutesRequest, verb: RoutesDoorVerb, args: readonly unknown[]): Promise<RoutesAnswer<unknown>>;
+}
+
+/**
+ * The door's methods past the ones the handle names, answered by `call`. `childInvoke` and
+ * `serviceInvoke` are an invoke on the stub `child` and `service` hand a route; `childScope` opens
+ * the child as `door.child` does.
+ */
+export const ROUTES_DOOR_VERBS = [
+  'childScope',
+  'childInvoke',
+  'attachments',
+  'storeCall',
+  'peerAs',
+  'service',
+  'serviceInvoke',
+  'services',
+  'servicePrincipals',
+  'inviteDesk',
+  'grantDeclaredShape',
+] as const;
+export type RoutesDoorVerb = (typeof ROUTES_DOOR_VERBS)[number];
+
+/** The caller's files: the verbs of `ScopeAttachments` a route may ask. */
+export const ROUTES_ATTACHMENT_VERBS = ['upload', 'list', 'open', 'openStream', 'remove', 'search'] as const;
+export type RoutesAttachmentVerb = (typeof ROUTES_ATTACHMENT_VERBS)[number];
+
+/** The invite desk: its directory's verbs and the host's, as `DoorInviteDesk` holds them. */
+export const ROUTES_DESK_DIRECTORY_VERBS = [
+  'listInvites',
+  'legacyInviteCount',
+  'createInvite',
+  'inviteLink',
+  'revokeInvite',
+  'inviteMatches',
+  'claimInviteByCapability',
+  'claimInvite',
+] as const;
+export const ROUTES_DESK_HOST_VERBS = [
+  'assignScopeRoleBounded',
+  'revokeScopeRole',
+  'mintBecomeCapabilityBounded',
+  'revokeBecomeCapability',
+  'exchangeCapability',
+] as const;
+export type RoutesDeskVerb = (typeof ROUTES_DESK_DIRECTORY_VERBS)[number] | (typeof ROUTES_DESK_HOST_VERBS)[number];
+
+/** A scope the platform's door opened, handed to a door hook in the routes isolate: an invoke, made back here. */
+export interface RoutesScopeTarget {
+  invoke(operation: string, input: unknown, options: RoutesInvokeOptions): Promise<RoutesAnswer<unknown>>;
+}
+
+/** A node, as the hooks are told it. */
+export interface RoutesHookNode {
+  readonly tenantId: string;
+  readonly scopeId: string;
+}
+
+/**
+ * The door hooks as the routes facet serves them (its `RoutesHooks` entrypoint): the app's own `me`,
+ * `admits`, `ownerClaim.onClaimed` and `invites.send` and `cancel`, each with the scope the platform's
+ * door opened for the caller.
+ */
+export interface RoutesHooksHandle {
+  me(scope: RoutesScopeTarget, who: { node: RoutesHookNode; principal: string }): Promise<RoutesAnswer<Record<string, unknown>>>;
+  admits(scope: RoutesScopeTarget, node: RoutesHookNode): Promise<RoutesAnswer<boolean>>;
+  onClaimed(
+    scope: RoutesScopeTarget,
+    who: { node: RoutesHookNode; principal: string; subject: Readonly<Record<string, unknown>> },
+  ): Promise<RoutesAnswer<null>>;
+  send(scope: RoutesScopeTarget, node: RoutesHookNode, invitation: Readonly<Record<string, unknown>>): Promise<RoutesAnswer<unknown>>;
+  cancel(scope: RoutesScopeTarget, node: RoutesHookNode, invitation: Readonly<Record<string, unknown>>): Promise<RoutesAnswer<unknown>>;
 }

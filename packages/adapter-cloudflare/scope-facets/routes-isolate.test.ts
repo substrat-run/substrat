@@ -174,6 +174,30 @@ describe("an app's routes in a loaded isolate carry a live read's WebSocket (25d
     });
   });
 
+  it("carries the rest of the door's calls over the same handle, pinned the same way", async () => {
+    const asserted = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/door-call?tenant=${tenantId.parse(ulid())}&scope=${s}`, {
+      headers: { [ASSERTED_TENANT_HEADER]: asserted },
+    });
+    expect(await response.json()).toMatchObject({ ok: true, value: { tenant: asserted, verb: 'inviteDesk', args: ['listInvites', s] } });
+  });
+
+  it("calls the app's door hooks in the loaded isolate, which invoke back through the scope the platform handed them", async () => {
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/hooks?scope=${s}&principal=${owner}`, {
+      headers: { [ASSERTED_TENANT_HEADER]: t },
+    });
+    expect(await response.json()).toEqual({
+      answer: {
+        ok: true,
+        value: { who: { node: { tenantId: t, scopeId: s }, principal: owner }, back: { ok: true, value: { tenant: t, operation: 'fixture/me' } } },
+      },
+      invoked: [{ operation: 'fixture/me', input: { asked: true }, options: { idempotencyKey: 'm1' } }],
+    });
+  });
+
   it('gives the loaded routes no network and no binding but the handles', async () => {
     const t = tenantId.parse(ulid());
     const response = await SELF.fetch(`https://app.test${ROUTES_PREFIX}/api/reach`, { headers: { [ASSERTED_TENANT_HEADER]: t } });

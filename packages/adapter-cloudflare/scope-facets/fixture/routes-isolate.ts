@@ -12,7 +12,15 @@
 import { env as ambient } from 'cloudflare:workers';
 import { PROBLEM_CONTENT_TYPE, principalId, problemForStatus, scopeId, tenantId, type TenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '../../src/host.js';
-import { defineRoutesDoor, defineRoutesLiveDoor, loadRoutesFacet, type RoutesDoorProps, type RoutesLiveProps } from '../../src/routes-facet.js';
+import {
+  defineRoutesDoor,
+  defineRoutesLiveDoor,
+  loadRoutesFacet,
+  loadRoutesFacetHooks,
+  routesScopeTarget,
+  type RoutesDoorProps,
+  type RoutesLiveProps,
+} from '../../src/routes-facet.js';
 import { MODULES, permissions } from './module.js';
 
 /** The path prefix the dispatcher answers under; everything after it is the app's route. */
@@ -54,6 +62,7 @@ export class DoorHandle extends defineRoutesDoor((_env, tenant) => ({
   caller: async (request) => ({ ok: true, value: { tenant, request } }),
   subject: async (request) => ({ ok: true, value: { tenant, request } }),
   settings: async (scope) => ({ ok: true, value: { tenant, scope } }),
+  call: async (request, verb, args) => ({ ok: true, value: { tenant, request, verb, args } }),
 })) {}
 
 /** How many times the loader asked for the routes facet's code: once per loaded isolate. */
@@ -77,16 +86,23 @@ export async function routesDispatch(request: Request, env: DispatchEnv, ctx: Ex
     }
   ).exports;
   const pin = { release: 'fixture-release', tenantId: tenant, app: 'fixture-app' };
-  const routes = loadRoutesFacet(
-    env.SCOPE_LOADER,
-    pin,
-    () => {
-      routesLoads.push(`${pin.release}:${pin.tenantId}:${pin.app}`);
-      return { compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'], mainModule: 'routes.js', modules: { 'routes.js': env.ROUTES_FACET_BUNDLE } };
-    },
-    { live: exports.LiveDoor({ props: { tenantId: tenant } }), door: exports.DoorHandle({ props: { tenantId: tenant } }) },
-    null,
-  );
+  const code = () => {
+    routesLoads.push(`${pin.release}:${pin.tenantId}:${pin.app}`);
+    return { compatibilityDate: '2026-07-01', compatibilityFlags: ['nodejs_compat'], mainModule: 'routes.js', modules: { 'routes.js': env.ROUTES_FACET_BUNDLE } };
+  };
+  const handles = { live: exports.LiveDoor({ props: { tenantId: tenant } }), door: exports.DoorHandle({ props: { tenantId: tenant } }) };
+  if (url.pathname === `${ROUTES_PREFIX}/hooks`) {
+    // The platform's door calling the app's `me` hook, as `routesDoorHooks` does: the scope it opened
+    // handed over as an RPC target made for this call, which the hook invokes back through.
+    const invoked: unknown[] = [];
+    const hooks = loadRoutesFacetHooks(env.SCOPE_LOADER, pin, code, handles, null);
+    const target = routesScopeTarget({
+      invoke: async (operation, input, options) => (invoked.push({ operation, input, options }), { ok: true, value: { tenant, operation } }),
+    });
+    const who = { node: { tenantId: tenant, scopeId: url.searchParams.get('scope') }, principal: url.searchParams.get('principal') };
+    return Response.json({ answer: await hooks.me(target, who), invoked });
+  }
+  const routes = loadRoutesFacet(env.SCOPE_LOADER, pin, code, handles, null);
   const inner = new URL(url);
   inner.pathname = url.pathname.slice(ROUTES_PREFIX.length);
   return routes.fetch(new Request(inner, request));
