@@ -22,7 +22,7 @@ import {
   DEV_ACTOR_HEADER,
   SERVICE_TOKEN_HEADER,
   UNSAFE_devPlatformActorAuth,
-  type VerticalClient,
+  VerticalClient,
 } from '../src/index.js';
 import { fakeBucket } from './fake-r2-bucket.js';
 
@@ -101,7 +101,7 @@ describe('paged scope backups (#2839)', () => {
     },
   }) as unknown as VerticalClient;
 
-  const world = (opts: { failOn?: (key: string) => boolean; seats?: boolean } = {}) => {
+  const world = (opts: { client?: VerticalClient; failOn?: (key: string) => boolean; seats?: boolean } = {}) => {
     const calls: Calls = { staged: [], discarded: [], restored: [], wiped: [] };
     const { bucket, objects } = fakeBucket(100, opts);
     const store = createR2BackupStore(bucket);
@@ -109,7 +109,7 @@ describe('paged scope backups (#2839)', () => {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       authenticateTenantService: tenantTokenAuth(TENANT_SECRET, staff),
-      verticals: { 'demo-vert': deployment(calls, opts.seats) },
+      verticals: { 'demo-vert': opts.client ?? deployment(calls, opts.seats) },
       scopeBackups: store,
     });
     return { app, calls, objects, store, bucket };
@@ -133,6 +133,25 @@ describe('paged scope backups (#2839)', () => {
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('never publishes a backup when a whole-export deployment fails reading a table', async () => {
+    const client = new VerticalClient({
+      platformSecret: 'test',
+      fetch: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/internal/export-page') return Response.json({ detail: 'unsupported' }, { status: 501 });
+        expect(path).toBe('/internal/export');
+        return Response.json({ error: 'access to _cf_KV.key is prohibited: SQLITE_AUTH' }, { status: 400 });
+      },
+    });
+    const { app, store, objects } = world({ client });
+    const s = await install();
+    const res = await app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: asStaff });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('SQLITE_AUTH');
+    expect(await store.list({ tenantId: t, scopeId: s })).toEqual([]);
+    expect(objects.size).toBe(0);
   });
 
   it('stores every page and change batch as a sealed entry, and restores them through the deployment\'s stage', async () => {

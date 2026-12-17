@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -3197,7 +3197,9 @@ export class VerticalClient {
    *
    * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
    * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
-   * run beside the result, which `onProcess` is told. A door from before it ignores the header.
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header. The
+   * mark is in the URL's query too (`PEER_CALL_QUEUED_QUERY`), which the call's envelope signs, so on a
+   * call the envelope alone admits the platform entry hands the header on as proven (#4732).
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3210,7 +3212,7 @@ export class VerticalClient {
     onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
     const answer = await this.postInternal<unknown>(
-      '/internal/vertical-invoke',
+      `/internal/vertical-invoke?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`,
       {
         caller: input.caller,
         tenantId: input.tenantId,
