@@ -93,6 +93,9 @@ function claimOf(model: string, row: Record<string, unknown>): { kind: Claim; va
   if ((model === 'oauthAccessToken' || model === 'oauthRefreshToken') && typeof row.token === 'string') {
     return { kind: 'oauth-token', value: row.token };
   }
+  if (model === 'verification' && typeof row.id === 'string' && carriedBucket(row.id) === undefined) {
+    return { kind: 'reservation', value: row.id };
+  }
   return undefined;
 }
 
@@ -176,8 +179,8 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       if (data.id === undefined || data.id === null) {
         data.id = carryingBucket(bucket, mint());
       } else if (model !== 'verification' && carriedBucket(String(data.id)) !== bucket) {
-        // A verification is found by its identifier, so Better Auth's deterministic reservation id
-        // may stay as it is; any other row is found by its id, which must carry its bucket.
+        // Better Auth's deterministic reservation id may stay as it is, and its `reservation`
+        // claim finds it again; any other row is found by its id, which must carry its bucket.
         throw new PartitionRouteError(`a new ${model}'s id does not carry its partition`);
       }
       if (model === 'session' && typeof data.token === 'string') data.token = carryingBucket(bucket, data.token);
