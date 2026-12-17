@@ -112,6 +112,7 @@ describe('the install review (#3613)', () => {
       unreadable: [],
       review: { versionId: v1, digest: expect.stringMatching(/^[0-9a-f]{64}$/) },
       binding: null,
+      hostUses: [],
     });
     // The owner and staff read the SQL, and are bound to the same digest: it covers the SQL whoever reads.
     for (const [headers, t] of [[asPublisher, publisher], [asStaff, installer]] as const) {

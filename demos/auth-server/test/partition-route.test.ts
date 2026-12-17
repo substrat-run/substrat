@@ -48,6 +48,8 @@ describe('routeQuery', () => {
     ['the admin user search asks every partition', { method: 'findMany', model: 'user', where: [{ field: 'name', value: 'ad', operator: 'contains' }] }, 'fan-out'],
     ['sessions by an address nobody places', { method: 'findMany', model: 'session', where: [eq('ipAddress')] }, 'unroutable'],
     ["a client's access tokens, read", { method: 'findMany', model: 'oauthAccessToken', where: [eq('clientId')] }, 'unroutable'],
+    ["a deleted client's consents, in every partition", { method: 'deleteMany', model: 'oauthConsent', where: [eq('clientId')] }, 'fan-out'],
+    ["a client's consents narrowed past the client, which nothing routes", { method: 'deleteMany', model: 'oauthConsent', where: [eq('clientId'), eq('scopes')] }, 'unroutable'],
     ['a model nobody placed', { method: 'findOne', model: 'organization', where: [eq('id')] }, 'unroutable'],
     ['a user by name', { method: 'findOne', model: 'user', where: [eq('name')] }, 'unroutable'],
     ['a write keyed by an OR', { method: 'update', model: 'user', where: [eq('id'), { ...eq('email'), connector: 'OR' }] }, 'unroutable'],
