@@ -1,0 +1,93 @@
+import type { SqlExec } from './introspect.js';
+import { normalizedKey, type Claim } from './partition-route.js';
+
+/**
+ * K-71's claims, in one partition's own SQLite (`partition_claim`, `db/ddl.generated.ts`).
+ *
+ * A claim answers a lookup by a value that carries no bucket (`src/partition-route.ts`): it is
+ * kept in the partition the value hashes to, and names the bucket of the partition the row is in,
+ * or `null` for the configuration object. Each operation is one statement in one object, so a
+ * claim is as atomic as the object it is in.
+ *
+ * - `email` is unique: claiming an address another person holds is refused, which is what keeps
+ *   an address unique across partitions after an email change has left a person in the partition
+ *   their first address chose. It holds until released. A second claim for the same bucket is
+ *   kept rather than refused: that row lands in the same partition, whose `user.email UNIQUE`
+ *   refuses a duplicate itself.
+ * - `provider-account` and `oauth-token` are pointers, overwritten by the newest row. A token's
+ *   claim carries the token's expiry and is pruned with it; a stale pointer only ever leads to a
+ *   partition that answers "no such row".
+ */
+
+/** The bucket a claim names: a number, `null` for the configuration object. */
+export type ClaimedBucket = number | null;
+
+/** The key a value is claimed under: an email in its normal form, any other value as it is. */
+export function claimKey(kind: Claim, value: string): string {
+  return kind === 'email' ? normalizedKey(value) : value;
+}
+
+/** Where `value` is, or `undefined` when nothing claims it. */
+export function findClaim(sql: SqlExec, kind: Claim, value: string): ClaimedBucket | undefined {
+  const row = sql
+    .exec('SELECT bucket FROM partition_claim WHERE kind = ? AND key = ?', kind, claimKey(kind, value))
+    .toArray()[0] as { bucket: number | null } | undefined;
+  return row === undefined ? undefined : row.bucket;
+}
+
+/**
+ * Claim `value` for `bucket`. A unique claim (`email`) already held for another bucket is refused
+ * (`false`); held for the same bucket it is kept (`true`). A pointer is written over.
+ */
+export function putClaim(
+  sql: SqlExec,
+  kind: Claim,
+  value: string,
+  bucket: ClaimedBucket,
+  expiresAt?: number,
+): boolean {
+  const key = claimKey(kind, value);
+  if (kind !== 'email') {
+    sql.exec(
+      'INSERT OR REPLACE INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, ?)',
+      kind,
+      key,
+      bucket,
+      expiresAt ?? null,
+    );
+    return true;
+  }
+  sql.exec(
+    'INSERT INTO partition_claim (kind, key, bucket, expires_at) VALUES (?, ?, ?, NULL) ON CONFLICT (kind, key) DO NOTHING',
+    kind,
+    key,
+    bucket,
+  );
+  return findClaim(sql, kind, value) === bucket;
+}
+
+/** Release `value`'s claim, only if it still names `bucket`: a newer claim elsewhere is kept. */
+export function releaseClaim(sql: SqlExec, kind: Claim, value: string, bucket: ClaimedBucket): void {
+  sql.exec(
+    'DELETE FROM partition_claim WHERE kind = ? AND key = ? AND bucket IS ?',
+    kind,
+    claimKey(kind, value),
+    bucket,
+  );
+}
+
+/** A partition's claims, as the partitioned adapter asks them (`src/partitioned-adapter.ts`). */
+export interface PartitionClaims {
+  find(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
+  put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean>;
+  release(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void>;
+}
+
+/** The claims of a partition whose SQLite is in this process. */
+export function claimsOver(sql: SqlExec): PartitionClaims {
+  return {
+    find: async (kind, value) => findClaim(sql, kind, value),
+    put: async (kind, value, bucket, expiresAt) => putClaim(sql, kind, value, bucket, expiresAt),
+    release: async (kind, value, bucket) => releaseClaim(sql, kind, value, bucket),
+  };
+}
