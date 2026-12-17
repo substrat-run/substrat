@@ -361,5 +361,10 @@ export function scopeMembershipStateIn(sql: SwitchSql, scopeId: string, now: str
  * org membership, a system or connection grant) is kept. A reader's tenant-tuple answer, filtered.
  */
 export function withoutTenantRoles<T extends readonly { subject: string; relation: string; object: string }[]>(rows: T): T {
-  return rows.filter((t) => !(t.subject.startsWith('principal:') && t.relation.startsWith('role:') && t.object.startsWith('tenant:'))) as unknown as T;
+  return rows.filter((t) => !isTenantRoleTuple(t)) as unknown as T;
+}
+
+/** K-82: a person's role held at the tenant node, the tuple `withoutTenantRoles` leaves out. */
+export function isTenantRoleTuple(t: { subject: string; relation: string; object: string }): boolean {
+  return t.subject.startsWith('principal:') && t.relation.startsWith('role:') && t.object.startsWith('tenant:');
 }

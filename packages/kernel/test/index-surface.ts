@@ -1041,6 +1041,7 @@ export const INDEX_VALUE_EXPORTS = [
   'isSpineTable',
   'isSupersededOutcome',
   'isTenantReapDue',
+  'isTenantRoleTuple',
   'isUnreachableParent',
   'isUpgradeRequest',
   'isVouchedWithin',

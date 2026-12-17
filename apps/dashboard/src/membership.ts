@@ -25,9 +25,21 @@ import {
 /** The platform identity the dashboard's admin rows record as having executed them. */
 export const DASHBOARD_CP_ACTOR = platformActorId.parse('01JZ000000000000000000DASH');
 
-/** Mount the membership executor on a dashboard host — once per host, beside its modules. */
-export function registerDashboardMembership(host: ScopeHost): void {
-  registerMembershipExecutor(host, { actor: DASHBOARD_CP_ACTOR, level: 'tenant' });
+/**
+ * Mount the membership executor on a dashboard host — once per host, beside its modules.
+ *
+ * K-82, #1343 step 3: where the dashboard scope's roles are its own (`ownRoles`, the host declaring
+ * it too), the executor effects an accepted invite or a removal in the scope itself, and after each
+ * write sends the rollback copy to the team's tenant node, so a switch back finds every person
+ * where the scope had them.
+ */
+export function registerDashboardMembership(host: ScopeHost, opts: { ownRoles?: boolean } = {}): void {
+  registerMembershipExecutor(
+    host,
+    opts.ownRoles === true
+      ? { actor: DASHBOARD_CP_ACTOR, level: 'scope', copy: true }
+      : { actor: DASHBOARD_CP_ACTOR, level: 'tenant' },
+  );
 }
 
 /** What the caller is told, read off the call's inline executor outcomes. */

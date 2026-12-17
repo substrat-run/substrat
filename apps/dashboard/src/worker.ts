@@ -96,6 +96,7 @@ import {
 } from './identity-mirror.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
+import { convertScopeMembership, type ConvertTuple } from './scope-membership-convert.js';
 import { directoryFor } from './directory-shadow.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
@@ -155,7 +156,11 @@ const teamCookieOpts = (origin: string) => ({
 // what this DO runs and what `PERMISSIONS.md` documents can no longer drift. A
 // customer's app is its own deployment reached through the control plane; the
 // verticals an app can run are never bundled here (#978, D-33).
-export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, { permissions });
+// K-82, #1343 step 3: the dashboard scope's roles are its own while `DASHBOARD_SCOPE_MEMBERSHIP` is on.
+export const ScopeDO: ReturnType<typeof defineScopeDO> = defineScopeDO(MODULES, {}, {
+  permissions,
+  ownRoles: (env: { DASHBOARD_SCOPE_MEMBERSHIP?: string }) => scopeMembershipOn(env),
+});
 /**
  * The dashboard's own directory. K-68: it sees its read model's namespace (`ROUTES`) only while
  * `LOGIN_TEAMS_FROM_KV` is on, so binding the namespace switches nothing on by itself: the route read
@@ -237,6 +242,18 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * every team's scope. Unset ⇒ the route answers 404 (`directory-inventory.ts`'s gate).
    */
   PROJECTION_RECONCILE_TOKEN?: string;
+  /**
+   * K-82, #1343 step 3: `on` makes the dashboard scope's roles its own. A person's role is then held
+   * and changed in the scope, and a role held at the team's tenant node confers nothing there. Unset
+   * or anything else is today's behaviour exactly. Turn it on only after
+   * `POST /api/internal/scope-membership-convert` has seated every team's roles in its scope.
+   */
+  DASHBOARD_SCOPE_MEMBERSHIP?: string;
+  /**
+   * The credential `POST /api/internal/scope-membership-convert` asks for (#1343 step 3), its own:
+   * that route writes a role into every team's scope. Unset ⇒ the route answers 404.
+   */
+  SCOPE_MEMBERSHIP_CONVERT_TOKEN?: string;
   /**
    * #1343 phase 3: which directory the host is handed (`directory-shadow.ts`). Unset or `local` is the
    * `CONTROL_PLANE` binding itself; `shadow` also compares a sample of the team-record reads with the
@@ -799,10 +816,16 @@ function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } =
     // K-68: a login's teams read from the directory are published for the next resolve.
     publishLoginTeams: publishedTeamsOn(env),
     permissions,
+    ownRoles: scopeMembershipOn(env),
   });
   for (const m of MODULES) host.registerModule(m);
-  if (opts.membership) registerDashboardMembership(host);
+  if (opts.membership) registerDashboardMembership(host, { ownRoles: scopeMembershipOn(env) });
   return host;
+}
+
+/** K-82, #1343 step 3: whether the dashboard scope's roles are its own (`DASHBOARD_SCOPE_MEMBERSHIP`). */
+function scopeMembershipOn(env: { DASHBOARD_SCOPE_MEMBERSHIP?: string }): boolean {
+  return env.DASHBOARD_SCOPE_MEMBERSHIP?.trim() === 'on';
 }
 
 /** `LOGIN_TEAMS_FROM_KV` is on and has a namespace to work with. */
@@ -7486,6 +7509,61 @@ app.post('/api/internal/projection-reconcile', async (c) => {
   console.log(JSON.stringify(answer.enabled
     ? { event: 'dashboard.projection-reconcile', reconciled: answer.reconciled, converged: answer.converged, inactive: answer.inactive, failed: answer.failed.length }
     : { event: 'dashboard.projection-reconcile', enabled: false }));
+  return c.json(answer);
+});
+
+/**
+ * Step 3 of the directory's retirement (#1343, K-82): seat every person's team role in the team's
+ * dashboard scope (`scope-membership-convert.ts`), the one-time conversion that must run before
+ * `DASHBOARD_SCOPE_MEMBERSHIP` goes on. The owner runs it; nothing calls it on its own. Idempotent,
+ * and it removes nothing: the tenant-node rows stay, as K-82's rollback copy. `?dryRun=1` writes
+ * nothing and answers the same before-and-after table. `?limit` (1–50) and `?cursor` page it like
+ * the reconcile walk. Gated on a credential of its own: unset or wrong, it answers 404.
+ */
+app.post('/api/internal/scope-membership-convert', async (c) => {
+  if (!(await inventoryCallerAllowed(c.env.SCOPE_MEMBERSHIP_CONVERT_TOKEN, c.req.header('authorization')))) {
+    throw new HTTPException(404, { message: 'not found' });
+  }
+  // The dashboard's own directory holds the team's roles, whatever `DASHBOARD_DIRECTORY` says.
+  const host = hostFor(c.env, { directory: 'local' });
+  const ns = c.env.CONTROL_PLANE;
+  const directory = ns.get(ns.idFromName('control-plane')) as unknown as { dumpTenantTuples(tenantId: string): Promise<ConvertTuple[]> };
+  const now = () => new Date().toISOString();
+  const answer = await convertScopeMembership(
+    {
+      switchOn: scopeMembershipOn(c.env),
+      now,
+      teams: (page) => host.admin.listTenants(STAFF, page),
+      dashboardScope: async (teamId) =>
+        (await host.admin.listScopes(STAFF, { tenantId: tenantId.parse(teamId), vertical: VERTICAL }))[0]?.id ?? null,
+      tenantTuples: (teamId) => directory.dumpTenantTuples(teamId),
+      scopeRoles: (teamId, scope) => host.listScopeRoleHolders(tenantId.parse(teamId), scopeId.parse(scope)),
+      roleDefinitions: async (teamId) => (await host.admin.listRoles(STAFF, { tenantId: tenantId.parse(teamId) })).map((r) => r.key),
+      entitlements: async (teamId) => {
+        const at = now();
+        return (await host.admin.listEntitlements(STAFF, tenantId.parse(teamId)))
+          .filter((e) => e.expiresAt === null || e.expiresAt > at)
+          .map((e) => e.entitlementKey);
+      },
+      seat: (teamId, scope, principal, roleKey) =>
+        host.admin.assignRole(STAFF, {
+          principalId: principalId.parse(principal),
+          roleKey,
+          node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
+        }),
+    },
+    inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
+    { dryRun: c.req.query('dryRun') === '1' },
+  );
+  // Counts only on the line; who holds what is in the answer, for the operator who asked.
+  console.log(JSON.stringify({
+    event: 'dashboard.scope-membership-convert',
+    dryRun: answer.dryRun,
+    switchOn: answer.switchOn,
+    teams: answer.teams.length,
+    seated: answer.teams.reduce((n, t) => n + t.seated, 0),
+    failed: answer.failed.length,
+  }));
   return c.json(answer);
 });
 
