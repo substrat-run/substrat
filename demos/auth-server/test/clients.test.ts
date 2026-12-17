@@ -420,7 +420,7 @@ describe('what the dashboard does to a client', () => {
       everywhere: async (op, ...args) => {
         if (failures-- > 0) throw new Error('a partition was reset');
         forgot.push(String(args[0]));
-        await local.everywhere(op, ...args);
+        return local.everywhere(op, ...args);
       },
     };
     const flaky = createAdminApi({ ...deps, people });

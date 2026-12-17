@@ -188,11 +188,13 @@ describe("a partitioned issuer's own person rows", () => {
   it('forgets removed clients before removing them, so a failed forget leaves them to retry', async () => {
     const forgot: string[] = [];
     let failures = 1;
+    const local = localPeople(sqlOver(partitionDbs[0]!));
     const flaky: People = {
-      ...localPeople(sqlOver(configDb)),
-      everywhere: async (_op, ...args) => {
+      ...local,
+      everywhere: async (op, ...args) => {
         if (failures-- > 0) throw new Error('a partition was reset');
         forgot.push(String(args[0]));
+        return local.everywhere(op, ...args);
       },
     };
     const removed: string[][] = [];
