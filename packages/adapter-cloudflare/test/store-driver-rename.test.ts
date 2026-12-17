@@ -44,6 +44,9 @@ describe('K-53: a directory DO built before the store driver rename', () => {
       // D-65's approval and revoke-walk tables also came later.
       sql.exec('DROP TABLE store_driver_revoke_walks');
       sql.exec('DROP TABLE store_driver_approvals');
+      // K-70's deploy records (attestations, good rollouts) came later too.
+      sql.exec('DROP TABLE store_driver_attestations');
+      sql.exec('DROP TABLE store_driver_good_rollouts');
       sql.exec(
         'INSERT INTO store_kind_releases (kind, sha256, source_commit, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)',
         'graph', SHA, 'b'.repeat(40), 'staff', '2026-10-15T00:00:00.000Z',

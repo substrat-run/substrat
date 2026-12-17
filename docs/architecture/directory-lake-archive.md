@@ -129,13 +129,12 @@ does not (`prunableDirectoryDatasets`):
    the rows the prune takes. Without a window the admin log's reads stay `compare` under `on`, as
    before.
 5. **No decision reads the admin log as its own record** (`ADMIN_LOG_RECORD_READERS`). **This one does
-   not hold yet**, so today the admin log is refused here whatever the switches say. Five decisions ask
+   not hold yet**, so today the admin log is refused here whatever the switches say. Four decisions ask
    for the newest row of an action, or walk every row, with no `since` the window would keep, and none
    reads through the lake:
 
    | Reader | What it decides from the admin log |
    |---|---|
-   | `findStoreDriverDeployAttestation`, `goodRolloutRow` | a store driver's deploy attestation, and the rollout it last ended good on |
    | `wireConfirmation` | the last applied confirming fleet walk |
    | the pass receipts (`reconcile-progress.ts`) | the switch or receipt before a scope's pass receipt |
    | `backfillScopeScriptCopies` | each scope's provisioning, binding and serving rows, from which its copies are placed |
@@ -144,10 +143,11 @@ does not (`prunableDirectoryDatasets`):
    Each leaves the list when what it decides from has a record of its own that no window prunes,
    written in the same unit as its admin row. Each such record is a directory migration, except
    `lastSwitchedOffBy`'s: the system and peer switch records already hold the actor, the reason and the
-   time. Three have left the list: whether a fleet walk admitted the signed-only down channel is read from
+   time. Four have left the list: whether a fleet walk admitted the signed-only down channel is read from
    `_substrat_wire_down_channel`, an outside connector release's upload and live approval from
-   `outside_connector_releases`, and whether a reaped scope was ever let into the studio from
-   `scope_studio_admissions`, whose record goes with the scope's row. The records are caught up from their admin rows in the unit that
+   `outside_connector_releases`, whether a reaped scope was ever let into the studio from
+   `scope_studio_admissions`, whose record goes with the scope's row, and a store driver's deploy
+   attestations and good rollouts from `store_driver_attestations` and `store_driver_good_rollouts`. The records are caught up from their admin rows in the unit that
    writes each row (the kernel's `adminRecordCatchUpsOf` names the actions a record follows), on every
    start of the directory and after a restore.
 

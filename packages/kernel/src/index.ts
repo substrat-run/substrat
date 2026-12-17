@@ -1226,6 +1226,13 @@ export {
 } from './outside-connector-hold.js';
 export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
 export {
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
+} from './store-driver-deploy-record.js';
+export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   type StudioAdmissionRecord,
