@@ -677,3 +677,54 @@ Without the transport or the modules, nothing is carried, the handle refuses eve
 broker answers a relayed message `no-broker`, as a script that binds none does. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`). The router still holds every call (RFC §6.4), so a hop
 fails and is retried there as it does for a broker object.
+
+## 9. The app's routes out of the script's isolate (RFC §6.4)
+
+The script's main module is the platform entry, but it wraps the app's own entry, which `substrat push`
+built with the packages the app pins. Everything in that bundle runs in the script's isolate: the
+generated entry, the app's routes module (`entry.routes`) and its door hooks (`entry.door`). The
+supervisor pins the tenant on every call it forwards (§2), but a route or a hook runs before the
+supervisor is reached. So the tenant in a gated call or a container's public read is still the app's
+claim, and so are the egress gate's tenant line and the lake writer's tenant. RFC §6.4 asks that the
+script's isolate run no code the app wrote.
+
+**Decided: alternative A** (2026-12-17, over B, which replaces app-written routes with a closed
+vocabulary in the model). A's parts:
+
+- **The script.** For an app on Track B the uploader assembles the main module from the platform's own
+  build, as it supplies the sweeper and the broker today. The platform entry, a dispatcher that reads
+  the version's declared operations as data, and the door's sign-in all come from that build. The app's
+  code travels as Text modules: the scope facet and the broker facet as now, plus a **routes facet**
+  holding its routes and door modules, which the CLI packs as it packs the scope facet.
+- **The isolate.** The dispatcher verifies the router's assertion and loads the routes facet through
+  the Worker Loader with the id (release, tenant, app). `globalOutbound` is the egress gate, and the env
+  holds only the handles below.
+- **The handles** are loopback entrypoints whose props pin the asserted tenant. They are not RPC
+  targets made in a request, because the loader caches the isolate and keeps the env of its first load.
+  `door`, `stub` and `nodeFor` are RPC on them. **A live read is the one fetch**: workerd cannot
+  serialize a WebSocket across RPC (`DataCloneError`), and through a handle's `fetch` the `101` and its
+  socket pass both hops. A shim on the routes side keeps `door.liveReads(env).subscribe(…)` as the
+  app's API and turns it into that fetch.
+- **The door hooks** (`me`, `admits`, `ownerClaim.onClaimed`, `invites.send` and `cancel`) run in the
+  routes isolate. The platform's door calls them through the routes facet's entrypoint, each with a
+  scope handle pinned to the request's tenant.
+- **The switch** is its own, off everywhere, and applies only to an app whose release declares
+  `substrat.entry.scopes` as `"supervised"` or `"new-supervised"`. For such an app, push refuses an
+  entry that is not the one `renderEntry` renders from its declarations.
+
+What it buys: the platform pins the tenant before any app code runs. Row 33's exit claim and the lake
+writer's tenant become the platform's, and the relay can admit apps the platform did not write. What
+stays: the Worker Loader's isolate boundary, the same one the facets rest on, and an app can still
+forge within its own tenant. What it costs: one isolate per (release, tenant, app) with traffic on its
+own routes (declared operations go straight through the dispatcher), a cold start per tenant after
+eviction (not measured), and one hop inside the process per route call.
+
+**Shown so far:** the WebSocket path, in local workerd (`scope-facets/routes-isolate.test.ts`). The
+fixture's main module loads a routes module as text with no network and an env holding one loopback
+entrypoint pinned to the tenant. Through it, a live read reaches the scope's supervisor; the reader
+gets the scope's pushes, its `ping` is answered, a second socket goes through the same cached isolate,
+and both close. The same `101` returned from an RPC method is refused. Nothing else of A is built. Its
+steps: the uploader's main module with the app's code as text, behind the switch; the split in
+`renderEntry` and the CLI's packing; the dispatcher and the pinned handles; then a workerd proof that a
+route reaches no other tenant's scope, that the network is closed and that only the exit writes the
+tenant claim, and after it TEST.
