@@ -358,6 +358,8 @@ import {
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideConnectorStart,
+  type OutsideConnectorStartAsk,
   connectionId,
   studioBuilderAdmission,
   studioInstallConfirmation,
@@ -1791,7 +1793,12 @@ export interface ControlPlaneStub {
   revokeConnectionAndAudit: AuditRequired<ControlPlaneStub['revokeConnection']>;
   // #2614: an outside connector release chosen by a connection, and revoked while none holds it.
   selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntry): Promise<boolean>;
-  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<string[]>;
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<{ connections: string[]; deliveries: string[] }>;
+  // #2614: the provider's hold around an outside connector release (outside-connectors.md §3).
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart>;
+  endOutsideConnectorStart(startId: string): Promise<void>;
+  settleOutsideConnectorDelivery(key: string): Promise<void>;
+  outsideConnectorStartsPending(provider: string, digest: string): Promise<string | null>;
   linkIdentityAndAudit: AuditRequired<ControlPlaneStub['linkIdentity']>;
   unlinkIdentityAndAudit: AuditRequired<ControlPlaneStub['unlinkIdentity']>;
   markAccessLogDrainedAndAudit: AuditRequired<ControlPlaneStub['markAccessLogDrained']>;
@@ -12025,8 +12032,12 @@ export class CloudflareScopeHost implements ScopeHost {
       revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
         const holders = await this.directory('revokeOutsideReleaseUnlessSelected', entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX,
           this.adminEntry(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry));
-        return holders.map((id) => connectionId.parse(id));
+        return { connections: holders.connections.map((id) => connectionId.parse(id)), deliveries: holders.deliveries };
       },
+      beginOutsideConnectorStart: async (ask) => this.cp.beginOutsideConnectorStart(ask),
+      endOutsideConnectorStart: async (startId) => this.cp.endOutsideConnectorStart(startId),
+      settleOutsideConnectorDelivery: async (key) => this.cp.settleOutsideConnectorDelivery(key),
+      outsideConnectorStartsPending: async (provider, digest) => this.cp.outsideConnectorStartsPending(provider, digest),
       selectOutsideConnectorRelease: async (actor, selection) => {
         const row = await this.cp.readConnection(selection.connectionId);
         if (!row) throw new Error(`connection not found: ${selection.connectionId}`);

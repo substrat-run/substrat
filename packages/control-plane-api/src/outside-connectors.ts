@@ -29,6 +29,12 @@ import {
   OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS,
   OUTSIDE_CONNECTOR_MANIFEST_MODULE,
   OUTSIDE_CONNECTOR_PROTOCOL_HEADER,
+  OUTSIDE_CONNECTOR_START_EXPIRED_STATUS,
+  OUTSIDE_CONNECTOR_START_LEASE_HEADER,
+  OUTSIDE_CONNECTOR_START_LEASE_MS,
+  OUTSIDE_CONNECTOR_START_REFUSED_HEADER,
+  type OutsideConnectorStart,
+  type OutsideConnectorStartAsk,
   OUTSIDE_CONNECTOR_PROTOCOL_MAJORS,
   OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES,
   outsideConnectorCallPath,
@@ -460,6 +466,8 @@ export async function revokeOutsideConnectorRelease(input: {
   digest: string;
   reason: string;
   emergency: boolean;
+  /** How the wait for earlier starts sleeps between reads. Tests shorten it. */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{ approvalId: string }> {
   const record = audit(input.admin);
   const live = await liveOutsideConnectorApproval(input);
@@ -469,18 +477,60 @@ export async function revokeOutsideConnectorRelease(input: {
   } as const;
   if (input.emergency) {
     await record(input.actor, entry);
+    await awaitOutsideConnectorStarts(input);
     return { approvalId: live.approvalId };
   }
   if (!input.admin.revokeOutsideConnectorReleaseUnlessSelected) {
     throw new ControlPlaneError(501, 'this control plane cannot tell which connections hold a release, so it takes only an emergency revoke');
   }
   const holders = await input.admin.revokeOutsideConnectorReleaseUnlessSelected(input.actor, entry);
-  if (holders.length > 0) {
-    throw substratError('conflict', `release ${input.digest} of '${input.provider}' is held by connections ${holders.join(', ')}; move them to another release first, or revoke it as an emergency`, {
+  if (holders.connections.length > 0) {
+    throw substratError('conflict', `release ${input.digest} of '${input.provider}' is held by connections ${holders.connections.join(', ')}; move them to another release first, or revoke it as an emergency`, {
       reason: OUTSIDE_CONNECTOR_SELECTED_REASON,
     });
   }
+  if (holders.deliveries.length > 0) {
+    throw substratError('conflict', `release ${input.digest} of '${input.provider}' still owes deliveries ${holders.deliveries.join(', ')}; revoke it once they settle, or as an emergency`, {
+      reason: OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON,
+    });
+  }
+  await awaitOutsideConnectorStarts(input);
   return { approvalId: live.approvalId };
+}
+
+/** The `reason` on a normal revoke refused because a delivery stamped with the release has not settled (RFC §3). */
+export const OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON = 'outside_connector_release_deliveries_owed';
+
+/** The longest a written revoke waits for earlier starts: every lease written before it has run out by then. */
+export const OUTSIDE_CONNECTOR_REVOKE_WAIT_MS = OUTSIDE_CONNECTOR_START_LEASE_MS + 1_000;
+
+/**
+ * The provider's exclusive hold, once a revoke is written (RFC §3): wait until every start of the
+ * release has returned or its lease has run out. A start written after the revoke reads it and is
+ * refused, and its row goes as soon as it is; one written before may still begin, and the script's
+ * start module refuses it once its lease has run out. So when this returns, no call that read the
+ * approval as live can begin. Bounded by {@link OUTSIDE_CONNECTOR_REVOKE_WAIT_MS}, after which every
+ * lease written before the revoke has run out, whatever the rows still say. A host that keeps no
+ * starts has none to wait for.
+ */
+export async function awaitOutsideConnectorStarts(input: {
+  admin: HostAdmin;
+  provider: string;
+  digest: string;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<void> {
+  const pending = input.admin.outsideConnectorStartsPending;
+  if (!pending) return;
+  const now = input.now ?? Date.now;
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = now() + OUTSIDE_CONNECTOR_REVOKE_WAIT_MS;
+  for (;;) {
+    const until = await pending.call(input.admin, input.provider, input.digest);
+    const at = now();
+    if (until === null || at >= deadline) return;
+    await sleep(Math.max(1, Math.min(Date.parse(until) - at + 50, deadline - at, 1_000)));
+  }
 }
 
 /**
@@ -599,6 +649,25 @@ export async function selectOutsideConnectorRelease(input: {
   return { moved: true, approvalId };
 }
 
+/** The `reason` on a call refused because no start could be written (RFC §3: a failed hold refuses with 503). */
+export const OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON = 'outside_connector_hold_unavailable';
+/** The `reason` on a call the script's start module refused, its lease having run out before it was reached. */
+export const OUTSIDE_CONNECTOR_START_EXPIRED_REASON = 'outside_connector_start_expired';
+
+/** Write a start, or refuse the call 503: a host that keeps no starts, or one that cannot write one now. */
+async function beginOutsideConnectorStart(admin: HostAdmin, ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart> {
+  const unavailable = (why: string) =>
+    substratError('unavailable', `a call into outside connector '${ask.provider}' could not take its hold: ${why}`, {
+      reason: OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON,
+    });
+  if (!admin.beginOutsideConnectorStart) throw unavailable('this control plane keeps no starts of outside connector releases');
+  try {
+    return await admin.beginOutsideConnectorStart(ask);
+  } catch (e) {
+    throw unavailable(String((e as Error)?.message ?? e).slice(0, 200));
+  }
+}
+
 /** The `reason` on a refusal of a call for a role the release's manifest does not declare (RFC §1). */
 export const OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON = 'outside_connector_role_not_declared';
 
@@ -674,6 +743,13 @@ export async function callOutsideConnector(input: {
   digest: string;
   call: unknown;
   transport: OutsideConnectorTransport;
+  /**
+   * A delivery the call is one attempt of: its first start stamps the release on it, and every later
+   * attempt runs that one, whatever `digest` now names. Absent for a call no retry repeats (a probe, a bind).
+   */
+  delivery?: { key: string; tenantId: string };
+  /** The start's lease. Tests shorten it; the contract's is the ceiling. */
+  leaseMs?: number;
 }): Promise<ConnectorCallResponse> {
   const parsed = outsideConnectorCallRequest.safeParse(input.call);
   if (!parsed.success) {
@@ -683,26 +759,56 @@ export async function callOutsideConnector(input: {
   if (call.provider !== input.provider) throw new ControlPlaneError(422, `the call is for provider '${call.provider}', not '${input.provider}'`);
   // The protocol admits only an outside role (`outsideConnectorCallRequest`), so this names one.
   const role = call.role as OutsideConnectorRole;
-  const { release } = await admitOutsideConnectorRelease(input);
-  if (!release.manifest.roles.includes(role)) {
-    throw substratError('forbidden', `release ${input.digest} of outside connector '${input.provider}' does not declare the '${role}' role`, {
-      reason: OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  const connectionId = (call as { connection?: { id: ConnectionId } }).connection?.id;
+  if (!connectionId) throw new ControlPlaneError(422, `a ${role} call into an outside connector names the connection it is for`);
+  // The provider's shared hold (RFC §3): the start is written before the approval is read, so a revoke
+  // written first is read and refuses the call, and one written after waits for the start to end.
+  const start = await beginOutsideConnectorStart(input.admin, {
+    provider: input.provider,
+    digest: input.digest,
+    connectionId,
+    ...(input.delivery ? { delivery: input.delivery } : {}),
+    leaseMs: input.leaseMs ?? OUTSIDE_CONNECTOR_START_LEASE_MS,
+  });
+  // A delivery runs the release its first start was stamped with.
+  const digest = start.digest;
+  let response: Response;
+  let release: OutsideConnectorRelease;
+  try {
+    ({ release } = await admitOutsideConnectorRelease({ ...input, digest }));
+    if (!release.manifest.roles.includes(role)) {
+      throw substratError('forbidden', `release ${digest} of outside connector '${input.provider}' does not declare the '${role}' role`, {
+        reason: OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+      });
+    }
+    const request = new Request(`https://${input.provider}.outside-connector.invalid${outsideConnectorCallPath(role)}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [OUTSIDE_CONNECTOR_PROTOCOL_HEADER]: String(release.manifest.protocolMajor),
+        [OUTSIDE_CONNECTOR_START_LEASE_HEADER]: start.leaseExpiresAt,
+      },
+      body: JSON.stringify(call),
+    });
+    try {
+      response = await input.transport(release, request);
+    } catch (e) {
+      // A refusal the transport itself words (a script not deployed) is the answer; anything else is an entry not reached.
+      if (e instanceof ControlPlaneError || e instanceof SubstratError) throw e;
+      throw new ControlPlaneError(502, `release ${digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    }
+  } finally {
+    // The script has answered, or nothing was sent: the start no longer holds a revoke back. Best-effort,
+    // since a row left behind only holds a revoke until its lease runs out.
+    await input.admin.endOutsideConnectorStart?.(start.startId).catch(() => undefined);
+  }
+  const broken = (why: string) => new ControlPlaneError(502, `release ${digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
+  if (response.status === OUTSIDE_CONNECTOR_START_EXPIRED_STATUS && response.headers.get(OUTSIDE_CONNECTOR_START_REFUSED_HEADER) === 'expired') {
+    await discard(response.body);
+    throw substratError('unavailable', `release ${digest} of outside connector '${input.provider}' was reached after its start lease ran out, so nothing of it ran; try again`, {
+      reason: OUTSIDE_CONNECTOR_START_EXPIRED_REASON,
     });
   }
-  const request = new Request(`https://${input.provider}.outside-connector.invalid${outsideConnectorCallPath(role)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [OUTSIDE_CONNECTOR_PROTOCOL_HEADER]: String(release.manifest.protocolMajor) },
-    body: JSON.stringify(call),
-  });
-  let response: Response;
-  try {
-    response = await input.transport(release, request);
-  } catch (e) {
-    // A refusal the transport itself words (a script not deployed) is the answer; anything else is an entry not reached.
-    if (e instanceof ControlPlaneError || e instanceof SubstratError) throw e;
-    throw new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
-  }
-  const broken = (why: string) => new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
   if (response.status !== 200) {
     await discard(response.body);
     throw broken(`status ${response.status}`);
