@@ -12,6 +12,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-73: the platform's bookkeeping reads as one access row a pass; both adapters write it.
   'ACCESS_SUMMARY_METHOD',
   'ACTIVE_CONTENT_TYPES',
+  // K-70: the admin log's whole archive in the lake, sealed per owner.
+  'ADMIN_ARCHIVE_KEYS_DDL',
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
@@ -169,6 +171,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_CLAIMS_DDL',
   // K-68 (directory split), step 3a: the crossing ledger, built by both adapters' directories.
   'DIRECTORY_CROSSINGS_DDL',
+  'DIRECTORY_LAKE_ARCHIVED',
+  'DIRECTORY_LAKE_ARCHIVE_VERSION',
   // D-78: the tables each lake data set reads; a directory object's export leaves them out.
   'DIRECTORY_LAKE_DATASETS',
   // K-70: the backfill route's data set enum and the control plane's switch.
@@ -457,6 +461,9 @@ export const INDEX_VALUE_EXPORTS = [
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
+  // D-92 Q3: support grants, one store both adapters' directories run.
+  'SUPPORT_GRANTS_DDL',
+  'SUPPORT_GRANT_LIVE_MAX',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
   // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
@@ -529,6 +536,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
   'addUpdatedStampPlans',
+  'adminArchiveKeyRecords',
+  'adminArchiveOwnerOf',
   'admissionBackoffMs',
   'admissionMissOutcome',
   // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
@@ -598,6 +607,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSameAttachmentGate',
   'assertSessionUsable',
   'assertSpineTablesBuilt',
+  'assertSupportGrantWindow',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -799,6 +809,8 @@ export const INDEX_VALUE_EXPORTS = [
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
   'delegationStampOf',
+  // D-89 (row 14): a person's call through a peer, with the keys delegated through a binding resolved; both adapters apply it.
+  'delegationThroughBindings',
   // #3691: a vertical's AsyncAPI 3 event contract, built at run time for the reference its /api/docs serves (vertical-host).
   'deliveryContractOf',
   // #3639 (D-83): the environment whose broker a scope hands off to, or none: connectionReachIn's rule.
@@ -916,6 +928,7 @@ export const INDEX_VALUE_EXPORTS = [
   'forgetVerticalWireAuth',
   'frozenClock',
   'generateSealingKeyPair',
+  'giveSupportGrant',
   'globalFetch',
   'grantEntityShapeIn',
   'grantEntityShapeOnceIn',
@@ -976,6 +989,7 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isAcceptedReadSignals',
   'isActiveContentType',
+  'isAdminArchiveOwner',
   // K-81: a process another app started by a queued call, its starter read back each step.
   'isAppStarter',
   'isAppStoreProofMinter',
@@ -1064,6 +1078,7 @@ export const INDEX_VALUE_EXPORTS = [
   'listScopeStoreStorageRows',
   'listStaleScopeRows',
   'listStaleScopeTakeRows',
+  'listSupportGrants',
   'listSystemSwitchRecords',
   'listVerticalOwnerRows',
   'listedPromoteRefusal',
@@ -1167,6 +1182,7 @@ export const INDEX_VALUE_EXPORTS = [
   'openCrossingsIn',
   'openEnvironmentSecretRows',
   'openSealed',
+  'openSupportRead',
   'openVerticalOwnerRow',
   // D-93 Q4: a recorded connection opens only for a caller that can answer from the recording.
   'openedRecorded',
@@ -1479,6 +1495,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeFindingRule',
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
+  'revokeSupportGrant',
   'rowCountTable',
   'rowSequencesOf',
   'rowlessAttachmentIds',
@@ -1527,6 +1544,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scriptMajorOf',
   // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
   'scrubbedPeerRecordingOf',
+  'sealAdminArchive',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
   'sealingKeysForReach',
