@@ -272,7 +272,7 @@ Handoffs with a short shelf life by design. They become `historical` once consum
 
 | document | status | |
 |---|---|---|
-| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `proposed` | Inventory of what the dashboard's own ControlPlaneDO holds, and the phased plan with rollback for moving it to the shared directory (#1343). Nothing here has been run. |
+| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `building` | Inventory of what the dashboard's own ControlPlaneDO holds and serves, and the phased plan with rollback for retiring it into the tenants' directory objects through the shared directory (#1343, K-68). No phase has been run in any environment. |
 | [dashboard-ui.md](briefs/dashboard-ui.md) | `historical` | Visual UI brief handed to a design tool. Consumed. |
 | [first-flow.md](briefs/first-flow.md) | `historical` | The first end-to-end flow. Milestone completed. |
 | [model-package-adoption.md](briefs/model-package-adoption.md) | `historical` | What an external adopter can generate from Substrat's model packages, and what it still cannot. Re-derived 2026-09-09. |
