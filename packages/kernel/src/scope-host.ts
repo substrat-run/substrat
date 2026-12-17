@@ -7,7 +7,7 @@ import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
-import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireWalkAudit } from './deployment-wire-auth.js';
+import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -3161,9 +3161,16 @@ export interface HostAdmin {
   /**
    * Audit one pass of the fleet walk (RFC wire-signing follow-on 4) as `walkWireAuth`: a person's act,
    * dry run or applied. Each script the pass changed writes its own `recordWireAuth` row as well, with
-   * its record, in one directory transaction.
+   * its record, in one directory transaction. An applied pass also moves the down channel's own
+   * record (`wireDownChannel`) in the transaction that writes the row (K-70).
    */
   recordWireWalk?(actor: PlatformActorId, entry: WireWalkAudit): Promise<void>;
+  /**
+   * The down channel the newest applied fleet walk pass gave (`WireDownChannelRecord`), or null while
+   * none is recorded: what an upload and the next pass follow (RFC wire-signing follow-on 7). Read from
+   * its own record, never from the admin log, which may keep only a window (K-70). Access-logged (K-24).
+   */
+  wireDownChannel?(actor: PlatformActorId): Promise<WireDownChannelRecord | null>;
   /**
    * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
    * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest

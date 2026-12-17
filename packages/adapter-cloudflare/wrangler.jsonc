@@ -57,6 +57,8 @@
       { "name": "LISTED_LIVE_SCOPE", "class_name": "ListedLiveScopeDO" },
       // #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts.
       { "name": "SIGNALS_SCOPE", "class_name": "SignalsScopeDO" },
+      // K-82: the contract-test scope with its roles declared its own (scope-membership suite).
+      { "name": "OWN_ROLES_SCOPE", "class_name": "OwnRolesScopeDO" },
       // #2055: a scope class whose one module's consumer can be held mid-handler.
       { "name": "CAUSED_BY_SCOPE", "class_name": "CausedByScopeDO" },
       // #1705: the cross-vertical suite's two deployments, one class per vertical, over a
@@ -378,6 +380,10 @@
     {
       "tag": "v49",
       "new_sqlite_classes": ["SignalsScopeDO"]
+    },
+    {
+      "tag": "v50",
+      "new_sqlite_classes": ["OwnRolesScopeDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).
