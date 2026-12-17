@@ -45,6 +45,7 @@ import {
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
   findingsContractSuite,
+  supportGrantContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
   findingsAtomicContractSuite,
@@ -897,6 +898,15 @@ storeProofContractSuite('adapter-cloudflare', async (scopeStores) => {
 });
 
 findingsContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
+supportGrantContractSuite('adapter-cloudflare', async () => {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     controlPlane: env.CONTROL_PLANE,

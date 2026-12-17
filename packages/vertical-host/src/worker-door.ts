@@ -507,7 +507,7 @@ export interface DoorPeople {
    * registered manifests. An entry of the person's own keys (`'own'`, #3360) caps nothing here: the
    * peer door has no per-tool gate, so they never reach it, as the issuer refuses a peer exchange for them.
    */
-  delegations: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
+  delegations: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
 }
 
 /**
@@ -515,10 +515,27 @@ export interface DoorPeople {
  * names it there (absent `channels` is `mcp` alone, as for a delivered grant).
  */
 function peerDelegationCeiling(delegations: DoorPeople['delegations'], actor: string): ReadonlySet<string> | null {
+  // An entry naming a contract (D-89, row 14) names no app, so it is never this one's by name.
   const entries = delegations.filter(
     (d): d is typeof d & { permissions: readonly string[] } => d.actor === actor && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
   );
   return entries.length === 0 ? null : new Set(entries.flatMap((d) => d.permissions));
+}
+
+/**
+ * D-89 (row 14): the keys each contract this vertical delegates through may carry on the `peer`
+ * channel, one entry per contract. Whichever install a tenant bound here for it may act with them;
+ * the scope host is what checks the binding.
+ */
+function contractDelegations(delegations: DoorPeople['delegations']): { contract: string; keys: ReadonlySet<string> }[] {
+  const out = new Map<string, Set<string>>();
+  for (const d of delegations) {
+    if (d.contract === undefined || d.permissions === 'own' || !(d.channels ?? []).includes('peer')) continue;
+    const keys = out.get(d.contract) ?? new Set<string>();
+    for (const k of d.permissions) keys.add(k);
+    out.set(d.contract, keys);
+  }
+  return [...out].map(([contract, keys]) => ({ contract, keys }));
 }
 
 /** The scope-local verbs a dependent seats and unseats a person's roles with (#3161). */
@@ -1150,7 +1167,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * not say which client it is fails closed, as `unavailable`.
    */
   const delegatedPeer = (master: DoorPeople): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // A push pinned to the tenant registers `<tenantSlug>/<slug>`: the same master, spelled as
       // `substrat.calls` and the peer door spell it.
       const callerVertical = samePeerVertical(caller.vertical, master.master, caller.tenantSlug ?? null) ? master.master : caller.vertical;
@@ -1173,7 +1190,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
       // Admitted only from the master, whose entry was found above.
-      return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+      return answer.admitted ? {
+        ...answer,
+        scope: answer.scope.filter((k) => ceiling!.has(k)),
+        ...(facts?.boundHost === true || facts?.oneOwner === true ? {} : { readOnly: true as const }),
+      } : answer;
     };
 
   /**
@@ -1187,20 +1208,32 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
     async (env, node, caller, token, facts) => {
       // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
-      const actor = delegations.find((d) => samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
+      const actor = delegations.find((d) => d.actor !== undefined && samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
       const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
-      if (actor === undefined || ceiling === null) return { admitted: false, reason: 'not-delegated' };
-      const asked = await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor });
+      // D-89 (row 14): an entry naming a contract delegates to whichever install a tenant bound here for it.
+      // The door cannot read the bindings; it hands the keys on as `bound`, and the scope host counts them
+      // only once it finds this caller's install bound for that contract (`delegationThroughBindings`).
+      const throughContracts = contractDelegations(delegations);
+      if (ceiling === null && throughContracts.length === 0) return { admitted: false, reason: 'not-delegated' };
+      // The client to verify the token's actor against: the named app's, or, for a contract, the calling install's own.
+      const asked = actor !== undefined
+        ? await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor })
+        : await actorsOf(node, caller.vertical, 'door-caller-client-unavailable', { caller: caller.vertical }, caller.scope);
       if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
       const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
       const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
       if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
       const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
       if (principal === null) return { admitted: false, reason: 'unknown' };
+      const delegated = subject.delegation.scope;
+      const bound = throughContracts
+        .map((c) => ({ contract: c.contract, keys: delegated.filter((k) => c.keys.has(k)) }))
+        .filter((c) => c.keys.length > 0);
       return {
         admitted: true,
         principal: principalId.parse(principal),
-        scope: subject.delegation.scope.filter((k) => ceiling.has(k)),
+        scope: ceiling === null ? [] : delegated.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
         actor: subject.delegation.actor,
         ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
       };

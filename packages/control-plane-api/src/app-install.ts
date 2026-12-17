@@ -27,8 +27,13 @@ import type { HostnameBindingRow, TenantPlane } from './tenant-plane.js';
 
 export * from './tenant-plane.js';
 
+// Keep the scope resumable until the publisher ships a version that can confirm setup.
+export class UnsupportedIssuerVersion extends Error {}
+
 /** What an install on the plane needs: the app, the names it goes by, and who owns it. */
 export interface PlaneInstallInput {
+  /** The dashboard requires explicit administrator confirmation for this install. */
+  issuer?: boolean | undefined;
   /** The version whose settings the CLI install validated before provisioning. */
   expectedProdVersionId?: string;
   /** An active, unbound home already completed provisioning and activation. */
@@ -279,6 +284,7 @@ export async function provisionOnPlane(
   cp: TenantPlane,
   input: PlaneInstallInput,
   step: RunInstallStep = unrecorded,
+  resume = false,
 ): Promise<ProvisionOutcome> {
   const nameSlug = slugify(input.name);
   const scopeTail = input.appScopeId.toLowerCase().slice(-6);
@@ -314,15 +320,29 @@ export async function provisionOnPlane(
   // The vertical round-trip: tenant stores minted + bound and /internal/provision called
   // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
   // recorded on this step, so the diagnosis survives the toast.
-  const provision = (ownerEmail?: string) =>
-    cp.provisionInstance(input.verticalSlug, {
+  const provision = async (ownerEmail?: string) => {
+    const issuer = input.issuer;
+    const send = (deliver: boolean) => cp.provisionInstance(input.verticalSlug, {
       scopeId: input.appScopeId,
       owner: input.owner,
       slug,
       name: input.name,
-      ...(Object.keys(config).length > 0 ? { config } : {}),
+      ...(deliver && Object.keys(config).length > 0 ? { config } : {}),
       ...(ownerEmail ? { ownerEmail } : {}),
     });
+    // A previous attempt can already be live. Ask before replaying any settings
+    // so edits made directly in the issuer are kept even after a lost response.
+    const probe = issuer && resume;
+    let ack = await send(!probe);
+    if (probe && ack?.result?.administratorReady === 'false') ack = await send(true);
+    if (issuer && ack?.result?.administratorReady === undefined) {
+      throw new UnsupportedIssuerVersion('This issuer version does not support administrator confirmation. Update the issuer and resume installation.');
+    }
+    if (issuer && ack?.result?.administratorReady !== 'true') {
+      throw new Error('The issuer did not confirm administrator setup. Check the installed version and retry.');
+    }
+    return ack;
+  };
   // #3723: the seat is reserved for the installer's verified address, so their first sign-in
   // claims it whenever it comes, with no window to miss. A vertical that cannot reserve refuses
   // with 501 before it writes a seat, or after recording a window; either way provisioning again
