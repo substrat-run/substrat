@@ -327,9 +327,9 @@ describe('erasing a person whose rows are spread across partitions', () => {
   });
 
   it('finishes an erasure whose claim release failed, when it is run again', async () => {
-    const DEE = { email: 'dee@people.test', password: 'people-pass-4', name: 'Dee' };
-    await auth.api.signUpEmail({ body: DEE });
-    const id = ((await homeOf(DEE.email)).prepare('SELECT id FROM user WHERE email = ?').get(DEE.email) as { id: string }).id;
+    const ERIN = { email: 'erin@people.test', password: 'people-pass-4', name: 'Erin' };
+    await auth.api.signUpEmail({ body: ERIN });
+    const id = ((await homeOf(ERIN.email)).prepare('SELECT id FROM user WHERE email = ?').get(ERIN.email) as { id: string }).id;
     let failures = 1;
     const flaky = {
       ...people,
@@ -342,8 +342,8 @@ describe('erasing a person whose rows are spread across partitions', () => {
     await expect(adminErasePerson(issuer, flaky, id, 'some-administrator')).rejects.toThrow('reset');
     expect(await adminErasePerson(issuer, flaky, id, 'some-administrator')).toEqual({ erased: id });
     expect(naming(id)).toEqual([]);
-    expect(findClaim(sqlOver(await homeOf(DEE.email)), 'email', DEE.email)).toBeUndefined();
-    await expect(auth.api.signUpEmail({ body: DEE })).resolves.toMatchObject({ user: { email: DEE.email } });
+    expect(findClaim(sqlOver(await homeOf(ERIN.email)), 'email', ERIN.email)).toBeUndefined();
+    await expect(auth.api.signUpEmail({ body: ERIN })).resolves.toMatchObject({ user: { email: ERIN.email } });
   });
 
   it('refuses an id nobody holds, and the last administrator counted across every partition', async () => {
