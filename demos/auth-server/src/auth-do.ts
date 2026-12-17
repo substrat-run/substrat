@@ -834,7 +834,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       try {
         const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
         await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
-        return this.applyConfig(entries);
+        return await this.applyConfig(entries);
       } catch {
         return 'Could not create the administrator. Check the email and password and save again.';
       }
@@ -843,7 +843,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return result;
   }
 
-  private applyConfig(entries: ConfigEntry[]) {
+  private async applyConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
     // `substrat:resources:<scope>` is not config but the platform's registration of a
     // vertical's MCP endpoint (#1619, `resources.ts`). It becomes rows in `oauth_resource`,
     // which is the registry the plugin reads, and is NOT also kept as a `cfg:` row: one
