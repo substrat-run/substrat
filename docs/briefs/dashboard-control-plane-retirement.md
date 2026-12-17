@@ -98,7 +98,7 @@ Rollback: switch the shadow read off. Nothing reads its result.
 
 ### Phase 4 — continuous copy, local to shared
 
-Code: an idempotent per-team copy, keyed on the local ids, through the privileged path: the tenant with its status (the dashboard scope row is **not** copied; see Decisions), the identity pool and links, role definitions, tuples (a revocation is copied as a revocation and never resurrects a grant), entitlements, orgs, and the GitHub connections (below). It runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten.
+Code: an idempotent per-team copy, keyed on the local ids, through the privileged path: the tenant with its status (the dashboard scope row is **not** copied; see Decisions), the identity pool and links, orgs, and the GitHub connections (below). Role definitions, tuples and entitlements are **not** copied: they stay the dashboard scope's and never become tenant-wide rows in the shared directory (Decisions, 2026-12-17). It runs after every local tenant-level write, at the same hook as the fan-out, and as a paged staff sweep. It replaces the `/api/me` mirror. A row only the shared side holds is **reported, never deleted**: the builder plane writes some of them. A conflict is reported, never overwritten.
 
 Steps: run the sweep in the test environment and paste the phase-0 inventory totals; then production.
 
@@ -110,7 +110,7 @@ A person reviews every conflicting identity link. The truth is the principal on 
 
 ### Phase 6 — cut over, with a fallback and a reverse copy
 
-Code: a deployment variable selects the shared directory for the dashboard's host. Login reads shared; **when shared has no active membership for a login and local does, the local answer is used and `dashboard.directory-fallback` is logged.** That is what keeps every signed-in user resolving. Scope admission reads the shared tenant status and the scope's own receipt, the status cached 60 seconds (Decisions). Writes go to the shared directory, and the phase-4 copy runs in reverse, shared to local, so the local directory stays a valid rollback target.
+Code: a deployment variable selects the shared directory for the dashboard's host. Login reads shared; **when shared has no active membership for a login and local does, the local answer is used and `dashboard.directory-fallback` is logged.** That is what keeps every signed-in user resolving. Scope admission reads the shared tenant status and the scope's own receipt, the status cached 60 seconds (Decisions). Writes of what phase 4 copies go to the shared directory, and that copy runs in reverse, shared to local, so the local directory stays a valid rollback target. Role definitions, tuples and entitlements are in neither direction.
 
 Steps: in the test environment, sign in as an existing member, switch team, create a team, invite and accept, remove a member, leave, delete a team, list GitHub repositories, create and update an app; paste pass or fail per step. The same in production on a team staff own. Daily, paste the fallback count and the inventory in both directions.
 
@@ -171,7 +171,7 @@ Where the text above or below differs, these hold.
 - The dashboard reaches the tenant objects through the shared directory now, since a tenant object has
   one writer, and points at the object after step 3f.
 - Roles, tuples and entitlements stay owned by the dashboard scope, never tenant-wide rows. Phase 4 does
-  not copy them as such.
+  not copy them.
 - The new cross-script Durable Object binding stays out of wrangler config until the owner says go.
 - GitHub connections are re-sealed during the copy: opened with the dashboard's key inside the dashboard
   worker, and sealed under the control plane's key. No key sharing and no reconnect. This replaces
@@ -190,6 +190,9 @@ Settled with the earlier revision:
 - **The local admin and access logs** are exported privately, before 7b, to a staff-only storage location; the export is kept 90 days and then deleted. The rows themselves go with the class in 7b.
 - **The dashboard scope has no row in the shared `scopes` table** (`scope-local-permissions.md` §9 question 4). It is admitted on the team's tenant status in the shared directory plus the scope's own `provisioned_for` receipt, which names its tenant and refuses any other. A team has exactly one dashboard scope, created and removed with it, so the tenant's status carries its whole lifecycle. With no row, no shared enumerator ever meets a scope that no dispatched script serves, and phase 2's enumerator guard is a backstop rather than a rule every future enumerator must remember. Nothing in front of the dashboard checks lifecycle, so the dashboard reads the tenant's status itself, once per sign-in and team switch, cached for **60 seconds**: suspending or deleting a team takes effect within that window, not on the very next request. Staff tools that need the dashboard scopes derive them from the team list, one per team.
 
-No question is open.
+One design question is open, and has to be answered before phase 4: today those role definitions, tuples
+and entitlements are written in the local directory and projected into the scope. Where later grants and
+revocations are written once the local directory goes (7a), and how a rollback keeps them, is not
+designed here.
 
 [#1343]: https://github.com/substrat-run/substrat/issues/1343
