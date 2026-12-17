@@ -979,6 +979,13 @@ export const api = {
   /** #3628: one trace through the team's apps, read around the request's time. */
   trace: (teamId: string, traceId: string, atMs: number): Promise<TraceView> =>
     teamApi(teamId).getTrace({ traceId, at: new Date(atMs).toISOString() }),
+  /**
+   * D-92 Q3: a trace of another team's, read as the developer of one of its apps under the support
+   * grant that team gave. Only the granted app's hops come back; the plane refuses outside the
+   * grant's time.
+   */
+  supportTrace: (teamId: string, grantorTeamId: string, grantId: string, traceId: string, atMs: number) =>
+    teamApi(teamId).getSupportTrace({ traceId, grantorTeamId, grantId, at: new Date(atMs).toISOString() }),
   appInvocationEvents: (teamId: string, scopeId: string, invocationId: string) =>
     teamApi(teamId).readAppInvocation({ scopeId, invocationId }) as Promise<InvocationEvents>,
   appDenials: (teamId: string, scopeId: string, opts: { until?: string; limit?: number } = {}) =>
