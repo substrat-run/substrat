@@ -3,7 +3,7 @@ id: K-82
 date: 2026-12-17
 layer: kernel
 title: "A scope whose roles are its own effects membership in its own store, with the removal fence beside the role"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-22"]
 tracking: ["#1343"]
@@ -11,12 +11,12 @@ tracking: ["#1343"]
 
 # K-82 — A scope whose roles are its own effects membership in its own store, with the removal fence beside the role
 
-> **Proposed 2026-12-17.** The owner decided on 2026-12-17 that the dashboard's later permission
-> writes are made in the dashboard scope itself, by a scope-level membership executor, and asked
-> for this record before any of its code
-> ([dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md), phase 2b).
-> Nothing in it is built. What is built is in [target-architecture.md](../target-architecture.md),
-> and only there.
+> **Proposed 2026-12-17, ratified 2026-12-17.** The owner decided on 2026-12-17 that the dashboard's
+> later permission writes are made in the dashboard scope itself, by a scope-level membership executor,
+> asked for this record before any of its code
+> ([dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md), phase 2b),
+> and answered its three questions as recommended the same day. What is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
 
 **The membership executor gains a second level, `scope`, for a scope whose roles are its own.** K-22
 put membership in the directory and refused it in the scope, because membership there is a
@@ -149,10 +149,12 @@ them. This record adds the first and reuses the second.
   the same millisecond after a removal lands; a stale copy after a newer one
   changes nothing; and a scope-level mount on a projected scope is refused.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommended |
+The owner answered all three on 2026-12-17, each as recommended.
+
+| | Question | Answer |
 |---|---|---|
-| Q1 | Does a removal at scope level drop the five-minute skew, so someone removed can be invited back at once? | Yes: the fence and the request are positions in one scope's event order, which only grows, so no clock is compared and the skew protects nothing there |
+| Q1 | Does a removal at scope level drop the five-minute skew, so someone removed can be invited back at once? | Yes. The fence and the request are positions in one scope's event order, which only grows, so no clock is compared; an add requested after a removal lands at once |
 | Q2 | Where are a scope-level write's admin rows kept: in the scope, beside the role, or in the tenant's directory, as the tenant level keeps them? | In the scope, beside the role, written in the same task, with the same `actor`, `onBehalfOf` and `causedBy` |
 | Q3 | Which scopes may mount it? | Only a scope whose roles its own host declares, which is the dashboard's today. Another host opts in by declaring its roles its own |
