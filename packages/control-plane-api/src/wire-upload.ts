@@ -76,6 +76,8 @@ export type WireDownChannelVerdict = { readonly give: 'signed-only' } | { readon
 /** Why a script is given `dual` though the flip's gate holds: what its own bundle cannot serve. Fixed sentences. */
 export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
   envelope: 'it was uploaded without the platform entry, so it verifies nothing: push it again',
+  versionOne:
+    'its entry verifies version 1 only, so it would refuse every call the signers send on version 2, which today it serves on the shared credential beside it: push it again',
   streamMarker: 'its entry does not verify the stream marker, so it would refuse every signed streamed attachment upload: push it again',
   nonceStore:
     'its bundle carries no nonce store, so it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
@@ -87,13 +89,15 @@ export const WIRE_SIGNED_ONLY_SCRIPT_HOLDS = {
  * What keeps one script's bundle from serving `signed-only`, from what its record states (or its
  * upload read): the platform's entry, one that verifies the stream marker, and the scope's nonce store.
  * Empty when it can. The lists, the same for every script, are the gate's. An entry that verifies
- * version 1 only serves `signed-only` while the signers send version 1, and the version 2 preflight
- * holds them there while any live script records it (K-66), so it is not held here.
+ * version 1 only is held too (K-66): the signers send version 2 in both environments, which such an
+ * entry refuses as malformed, so the shared credential beside the call is all that serves it today. An
+ * idle one writes no line its own counts could hold it on.
  */
 export function wireSignedOnlyHolds(entry: Pick<WireAuthRecord, 'envelope' | 'streamMarker' | 'nonceStore'>): string[] {
   const H = WIRE_SIGNED_ONLY_SCRIPT_HOLDS;
   const held: string[] = [];
   if (entry.envelope === null) held.push(H.envelope);
+  if (entry.envelope === 1) held.push(H.versionOne);
   if (entry.streamMarker !== 1) held.push(H.streamMarker);
   if (entry.nonceStore !== 1) held.push(H.nonceStore);
   return held;

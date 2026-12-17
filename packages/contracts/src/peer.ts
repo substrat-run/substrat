@@ -71,22 +71,28 @@ const noDuplicates = <T>(items: readonly T[]): boolean => new Set(items).size ==
  * name admits nothing (the door answers `not_found`, as for any caller), and `lint:permissions`
  * reports it.
  */
-export const peerSpec = z.object({
-  vertical: verticalSlug,
-  operations: z
-    .array(z.string().min(1))
-    .max(PEER_OPERATIONS_MAX)
-    .refine(noDuplicates, { message: 'a peer lists each operation at most once' }),
-  permissions: z
-    .array(permissionKey)
-    .min(1, {
-      message:
-        'a peer holds at least one key — an entry that grants nothing declares nothing (a receive-only ' +
-        'peer names the key its deliveries are gated by)',
-    })
-    .max(PEER_PERMISSIONS_MAX)
-    .refine(noDuplicates, { message: 'a peer lists each permission at most once' }),
-});
+export const peerSpec = z
+  .object({
+    vertical: verticalSlug,
+    operations: z
+      .array(z.string().min(1))
+      .max(PEER_OPERATIONS_MAX)
+      .refine(noDuplicates, { message: 'a peer lists each operation at most once' }),
+    permissions: z
+      .array(permissionKey)
+      .max(PEER_PERMISSIONS_MAX)
+      .refine(noDuplicates, { message: 'a peer lists each permission at most once' }),
+  })
+  // A peer holds at least one key, except a NAME-ONLY entry (no operation, no key, D-89): it grants
+  // nothing and admits no call, and only keeps the app's name here, so a caller pushed pinned to its
+  // tenant (`<tenantSlug>/<slug>`) is still read as `<slug>`, the name its bound markers and its
+  // switch-off were recorded under. An entry with operations and no key could only ever be refused.
+  .refine((p) => p.permissions.length > 0 || p.operations.length === 0, {
+    message:
+      'a peer allowlisted for operations holds at least one key (a receive-only peer names the key its ' +
+      'deliveries are gated by; a name-only entry names no operation and no key)',
+    path: ['permissions'],
+  });
 export type PeerSpec = z.infer<typeof peerSpec>;
 
 /**
@@ -226,6 +232,12 @@ export const contractBindingTo = z.object({
   /** The tenant's slug, by which the target reads a pinned caller's name as its `peers` spells it. */
   tenantSlug: z.string().min(1).optional(),
   contracts: z.array(z.string().min(1)).min(1),
+  /**
+   * D-89 (row 14 step 3-3): of `contracts`, those the caller's running version uses with personal data.
+   * The target marks each beside its bound marker; an offered operation's personal fields reach a bound
+   * caller only for a contract marked so. Absent from an older platform: none is.
+   */
+  personal: z.array(z.string().min(1)).optional(),
 });
 
 /** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */

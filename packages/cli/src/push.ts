@@ -712,9 +712,13 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
       connections: (manifest.connections ?? []).map(({ provider, bind }) => ({ provider, ...(bind === 'on-request' ? { bind } : {}) })),
       // #3161: the delegations, so the control plane can hold registry.delegations to them and tell
       // "delegates to nobody" from an older CLI. Sent on every module, empty when it delegates nothing.
-      delegations: (manifest.delegations ?? []).map(({ actor, permissions, channels }) => ({
+      delegations: (manifest.delegations ?? []).map(({ actor, contract, permissions, channels }) => ({
+        // D-89 (row 14): a delegation names one app (`actor`) or one contract the vertical offers
+        // (`contract`); the control plane refuses a row carrying neither, so both are sent as written.
+        ...(actor !== undefined ? { actor } : {}),
+        ...(contract !== undefined ? { contract } : {}),
         // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
-        actor, permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
+        permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
       })),
       // D-89 (row 14 step 3-2): the offers, so the control plane can hold registry.offers to them and
       // read the keys each opens. Sent on every module, empty when it offers nothing.

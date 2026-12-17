@@ -238,7 +238,7 @@ import {
 } from '@substrat-run/contracts';
 import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, withUpstreamReference } from '@substrat-run/contracts';
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
-import { ENGINE_ENTITLEMENT_KEYS, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
+import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
 import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
@@ -2013,7 +2013,10 @@ const addSiblingScopeBody = z.object({
  * not: the version declares no such setting, or it is a model choice, which is priced and judged against
  * the platform's catalogue where an install's is set.
  */
-export function environmentSettingKind(manifestJson: string | null, key: string): 'plain' | 'secret' | { refused: string } {
+export function environmentSettingKind(manifestJson: string | null, key: string, issuer: boolean): 'plain' | 'secret' | { refused: string } {
+  if (issuer && key === 'ADMIN_PASSWORD') {
+    return { refused: 'Set ADMIN_PASSWORD through the installed app’s administrator setup.' };
+  }
   let specs: EnvVarSpec[] = [];
   try {
     const parsed = z.array(envVarSpec).safeParse(manifestJson ? (JSON.parse(manifestJson) as { envSpec?: unknown }).envSpec : undefined);
@@ -2028,6 +2031,8 @@ export function environmentSettingKind(manifestJson: string | null, key: string)
 }
 
 const configureInstanceBody = z.object({
+  installer: principalIdSchema.optional(),
+  predecessor: principalIdSchema.optional(),
   entries: z.array(z.object({ key: z.string().min(1), value: z.string() })).min(1),
 });
 
@@ -3017,6 +3022,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/bound-installs$/, pin: 'path' },
   // D-84: the tenant's plugin installs and the host each is bound to, for the dashboard's app list.
   { method: 'GET', re: /\/tenants\/[^/]+\/plugin-hosts$/, pin: 'path' },
+  // D-89 (row 14): the installs bound to this one for contracts, which a delegation through a contract reaches.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/contract-bindings-to$/, pin: 'path' },
   // The peer switch (#1706): on is POST, off is DELETE, on the tenant's own scope.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
   { method: 'DELETE', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/peer-grants$/, pin: 'path' },
@@ -9846,6 +9853,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const memberPerson = (p: Principal): PrincipalId | null =>
     p.kind === 'tenant' && p.onBehalfOf ? p.onBehalfOf.principal : null;
 
+  // The dashboard checked the original creator on a settings save. Bind its statement to
+  // the signed tenant credential and the addressed scope, outside user-authored config.
+  const installerSetup = (p: Principal, scopeId: ScopeId, installer?: string, predecessor?: PrincipalId) => {
+    if (p.kind !== 'tenant' || !p.issuerConfig || !p.onBehalfOf || p.onBehalfOf.impersonation ||
+        p.onBehalfOf.principal !== installer) return {};
+    return { installerSetup: { scopeId, principal: p.onBehalfOf.principal, ...(predecessor ? { predecessor } : {}), expiresAt: Date.now() + 60_000 } };
+  };
+
   /** The scope, its vertical and the acting person, or the answer that refuses the request. */
   const memberTarget = async (c: Context<{ Variables: Vars }>) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -10051,7 +10066,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     try {
       // K-67: the sign-in it delivers, recorded once the instance holds it; one delivery at a time.
       await deliverSignIn({ admin: c.var.admin, actor: c.get('actor') }, tenantId, scopeId, input.entries,
-        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries }, { deadlineMs }));
+        (deadlineMs) => vertical.configureInstance({ tenantId, scopeId, entries: input.entries, ...installerSetup(p, scopeId, input.installer, input.predecessor) }, { deadlineMs }));
     } catch (e) {
       if (e instanceof ControlPlaneError) {
         return relayRefusal(c, e);
@@ -10088,6 +10103,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope) return refuse(c, 'not_found', 'app not found');
     const installs = await boundToThis(c, scope);
     return c.json({ installs, refusal: installBoundRefusal(installs) });
+  });
+
+  // D-89 (row 14): the installs bound to this one for contracts, with the contracts. The dashboard delivers a
+  // delegation through a contract to each of them; a read, recorded as `contractBindingsTo` is.
+  app.get('/tenants/:tenantId/scopes/:scopeId/contract-bindings-to', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    if (!(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId))) return refuse(c, 'not_found', 'app not found');
+    const bindings = await c.var.admin.contractBindingsTo(c.get('actor'), tenantId, scopeId);
+    return c.json({ bindings: bindings.map((b) => ({ callerScopeId: b.callerScopeId, contracts: [...b.contracts] })) });
   });
 
   // D-84: which of the tenant's installs is a plugin, and the install it is bound to.
@@ -13514,6 +13539,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const instance = await retryTransient(() =>
         vertical.provisionInstance({
           ...(input as Parameters<VerticalClient['provisionInstance']>[0]),
+          ...(usesInstallerSetup(slug, registered?.provides, registered?.envSpec)
+            ? installerSetup(c.get('principal'), input.scopeId, input.owner) : {}),
           entitlements,
           identityLinks,
           connectionGrants,
@@ -18539,10 +18566,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const secretKeys = environment?.secrets ?? [];
       if (own.length === 0 && secretKeys.length === 0) return;
       const manifest = await c.var.admin.versionManifest(actor, slug, opts.versionId);
-      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key) === 'string');
+      const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
+      const issuer = usesInstallerSetup(slug, declaration?.provides, declaration?.envSpec);
+      const opening = secretKeys.filter((key) => typeof environmentSettingKind(manifest, key, issuer) === 'string');
       const opened = opening.length === 0 ? {}
         : await c.var.admin.openEnvironmentSecrets(actor, { tenantId, vertical: slug, name: opts.tag }, opening);
-      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key) === 'plain'), ...Object.entries(opened)]
+      const entries = [...own.filter(([key]) => environmentSettingKind(manifest, key, issuer) === 'plain'), ...Object.entries(opened)]
         .map(([key, value]) => ({ key, value }));
       if (entries.length === 0) return;
       const deliverTo = target;
@@ -19812,7 +19841,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!scope?.verticalVersionId) {
       return refuse(c, 'conflict', `the environment '${name}' serves no version yet: serve one, then give it its settings`);
     }
-    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key);
+    const declaration = slug.endsWith('/auth-server') ? await verticalOf(c.var.admin, actor, slug) : undefined;
+    const kind = environmentSettingKind(await c.var.admin.versionManifest(actor, slug, scope.verticalVersionId), key,
+      usesInstallerSetup(slug, declaration?.provides, declaration?.envSpec));
     if (typeof kind === 'object') return refuse(c, 'validation_failed', kind.refused);
     const secret = kind === 'secret';
     if (secret && parsed.data.secret === false) {

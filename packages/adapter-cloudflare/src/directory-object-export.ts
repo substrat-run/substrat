@@ -32,10 +32,15 @@
  * object deletes nothing. The outside copy is written
  * with credentials that cannot delete, so how long it keeps an export is that bucket's own configuration.
  *
- * Residency (K-36): a tenant object in a jurisdiction (`eu`, `us`) is NOT exported, its writes do not
- * arm its alarm, and a skip already armed records why and arms nothing, because the one bucket configured here is not placed in a jurisdiction. A bucket per
- * jurisdiction is a configuration the owner adds; until then the daily directory copy (which already holds
- * every tenant) is what covers them.
+ * Residency (K-36, D-78 as the owner decided on 2026-12-08): each jurisdiction has destinations of its own,
+ * one per jurisdiction. A tenant object in a jurisdiction (`eu`, `us`) is exported only to that
+ * jurisdiction's bucket in the account (`DIRECTORY_BACKUPS_EU`, `DIRECTORY_BACKUPS_US`) and, where its own
+ * four settings name one, its own copy outside the account; never to the `global` bucket or the `global`
+ * outside copy, which are not placed in it. Its expired exports are deleted from that bucket, and a restore
+ * reads it from there (`directory-object-restore.ts`). A jurisdiction whose bucket is not bound is NOT
+ * exported: its writes do not arm the alarm, and a skip already armed records why and arms nothing. Until
+ * one is bound, the daily directory copy (which already holds every tenant) is what covers them. Binding
+ * one is the owner's step (docs/architecture/directory-object-export.md).
  *
  * Off by default: without the switch, no state table, no trigger and no alarm exist, so an object behaves
  * exactly as before. With it on, each object counts its own changes with triggers (one single-row update
@@ -72,16 +77,53 @@ export interface ExportStore extends ExportSink {
   delete(keys: string[]): Promise<unknown>;
 }
 
+/** One jurisdiction's destinations: the copy in the account, and the copy outside it or null. */
+export interface ExportDestination {
+  inAccount: ExportStore;
+  outside: ExportSink | null;
+}
+
+/** A jurisdiction other than `global`, which has destinations of its own or none (K-36, D-78). */
+export type ResidentJurisdiction = Exclude<Jurisdiction, 'global'>;
+
 export interface DirectoryObjectExportConfig {
   /** Shortest time between two exports of one object. */
   intervalMs: number;
   /** How long a failed export is waited out. */
   retryMs: number;
-  /** The copy in the account. */
+  /** The copy in the account, for the registry and every `global` tenant. */
   inAccount: ExportStore;
   /** The copy outside it, or null when none is configured. */
   outside: ExportSink | null;
+  /**
+   * D-78 (owner decision 2026-12-08): a jurisdiction's own destinations, one per jurisdiction. A tenant
+   * object in a jurisdiction is exported only here, never to `inAccount` or `outside`, which are not placed
+   * in it; a jurisdiction with no entry is not exported at all.
+   */
+  jurisdictions?: Partial<Record<ResidentJurisdiction, ExportDestination>>;
 }
+
+/**
+ * The bucket binding each jurisdiction's exports are written to in the account. A jurisdiction's bucket
+ * must be created in that jurisdiction: the binding's name is the only thing this code can check.
+ */
+export const DIRECTORY_EXPORT_BUCKET_BINDING: Readonly<Record<Jurisdiction, string>> = {
+  global: 'DIRECTORY_BACKUPS',
+  eu: 'DIRECTORY_BACKUPS_EU',
+  us: 'DIRECTORY_BACKUPS_US',
+};
+
+/**
+ * The prefix of each jurisdiction's four outside-copy settings (`…URL`, `…REGION`, `…KEY_ID`, `…SECRET`).
+ * `global`'s is the one the export has always read.
+ */
+export const DIRECTORY_EXPORT_OUTSIDE_PREFIX: Readonly<Record<Jurisdiction, string>> = {
+  global: 'DIRECTORY_OBJECT_EXPORT_OUTSIDE_',
+  eu: 'DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_',
+  us: 'DIRECTORY_OBJECT_EXPORT_OUTSIDE_US_',
+};
+
+const RESIDENT_JURISDICTIONS: readonly ResidentJurisdiction[] = ['eu', 'us'];
 
 /** The environment the control plane gives its directory objects; every field optional. */
 export interface DirectoryObjectExportEnv {
@@ -92,34 +134,64 @@ export interface DirectoryObjectExportEnv {
   DIRECTORY_OBJECT_EXPORT_OUTSIDE_REGION?: string;
   DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID?: string;
   DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET?: string;
+  /** D-78: an R2 bucket created in the `eu` jurisdiction, for `eu` tenants' exports. */
+  DIRECTORY_BACKUPS_EU?: R2Bucket;
+  /** D-78: an R2 bucket placed in the `us` jurisdiction, for `us` tenants' exports. */
+  DIRECTORY_BACKUPS_US?: R2Bucket;
+}
+
+/** A bound bucket as the export writes, lists and deletes in it. */
+function bucketStore(bucket: R2Bucket): ExportStore {
+  return {
+    put: (key, body, meta) => bucket.put(key, body, { httpMetadata: meta }),
+    // One page (1000 keys): an object writes one export a day, so about 36 are there at once.
+    list: async (prefix) => (await bucket.list({ prefix })).objects.map((o) => o.key),
+    delete: (keys) => bucket.delete(keys),
+  };
+}
+
+/** A jurisdiction's outside copy, only with its URL and both credentials. */
+function outsideOf(env: object, jurisdiction: Jurisdiction): ExportSink | null {
+  const prefix = DIRECTORY_EXPORT_OUTSIDE_PREFIX[jurisdiction];
+  const read = (name: string): string | undefined => {
+    const v = Reflect.get(env, `${prefix}${name}`) as unknown;
+    return typeof v === 'string' && v !== '' ? v : undefined;
+  };
+  const url = read('URL');
+  const keyId = read('KEY_ID');
+  const secret = read('SECRET');
+  return url && keyId && secret ? s3CompatibleSink({ url, region: read('REGION') ?? 'auto', keyId, secret }) : null;
 }
 
 /**
  * The export's configuration from the environment, or null when it is off. On only with the switch set
- * to `on` AND the in-account bucket bound; the outside copy only with its URL and both credentials.
+ * to `on` AND the in-account bucket bound; the outside copy only with its URL and both credentials. A
+ * jurisdiction has destinations only where its own bucket is bound (`DIRECTORY_EXPORT_BUCKET_BINDING`),
+ * and its outside copy only with its own four settings: `global`'s are never borrowed for it.
  */
 export function directoryObjectExportConfigOf(env: unknown): DirectoryObjectExportConfig | null {
   const e = (env ?? {}) as DirectoryObjectExportEnv;
   if (e.DIRECTORY_OBJECT_EXPORT !== 'on' || !e.DIRECTORY_BACKUPS) return null;
   const hours = Number(e.DIRECTORY_OBJECT_EXPORT_HOURS);
   const intervalHours = Number.isFinite(hours) && hours >= 1 ? hours : DEFAULT_INTERVAL_HOURS;
-  const bucket = e.DIRECTORY_BACKUPS;
-  const inAccount: ExportStore = {
-    put: (key, body, meta) => bucket.put(key, body, { httpMetadata: meta }),
-    // One page (1000 keys): an object writes one export a day, so about 36 are there at once.
-    list: async (prefix) => (await bucket.list({ prefix })).objects.map((o) => o.key),
-    delete: (keys) => bucket.delete(keys),
+  const jurisdictions: Partial<Record<ResidentJurisdiction, ExportDestination>> = {};
+  for (const j of RESIDENT_JURISDICTIONS) {
+    const bucket = Reflect.get(e, DIRECTORY_EXPORT_BUCKET_BINDING[j]) as R2Bucket | undefined;
+    if (bucket) jurisdictions[j] = { inAccount: bucketStore(bucket), outside: outsideOf(e, j) };
+  }
+  return {
+    intervalMs: intervalHours * HOUR_MS,
+    retryMs: DEFAULT_RETRY_MS,
+    inAccount: bucketStore(e.DIRECTORY_BACKUPS),
+    outside: outsideOf(e, 'global'),
+    jurisdictions,
   };
-  const outside =
-    e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_URL && e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID && e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET
-      ? s3CompatibleSink({
-          url: e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_URL,
-          region: e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_REGION ?? 'auto',
-          keyId: e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID,
-          secret: e.DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET,
-        })
-      : null;
-  return { intervalMs: intervalHours * HOUR_MS, retryMs: DEFAULT_RETRY_MS, inAccount, outside };
+}
+
+/** Where an object in `jurisdiction` exports to, or null when that jurisdiction has no destination. */
+export function exportDestinationOf(config: DirectoryObjectExportConfig, jurisdiction: Jurisdiction): ExportDestination | null {
+  if (jurisdiction === 'global') return { inAccount: config.inAccount, outside: config.outside };
+  return config.jurisdictions?.[jurisdiction] ?? null;
 }
 
 // ── state ───────────────────────────────────────────────────────────────────────────────────────
@@ -267,6 +339,10 @@ export function armDirectoryObjectExport(storage: DurableObjectStorage, config: 
 export const retryDelayMs = (config: Pick<DirectoryObjectExportConfig, 'retryMs' | 'intervalMs'>, failures: number): number =>
   Math.min(config.retryMs * 2 ** Math.max(0, failures - 1), config.intervalMs);
 
+/** What the state row says when an export had no copy outside the account to go to. */
+const noOutsideCopy = (jurisdiction: Jurisdiction): string =>
+  jurisdiction === 'global' ? 'no copy outside the account is configured' : `no copy outside the account is configured for jurisdiction ${jurisdiction}`;
+
 function arm(storage: DurableObjectStorage, dueMs: number): void {
   storage.sql.exec(`UPDATE ${STATE_TABLE} SET due_at = ? WHERE id = 1`, new Date(dueMs).toISOString());
   // The earliest of the object's due times, so an export armed for tomorrow does not hold back an expiry due today.
@@ -283,12 +359,13 @@ export interface DirectoryObjectIdentity {
 }
 
 /**
- * Whether this object has anywhere to export to: the registry, and a tenant object bound in the `global`
- * jurisdiction. A write to any other does not arm its alarm, so it is never woken for an export it
- * would only skip. An unbound tenant object has nothing to export yet.
+ * Whether this object has anywhere to export to: the registry, a tenant object bound in the `global`
+ * jurisdiction, and one bound in a jurisdiction that has destinations of its own (`exportDestinationOf`).
+ * A write to any other does not arm its alarm, so it is never woken for an export it would only skip. An
+ * unbound tenant object has nothing to export yet.
  */
-export const exportsFrom = (id: DirectoryObjectIdentity): boolean =>
-  id.kind === 'registry' || (id.tenantId !== null && id.jurisdiction === 'global');
+export const exportsFrom = (id: DirectoryObjectIdentity, config: DirectoryObjectExportConfig): boolean =>
+  id.kind === 'registry' || (id.tenantId !== null && exportDestinationOf(config, id.jurisdiction) !== null);
 
 export type DirectoryObjectExportOutcome =
   | { exported: { key: string; changeSeq: number; bytes: number; outside: boolean } }
@@ -378,7 +455,8 @@ export async function runDirectoryObjectExport(
     return { skipped: 'not-due' };
   }
   if (id.kind === 'tenant' && id.tenantId === null) return { skipped: 'unbound' };
-  if (id.jurisdiction !== 'global') {
+  const to = exportDestinationOf(config, id.jurisdiction);
+  if (to === null) {
     // Not re-armed: nothing changes for it until a destination is configured, and a write does not arm
     // it either (`exportsFrom`), so an object at rest is never woken for a skip (D-79).
     sql.exec(`UPDATE ${STATE_TABLE} SET last_error = ? WHERE id = 1`, `not exported: no destination is configured for jurisdiction ${id.jurisdiction}`);
@@ -394,8 +472,8 @@ export async function runDirectoryObjectExport(
   const key = directoryObjectExportKey(id, now, changeSeq);
   const meta = { contentType: 'application/json', contentEncoding: 'gzip' };
   try {
-    await config.inAccount.put(key, body, meta);
-    if (config.outside) await config.outside.put(key, body, meta);
+    await to.inAccount.put(key, body, meta);
+    if (to.outside) await to.outside.put(key, body, meta);
   } catch (e) {
     const reason = `export failed: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500);
     sql.exec(`UPDATE ${STATE_TABLE} SET failures = failures + 1, last_error = ? WHERE id = 1`, reason);
@@ -406,12 +484,12 @@ export async function runDirectoryObjectExport(
   }
   sql.exec(
     `UPDATE ${STATE_TABLE} SET exported_seq = ?, exported_at = ?, exported_key = ?, outside = ?, failures = 0, last_error = ? WHERE id = 1`,
-    changeSeq, now, key, config.outside ? 1 : 0, config.outside ? null : 'no copy outside the account is configured',
+    changeSeq, now, key, to.outside ? 1 : 0, to.outside ? null : noOutsideCopy(id.jurisdiction),
   );
   armDirectoryObjectExport(storage, config, nowMs);
   // After the new export is recorded, so a failure here costs it nothing.
   await deleteExpiredExports(storage, id, config, nowMs);
-  return { exported: { key, changeSeq, bytes: body.byteLength, outside: config.outside !== null } };
+  return { exported: { key, changeSeq, bytes: body.byteLength, outside: to.outside !== null } };
 }
 
 /**
@@ -422,11 +500,19 @@ export async function runDirectoryObjectExport(
  */
 async function deleteExpiredExports(storage: DurableObjectStorage, id: DirectoryObjectIdentity, config: DirectoryObjectExportConfig, nowMs: number): Promise<void> {
   const prefix = exportPrefixOf(id);
+  // The bucket the object's exports were written to. Without one (its jurisdiction's was unbound since),
+  // nothing is listed or deleted, and nothing is armed for it.
+  const store = exportDestinationOf(config, id.jurisdiction)?.inAccount;
+  if (!store) {
+    storage.sql.exec(`UPDATE ${STATE_TABLE} SET expire_at = NULL WHERE id = 1`);
+    armDirectoryObjectAlarm(storage);
+    return;
+  }
   let expireMs: number | null;
   try {
-    const keys = await config.inAccount.list(prefix);
+    const keys = await store.list(prefix);
     const expired = expiredExportKeys(prefix, keys, nowMs);
-    if (expired.length > 0) await config.inAccount.delete(expired);
+    if (expired.length > 0) await store.delete(expired);
     const left = keys.filter((k) => EXPORT_NAME.test(k.slice(prefix.length))).length - expired.length;
     // A second past it: an export goes when it was replaced longer ago than the days it is kept.
     expireMs = left > 1 ? nowMs + DIRECTORY_OBJECT_EXPORT_KEEP_DAYS * 24 * HOUR_MS + 1_000 : null;

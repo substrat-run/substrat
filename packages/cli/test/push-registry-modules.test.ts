@@ -1,3 +1,4 @@
+import { manifestDelegation } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
 import { built, pushed, vertical } from './push-harness.js';
 
@@ -34,6 +35,19 @@ describe.runIf(built)('push carries each module\'s offers (D-89 row 14 step 3-2)
     const manifest = pushed(vertical([{ id: 'helpdesk', offers: [offer] }]));
     expect(manifest.modules?.[0]?.offers).toEqual([offer]);
     expect(manifest.registry.offers).toEqual([{ ...offer, declaredBy: ['helpdesk'] }]);
+  });
+});
+
+describe.runIf(built)('push carries a delegation that names a contract (D-89)', () => {
+  it('sends `contract` on the module row, so the control plane\'s parse admits it', () => {
+    const delegation = { contract: '@acme/lists@1', permissions: ['helpdesk:read'], channels: ['peer'] };
+    const offers = [{ contract: '@acme/lists@1', operations: ['helpdesk/read'], permissions: ['helpdesk:read'] }];
+    const manifest = pushed(vertical([{ id: 'helpdesk', offers, delegations: [delegation] }]));
+    const sent = manifest.modules?.[0]?.delegations ?? [];
+    expect(sent).toEqual([delegation]);
+    // What the control plane parses each module's rows with (`deployModuleDeclaration`): actor xor contract.
+    for (const row of sent) expect(manifestDelegation.safeParse(row).success).toBe(true);
+    expect(manifest.registry.delegations).toEqual([expect.objectContaining({ contract: '@acme/lists@1', declaredBy: ['helpdesk'] })]);
   });
 });
 

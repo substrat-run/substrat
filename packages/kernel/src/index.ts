@@ -291,11 +291,29 @@ export {
   type TransitionTally,
 } from './transition-notes.js';
 export {
+  appDeclarations,
+  appDeclarationsOf,
+  APP_DECLARATIONS_FORMAT,
+  declaredApp,
+  declaredModuleRegistration,
+  moduleDeclaration,
+  moduleDeclarationOf,
+  MODULE_DECLARATION_FORMAT,
+  type AppDeclarations,
+  type DeclaredApp,
+  type JobFacts,
+  type ModuleDeclaration,
+  type ProvisionData,
+} from './module-declaration.js';
+export {
   assertBoundOperations,
+  boundOperationFactsOf,
   checkHeldOperationsOf,
+  declaredOperations,
   operationsFor,
   sharedReadChecksOf,
   undeclaredOperations,
+  type BoundOperationFacts,
   type BoundOperations,
   type HandlerMap,
 } from './module-operations.js';
@@ -900,7 +918,12 @@ export type { BrokerErasure, BrokerErasureTarget } from './broker-erasure.js';
 export { BROKER_TIMING, DeliveryFailure } from './delivery-policy.js';
 export type { BrokerTiming, DeliveryPolicy, DeliveryPolicyInput, FailureClass } from './delivery-policy.js';
 // #3691: the event contract, built at run time too, for the reference a vertical's `/api/docs` serves.
-export { declaredPayloadsOf, deliveryContractOf } from './delivery-contract.js';
+export {
+  declaredPayloadsOf,
+  deliveryContractOf,
+  type ModulePayloads,
+  type StatedPayload,
+} from './delivery-contract.js';
 export type { ContractManifest, DeclaredPayloads } from './delivery-contract.js';
 // #3474: what a delivery broker reports — a point per step, and its state on change.
 export {
@@ -1188,6 +1211,7 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export { withPersonalUses, withPersonalUsesOfTargets } from './contract-binding-personal.js';
 export {
   admitImport,
   admitPeer,
@@ -1203,6 +1227,7 @@ export {
   contractListOf,
   contractsColumnAfter,
   contractsColumnOf,
+  delegationThroughBindings,
   contractsToInstalls,
   peerBindingOf,
   peopleColumnAfter,
