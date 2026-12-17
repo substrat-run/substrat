@@ -96,6 +96,7 @@ import {
 } from './identity-mirror.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
+import { directoryFor } from './directory-shadow.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -236,6 +237,19 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * every team's scope. Unset ⇒ the route answers 404 (`directory-inventory.ts`'s gate).
    */
   PROJECTION_RECONCILE_TOKEN?: string;
+  /**
+   * #1343 phase 3: which directory the host is handed (`directory-shadow.ts`). Unset or `local` is the
+   * `CONTROL_PLANE` binding itself; `shadow` also compares a sample of the team-record reads with the
+   * shared directory and logs the outcome, local still deciding. Any other value refuses.
+   */
+  DASHBOARD_DIRECTORY?: string;
+  /** The fraction of shadowed reads compared under `shadow`, in (0, 1]. Unset: none. */
+  DASHBOARD_DIRECTORY_SHADOW_RATE?: string;
+  /**
+   * The control plane's directory, through a direct Durable Object binding (#1343). Not in
+   * `wrangler.jsonc`: the owner adds it. Absent, `shadow` compares nothing.
+   */
+  SHARED_CONTROL_PLANE?: DurableObjectNamespace;
   /**
    * REQUIRED: a service binding to `substrat-control-plane` — the shared directory
    * the router reads. Apps are provisioned there through the tenant-narrowed seam
@@ -764,11 +778,18 @@ function secretBoxFor(env: Env): SecretBox | undefined {
  * `membership` mounts the membership executor (#1184), which only the accept route and the
  * sweeper need. A host with any executor drains on every write it makes, so mounting it on
  * every request would add that drain to every route for an event only the accept emits.
+ *
+ * `directory: 'local'` hands the host the dashboard's own directory whatever `DASHBOARD_DIRECTORY`
+ * says (#1343 phase 3). The platform-initiated paths take it, the sweeper's pass and the serving
+ * notices: they admit every team scope on each pass, so shadowing them would make up most of the
+ * shadow's traffic against the shared directory and say nothing about who a login is.
  */
-function hostFor(env: Env, opts: { membership?: boolean } = {}): CloudflareScopeHost {
+function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } = {}): CloudflareScopeHost {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
-    controlPlane: env.CONTROL_PLANE,
+    // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts),
+    // and always for the platform-initiated paths.
+    controlPlane: opts.directory === 'local' ? env.CONTROL_PLANE : directoryFor(env),
     secretBox: secretBoxFor(env),
     // See the Env field: off is today's behaviour exactly, and on takes every
     // permission check off the single shared control-plane DO as each scope is
@@ -809,7 +830,7 @@ function publishedTeamsFor(env: Env, userId: string): PublishedTeams | undefined
  */
 export class BillingNotices extends WorkerEntrypoint<Env> {
   async notify(notice: unknown): Promise<{ sent: number; owners: number }> {
-    return sendServingNotice({ host: hostFor(this.env), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
+    return sendServingNotice({ host: hostFor(this.env, { directory: 'local' }), staff: STAFF, transport: transportFor(this.env), from: senderFor(this.env) }, notice);
   }
 }
 
@@ -842,7 +863,7 @@ export class StudioAccess extends WorkerEntrypoint<Env> {
   }
 }
 
-export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true }) });
+export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true, directory: 'local' }) });
 
 /**
  * Put a team scope on the sweeper's roster. Idempotent, and best-effort: a missed enroll
@@ -5601,7 +5622,9 @@ async function assertMay(
     | 'dashboard/authorize-findings-read'
     | 'dashboard/authorize-findings-change'
     | 'dashboard/authorize-event-lake-read'
-    | 'dashboard/authorize-dead-letters',
+    | 'dashboard/authorize-dead-letters'
+    | 'dashboard/authorize-support-grants'
+    | 'dashboard/authorize-support-trace-read',
 ): Promise<void> {
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   await dash.invoke(gate, {});
@@ -6916,6 +6939,34 @@ const routeHandlers = {
   }),
   'dashboard/create-finding-rule': async (ctx, rule) => (await findingsPlane(ctx, 'manage')).createFindingRule(rule),
   'dashboard/revoke-finding-rule': async (ctx, { ruleId }) => (await findingsPlane(ctx, 'manage')).revokeFindingRule(ruleId),
+  // D-92 Q3: the team's support grants are given, listed and revoked by whoever may give one; the
+  // grant, its window and its admin rows are the plane's.
+  'dashboard/list-support-grants': async (ctx, { active }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return { entries: await teamPlane(ctx).listSupportGrants(active === 'true') };
+  },
+  'dashboard/give-support-grant': async (ctx, input) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return teamPlane(ctx).giveSupportGrant(input);
+  },
+  'dashboard/revoke-support-grant': async (ctx, { grantId }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-grants');
+    return teamPlane(ctx).revokeSupportGrant(grantId);
+  },
+  // D-92 Q3: a member of the app's developer team reads another team's trace under a grant that team
+  // gave. The plane takes this team as the reader from its credential and judges the grant; the events
+  // come from the lake only for a caller who may read this team's own lake events.
+  'dashboard/get-support-trace': async (ctx, { traceId, grantorTeamId, grantId, at }) => {
+    await assertMay(ctx.host, ctx.node, 'dashboard/authorize-support-trace-read');
+    let lake = true;
+    try {
+      await assertMay(ctx.host, ctx.node, 'dashboard/authorize-event-lake-read');
+    } catch (e) {
+      if (!isPermissionDenial(e)) throw e;
+      lake = false;
+    }
+    return cpObservability(() => teamPlane(ctx).supportTrace({ grantorTenantId: grantorTeamId, grantId, traceId, at, lake }));
+  },
   'dashboard/ask': async (ctx, input) => askIn(ctx, input),
   'dashboard/explanations-status': async (ctx) => explanationsStatusIn(ctx),
   'dashboard/get-finding-explanation': async (ctx, input) => findingExplanationIn(ctx, input, false),

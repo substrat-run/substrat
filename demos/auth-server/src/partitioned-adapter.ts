@@ -1,0 +1,287 @@
+import type { DBAdapter, DBAdapterInstance, Where } from 'better-auth';
+import type { ClaimedBucket, PartitionClaims } from './partition-claims.js';
+import {
+  carriedBucket,
+  carryingBucket,
+  hashedBucket,
+  partitionOf,
+  routeQuery,
+  type Claim,
+  type QueryMethod,
+  type Route,
+} from './partition-route.js';
+
+/**
+ * Better Auth's database, over a shared issuer's partitions (K-71, `docs/rfc/tenant-scale.md` §10).
+ *
+ * One adapter in front of a configuration adapter and `count` partition adapters. Each query goes
+ * where `routeQuery` says (`src/partition-route.ts`):
+ *
+ *   - A new row is placed by its user's bucket, or a new user by the hash of their email, and is
+ *     given an id carrying that bucket; a new session's token carries it too. Better Auth's
+ *     `create` takes the id it is handed (`forceAllowId`), so this is the one place one is chosen.
+ *   - A lookup by email, by provider account or by OAuth token reads its claim first, in the
+ *     partition the value hashes to, and asks the partition the claim names. No claim is no row.
+ *   - Creating a user, an account or an OAuth token writes its claim BEFORE its row, so a row is
+ *     never reachable only by id: a failed row leaves a claim pointing at a partition that answers
+ *     "no such row". Changing or deleting a user's email, or deleting an account, releases the
+ *     claim AFTER the row is gone.
+ *   - The admin plugin's user list and count ask every partition and merge the answers.
+ *
+ * Better Auth runs its callbacks without a transaction on the issuer's SQLite (the drizzle
+ * adapter's `transaction` is off), and this adapter does the same: each single query is as
+ * atomic as the one partition it runs in, which is what Better Auth relies on.
+ *
+ * Nothing builds a Better Auth instance on it yet outside the tests: placing partitions in their
+ * own Durable Objects, behind a switch, is the next step.
+ */
+
+/** One partition: its Better Auth adapter and its claims. */
+export interface Partition {
+  adapter: DBAdapterInstance;
+  claims: PartitionClaims;
+}
+
+/** A shared issuer's storage: the configuration object, and `count` partitions (a power of two). */
+export interface PartitionLayout {
+  count: number;
+  config: DBAdapterInstance;
+  partition(index: number): Partition;
+}
+
+/** A query no partition can answer: an id carrying no bucket, a key nobody routes. */
+export class PartitionRouteError extends Error {
+  override name = 'PartitionRouteError';
+}
+
+/** 32 alphanumerics, Better Auth's own id alphabet and length. */
+export function randomAlphanumeric(length = 32): string {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const out: string[] = [];
+  // Rejection sampling: 248 is the largest multiple of 62 under 256, so no symbol is favoured.
+  while (out.length < length) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(length * 2))) {
+      if (byte < 248 && out.length < length) out.push(alphabet[byte % 62]!);
+    }
+  }
+  return out.join('');
+}
+
+type Args = { model: string; where?: Where[]; join?: unknown; data?: Record<string, unknown>; update?: Record<string, unknown> } & Record<string, unknown>;
+type Inner = { adapter: DBAdapter; claims: PartitionClaims; bucket?: number };
+
+/** The empty answer of each method, for a lookup nothing claims. */
+const NOTHING: Record<QueryMethod, unknown> = {
+  create: null,
+  findOne: null,
+  findMany: [],
+  count: 0,
+  update: null,
+  updateMany: 0,
+  delete: undefined,
+  deleteMany: 0,
+  consumeOne: null,
+  incrementOne: null,
+};
+
+/** The claim a model's row is reachable by, and the value it is claimed under. */
+function claimOf(model: string, row: Record<string, unknown>): { kind: Claim; value: string } | undefined {
+  if (model === 'user' && typeof row.email === 'string') return { kind: 'email', value: row.email };
+  if (model === 'account' && typeof row.providerId === 'string' && typeof row.accountId === 'string') {
+    return { kind: 'provider-account', value: `${row.providerId}:${row.accountId}` };
+  }
+  if ((model === 'oauthAccessToken' || model === 'oauthRefreshToken') && typeof row.token === 'string') {
+    return { kind: 'oauth-token', value: row.token };
+  }
+  if (model === 'verification' && typeof row.id === 'string' && carriedBucket(row.id) === undefined) {
+    return { kind: 'reservation', value: row.id };
+  }
+  return undefined;
+}
+
+/** Released when the row goes; a token's claim instead expires with the token. */
+const RELEASED_WITH_ROW: ReadonlySet<string> = new Set(['user', 'account']);
+
+function epochMs(value: unknown): number | undefined {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === 'number') return value;
+  return undefined;
+}
+
+export function partitionedAdapter(layout: PartitionLayout, mint: () => string = randomAlphanumeric): DBAdapterInstance {
+  partitionOf(0, layout.count); // refuses a count that is not a power of two, at construction
+  return (options) => {
+    const config = layout.config(options);
+    const built = new Map<number, Inner>();
+    const partition = (index: number): Inner => {
+      let inner = built.get(index);
+      if (!inner) {
+        const p = layout.partition(index);
+        inner = { adapter: p.adapter(options), claims: p.claims };
+        built.set(index, inner);
+      }
+      return inner;
+    };
+    const ofBucket = (bucket: number): Inner => ({ ...partition(partitionOf(bucket, layout.count)), bucket });
+    /** A value's claim is kept in the partition the value hashes to. */
+    const claimsFor = async (value: string): Promise<PartitionClaims> => ofBucket(await hashedBucket(value)).claims;
+
+    const carried = (field: string, value: string): number => {
+      const bucket = carriedBucket(value);
+      if (bucket === undefined) throw new PartitionRouteError(`${field} '${value}' carries no partition`);
+      return bucket;
+    };
+
+    /** Where a routed query runs: a partition, the configuration object, or nowhere. */
+    async function resolve(route: Route): Promise<Inner | 'config' | 'nowhere'> {
+      switch (route.to) {
+        case 'config':
+          return 'config';
+        case 'partition': {
+          if (route.from === 'hashed') return ofBucket(await hashedBucket(route.value));
+          // Every row's id is minted carrying its bucket, so one carrying none matches no row: a
+          // mistyped or pre-partition id reads as not found, as it did on one object.
+          const bucket = carriedBucket(route.value);
+          return bucket === undefined ? 'nowhere' : ofBucket(bucket);
+        }
+        case 'claim': {
+          const claimed: ClaimedBucket | undefined = await (await claimsFor(route.value)).find(route.claim, route.value);
+          if (claimed === undefined) return 'nowhere';
+          return claimed === null ? 'config' : ofBucket(claimed);
+        }
+        default:
+          throw new PartitionRouteError(`resolve: ${route.to}`);
+      }
+    }
+
+    async function put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<void> {
+      if (!(await (await claimsFor(value)).put(kind, value, bucket, expiresAt))) {
+        throw new PartitionRouteError(`${kind} is already claimed`);
+      }
+    }
+
+    async function release(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void> {
+      await (await claimsFor(value)).release(kind, value, bucket);
+    }
+
+    async function create(args: Args): Promise<unknown> {
+      const { model } = args;
+      const data = { ...(args.data ?? {}) };
+      const route = routeQuery({ method: 'create', model, data });
+      if (route.to === 'unroutable') throw new PartitionRouteError(route.reason);
+      if (route.to === 'config') {
+        const claim = claimOf(model, data);
+        if (claim) await put(claim.kind, claim.value, null, epochMs(data.expiresAt));
+        return config.create(args as never);
+      }
+      if (route.to !== 'partition') throw new PartitionRouteError(`create: ${route.to}`);
+      const bucket = route.from === 'carried' ? carried(route.field, route.value) : await hashedBucket(route.value);
+      if (data.id === undefined || data.id === null) {
+        data.id = carryingBucket(bucket, mint());
+      } else if (model !== 'verification' && carriedBucket(String(data.id)) !== bucket) {
+        // Better Auth's deterministic reservation id may stay as it is, and its `reservation`
+        // claim finds it again; any other row is found by its id, which must carry its bucket.
+        throw new PartitionRouteError(`a new ${model}'s id does not carry its partition`);
+      }
+      if (model === 'session' && typeof data.token === 'string') data.token = carryingBucket(bucket, data.token);
+      const claim = claimOf(model, data);
+      if (claim) await put(claim.kind, claim.value, bucket, epochMs(data.expiresAt));
+      return ofBucket(bucket).adapter.create({ ...args, data, forceAllowId: true } as never);
+    }
+
+    /** Every partition's answer to a read, merged: concatenated, sorted, then paged. */
+    async function fanOut(method: 'findMany' | 'count', args: Args): Promise<unknown> {
+      const indexes = Array.from({ length: layout.count }, (_, i) => i);
+      if (method === 'count') {
+        const counts = await Promise.all(indexes.map((i) => partition(i).adapter.count(args as never)));
+        return counts.reduce((a, b) => a + b, 0);
+      }
+      const offset = typeof args.offset === 'number' ? args.offset : 0;
+      const limit = typeof args.limit === 'number' ? args.limit : undefined;
+      // Each partition returns its first rows in the merge's own order, or a page is a slice of
+      // insertion-order prefixes and skips people: the default order is handed down too.
+      const sortBy = (args.sortBy as { field: string; direction: 'asc' | 'desc' } | undefined) ?? { field: 'id', direction: 'asc' };
+      const each = { ...args, sortBy, offset: undefined, limit: limit === undefined ? undefined : offset + limit };
+      const pages = await Promise.all(indexes.map((i) => partition(i).adapter.findMany(each as never)));
+      const sign = sortBy.direction === 'desc' ? -1 : 1;
+      const rows = (pages.flat() as Record<string, unknown>[]).sort((a, b) => {
+        const x = a[sortBy.field] as never;
+        const y = b[sortBy.field] as never;
+        return x < y ? -sign : x > y ? sign : 0;
+      });
+      return rows.slice(offset, limit === undefined ? undefined : offset + limit);
+    }
+
+    async function run(method: Exclude<QueryMethod, 'create'>, args: Args): Promise<unknown> {
+      const { model } = args;
+      const route = routeQuery({
+        method,
+        model,
+        where: args.where,
+        join: args.join && typeof args.join === 'object' ? Object.keys(args.join) : undefined,
+      });
+      if (route.to === 'unroutable') throw new PartitionRouteError(route.reason);
+      if (route.to === 'own-sweep') return NOTHING[method];
+      if (route.to === 'fan-out') return fanOut(method as 'findMany' | 'count', args);
+      const target = await resolve(route);
+      if (target === 'nowhere') return NOTHING[method];
+      const adapter = target === 'config' ? config : target.adapter;
+      const bucket: ClaimedBucket = target === 'config' ? null : (target.bucket ?? null);
+      const call = (m: string, a: Args) => (adapter as unknown as Record<string, (a: Args) => Promise<unknown>>)[m]!(a);
+
+      // A user's new email is claimed before it is written, and the old one released after.
+      const newEmail = model === 'user' && typeof args.update?.email === 'string' ? args.update.email : undefined;
+      if (newEmail !== undefined && method === 'updateMany') {
+        throw new PartitionRouteError('updateMany cannot change a user\u2019s email on a partitioned issuer');
+      }
+      const releasing =
+        RELEASED_WITH_ROW.has(model) && (method === 'delete' || method === 'deleteMany' || method === 'consumeOne' || newEmail !== undefined);
+      const before = releasing
+        ? ((await call('findMany', { model, where: args.where })) as Record<string, unknown>[])
+        : [];
+      // A claim this change takes names this user's bucket, not the one the address hashes to, so
+      // a failed or empty update must give it back, or the address is locked for everyone else.
+      let took = false;
+      if (newEmail !== undefined) {
+        took = (await (await claimsFor(newEmail)).find('email', newEmail)) === undefined;
+        await put('email', newEmail, bucket);
+      }
+      let result: unknown;
+      try {
+        result = await call(method, args);
+      } catch (error) {
+        if (took) await release('email', newEmail!, bucket);
+        throw error;
+      }
+      if (took && (result === null || result === undefined)) {
+        await release('email', newEmail!, bucket);
+        return result;
+      }
+      for (const row of before) {
+        const claim = claimOf(model, row);
+        if (!claim) continue;
+        if (newEmail !== undefined && claim.value.toLowerCase() === newEmail.trim().toLowerCase()) continue;
+        await release(claim.kind, claim.value, bucket);
+      }
+      return result;
+    }
+
+    const adapter = {
+      id: 'partitioned',
+      create: (args: Args) => create(args),
+      findOne: (args: Args) => run('findOne', args),
+      findMany: (args: Args) => run('findMany', args),
+      count: (args: Args) => run('count', args),
+      update: (args: Args) => run('update', args),
+      updateMany: (args: Args) => run('updateMany', args),
+      delete: (args: Args) => run('delete', args),
+      deleteMany: (args: Args) => run('deleteMany', args),
+      consumeOne: (args: Args) => run('consumeOne', args),
+      incrementOne: (args: Args) => run('incrementOne', args),
+      // As the issuer's drizzle adapter: no transaction, each query atomic in its own partition.
+      transaction: <R>(callback: (trx: DBAdapter) => Promise<R>) => callback(adapter),
+      options: config.options,
+    } as unknown as DBAdapter;
+    return adapter;
+  };
+}
