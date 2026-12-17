@@ -9,7 +9,7 @@ import type { SqlExec } from '../src/introspect.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
-import { carriedBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
+import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
 
 /**
  * K-71: Better Auth, unchanged, over a shared issuer's partitions. Four partitions and a
@@ -70,13 +70,14 @@ async function signIn(who: { email: string; password: string }): Promise<string>
   return cookieOf(res);
 }
 
-beforeAll(async () => {
+/** Better Auth over a configuration store and `partitions.length` partition stores. */
+function buildIssuer(config: Database.Database, partitions: Database.Database[]): Auth {
   const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
-  auth = buildAuth({
+  return buildAuth({
     database: partitionedAdapter({
-      count: COUNT,
-      config: byDb(configDb),
-      partition: (i) => ({ adapter: byDb(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)) }),
+      count: partitions.length,
+      config: byDb(config),
+      partition: (i) => ({ adapter: byDb(partitions[i]!), claims: claimsOver(sqlOver(partitions[i]!)) }),
     }),
     secret: 'test-secret-000000000000000000000000',
     baseURL: ORIGIN,
@@ -85,6 +86,10 @@ beforeAll(async () => {
     sender: { email: 'no-reply@send.substrat.test', name: 'Substrat Auth' },
     allowSignup: true,
   });
+}
+
+beforeAll(async () => {
+  auth = buildIssuer(configDb, partitionDbs);
   for (const person of PEOPLE) await auth.api.signUpEmail({ body: person });
 });
 
@@ -219,5 +224,45 @@ describe('a partitioned issuer', () => {
     const another = (await ctx.internalAdapter.findUserByEmail(passing))!.user;
     expect(another.id).not.toBe(user.id);
     expect(carriedBucket(another.id)).toBe(await hashedBucket(passing));
+  });
+
+  it('answers not found, not an error, for an id that carries no partition', async () => {
+    const ctx = await auth.$context;
+    // Better Auth's own id shape, as a pre-partition issuer or a mistyped deep link would hand it.
+    const unbucketed = 'Abcdefghijklmnopqrstuvwxyz012345';
+    expect(await ctx.internalAdapter.findUserById(unbucketed)).toBeNull();
+    expect(await ctx.adapter.update({ model: 'user', where: [{ field: 'id', value: unbucketed }], update: { name: 'x' } })).toBeNull();
+  });
+
+  it('gives back an email claim when the change it was taken for updates nobody', async () => {
+    const ctx = await auth.$context;
+    const address = 'unclaimed.after.all@partition.test';
+    // A user id carrying a partition other than the one the address hashes to, and no user behind it.
+    const elsewhere = ((await hashedBucket(address)) + 0x8000) & 0xffff;
+    const stale = carryingBucket(elsewhere, 'Stale0000000000000000000000000000');
+    expect(await ctx.internalAdapter.updateUser(stale, { email: address })).toBeFalsy();
+    expect(findClaim(sqlOver(await partitionDbOf(address)), 'email', address)).toBeUndefined();
+    // So the address is anyone's to sign up with.
+    await auth.api.signUpEmail({ body: { email: address, password: 'partition-pass-1', name: 'Later' } });
+    expect((await ctx.internalAdapter.findUserByEmail(address))?.user.email).toBe(address);
+  });
+});
+
+describe('a partitioned issuer paging people with no order given', () => {
+  it('pages in id order, so every person is shown once', async () => {
+    const config = store(CONFIG_STATEMENTS);
+    const partitions = [store(PARTITION_STATEMENTS), store(PARTITION_STATEMENTS)];
+    // Inserted in an order that is not the id order, all in partition 0 (bucket 0000).
+    const ids = ['0000_zzz', '0000_aaa', '0000_mmm'];
+    for (const id of ids) {
+      partitions[0]!.prepare('INSERT INTO user (id, name, email) VALUES (?, ?, ?)').run(id, id, `${id}@partition.test`);
+    }
+    const ctx = await buildIssuer(config, partitions).$context;
+    const pages: string[] = [];
+    for (let offset = 0; offset < ids.length; offset++) {
+      const page = (await ctx.adapter.findMany({ model: 'user', limit: 1, offset })) as { id: string }[];
+      pages.push(...page.map((u) => u.id));
+    }
+    expect(pages).toEqual([...ids].sort());
   });
 });
