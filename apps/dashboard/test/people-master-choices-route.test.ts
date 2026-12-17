@@ -202,6 +202,23 @@ describe("the install form's choice of master (K-63)", () => {
     expect((await host.admin.listScopes(staff, { tenantId: tenant })).filter((s) => s.vertical === 'label')).toEqual([]);
   });
 
+  // D-89 (owner decision 2026-12-17): an app runs without an optional use, so no install offering it refuses
+  // nothing and owes no choice. Over the 1 s node budget for the reason above: an install through the route.
+  it('answers an optional use as owing no choice, and installs an app whose optional use nothing offers', { timeout: 15_000 }, async () => {
+    const lists = '@acme/lists@1';
+    const shape = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    await served('notebook', { model: { entities: {}, uses: { [lists]: { operations: { page: { input: shape, output: shape } }, optional: true } } } });
+    const res = await app.request(
+      `/api/teams/${tenant}/install/contracts?verticalSlug=notebook`,
+      { headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}` } },
+      env,
+      { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+    );
+    expect(await res.json()).toEqual({ plugin: false, hosts: [], uses: [{ contract: lists, optional: true, candidates: [] }], refusal: null });
+    const [status] = await post('apps', { verticalSlug: 'notebook', name: 'Notebook' });
+    expect(status).toBeLessThan(300);
+  });
+
   // Over the 1 s node budget for the reason above: two installs and a resume, each through the route.
   it("takes the people master and the plugin's host as one choice, at install and at resume, and refuses two that differ", { timeout: 15_000 }, async () => {
     const person = '@substrat/identity.person@1';

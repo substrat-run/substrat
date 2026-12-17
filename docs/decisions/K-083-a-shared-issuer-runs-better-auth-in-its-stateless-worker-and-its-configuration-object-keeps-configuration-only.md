@@ -1,5 +1,5 @@
 ---
-id: K-82
+id: K-83
 date: 2026-12-17
 layer: kernel
 title: "A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only"
@@ -9,7 +9,7 @@ amends: ["K-71"]
 tracking: []
 ---
 
-# K-82 — A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only
+# K-83 — A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only
 
 > **Decided 2026-12-17 by the owner**, as K-71's third question: where Better Auth runs once a shared
 > issuer keeps its people in partitions. Of the five choices it leads to, the owner decided rate
@@ -23,6 +23,9 @@ about where Better Auth itself runs. Today it runs inside the issuer's one objec
 SQLite, and the worker only forwards to it. Under this record the worker builds Better Auth for each
 request, over the partitioned adapter: the configuration models are read and written by a call to
 the configuration object, and a person's rows in the partition object that holds them.
+
+K-71's note of the same day, that Better Auth stays in the configuration object for now, holds until
+this move is built: it is where Better Auth runs today, not where it is going.
 
 **Better Auth moves only inside the auth server.** The worker it moves to is the auth server's own
 entry, in the same script as the objects it leaves, and nothing else runs it. An app never runs

@@ -19,6 +19,14 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 > **Ratified 2026-12-09 by the owner.** The admin log stays whole in the directory until the lake holds a
 > whole archive of it, as the owner decided on 2026-12-08. Whether a window follows then, and how long,
 > is still open: it is one of the open choices at the end.
+>
+> **Owner's answer, 2026-12-17, on the admin log.** The whole admin-log archive is sealed in the directory
+> lake under one key per tenant, with platform rows under a platform key. A tenant's key is shredded when
+> the tenant is deleted, so the archive lives as long as the tenant. The directory's window is required
+> configuration: unset keeps every row, and it is 35 days when a person turns it on. Pruning is a person's
+> step. The sealed archive is on `main` behind `DIRECTORY_LAKE_ADMIN_ARCHIVE`, off
+> ([#4770](https://github.com/substrat-run/substrat/pull/4770)). Its backfill and census, the shred on a
+> tenant's deletion and the window are not built.
 
 **No Durable Object or D1 database holds data that grows with tenants times time without a bound**,
 except, for now, the admin log. The owner decided on 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)) not to window it on the strength of
@@ -87,11 +95,12 @@ for every write; a row shipped from an outbox afterwards cannot be lost.
 
 ## Open choices for the owner
 
-- The window length (35 days proposed, to cover a billing period and a dispute).
+- ~~The window length~~ — decided 2026-12-17 for the admin log: unset keeps all, 35 days when turned on.
 - ~~#3326's policy question~~ — decided 2026-11-26: one summary row per pass (K-73).
-- Whether the admin log gets a window in the object once the lake holds a whole archive of it, and how
-  long. The 2026-12-08 decision keeps every row only while the lake's copy is a projection.
-- The lake's retention per data set, and whether the admin log in the lake is kept forever.
+- ~~Whether the admin log gets a window once the lake holds a whole archive of it, and how long~~ —
+  decided 2026-12-17: a window a person turns on, 35 days.
+- The lake's retention per data set. ~~Whether the admin log in the lake is kept forever~~ — decided
+  2026-12-17: as long as its tenant.
 
 ## Not built
 
