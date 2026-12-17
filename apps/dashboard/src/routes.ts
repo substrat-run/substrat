@@ -400,7 +400,7 @@ export const peopleMasterChoices = z.object({
 export const contractChoices = z.object({
   plugin: z.boolean(),
   hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
-  uses: z.array(z.object({ contract: z.string(), optional: z.literal(true).optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  uses: z.array(z.object({ contract: z.string(), optional: z.boolean().optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
   refusal: z.string().nullable(),
 });
 
