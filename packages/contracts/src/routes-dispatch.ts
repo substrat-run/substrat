@@ -15,7 +15,7 @@
  * one it stands for ({@link ROUTES_CARRIED_REQUEST_RECORDS}). A copy kept here would hold every byte a matched route reads
  * until the route answered, so an upload would sit in the script's isolate twice (#4740 review).
  */
-import { EXPORTED_EVENTS_HEADER, PLATFORM_REQUEST_HEADER } from './wire-headers.js';
+import { EXPORTED_EVENTS_HEADER, LIVE_MODE_HEADER, PLATFORM_REQUEST_HEADER } from './wire-headers.js';
 
 /** The routed (tenant, scope) the dispatcher read from the router's verified assertion, as JSON. */
 export const ROUTES_NODE_HEADER = 'x-substrat-routes-node';
@@ -42,8 +42,11 @@ export const ROUTES_KEPT_PLATFORM_HEADERS: ReadonlySet<string> = new Set([
   'x-substrat-geo-continent',
 ]);
 
-/** The response headers of the platform's a routes facet may set: the drain kicks `stub(c)` flags. */
-const KEPT_RESPONSE_HEADERS: ReadonlySet<string> = new Set([PLATFORM_REQUEST_HEADER, EXPORTED_EVENTS_HEADER]);
+/**
+ * The response headers of the platform's a routes facet may set: the drain kicks `stub(c)` flags, and
+ * the live-read mode a refused live read names for its client (`poll`).
+ */
+const KEPT_RESPONSE_HEADERS: ReadonlySet<string> = new Set([PLATFORM_REQUEST_HEADER, EXPORTED_EVENTS_HEADER, LIVE_MODE_HEADER]);
 
 /** `headers` without the platform's own, but for the ones a route may read. */
 export function withoutPlatformHeaders(headers: Headers): Headers {
@@ -56,7 +59,7 @@ export function withoutPlatformHeaders(headers: Headers): Headers {
   return kept;
 }
 
-/** A routes facet's answer without the platform's response headers but the drain kicks. */
+/** A routes facet's answer without the platform's response headers but the drain kicks and the live mode. */
 export function withoutPlatformResponseHeaders(response: Response): Response {
   const headers = new Headers();
   response.headers.forEach((value, name) => {
