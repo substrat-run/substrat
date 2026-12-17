@@ -99,7 +99,7 @@ describe('directory cut-over (K-68 step 3e)', () => {
     const bucket = memoryBucket();
     const key = await exported(tenant, world.t, bucket);
     await runInDurableObject(tenant, (instance, state) => {
-      Object.assign(instance, { exportReader: bucket });
+      Object.assign(instance, { exportReader: () => bucket });
       // What the restore is for: the object lost rows, and with them its place in its ledger.
       state.storage.sql.exec(`DELETE FROM _substrat_roles`);
       state.storage.sql.exec(`DELETE FROM directory_mirror_owed_seq`);
@@ -126,7 +126,7 @@ describe('directory cut-over (K-68 step 3e)', () => {
       const tenant = tenantObject(world.t);
       const bucket = memoryBucket();
       const key = await exported(tenant, world.t, bucket);
-      await runInDurableObject(tenant, (instance) => void Object.assign(instance, { exportReader: bucket }));
+      await runInDurableObject(tenant, (instance) => void Object.assign(instance, { exportReader: () => bucket }));
       const hostname = `${ulid().toLowerCase()}.restored.test`;
       const inDirectory = (q: string, ...params: string[]) => runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(q, ...params));
       const claim = async () => registryStub(env.DIRECTORY_REGISTRY).readClaim('hostname', hostname);
