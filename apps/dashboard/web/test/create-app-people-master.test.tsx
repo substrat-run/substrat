@@ -60,7 +60,7 @@ it('asks a plugin once where its host is also where its people come from, and fo
   const candidates = [{ scopeId: a, name: 'Todo' }, { scopeId: b, name: 'Todo' }];
   const { onCreate, picker } = await render(
     { master: 'todo', candidates },
-    { plugin: true, hosts: [...candidates, { scopeId: other, name: 'Team' }], uses: [], refusal: null },
+    { plugin: true, hosts: [...candidates, { scopeId: other, name: 'Team' }], uses: [], refusal: null, hostUses: [] },
   );
   expect(picker).toBeUndefined();
   await act(async () => choose(pickerOf('Host')!, other));
