@@ -385,6 +385,9 @@ import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substr
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
+  DirectoryLakeArchiveState,
+  DirectoryLakeBackfillReadOptions,
+  DirectoryLakeCaptureOptions,
   DirectoryLakeCaptureResult,
   DirectoryLakeCaptureState,
   DirectoryLakeDataset,
@@ -1676,7 +1679,7 @@ export interface ControlPlaneStub {
   markAccessLogDrained(upToId: string, drainedAt: string, audit?: AdminEntry): Promise<number>;
   pruneAccessLog(limit: number, audit?: AdminEntry): Promise<number>;
   // K-70: the directory's outbox to the lake. The writers' admin entry is required.
-  setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry): Promise<DirectoryLakeCaptureResult>;
+  setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntry, options?: DirectoryLakeCaptureOptions): Promise<DirectoryLakeCaptureResult>;
   directoryLakeCapture(): Promise<DirectoryLakeCaptureState[]>;
   directoryOutbox(limit: number, options?: DirectoryOutboxReadOptions): Promise<DirectoryLakeRow[]>;
   // K-70: the admin archive's keys, one per owner. Storage only; the crypto is the kernel's.
@@ -1685,9 +1688,10 @@ export interface ControlPlaneStub {
   insertAdminArchiveKey(owner: string, row: { keyId: string; wrappedDek: string; createdAt: string }): Promise<void>;
   shredAdminArchiveKey(owner: string, at: string, audit: AdminEntry): Promise<{ existed: boolean }>;
   ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntry): Promise<number>;
-  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
+  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
+  advanceDirectoryLakeArchiveBackfill(page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
   /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
@@ -13539,9 +13543,10 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       // K-70: the directory's outbox to the lake. Reads record their access row here, as every staff
       // read on this host does; the writers' admin rows are written in the directory's transaction.
-      setDirectoryLakeCapture: async (actor, datasets) =>
+      setDirectoryLakeCapture: async (actor, datasets, options) =>
         this.directory('setDirectoryLakeCapture', [...datasets],
-          this.adminEntry(actor, 'setDirectoryLakeCapture', { tenantId: null }, null, null)),
+          this.adminEntry(actor, 'setDirectoryLakeCapture', { tenantId: null }, null, null),
+          ...(options ? [options] as const : [])),
       directoryLakeCapture: async (actor) => {
         const state = await this.cp.directoryLakeCapture();
         await this.recordAccess(actor, 'directoryLakeCapture', { tenantId: null }, null, state.length);
@@ -13579,9 +13584,12 @@ export class CloudflareScopeHost implements ScopeHost {
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) =>
         this.directory('ackDirectoryOutbox', keep.length > 0 ? { upToSeq, keep } : upToSeq, ref,
           this.adminEntry(actor, 'drainDirectoryOutbox', { tenantId: null }, null, null)),
-      directoryLakeBackfill: async (actor, dataset, after, limit) => {
-        const page = await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit));
-        await this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null }, { dataset, after, limit }, page.rows.length);
+      directoryLakeBackfill: async (actor, dataset, after, limit, options) => {
+        const page = options
+          ? await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit), options)
+          : await this.cp.directoryLakeBackfill(dataset, after, assertRowLimit('limit', limit));
+        await this.recordAccess(actor, 'directoryLakeBackfill', { tenantId: null },
+          { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
       directoryLakeCensus: async (actor, dataset, before, after, limit) => {
@@ -13592,6 +13600,9 @@ export class CloudflareScopeHost implements ScopeHost {
       advanceDirectoryLakeBackfill: async (actor, dataset, page) =>
         this.directory('advanceDirectoryLakeBackfill', dataset, page,
           this.adminEntry(actor, 'backfillDirectoryLake', { tenantId: null }, null, null)),
+      advanceDirectoryLakeArchiveBackfill: async (actor, page) =>
+        this.directory('advanceDirectoryLakeArchiveBackfill', page,
+          this.adminEntry(actor, 'backfillAdminArchive', { tenantId: null }, null, null)),
       pruneDirectoryLakeWindow: async (actor, dataset, before, limit) =>
         this.directory('pruneDirectoryLakeWindow', dataset, before, assertRowLimit('limit', limit),
           this.adminEntry(actor, 'pruneDirectoryLake', { tenantId: null }, null, null)),

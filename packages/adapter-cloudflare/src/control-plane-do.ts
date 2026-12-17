@@ -75,6 +75,7 @@ import {
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
@@ -88,6 +89,9 @@ import {
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeArchiveState,
+  type DirectoryLakeBackfillReadOptions,
+  type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -2268,6 +2272,7 @@ export const REPLIED_METHODS = [
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
   'advanceDirectoryLakeBackfill',
+  'advanceDirectoryLakeArchiveBackfill',
   'pruneDirectoryLakeWindow',
   'writeImpersonationAndAudit',
   'endImpersonationAndAudit',
@@ -9451,12 +9456,20 @@ export class ControlPlaneDO extends DurableObject {
   // The writers take their admin entry as a required argument: a name an old DO does not know is
   // refused by `reply`, so none of them can be called on one that would drop the row.
 
-  setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntryInput): DirectoryLakeCaptureResult {
+  /** `options` last: an object on the code before it ignores it, and leaves the archive record off. */
+  setDirectoryLakeCapture(
+    datasets: readonly DirectoryLakeDataset[],
+    audit: AdminEntryInput,
+    options?: DirectoryLakeCaptureOptions,
+  ): DirectoryLakeCaptureResult {
     let result!: DirectoryLakeCaptureResult;
     this.writeAndAudit(() => {
-      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString());
-      return result.enabled.length > 0 || result.disabled.length > 0;
-    }, () => ({ ...audit, after: { enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset) } }));
+      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString(), options);
+      return result.enabled.length > 0 || result.disabled.length > 0 || result.archive !== undefined;
+    }, () => ({ ...audit, after: {
+      enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset),
+      ...(result.archive ? { archive: result.archive } : {}),
+    } }));
     return result;
   }
 
@@ -9504,8 +9517,9 @@ export class ControlPlaneDO extends DurableObject {
     return acked;
   }
 
-  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): DirectoryLakeBackfillPage {
-    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
+  /** `options` last: an object on the code before it ignores it and hands back no whole rows, which `sealAdminArchive` refuses. */
+  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): DirectoryLakeBackfillPage {
+    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit, options);
   }
 
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
@@ -9522,6 +9536,22 @@ export class ControlPlaneDO extends DurableObject {
       result = advanceDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, page, new Date().toISOString());
       return result.changed;
     }, () => ({ ...audit, after: { dataset, ...page } }));
+    return result.state;
+  }
+
+  /**
+   * The admin archive's own backfill mark. Its own method, never an option on the one above: an object
+   * on the code before it would ignore the option and move the capture mark instead.
+   */
+  advanceDirectoryLakeArchiveBackfill(
+    page: { after: number; next: number | null; done: boolean },
+    audit: AdminEntryInput,
+  ): DirectoryLakeArchiveState {
+    let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;
+    this.writeAndAudit(() => {
+      result = advanceDirectoryLakeArchiveBackfill(doRedactionSql(this.sql), page, new Date().toISOString());
+      return result.changed;
+    }, () => ({ ...audit, after: { ...page } }));
     return result.state;
   }
 

@@ -9,6 +9,7 @@
  *   node scripts/directory-lake-backfill.mjs                       # dry run, every data set
  *   node scripts/directory-lake-backfill.mjs --dataset admin_log   # dry run, one
  *   node scripts/directory-lake-backfill.mjs --dataset ops_failures,sweep_runs --apply   # ship two
+ *   node scripts/directory-lake-backfill.mjs --archive             # dry run of the admin archive's walk
  *
  * A DRY RUN BY DEFAULT: it walks each data set and prints how many rows a real run would ship
  * and the span of their times; it ships and records nothing. `--apply` ships. A real run needs the
@@ -22,6 +23,12 @@
  * Resumable and idempotent: a real run starts where the directory says the last recorded page
  * ended, so an interrupted run is finished by running it again; a data set already backfilled is
  * reported and skipped.
+ *
+ * `--archive` walks the admin log's whole archive instead (K-70, `DIRECTORY_LAKE_ADMIN_ARCHIVE`):
+ * every admin row up to where the archive began, re-shipped with its whole copy sealed under its
+ * owner's archive key, under the archive's own mark. Refused, dry run included, until the archive is
+ * on and a pass has recorded it. It moves nothing out of the directory; the runbook is
+ * docs/architecture/directory-lake-archive.md.
  *
  * Credentials from the secrets file, never argv: `SERVICE_TOKEN`. The route is staff/service
  * only (on neither the builder nor the tenant-credential allowlist).
@@ -51,7 +58,9 @@ const apply = has('apply');
 const secretsFile = flag('file') ?? 'secrets/platform.prod.env';
 const cpUrl = (flag('cp') ?? 'https://console.substrat.net').replace(/\/$/, '').replace(/\/api$/, '');
 const limit = Number(flag('limit') ?? 500);
-const only = flag('dataset')?.split(',').map((d) => d.trim()).filter(Boolean);
+const archive = has('archive');
+const only = archive ? ['admin_log'] : flag('dataset')?.split(',').map((d) => d.trim()).filter(Boolean);
+if (archive && flag('dataset') !== undefined) fail('--archive walks the admin log only; leave out --dataset.');
 
 function fail(msg) {
   console.error(`✗ ${msg}`);
@@ -88,7 +97,7 @@ async function page(dataset, after, dryRun = !apply) {
   const res = await fetch(`${cpUrl}/api/directory-lake/backfill`, {
     method: 'POST',
     headers: { 'x-service-token': token, 'content-type': 'application/json' },
-    body: JSON.stringify({ dataset, dryRun, after, limit }),
+    body: JSON.stringify({ dataset, dryRun, after, limit, ...(archive ? { archive: true } : {}) }),
   });
   const text = await res.text();
   let json = null;
@@ -101,7 +110,7 @@ async function page(dataset, after, dryRun = !apply) {
   return json;
 }
 
-console.log(`Directory lake backfill  (${cpUrl})${apply ? '' : '  [dry-run]'}\n`);
+console.log(`Directory lake backfill${archive ? ', admin archive' : ''}  (${cpUrl})${apply ? '' : '  [dry-run]'}\n`);
 
 let total = 0;
 const notCapturing = [];

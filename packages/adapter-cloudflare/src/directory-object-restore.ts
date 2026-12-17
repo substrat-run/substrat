@@ -47,7 +47,7 @@ const CROSSINGS = '_substrat_directory_crossings';
 /** Tables that say how this object stands with others, not what the tenant has: never loaded. */
 const OBJECT_OWN: ReadonlySet<string> = new Set([
   '_substrat_directory_self', '_substrat_directory_bookmarks', '_substrat_directory_schema',
-  '_substrat_directory_outbox', '_substrat_directory_capture',
+  '_substrat_directory_outbox', '_substrat_directory_capture', '_substrat_directory_archive',
   'directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_releases', 'directory_mirror_owed', 'directory_mirror_owed_seq',
 ]);
 

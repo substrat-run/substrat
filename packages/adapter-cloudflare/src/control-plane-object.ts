@@ -88,7 +88,8 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'swapConnectorState', 'putConnectorStateFenced', 'getConnectorState', 'listConnectorState', 'linkIdentity',
   'unlinkIdentity', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
   'markAccessLogDrained', 'setDirectoryLakeCapture', 'directoryLakeCapture', 'directoryOutbox',
-  'ackDirectoryOutbox', 'directoryLakeBackfill', 'directoryLakeCensus', 'advanceDirectoryLakeBackfill', 'pruneDirectoryLakeWindow',
+  'ackDirectoryOutbox', 'directoryLakeBackfill', 'directoryLakeCensus', 'advanceDirectoryLakeBackfill',
+  'advanceDirectoryLakeArchiveBackfill', 'pruneDirectoryLakeWindow',
   'pruneAccessLog', 'readSubjectKey', 'readSubjectKeys', 'listShreddedSubjects', 'insertSubjectKey',
   'tombstoneSubjectKey',
   // K-70: the admin archive's keys, one per owner.

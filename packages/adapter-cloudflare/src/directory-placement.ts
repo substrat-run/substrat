@@ -232,6 +232,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: '(not named; #3403’s per-data-set capture switch)',
     ambiguous: 'Added by #3403. Goes with the outbox it switches: assumed one switch per object, set per object.',
   },
+  _substrat_directory_archive: {
+    to: 'both',
+    rfc: '(not named; K-70’s record of where the admin archive began)',
+    ambiguous: 'Added by K-70’s admin archive. Goes with the capture switch it is dropped with: one record per object.',
+  },
   _substrat_admin_archive_keys: {
     to: 'both',
     rfc: '(not named; K-70’s admin archive, one key per owner)',
