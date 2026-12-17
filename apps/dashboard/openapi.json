@@ -6684,13 +6684,43 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "hostUses": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scopeId": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "contract": {
+                            "type": "string"
+                          },
+                          "as": {
+                            "type": "string"
+                          },
+                          "personalData": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "scopeId",
+                          "name",
+                          "contract"
+                        ],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": [
                     "plugin",
                     "hosts",
                     "uses",
-                    "refusal"
+                    "refusal",
+                    "hostUses"
                   ],
                   "additionalProperties": false
                 }
@@ -19822,6 +19852,28 @@
                           "type": "string",
                           "minLength": 1
                         }
+                      },
+                      "hostUses": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "scopeId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "contract": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "scopeId",
+                            "contract"
+                          ],
+                          "additionalProperties": false
+                        }
                       }
                     },
                     "additionalProperties": false
@@ -30993,6 +31045,28 @@
                           "type": "string",
                           "minLength": 1
                         }
+                      },
+                      "hostUses": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "scopeId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "contract": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "scopeId",
+                            "contract"
+                          ],
+                          "additionalProperties": false
+                        }
                       }
                     },
                     "additionalProperties": false
@@ -31382,6 +31456,28 @@
                         "additionalProperties": {
                           "type": "string",
                           "minLength": 1
+                        }
+                      },
+                      "hostUses": {
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "scopeId": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "contract": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          },
+                          "required": [
+                            "scopeId",
+                            "contract"
+                          ],
+                          "additionalProperties": false
                         }
                       }
                     },

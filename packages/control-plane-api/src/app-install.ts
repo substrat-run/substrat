@@ -456,8 +456,18 @@ export interface InstallCandidate {
  */
 export interface InstallChoices {
   people: { master: string | null; candidates: InstallCandidate[] };
-  /** A use marked `optional` (D-89) owes no choice: with several candidates and none chosen, the install leaves it unbound. */
-  contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; optional?: true; candidates: InstallCandidate[] }>; refusal: string | null };
+  /**
+   * A use marked `optional` (D-89) owes no choice: with several candidates and none chosen, the install leaves it unbound.
+   * `hostUses` are the other installs' optional uses this install would be bound for (D-89, owner decision 2026-12-17),
+   * each named as the Apps list names it, with how the use calls: the form shows them, and the install binds them.
+   */
+  contracts: {
+    plugin: boolean;
+    hosts: InstallCandidate[];
+    uses: Array<{ contract: string; optional?: true; candidates: InstallCandidate[] }>;
+    refusal: string | null;
+    hostUses: Array<InstallCandidate & { contract: string; as?: 'person'; personalData?: true }>;
+  };
 }
 
 /**
@@ -466,7 +476,7 @@ export interface InstallChoices {
  * alone, so a contract choice never waits on it.
  */
 export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, only?: 'people' | 'contracts'): Promise<InstallChoices> {
-  const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null } };
+  const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null, hostUses: [] } };
   const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
     if (only && e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
     throw e;
@@ -474,10 +484,12 @@ export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, on
   if (!preflight) return none;
   const master = only === 'contracts' ? null : (preflight.named.find((n) => n.via.includes('people'))?.app ?? null);
   const plan = only === 'people' ? undefined : preflight.contracts;
-  if (!master && !plan) return none;
+  const hostUses = only === 'people' ? [] : (preflight.hostUses ?? []);
+  if (!master && !plan && hostUses.length === 0) return none;
   const [tenantRow, scopes] = await Promise.all([master ? cp.getTenant() : null, cp.listActiveScopes()]);
   const named = (scopeId: string): InstallCandidate => ({ scopeId, name: scopes.find((s) => s.id === scopeId)?.name ?? scopeId });
   const tenant = { id: cp.tenantId, slug: tenantRow?.slug ?? null };
+  const shown = hostUses.map((u) => ({ ...named(u.scopeId), contract: u.contract, ...(u.as ? { as: u.as } : {}), ...(u.personalData ? { personalData: u.personalData } : {}) }));
   return {
     people: {
       master,
@@ -497,8 +509,9 @@ export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, on
                 candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)),
               })),
           refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
+          hostUses: shown,
         }
-      : none.contracts,
+      : { ...none.contracts, hostUses: shown },
   };
 }
 

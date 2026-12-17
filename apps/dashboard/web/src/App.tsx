@@ -329,7 +329,7 @@ export function App() {
   const loadContractChoices = useCallback(
     (verticalSlug: string): Promise<ContractChoices> =>
       DEV_MOCK || !currentTeamId
-        ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null })
+        ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null, hostUses: [] })
         : teamApi(currentTeamId).contractChoices({ verticalSlug }),
     [currentTeamId],
   );

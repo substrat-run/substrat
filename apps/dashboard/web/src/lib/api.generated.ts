@@ -785,7 +785,7 @@ export interface DashboardClient {
    *
    * `GET /install/contracts` — `dashboard/contract-choices`
    */
-  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; optional?: boolean; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null }>;
+  contractChoices(input: { verticalSlug: string }): Promise<{ plugin: boolean; hosts: { scopeId: string; name: string }[]; uses: { contract: string; optional?: boolean; candidates: { scopeId: string; name: string }[] }[]; refusal: string | null; hostUses: { scopeId: string; name: string; contract: string; as?: string; personalData?: boolean }[] }>;
 
   /**
    * Create an archive fork of this app's data, with optional expiry
@@ -1142,7 +1142,7 @@ export interface DashboardClient {
    *
    * `POST /apps` — `dashboard/install-app`
    */
-  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
+  installApp(input: { verticalSlug: string; name: string; auth?: { source: "auth-server"; scopeId: string } | { source: "external"; issuer: string; clientId: string; clientSecret?: string; audience?: string }; config?: Record<string, string>; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string>; hostUses?: { scopeId: string; contract: string }[] } }): Promise<AppRow>;
 
   /**
    * A pending invite's accept link and deadline, to copy; sends no email, and a lapsed invite is a 409
@@ -1613,7 +1613,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/resume` — `dashboard/resume-app`
    */
-  resumeApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
+  resumeApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string>; hostUses?: { scopeId: string; contract: string }[] } }): Promise<AppRow>;
 
   /**
    * End one receiver's pause now: its next send is the one probe, and a failure pauses it again
@@ -1634,7 +1634,7 @@ export interface DashboardClient {
    *
    * `POST /apps/{scopeId}/retry` — `dashboard/retry-app`
    */
-  retryApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string> } }): Promise<AppRow>;
+  retryApp(input: { scopeId: string; peopleMaster?: string; contracts?: { host?: string; uses?: Record<string, string>; hostUses?: { scopeId: string; contract: string }[] } }): Promise<AppRow>;
 
   /**
    * What moving the chosen installs onto another of this team's verticals would apply, and the binding to acknowledge it with

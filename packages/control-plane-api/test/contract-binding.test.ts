@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { EmittedAppContracts, EmittedContractOffer } from '@substrat-run/contracts';
-import { choiceHeld, contractBindingPlan, contractBindingTargets, oneInstallChoice, useMisfits, type HeldBinding, type OfferingInstall } from '../src/contract-binding.js';
+import {
+  choiceHeld,
+  contractBindingPlan,
+  contractBindingTargets,
+  hostUsesBoundBy,
+  oneInstallChoice,
+  useMisfits,
+  type HeldBinding,
+  type OfferingInstall,
+  type UsingInstall,
+} from '../src/contract-binding.js';
 import { offeringInstallsIn, type ContractInstall } from '../src/install-preflight.js';
 
 /**
@@ -261,5 +271,32 @@ describe("choiceHeld — the choice a caller's rows already make", () => {
     expect(choiceHeld(plugin, [row('s-todo-b', { invalidated: true }), row('s-elsewhere')])).toEqual({});
     expect(choiceHeld(plugin, [row('s-todo-b', { active: false })])).toEqual({});
     expect(choiceHeld(plugin, [row('s-todo-a'), row('s-todo-b')])).toEqual({});
+  });
+});
+
+describe('hostUsesBoundBy — the optional uses a new install would be bound for (D-89, owner decision 2026-12-17)', () => {
+  const notes = install('s-notes', 'notes', { [LISTS]: offer({ id: 'string' }) });
+  const optional = { ...use({ id: 'string' }), optional: true as const };
+  const todo = (over: Partial<UsingInstall> = {}): UsingInstall => ({
+    scopeId: 's-todo', app: 'todo', declared: { uses: { [LISTS]: { ...optional, as: 'person', personalData: true } } }, builtForScope: null, rows: [], ...over,
+  });
+  const row = (app: string, over: object = {}) => ({ app, vertical: app, targetScopeId: `s-${app}-1`, active: true, invalidated: false, ...over }) as unknown as HeldBinding;
+  const bound = [{ scopeId: 's-todo', app: 'todo', contract: LISTS, as: 'person', personalData: true }];
+
+  it.each<[string, OfferingInstall, readonly OfferingInstall[], UsingInstall, unknown[]]>([
+    ['binds an unbound optional use the new install alone fits, saying how it calls', notes, [], todo(), bound],
+    ['binds it beside an install whose offer does not fit', notes, [install('s-crm', 'crm', { [LISTS]: offer({ name: 'string' }) })], todo(), bound],
+    ['binds it beside a child scope that fits too, which an app\'s use never binds to', notes, [install('s-store', 'crm', { [LISTS]: offer({ id: 'string' }) }, false, true)], todo(), bound],
+    ['binds it where the row carrying the contract has stopped', notes, [], todo({ rows: [row('crm', { contracts: [LISTS], invalidated: true })] }), bound],
+    ['leaves a use another install fits too for the peers panel', notes, [crm], todo(), []],
+    ['leaves a use a row carries already', notes, [], todo({ rows: [row('crm', { contracts: [LISTS] })] }), []],
+    ['leaves a host bound to another install of the offering app', notes, [], todo({ rows: [row('notes')] }), []],
+    ['leaves a required use', notes, [], todo({ declared: { uses: { [LISTS]: use({ id: 'string' }) } } }), []],
+    ['leaves a use the new install does not fit', install('s-notes', 'notes', { [LISTS]: offer({ name: 'string' }) }), [], todo(), []],
+    ['leaves an app built for one scope (D-94)', notes, [], todo({ builtForScope: 's-elsewhere' }), []],
+    ['binds no use to a child scope', install('s-notes', 'notes', notes.offers, false, true), [], todo(), []],
+    ['never binds a plugin backwards', notes, [], todo({ declared: { plugin: true, uses: { [LISTS]: optional } } }), []],
+  ])('%s', (_, offering, others, host, expected) => {
+    expect(hostUsesBoundBy(offering, others, [host])).toEqual(expected);
   });
 });
