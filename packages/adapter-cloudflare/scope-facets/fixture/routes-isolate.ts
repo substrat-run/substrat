@@ -11,7 +11,7 @@
  * `ROUTES_MODULE` is the app's code as text, the way an upload would carry it: never imported here.
  */
 import { WorkerEntrypoint, env as ambient } from 'cloudflare:workers';
-import { principalId, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
+import { PROBLEM_CONTENT_TYPE, principalId, problemForStatus, scopeId, tenantId, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import { CloudflareScopeHost } from '../../src/host.js';
 import { MODULES, permissions } from './module.js';
 
@@ -93,7 +93,9 @@ export const routesLoads: string[] = [];
 /** The platform's main module: load the app's routes for the asserted tenant, and hand it the request. */
 export async function routesDispatch(request: Request, env: { SCOPE_LOADER: WorkerLoader }, ctx: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
-  if (!url.pathname.startsWith(ROUTES_PREFIX)) return new Response('not a fixture route', { status: 404 });
+  if (!url.pathname.startsWith(ROUTES_PREFIX)) {
+    return Response.json(problemForStatus(404, 'not a fixture route'), { status: 404, headers: { 'content-type': PROBLEM_CONTENT_TYPE } });
+  }
   const tenant = tenantId.parse(request.headers.get(ASSERTED_TENANT_HEADER));
   const id = `routes:fixture-release:${tenant}:fixture-app`;
   const exports = (ctx as ExecutionContext & { exports: { LiveDoor(options: { props: LiveProps }): Fetcher } }).exports;
