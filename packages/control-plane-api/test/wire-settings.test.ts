@@ -263,6 +263,10 @@ describe('applyWireSettings: the service bindings an upload gives with props', (
     const between = fakeApi([...others(), door], { beforeRead: (n, state) => (n === 2 ? [...others(), noProps] : state) });
     expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [SCOPE_PROMPTS_BINDING] });
     expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    // A script whose settings already match is current: nothing would be written, so nothing is refused.
+    const current = fakeApi([...others(), noProps, ...asBindings(wanted)]);
+    expect(await applyWireSettings(current.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'unchanged' });
+    expect(current.calls.filter((c) => c.kind === 'write')).toEqual([]);
     // A service binding with no entrypoint carries no props, and is written back as read.
     const plain = fakeApi([...others(), { type: 'service', name: 'OWN', service: 'own-worker' }]);
     expect((await applyWireSettings(plain.api, SCRIPT, wanted, { apply: true, identity: ID })).outcome).toBe('updated');

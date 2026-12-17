@@ -142,8 +142,9 @@ export type WireSettingsOutcome =
   /** A read before the write is not recognisably the script's own (`recognised`): nothing was written. */
   | { readonly outcome: 'unidentified' }
   /**
-   * A read before the write shows service bindings, by name, without the props (or entrypoint) their
-   * upload gave them (`propsUnread`): nothing was written, since the write would send them back so.
+   * A write is wanted, and a read before it shows service bindings, by name, without the props (or
+   * entrypoint) their upload gave them (`propsUnread`): nothing was written, since the write would send
+   * them back so. A script whose settings already match is `unchanged` instead: nothing would be written.
    */
   | { readonly outcome: 'props-unread'; readonly bindings: readonly string[] };
 
@@ -267,11 +268,12 @@ export async function applyWireSettings(
   if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
   const secret = secretHeld(current);
   if (secret.length > 0) return { outcome: 'secret-held', bindings: secret };
-  const unread = propsUnread(current);
-  if (unread.length > 0) return { outcome: 'props-unread', bindings: unread };
   if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
   let changes = wireSettingsChanges(current, wanted);
   if (changes.length === 0) return { outcome: 'unchanged' };
+  // Only where something would be written: a current script is current, whatever the read cannot show.
+  const unread = propsUnread(current);
+  if (unread.length > 0) return { outcome: 'props-unread', bindings: unread };
   if (!opts.apply) return { outcome: 'would-change', changes };
 
   for (let attempt = 1; ; attempt++) {
@@ -282,11 +284,11 @@ export async function applyWireSettings(
     if (!recognised(current, opts.identity)) return { outcome: 'unidentified' };
     const secretNow = secretHeld(current);
     if (secretNow.length > 0) return { outcome: 'secret-held', bindings: secretNow };
-    const unreadNow = propsUnread(current);
-    if (unreadNow.length > 0) return { outcome: 'props-unread', bindings: unreadNow };
     if (servesOther(current)) return { outcome: 'serve-in-flight', written: false };
     changes = wireSettingsChanges(current, wanted);
     if (changes.length === 0) return { outcome: 'unchanged' };
+    const unreadNow = propsUnread(current);
+    if (unreadNow.length > 0) return { outcome: 'props-unread', bindings: unreadNow };
   }
 
   const body = bodyOf(current, wanted);
