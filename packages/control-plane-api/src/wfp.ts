@@ -25,6 +25,8 @@ import {
   SUPERVISOR_RELAY_BINDING,
   SUPERVISOR_RELAY_ENTRYPOINT,
   supervisorRelayProps,
+  SCOPE_FACET_MOVE_VAR,
+  SCOPE_SUPERVISED_BINDING,
 } from '@substrat-run/contracts';
 import {
   BROKER_DELIVERY_LAKE_BINDING,
@@ -35,8 +37,6 @@ import {
   READ_SIGNALS_ON,
   PASS_RECORDS_BINDING,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_BINDING,
-  PROCESS_RESUME_ON,
   CADENCE_DUE_BINDING,
   CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BINDING,
@@ -240,13 +240,6 @@ export interface WfpUploaderOptions {
    */
   passRecords?: typeof PASS_RECORDS_ON;
   /**
-   * Process v1: `on` binds `SUBSTRAT_PROCESS_RESUME` on every pushed script, so its scopes check a
-   * process's entity on resume and bound a process that holds nothing by a deadline. Undefined binds
-   * nothing: processes behave as v0. Plain text, so it follows the environment's setting at each
-   * upload and serve.
-   */
-  processResume?: typeof PROCESS_RESUME_ON;
-  /**
    * K-67 (#3567): the apps (exact registry IDs) whose pushed scripts get `SUBSTRAT_STORE_CALL_PERSON`
    * bound `on`, so a generated entry's store call from a route of its own is the signed-in person's
    * rather than the app's (`storeCallPersonApps`). Undefined, or an app not in it, binds nothing:
@@ -268,6 +261,15 @@ export interface WfpUploaderOptions {
    * follows the setting at each upload and serve.
    */
   readSignalsApps?: ReadonlySet<string> | 'all';
+  /**
+   * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose pushed scripts get
+   * `SUBSTRAT_SCOPE_FACET_MOVE` bound `on`, so a move registered on one of their scopes runs on its wake
+   * (`scopeFacetMoveApps`). Bound only on a script that ships the supervisor class beside the object
+   * form (`SCOPE_SUPERVISED`, with the facet the platform supplies). Undefined, or an app not in it,
+   * binds nothing: a registration is refused as switched off. Plain text, so it follows the setting at
+   * each upload and serve.
+   */
+  scopeFacetMoveApps?: ReadonlySet<string> | 'all';
 }
 
 /** Bytes → base64, web-standard only (chunked so a large file does not blow the
@@ -501,6 +503,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
     // #4361 row 6: only for an app the setting names. The app is the upload's own reserved binding.
     const bindReadSignals = relayApp !== undefined &&
       (opts.readSignalsApps === 'all' || (opts.readSignalsApps?.has(relayApp) ?? false));
+    // Track B: only for an app the setting names, and only where a moved scope has somewhere to go.
+    const bindFacetMove = relayApp !== undefined && bundle.supplyScopeFacet === true &&
+      bundle.bindings.some((b) => b.name === SCOPE_SUPERVISED_BINDING) &&
+      (opts.scopeFacetMoveApps === 'all' || (opts.scopeFacetMoveApps?.has(relayApp) ?? false));
     // The model runtime needs BOTH halves: the platform willing to grant it at all
     // (`bindAi`, a fleet kill-switch) and THIS version having declared it
     // (`substrat.usesModels`). A vertical that never asked never holds the capability,
@@ -586,10 +592,10 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       ...(opts.purgeDue === PURGE_DUE_BY_EVENT ? [{ type: 'plain_text', name: PURGE_DUE_BINDING, text: PURGE_DUE_BY_EVENT }] : []),
       ...(opts.passRecords === PASS_RECORDS_ON ? [{ type: 'plain_text', name: PASS_RECORDS_BINDING, text: PASS_RECORDS_ON }] : []),
       ...(opts.cadenceDue === CADENCE_DUE_BY_ALARM ? [{ type: 'plain_text', name: CADENCE_DUE_BINDING, text: CADENCE_DUE_BY_ALARM }] : []),
-      ...(opts.processResume === PROCESS_RESUME_ON ? [{ type: 'plain_text', name: PROCESS_RESUME_BINDING, text: PROCESS_RESUME_ON }] : []),
       ...(bindStoreCallPerson ? [{ type: 'plain_text', name: STORE_CALL_PERSON_BINDING, text: STORE_CALL_PERSON_ON }] : []),
       ...(bindIntentCaps ? [{ type: 'plain_text', name: INTENT_CAPS_BINDING, text: INTENT_CAPS_BROKER }] : []),
       ...(bindReadSignals ? [{ type: 'plain_text', name: READ_SIGNALS_BINDING, text: READ_SIGNALS_ON }] : []),
+      ...(bindFacetMove ? [{ type: 'plain_text', name: SCOPE_FACET_MOVE_VAR, text: 'on' }] : []),
     ];
     // A fresh script declares every DO class under the first tag. An in-place update
     // of the serving script (#286) may only declare classes the script does not

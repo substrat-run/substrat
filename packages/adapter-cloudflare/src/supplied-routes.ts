@@ -1,0 +1,222 @@
+/**
+ * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the platform's routes module, which the
+ * uploader puts in front of the app's entry for a release carrying a routes facet
+ * (`substrat-routes-facet.txt`), the way it supplies the sweeper and the broker.
+ *
+ * For each request but the control plane's (`/internal/*`) and the door's (contracts' `ROUTES_DOOR_PATHS`,
+ * which the generated entry mounts ahead of the app's routes) it reads the routed node from the router's
+ * assertion, checked by the platform entry's own `readRoutedNode` before any of the app's code runs,
+ * and hands the request to the app's routes facet for that tenant: loaded through the scope facet's
+ * Worker Loader under (release, tenant, app), with no binding but the two handles, whose props pin the
+ * tenant, and the way out below. An answer marked unmatched goes on to the app's entry with its body,
+ * as does a request no router asserted (the entry answers it as it does today: a `503`, or the local dev
+ * node) and one whose assertion does not hold (the entry refuses it as it does today).
+ *
+ * The handles are this module's entrypoints, so their props are the platform's. What answers them is
+ * what the app's entry registers (`registerRoutesDoor`): the adapter's handle classes, constructed here
+ * over the same context and env and forwarded to, as the supplied broker forwards to the broker the
+ * entry registered. An entry that registers none has its routes refused, never handed another door.
+ * That registration, a `Symbol.for` key the app's entry writes, is a temporary bridge: it stands until
+ * the script's host is built from the version's declarations and the platform builds the door itself.
+ * The door hooks reach the same isolate through the loader this module publishes
+ * (`routesFacetHooksFrom`).
+ *
+ * Bundled on its own by `tools/platform-entry-emit.mts`, so it imports nothing but `cloudflare:workers`
+ * and contracts' zero-import dispatcher. The contracts names are spelled out for that reason;
+ * control-plane-api's `platform-entry.test.ts` holds them equal.
+ *
+ * **The routes' way out** is none, unless the deployment points its facets at the platform's egress
+ * gate (`SUBSTRAT_FACET_EGRESS=gate`, with the gate bound as `SUBSTRAT_EGRESS_GATE`, the switch a
+ * supervisor reads for its scope facet, off in every environment). Then it is this module's own exit
+ * (`SubstratRoutesEgress`), whose props pin the asserted tenant: it writes that tenant into every call
+ * as the claimed tenant, over whatever the routes wrote, and hands the call to the gate. The routes'
+ * env holds neither the gate nor the switch, so the exit is the only writer of the claim on a call
+ * the routes make.
+ */
+import { env as ambientEnv, exports as ambientExports, WorkerEntrypoint } from 'cloudflare:workers';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
+
+const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
+const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
+const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
+const PLATFORM_SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+/** The routes facet's env, as `loadRoutesFacet` names it. */
+const ROUTES_FACET_LIVE_BINDING = 'SUBSTRAT_LIVE';
+const ROUTES_FACET_DOOR_BINDING = 'SUBSTRAT_DOOR';
+/** The routes facet's hooks entrypoint (`ROUTES_FACET_HOOKS_ENTRYPOINT`). */
+const ROUTES_FACET_HOOKS_ENTRYPOINT = 'RoutesHooks';
+/** The routes' exit (`PLATFORM_ROUTES_EGRESS_ENTRYPOINT`). */
+const PLATFORM_ROUTES_EGRESS_ENTRYPOINT = 'SubstratRoutesEgress';
+/** The switch and the gate a supervisor reads for its facet's network (`facet-egress.ts`). */
+const FACET_EGRESS_VAR = 'SUBSTRAT_FACET_EGRESS';
+const FACET_EGRESS_GATE = 'gate';
+/** The platform's gate, bound at upload (`EGRESS_GATE_BINDING`). */
+const EGRESS_GATE_BINDING = 'SUBSTRAT_EGRESS_GATE';
+/** The tenant a call claims, which the gate reads for its rate limit and its line (`EGRESS_CLAIMED_TENANT_HEADER`). */
+const EGRESS_CLAIMED_TENANT_HEADER = 'x-substrat-egress-tenant';
+/** The platform's vars: the version this script deploys, and the app it is (`SCOPE_WORK_VERTICAL_BINDING`). */
+const VERSION_VAR = 'SUBSTRAT_VERSION_ID';
+const APP_VAR = 'SUBSTRAT_VERTICAL';
+
+type Handle = new (ctx: ExecutionContext, env: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>>;
+
+/** What the app's entry registers under `PLATFORM_ROUTES_DOOR_KEY`: the adapter's two handle classes. */
+export interface RoutesDoorRegistration {
+  readonly live: Handle;
+  readonly door: Handle;
+}
+
+function registered(): RoutesDoorRegistration | undefined {
+  const value = (globalThis as unknown as Record<symbol, RoutesDoorRegistration | undefined>)[Symbol.for(PLATFORM_ROUTES_DOOR_KEY)];
+  return value && typeof value.live === 'function' && typeof value.door === 'function' ? value : undefined;
+}
+
+const UNREGISTERED =
+  "this deployment's entry registers no routes door (its @substrat-run/adapter-cloudflare predates the routes facet, " +
+  'or its entry is not the one `substrat entry` renders): update it and push again';
+
+/** A refusal as a problem document: this module imports no contracts helper to build one. */
+function problem(status: number, title: string, detail: string): Response {
+  return Response.json({ type: 'about:blank', title, status, detail }, { status, headers: { 'content-type': 'application/problem+json' } });
+}
+
+/** The live-read handle: a fetcher, since a WebSocket does not cross RPC. */
+export class SubstratRoutesLive extends WorkerEntrypoint {
+  override async fetch(request: Request): Promise<Response> {
+    const registration = registered();
+    if (!registration) return problem(503, 'Service Unavailable', UNREGISTERED);
+    return (new registration.live(this.ctx, this.env) as unknown as { fetch(request: Request): Promise<Response> }).fetch(request);
+  }
+}
+
+/** The door handle: RPC, each call forwarded to the registered door handle over this one's props. */
+export class SubstratRoutesDoor extends WorkerEntrypoint {
+  #forward(method: string, args: unknown[]): Promise<unknown> {
+    const registration = registered();
+    if (!registration) {
+      return Promise.resolve({ ok: false, failure: { name: 'SubstratError', message: UNREGISTERED, code: 'unavailable' }, status: 503 });
+    }
+    const handle = new registration.door(this.ctx, this.env);
+    return handle[method]!.apply(handle, args);
+  }
+
+  scope(...args: unknown[]): Promise<unknown> {
+    return this.#forward('scope', args);
+  }
+  invoke(...args: unknown[]): Promise<unknown> {
+    return this.#forward('invoke', args);
+  }
+  call(...args: unknown[]): Promise<unknown> {
+    return this.#forward('call', args);
+  }
+  caller(...args: unknown[]): Promise<unknown> {
+    return this.#forward('caller', args);
+  }
+  subject(...args: unknown[]): Promise<unknown> {
+    return this.#forward('subject', args);
+  }
+  settings(...args: unknown[]): Promise<unknown> {
+    return this.#forward('settings', args);
+  }
+}
+
+/**
+ * The routes' exit: the tenant its props pin written in as the claimed tenant, over whatever the
+ * routes put there, then the platform's gate. With no gate bound nothing is sent.
+ */
+export class SubstratRoutesEgress extends WorkerEntrypoint {
+  override async fetch(request: Request): Promise<Response> {
+    const gate = (this.env as unknown as Record<string, Fetcher | undefined>)[EGRESS_GATE_BINDING];
+    if (!gate) {
+      return Response.json(
+        { type: 'about:blank', title: 'egress refused', status: 403, code: 'no-gate', detail: 'this deployment binds no egress gate, so the routes have no network and nothing is sent' },
+        { status: 403, headers: { 'content-type': 'application/problem+json' } },
+      );
+    }
+    const tenantId = (this.ctx as unknown as { props?: { tenantId?: unknown } }).props?.tenantId;
+    const headers = new Headers(request.headers);
+    headers.delete(EGRESS_CLAIMED_TENANT_HEADER);
+    if (typeof tenantId === 'string' && tenantId !== '') headers.set(EGRESS_CLAIMED_TENANT_HEADER, tenantId);
+    return gate.fetch(new Request(request, { headers }));
+  }
+}
+
+/** The routes' network: this module's exit when the gate is switched on and bound, else none. */
+function routesOutbound(env: Record<string, unknown>, exports: Record<string, Loopback>, tenantId: string): Fetcher | null {
+  if (env[FACET_EGRESS_VAR] !== FACET_EGRESS_GATE || !env[EGRESS_GATE_BINDING]) return null;
+  const exit = exports[PLATFORM_ROUTES_EGRESS_ENTRYPOINT];
+  return typeof exit === 'function' ? exit({ props: { tenantId } }) : null;
+}
+
+/** The routed node as the platform entry read it: null where no router asserted one. Throws on a bad assertion. */
+export type RoutedNodeReader = (headers: Headers, env: unknown) => { tenantId: string; scopeId: string } | null;
+
+export interface SuppliedRoutesOptions {
+  /** The app entry's default export, which every request the routes facet does not answer goes on to. */
+  readonly app: { fetch?(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> | Response } & Record<string, unknown>;
+  /** The routes facet's code: the release's `substrat-routes-facet.txt`. */
+  readonly code: string;
+  /** The compatibility the release declares, which its routes run under too. */
+  readonly compatibility: { readonly date: string; readonly flags: readonly string[] };
+  readonly routedNode: RoutedNodeReader;
+}
+
+interface Loopback {
+  (options: { props: { tenantId: string } }): Fetcher;
+}
+
+/**
+ * The app's default export with its routes in the routes facet: what the platform's routes module
+ * exports as default. Every other handler of the app's default export is kept as it is.
+ */
+export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, unknown> {
+  const { app, code, compatibility, routedNode } = options;
+  const worker = (env: Record<string, unknown>, exports: Record<string, Loopback>, tenantId: string) => {
+    const loader = env[PLATFORM_SCOPE_LOADER_BINDING] as WorkerLoader;
+    const id = `routes:${String(env[VERSION_VAR] ?? 'unversioned')}:${tenantId}:${String(env[APP_VAR] ?? 'app')}`;
+    return loader.get(id, () => ({
+      compatibilityDate: compatibility.date,
+      compatibilityFlags: [...compatibility.flags],
+      mainModule: 'routes.js',
+      modules: { 'routes.js': code },
+      env: {
+        [ROUTES_FACET_LIVE_BINDING]: exports[PLATFORM_ROUTES_LIVE_ENTRYPOINT]!({ props: { tenantId } }),
+        [ROUTES_FACET_DOOR_BINDING]: exports[PLATFORM_ROUTES_DOOR_ENTRYPOINT]!({ props: { tenantId } }),
+      },
+      // None, or the exit to the platform's gate: never the script's own network.
+      globalOutbound: routesOutbound(env, exports, tenantId),
+    }));
+  };
+  // The door hooks' way into the same isolate, for the door the app's entry builds (`routesFacetHooksFrom`).
+  // A hook is called from inside the door, where no request's context is in reach: the script's own env
+  // and loopback exports are the same ones every request gets.
+  Object.defineProperty(globalThis, Symbol.for(PLATFORM_ROUTES_HOOKS_KEY), {
+    value: (tenantId: string) =>
+      worker(ambientEnv as unknown as Record<string, unknown>, ambientExports as unknown as Record<string, Loopback>, tenantId).getEntrypoint(
+        ROUTES_FACET_HOOKS_ENTRYPOINT,
+      ),
+  });
+  const onward = (request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> => {
+    if (typeof app.fetch !== 'function') return Promise.resolve(problem(404, 'Not Found', "this deployment's entry serves no requests"));
+    return Promise.resolve(app.fetch(request, env, ctx));
+  };
+  return {
+    ...app,
+    async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
+      if (isPlatformPath(request.url) || isDoorPath(request.url)) return onward(request, env, ctx);
+      let node: { tenantId: string; scopeId: string } | null;
+      try {
+        node = routedNode(request.headers, env);
+      } catch {
+        // A bad assertion: the app's entry refuses it, as it does today.
+        return onward(request, env, ctx);
+      }
+      if (node === null) return onward(request, env, ctx);
+      const tenantId = node.tenantId;
+      const exports = (ctx as ExecutionContext & { exports: Record<string, Loopback> }).exports;
+      const outcome = await dispatchToRoutesFacet(request, node, (forwarded) => worker(env, exports, tenantId).getEntrypoint().fetch(forwarded));
+      return 'answered' in outcome ? outcome.answered : onward(outcome.onward, env, ctx);
+    },
+  };
+}

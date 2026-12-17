@@ -38,6 +38,7 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { REWIND_REFUSED } from './rewind-refusal.js';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
@@ -100,7 +101,15 @@ import { kickControlPlane, type WakeAnswer, type WakeKick } from './scope-wake.j
 import { scopeWorkCountOf, scopeWorkDataPoint, scopeWorkRecordOf, type ScopeWorkCount } from './scope-work.js';
 import type { AnalyticsEngineDatasetLike } from './connector-calls.js';
 import { FACET_EGRESS_ENTRYPOINT, FACET_EGRESS_GATE, type FacetEgressProps } from './facet-egress.js';
-import { admitSignedPeer, admitSignedRelay, supervisorRouterKeys } from './supervisor-identity.js';
+import {
+  admitSignedPeer,
+  admitSignedPlatform,
+  admitSignedRelay,
+  PLATFORM_HELD_SCOPE_METHODS,
+  supervisorPlatformKeys,
+  supervisorRouterKeys,
+} from './supervisor-identity.js';
+import { argsWithSignedTables } from './signed-dump.js';
 import { isSystemDoorMoved } from './system-door.js';
 
 /** What the inert scope bundle is: modules as text, and the export `defineScopeFacet` produced. */
@@ -141,7 +150,6 @@ export interface ScopeSupervisorEnv {
   SUBSTRAT_PURGE_DUE?: string;
   SUBSTRAT_CADENCE_DUE?: string;
   SUBSTRAT_PASS_RECORDS?: string;
-  SUBSTRAT_PROCESS_RESUME?: string;
   SUBSTRAT_INTENT_CAPS?: string;
   SWEEPER?: DurableObjectNamespace;
   SUBSTRAT_SCOPE_PROMPTS?: ScopePromptEnv['SUBSTRAT_SCOPE_PROMPTS'];
@@ -191,7 +199,16 @@ export interface ScopeSupervisorEnv {
    * call is forwarded as it was before the switch existed.
    */
   SUBSTRAT_SUPERVISOR_SIGNED_PEER?: string;
+  /**
+   * #3466, Track B row 25: `on` holds the control plane's own calls to its signature: a method
+   * `PLATFORM_HELD_SCOPE_METHODS` names reaches the facet only through `serveSigned`, with the control
+   * plane's envelope of the door call it came through, verified here against the platform's keys
+   * (`SUBSTRAT_WIRE_PLATFORM_KEYS`) and this deployment's audience (`admitSignedPlatform`). Anything
+   * else, and every call is forwarded as it was before the switch existed.
+   */
+  SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM?: string;
   SUBSTRAT_WIRE_ROUTER_KEYS?: string;
+  SUBSTRAT_WIRE_PLATFORM_KEYS?: string;
   SUBSTRAT_WIRE_AUDIENCE?: string;
 }
 
@@ -498,7 +515,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     // confirms it (absent is production's, recorded as such); an answer turning the mode off, or
     // naming none, confirms nothing and keeps the last one, as the scope's last handoff outlives its
     // mode (`handoffEnvironment`).
-    if (answer?.broker === 'shadow' || answer?.broker === 'live') {
+    if (answer?.broker === 'live') {
       this.#pins.recordBrokerEnvironment(namedEnvironment(answer.brokerEnvironment));
     }
     return answer;
@@ -512,7 +529,7 @@ class ScopePlatform extends RpcTarget implements ScopePlatformHandle {
     }
     const list = Array.isArray(args) ? args : [];
     // Every tenant and scope the call names is this scope's: the marks it asks for, each message it
-    // hands off, the window start it names, the subject it erases.
+    // hands off, the window start a scope from before K-74 may still name, the subject it erases.
     let tenant: string;
     if (method === 'marks') {
       tenant = this.#pinned('a broker call', list[0], list[1]);
@@ -646,7 +663,6 @@ export function platformSwitchesOf(env: ScopeSupervisorEnv): ScopePlatformSwitch
     ...(env.SUBSTRAT_PURGE_DUE !== undefined ? { purgeDue: env.SUBSTRAT_PURGE_DUE } : {}),
     ...(env.SUBSTRAT_CADENCE_DUE !== undefined ? { cadenceDue: env.SUBSTRAT_CADENCE_DUE } : {}),
     ...(env.SUBSTRAT_PASS_RECORDS !== undefined ? { passRecords: env.SUBSTRAT_PASS_RECORDS } : {}),
-    ...(env.SUBSTRAT_PROCESS_RESUME !== undefined ? { processResume: env.SUBSTRAT_PROCESS_RESUME } : {}),
     ...(env.SUBSTRAT_INTENT_CAPS !== undefined ? { intentCaps: env.SUBSTRAT_INTENT_CAPS } : {}),
     sweeper: env.SWEEPER !== undefined,
     wake: scopePromptOf(env) !== null,
@@ -1011,14 +1027,38 @@ export function defineScopeSupervisorDO(
      * (`routedUnder`) answers that the scope moved, and nothing ran.
      */
     async serveCall(method: string, args: unknown[], routedUnder: number): Promise<ServedCall> {
-      if (!scopeOwn.has(method) || method === 'serveCall') throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
+      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+        throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
+      }
       const answer = await this.#forward(method, args, routedUnder);
       return answer.moved ? { moved: true } : { served: answer.value };
     }
 
-    async #forward(method: string, args: unknown[], routedUnder?: number): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
+    /**
+     * #3466, Track B row 25: `serveCall` with the control plane's proof of the door call it came
+     * through (`SignedPlatformProof`), for a method this supervisor holds to it
+     * (`PLATFORM_HELD_SCOPE_METHODS`, while `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM` is on). `routedUnder`
+     * is null where the caller holds no route token (an app that runs this class alone). The proof is
+     * never handed to the facet. Any other method ignores it.
+     */
+    async serveSigned(method: string, args: unknown[], routedUnder: number | null, proof: unknown): Promise<ServedCall> {
+      if (!scopeOwn.has(method) || method === 'serveCall' || method === 'serveSigned') {
+        throw new Error(`scope supervisor: no method '${String(method)}' to serve`);
+      }
+      const answer = await this.#forward(method, args, routedUnder ?? undefined, proof);
+      return answer.moved ? { moved: true } : { served: answer.value };
+    }
+
+    async #forward(method: string, args: unknown[], routedUnder?: number, platformProof?: unknown): Promise<Pick<SupervisedReply, 'value' | 'moved'>> {
       this.#refuseIfFenced();
       if (method !== 'liveAdmit' && method !== 'readsAdmit' && !forwarded.has(method)) throw new Error(`scope supervisor: '${method}' is not forwarded`);
+      if (PLATFORM_HELD_SCOPE_METHODS.has(method)) {
+        // A held restore's dump travels once, in the proof's body (`SIGNED_DUMP_METHODS`): read back after
+        // the proof is verified, or, with the switch off, as the arguments were trusted before.
+        args = supervisorSignedRelayOn(this.env.SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM)
+          ? [...(await this.#signedPlatform(method, args, platformProof))]
+          : argsWithSignedTables(method, args, platformProof);
+      }
       // #3466: synchronously, before the first await, so a call that fails part-way, or one that
       // runs beside another, has cleared it too. Nothing writes it again after this.
       if (clearsBrokerGuard(method)) this.#write(KEY_BROKER_GUARD, null);
@@ -1175,6 +1215,51 @@ export function defineScopeSupervisorDO(
       const until = this.#moved.get(digest);
       this.#moved.delete(digest);
       return until !== undefined && until > Date.now();
+    }
+
+    // -- the control plane's call, signed -----------------------------------------------------
+
+    /**
+     * #3466, Track B row 25: a held method runs only once this supervisor has verified, itself, the
+     * control plane's envelope of the door call it came through (`admitSignedPlatform`): this
+     * deployment's audience, its pinned tenant (any before a pin), its own scope, and a door route
+     * that may reach the method.
+     * The script's isolate still runs the app's own code (broker RFC §6.4), which holds the scope
+     * namespace, so a call that carries no such proof is the app's, never the platform's.
+     *
+     * Refused, it throws, before anything is spent on what it can see first: only an error's message
+     * crosses the hop, so the door answers 503 and the control plane sees its call fail. A call with
+     * no signature or only a version 1 one says the control plane does not sign version 2 for this
+     * deployment yet, and is refused for now; one signed for another instance, route or method, or
+     * run with arguments other than its signed body's, is refused finally. A proof is admitted once:
+     * its nonce is spent here.
+     */
+    async #signedPlatform(method: string, args: readonly unknown[], proof: unknown): Promise<readonly unknown[]> {
+      const scopeId = this.ctx.id.name;
+      if (!scopeId) throw new Error("scope supervisor: a control plane's call refused: this object has no scope name");
+      const now = () => Math.floor(Date.now() / 1000);
+      const verdict = await admitSignedPlatform({
+        proof,
+        method,
+        args,
+        keys: await supervisorPlatformKeys(this.env.SUBSTRAT_WIRE_PLATFORM_KEYS),
+        audience: this.env.SUBSTRAT_WIRE_AUDIENCE,
+        serves: { tenantId: this.#tenant(), scopeId },
+        nonces: this.#nonces(),
+        nowSeconds: now(),
+        clockSeconds: now,
+      });
+      if (verdict.ok) return verdict.args;
+      // Refused before anything changed: a rewind says so (`REWIND_REFUSED`), or the host's rewind
+      // reads the throw as ambiguous and arms the switch-hold claim it wrote for it (#1819).
+      const definite = method === 'rewindToBookmark' ? REWIND_REFUSED : '';
+      if (verdict.reason === 'missing' || verdict.reason === 'version') {
+        throw new Error(
+          `${definite}scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,
+        );
+      }
+      console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
+      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope`);
     }
 
     // -- a relayed message, signed -----------------------------------------------------------

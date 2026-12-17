@@ -3,7 +3,7 @@ import { tenantId as tenantIdSchema, verticalSlug } from '@substrat-run/contract
 /**
  * D-69 (#2854): which snapshots may START in a store job, from the control plane's
  * `SNAPSHOT_STORE_JOBS` setting. Only exact `<tenant id>:<vertical slug>` pairs, comma separated, the
- * entries `DELIVERY_BROKER_LIVE` takes: no `all` and no bare tenant, so the setting can name one
+ * pairs the delivery-broker settings take: no `all` and no bare tenant, so the setting can name one
  * tenant's one app and nothing wider. Unset, blank or `off` is off.
  *
  * Anything else refuses the whole value, and the caller reads it as off: a typo never starts a job.

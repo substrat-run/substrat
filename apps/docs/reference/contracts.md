@@ -297,8 +297,7 @@ the way it was before the broker.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here
-(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`,
-`DELIVERY_COMPARISON_PATH`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
+(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
 the running app selects its provider.
 
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'
@@ -423,7 +422,9 @@ another's credential. A `provider` is a lowercase slug, or `<namespace>.<name>` 
 [connector that runs in the app's worker](#vertical-defined-connectors-vertical-connector-ts). A connection
 is tenant-owned unless `ownerScopeId` names the scope that made it through the connection relay
 (#2732): the owner is part of the live key, so two scopes can connect the same account and each
-hold its own, and only the owning scope binds it. `connectionRevoke` takes one key back from a
+hold its own, and only the owning scope binds it. `releaseDigest` names the release an outside
+connector's connection runs (#2614); it is `null` for every connector compiled into the platform.
+`connectionRevoke` takes one key back from a
 connection on one scope while the connection stays live, and `connectionSendTest` /
 `connectionSenders` / `connectionSendTestResult` are the send test of a connection that sends
 mail. `connectionConsent` is what a connection's consent covers as the provider reports it

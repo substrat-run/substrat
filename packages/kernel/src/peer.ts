@@ -688,8 +688,15 @@ export function admitImport(
   peers: PeerDeclarations,
   caller: VerticalCaller,
   offers: OfferDeclarations | undefined,
-  wants: { peerHandled: boolean; useHandled: boolean },
+  wants: { peerHandled: boolean; useHandled: boolean; bareImport?: boolean },
+  pushed = false,
 ): ImportAdmission {
+  // A push has no watermark. Journal unhandled events (including withheld uses) without
+  // granting a peer subject or retrying a delivery that can never run a handler.
+  if (pushed && !wants.peerHandled && !wants.useHandled) {
+    if (wants.bareImport) return { paused: `an import may name '${caller.vertical}' by its bare name` };
+    return { peer: null };
+  }
   caller = peerCallerOnScope(db, peers, caller);
   try {
     return { peer: admitPeer(db, peers, caller, null, offers) };

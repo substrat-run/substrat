@@ -53,6 +53,21 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not covered (K-67, after the RFC)',
     ambiguous: 'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored.',
   },
+  outside_connector_starts: {
+    to: 'registry',
+    rfc: 'not covered (#2614, after the RFC)',
+    ambiguous:
+      'A lease row per call into an outside connector release in flight, beside the release approvals it is read against, which are ' +
+      'platform-wide. Rows name a tenant’s connection, but a revoke reads them across every tenant by (provider, digest). ' +
+      'Deleted when the call returns or the lease runs out. Assumed: G, and never mirrored.',
+  },
+  outside_connector_deliveries: {
+    to: 'registry',
+    rfc: 'not covered (#2614, after the RFC)',
+    ambiguous:
+      'The release stamped on each outside connector delivery still owed, read by a revoke across every tenant by (provider, digest), ' +
+      'as it reads the connections that select a release. Deleted when the delivery settles. Assumed: G, and never mirrored.',
+  },
   scope_sign_in_detached: {
     to: 'tenant',
     rfc: 'not covered (#4134, after the RFC)',
@@ -279,6 +294,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['_substrat_sweep_runs', 'observed_at TEXT'],
   ['_substrat_sweep_runs', 'platform_requests TEXT'],
   ['_substrat_connections', 'owner_scope_id TEXT'],
+  ['_substrat_connections', 'release_digest TEXT'],
   ['verticals', 'owner_tenant TEXT'],
   ['verticals', 'env_spec TEXT'],
   ['verticals', 'install_spec TEXT'],

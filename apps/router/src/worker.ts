@@ -75,6 +75,8 @@ import {
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   PEER_CALL_OWNER_HEADER,
   parentRequestIdOf,
   nextTraceparent,
@@ -1321,6 +1323,8 @@ export async function handlePeerCall(
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
         ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
+        // For the target's line only, so the D-90 read counts it queued; it starts no process there.
+        ...(queued ? { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({

@@ -28,6 +28,10 @@
     "./delivery-broker": {
       "types": "./dist/delivery-broker-do.d.ts",
       "default": "./dist/delivery-broker-do.js"
+    },
+    "./routes-facet": {
+      "types": "./dist/routes-live.d.ts",
+      "default": "./dist/routes-live.js"
     }
   },
   "files": [

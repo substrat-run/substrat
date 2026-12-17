@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { connectionProbe, connectionProvider } from './connections.js';
+import { connectionProbe, connectionProvider, type ConnectionId } from './connections.js';
+import { credentialInjectionScheme } from './credential-injection.js';
 import { permissionKey } from './ids.js';
 import { outboundHost } from './outbound-host.js';
 import {
@@ -18,8 +19,9 @@ import {
  * manifest below, as JSON. The control plane names the release by the digest it takes of the bytes
  * it received (the same digest a vertical's version is admitted on, #3612), so the manifest is
  * covered by the digest and its facts cannot change under an approval. A release's worker speaks the
- * connector worker protocol below; where that worker runs (RFC Q1) and how a connection selects a
- * release (Q2) are not built.
+ * connector worker protocol below, and runs as a script of its own per digest
+ * ({@link outsideConnectorScriptName}) behind a narrow relay (RFC Q1, {@link outsideConnectorEgressCall}). A connection selects
+ * its release by digest and moves between approved ones explicitly (Q2, {@link OutsideConnectorSelection}).
  */
 
 /** The module that carries a release's manifest. */
@@ -78,9 +80,21 @@ export const outsideConnectorManifest = z
     grants: uniqueStrings(permissionKey, 64),
     /** The hosts it may call. */
     outbound: uniqueStrings(outboundHost, 64),
-    /** The credential's input fields, each with the hosts its value may be sent to (D-81). */
+    /**
+     * The credential's input fields, each with the hosts its value may be sent to (D-81) and how the
+     * relay adds it to a request that names it by reference (`injectAs`, as a vertical connector's field
+     * declares it). A release is never handed a value, so a field without `injectAs` is never sent.
+     */
     credentialFields: z
-      .array(z.object({ name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/), sentTo: uniqueStrings(outboundHost, 16).refine((h) => h.length > 0, { message: 'at least one host' }) }).strict())
+      .array(
+        z
+          .object({
+            name: z.string().regex(/^[a-z][a-zA-Z0-9]{0,63}$/),
+            sentTo: uniqueStrings(outboundHost, 16).refine((h) => h.length > 0, { message: 'at least one host' }),
+            injectAs: credentialInjectionScheme.optional(),
+          })
+          .strict(),
+      )
       .max(16)
       .refine((fields) => new Set(fields.map((f) => f.name)).size === fields.length, { message: 'each field once' }),
     /** The file-source contract version, for a connector that lands `fileSourceChange`. */
@@ -153,6 +167,21 @@ export type OutsideConnectorReleaseAudit =
       readonly emergency: boolean;
     };
 
+/**
+ * A connection's move to a release (RFC §3, Q2): `from` is the digest the caller read on it (`null`
+ * when it has chosen none), `to` the approved one it holds afterwards, and `approvalId` the live
+ * approval the move was admitted on. A rollback is the same move to an earlier digest.
+ */
+export interface OutsideConnectorSelection {
+  readonly connectionId: ConnectionId;
+  readonly from: string | null;
+  readonly to: string;
+  readonly approvalId: string;
+}
+
+/** How many of the connections holding a release a refused revoke names. */
+export const OUTSIDE_RELEASE_HOLDERS_MAX = 10;
+
 /** The admin action each step of a release's life is recorded as. */
 export const OUTSIDE_CONNECTOR_RELEASE_ACTIONS = {
   upload: 'uploadOutsideConnectorRelease',
@@ -214,4 +243,85 @@ export function outsideConnectorResultOf(role: OutsideConnectorRole): z.ZodType 
     case 'dispatch':
       return z.unknown();
   }
+}
+
+/**
+ * The script a release runs as, in the outside connectors' own dispatch namespace (RFC §4, Q1 decided
+ * 2026-12-08): one per approved digest. The digest covers the manifest, which names the provider, so
+ * no two providers' releases share a script. Sixty hex digits keep the name inside the 63 characters
+ * a script name may have.
+ */
+export const OUTSIDE_CONNECTOR_SCRIPT_PREFIX = 'oc-';
+export function outsideConnectorScriptName(digest: string): string {
+  if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error('an outside connector release digest is 64 lowercase hex characters');
+  return `${OUTSIDE_CONNECTOR_SCRIPT_PREFIX}${digest.slice(0, 60)}`;
+}
+
+/**
+ * The dispatch parameter the control plane sets on every call into a release's script, under this
+ * name, and the only thing the relay (the outbound worker of that namespace) judges the script's
+ * requests by. The script cannot see or change it: a dispatch's outbound parameters reach the
+ * outbound worker alone. It names the one connection the call is made for, so a release cannot reach
+ * another connection's credential by naming it, and the hosts its manifest declares.
+ */
+export const OUTSIDE_CONNECTOR_EGRESS_PARAMETER = 'OUTSIDE_CONNECTOR';
+export const outsideConnectorEgressCall = z
+  .object({
+    provider: outsideConnectorProvider,
+    digest: z.string().regex(/^[0-9a-f]{64}$/),
+    vertical: z.string().min(1).max(200),
+    tenant: z.string().min(1).max(200),
+    connection: z.string().min(1).max(200),
+    hosts: uniqueStrings(outboundHost, 64),
+  })
+  .strict();
+export type OutsideConnectorEgressCall = z.infer<typeof outsideConnectorEgressCall>;
+
+/**
+ * The ceilings one call into a release's script runs under, set by the dispatch itself (Workers for
+ * Platforms' custom limits), so the manifest does not choose them: CPU time and subrequests.
+ */
+export const OUTSIDE_CONNECTOR_CALL_LIMITS = { cpuMs: 10_000, subRequests: 100 } as const;
+
+/**
+ * The provider's hold around a release's use (RFC §3). Every call into a release, a retried delivery
+ * among them, first writes a start: a lease row in the directory, naming the release the call will run.
+ * Only then is the release's approval read, so a start written after a revoke's row reads that revoke
+ * and is refused. A revoke, once its row is written, waits until every start written before it has
+ * ended or its lease has run out. The script's entry refuses a lease that has run out before any of the
+ * release's own code is loaded ({@link OUTSIDE_CONNECTOR_START_LEASE_HEADER}), so no call that read the
+ * approval as live can begin once the revoke has answered. A call that began before it may finish.
+ */
+export const OUTSIDE_CONNECTOR_START_LEASE_MS = 5_000;
+/** The lease's end, as an ISO instant, on the request the control plane sends into a release's script. */
+export const OUTSIDE_CONNECTOR_START_LEASE_HEADER = 'x-substrat-start-lease-expires';
+/** The status the script's entry answers a call whose lease has run out, before loading the release. */
+export const OUTSIDE_CONNECTOR_START_EXPIRED_STATUS = 412;
+/** The header the start module marks that refusal with, so it is told apart from an answer of the release's own. */
+export const OUTSIDE_CONNECTOR_START_REFUSED_HEADER = 'x-substrat-start';
+
+/**
+ * A start's ask (RFC §3): the connection a call is for and the release it holds now. A delivery names
+ * itself: the first start of a delivery stamps the release on it, and every later start of the same
+ * delivery runs that release, whatever the connection has moved to meanwhile, until it settles.
+ */
+export interface OutsideConnectorStartAsk {
+  readonly provider: string;
+  readonly digest: string;
+  readonly connectionId: ConnectionId;
+  readonly delivery?: { readonly key: string; readonly tenantId: string };
+  readonly leaseMs: number;
+}
+
+/** A start written: its id, the release the call runs (a delivery's stamped one) and when its lease ends. */
+export interface OutsideConnectorStart {
+  readonly startId: string;
+  readonly digest: string;
+  readonly leaseExpiresAt: string;
+}
+
+/** What holds a release against a normal revoke: live connections that select it, deliveries stamped with it. */
+export interface OutsideReleaseHolders {
+  readonly connections: readonly ConnectionId[];
+  readonly deliveries: readonly string[];
 }

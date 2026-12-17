@@ -764,15 +764,18 @@ describe('the router’s prefix, as the vertical sees it', () => {
     }
   });
 
-  it('an envelope alone admitting a call: only the credential and the listed parent id, and nothing else it did not sign', async () => {
+  it('an envelope alone admitting a call: the credential, the listed parent id and the envelope as verified, nothing else', async () => {
     const g = gated();
-    const headers = new Headers({ ...unsigned, ...(await callEnvelope(QUERY, '{}')) });
+    const signed = await callEnvelope(QUERY, '{}');
+    const headers = new Headers({ ...unsigned, ...signed });
     headers.append('x-substrat-tenant', TENANT);
     const res = await g.fetch(new Request(QUERY, { method: 'POST', headers, body: '{}' }), envOf('dual'));
     expect(res.status).toBe(200);
     // The parent id is listed as carrying no authority on a call (RFC §5); the field-coverage
-    // value here is not a ULID, and the rest are not listed.
-    expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER]);
+    // value here is not a ULID, and the rest are not listed. The envelope and its signature go on
+    // as sent, for a scope's supervisor to verify again (#3466).
+    expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', 'x-substrat-wire-envelope', 'x-substrat-wire-signature', PLATFORM_SECRET_HEADER].sort());
+    for (const [name, value] of new Headers(signed)) expect(g.seen[0]!.headers.get(name)).toBe(value);
   });
 
   it('a peer invocation the router signs is handed the vertical it names, and no other; a call that names none gets none', async () => {
@@ -847,6 +850,7 @@ describe('the router’s prefix, as the vertical sees it', () => {
       const headers = new Headers({ ...envelope, 'X-Substrat-Parent-Request-Id': PARENT, 'x-substrat-field-coverage': COVERAGE });
       expect((await g.fetch(new Request(INVOKE, { method: 'POST', headers, body }), envOf('signed-only'))).status).toBe(200);
       expect(g.seen[0]!.headers.get('x-substrat-parent-request-id')).toBe(PARENT);
+      // A router's call carries no envelope on: only the control plane's is verified again (#3466).
       expect(prefixed(g.seen[0]!)).toEqual(['x-substrat-parent-request-id', PLATFORM_SECRET_HEADER, 'x-substrat-vertical'].sort());
 
       const twin = gated(stored);

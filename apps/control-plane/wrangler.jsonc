@@ -237,8 +237,8 @@
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
 			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
-			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
+			// K-69's safety net (#3540): one index of the tenants' earliest due rows, which the tenants'
+			// due-work objects note into and the pass reads.
 			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
 			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.

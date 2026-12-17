@@ -365,6 +365,35 @@ describe('substrat entry (#3525)', () => {
     await expect(emitEntry(root)).rejects.toThrow(/0\.2\.0 does not render substrat\.entry\.scopes/);
   });
 
+  it('passes the routes facet to the emitter beside supervised scopes and routes (25d A)', async () => {
+    declareRoutes();
+    declareScopes((s) => (s.entry.routesFacet = true));
+    // As model-emit renders it: no routes module in the entry, and the handles registered.
+    pinEmitter(root, '9.9.9', RENDER_CONFIG.replace("JSON.stringify(config) + '\\n'", "JSON.stringify({ ...config, routes: undefined }) + '\\nregisterRoutesDoor({});\\n'"));
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).supervisor).toEqual({ app: 'desk', routesFacet: true });
+  });
+
+  it('refuses a pinned emitter that would import the routes into the script instead (25d A)', async () => {
+    declareRoutes();
+    declareScopes((s) => (s.entry.routesFacet = true));
+    pinEmitter(root, '0.3.0', 'export function renderEntry() { return "import { mountRoutes } from \'./routes.js\'; defineScopeSupervisorDO({ app: \'desk\' });\\n"; }\n');
+    await expect(emitEntry(root)).rejects.toThrow(/0\.3\.0 does not render substrat\.entry\.routesFacet/);
+  });
+
+  it.each<[string, (s: Record<string, any>) => void, RegExp]>([
+    ['a value other than true', (s) => (s.entry.routesFacet = 'yes'), /routesFacet is true or absent/],
+    ['no supervised scopes', (s) => delete s.entry.scopes, /scopes is not supervised[^]*Remedy: declare substrat\.entry\.scopes/],
+    ['no routes module', (s) => delete s.entry.routes, /names no routes module to run in it/],
+  ])('routesFacet (25d A): refuses %s', async (_label, patch, refusal) => {
+    declareRoutes();
+    declareScopes((s) => {
+      s.entry.routesFacet = true;
+      patch(s);
+    });
+    await expect(emitEntry(root)).rejects.toThrow(refusal);
+  });
+
   // What push deploys with no runtimeNeeds is an authored wrangler.jsonc's `main` (#3524).
   it.each([
     ['src/worker.generated.ts', null],

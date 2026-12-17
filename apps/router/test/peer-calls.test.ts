@@ -238,7 +238,11 @@ describe('a synchronous call is held to queries behind PEER_CALLS_QUERY_ONLY (D-
     const d = dispatch();
     const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: d as never, ...env }).invoke(caller(), request(over), context);
     expect(outcome).toMatchObject({ ok: true });
-    expect(d.seen()[0]!.request!.headers.get('x-substrat-peer-hold')).toBe(mark);
+    const headers = d.seen()[0]!.request!.headers;
+    expect(headers.get('x-substrat-peer-hold')).toBe(mark);
+    // A queued call is marked for the target's line alone, never with the mark that starts a process.
+    expect(headers.get('x-substrat-peer-placed')).toBe(context?.queued ? 'queue' : null);
+    expect(headers.get('x-substrat-peer-queued')).toBeNull();
   });
 });
 

@@ -133,8 +133,8 @@ import {
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
-import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
-import { bundleScopeFacet } from './scope-facet.js';
+import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesRoutesFacet, servesScopesSupervised } from './entry.js';
+import { bundleRoutesFacet, bundleScopeFacet } from './scope-facet.js';
 import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
@@ -143,6 +143,9 @@ import type { LocalOutbound } from './local-egress.js';
 
 /** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
 export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+
+/** The var a routes-facet entry reads its routes' bundle from in a local run (`routesFacetCodeFrom`, 25d A). */
+export const ROUTES_FACET_VAR = 'ROUTES_FACET';
 
 /** The var a supervised entry reads its facet bundle from, as text (`scopeFacetCodeFrom`). */
 export const SCOPE_FACET_VAR = 'SCOPE_FACET';
@@ -322,6 +325,10 @@ function localSecret(): string {
  * `SUBSTRAT_DELIVERY_BROKER` and a local migration creating it. Only beside a scope facet: the broker's
  * supervisor loads through the same loader. Without it the config is what it was: no broker is bound
  * locally, as before. An authored binding under any of those names is refused.
+ *
+ * `routesFacet` is the packaged routes of an entry that declares `substrat.entry.routesFacet` (25d A):
+ * bound as `ROUTES_FACET`, which the entry loads through the same loader when no platform routes module
+ * stands in front of it, as none does locally. Only beside a scope facet.
  */
 export function localConfigFor(
   project: string,
@@ -329,6 +336,7 @@ export function localConfigFor(
   modelVars: Record<string, string> = {},
   scopeFacet?: string,
   brokerFacet?: string,
+  routesFacet?: string,
 ): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
@@ -360,6 +368,12 @@ export function localConfigFor(
         'loads its scope facet through, which substrat serve binds itself. Rename the binding.',
     );
   }
+  if (routesFacet !== undefined) {
+    if (scopeFacet === undefined) throw new Error(`a routes facet is loaded only beside supervised scopes, and ${project} packages no scope facet`);
+    if (ROUTES_FACET_VAR in vars) {
+      throw new Error(`the deploy config in ${project} binds '${ROUTES_FACET_VAR}', the name its entry loads the routes facet from, which substrat serve binds itself. Rename the binding.`);
+    }
+  }
   const { objects, bindings, migrations } = brokerNamesOf(cfg);
   assertNoAuthoredLocalServeMarker(project, cfg);
   if (brokerFacet !== undefined) {
@@ -390,6 +404,7 @@ export function localConfigFor(
       ...vars,
       ...modelVars,
       ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
+      ...(routesFacet !== undefined ? { [ROUTES_FACET_VAR]: routesFacet } : {}),
       // #3466: with the broker's facet, the mark a scope supervisor reads beside the local credential
       // below as a standalone script's (`localServeStandalone`): no control plane, the dev node pinned.
       ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet, [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER } : {}),
@@ -1090,10 +1105,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
+      // 25d A: the app's routes in their facet, which the entry loads itself in a local run.
+      const routesFacet = facet !== undefined && servesRoutesFacet(s.project) ? await bundleRoutesFacet(s.project) : undefined;
+      if (routesFacet !== undefined) process.stdout.write(`${s.slug}: routes run in their facet, packaged once\n`);
       // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
       const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
       if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet, routesFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

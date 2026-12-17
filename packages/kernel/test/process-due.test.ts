@@ -5,10 +5,8 @@ import { runDueJobRuns, type JobRunRow } from '../src/job-run.js';
 import { memoryJobStore } from './job-store-memory.js';
 
 /**
- * Process v1, rule 11: a parked run is due again by its recorded deadline only while the scope runs
- * under the resume switch. Off, the step re-check ignores a deadline, so a run parked past one would
- * be due at once on every drive (on a Durable Object, an alarm that keeps re-arming): it waits for its
- * hourly re-check instead.
+ * Process v1, rule 11: a parked run is due again by its hold's expiry, or, holding nothing, by the
+ * deadline its start recorded, and otherwise at its hourly re-check.
  */
 const T0 = Date.parse('2026-12-07T12:00:00.000Z');
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -39,9 +37,8 @@ function holdless(over: Partial<JobRunRow> = {}): JobRunRow {
 }
 
 /** Drives one pass of a process that waits for an approval nobody gave, and reads where it parked. */
-async function parkedAt(row: JobRunRow, resume: boolean | undefined): Promise<{ next: string | null; asked: number }> {
+async function parkedAt(row: JobRunRow): Promise<string | null> {
   const { store, table } = memoryJobStore([row]);
-  let asked = 0;
   const report = await runDueJobRuns({
     store,
     handlerFor: () => ({
@@ -58,39 +55,24 @@ async function parkedAt(row: JobRunRow, resume: boolean | undefined): Promise<{ 
       approvals: new Set(['sign']),
       openAs: async () => ({}) as ScopeStub,
       openCompensation: async () => ({}) as ScopeStub,
-      ...(resume === undefined
-        ? {}
-        : {
-            resume: async () => {
-              asked += 1;
-              return resume;
-            },
-          }),
     }),
   });
   expect(report).toMatchObject({ waiting: 1 });
-  return { next: table.get(row.id)!.next_attempt_at, asked };
+  return table.get(row.id)!.next_attempt_at;
 }
 
-describe('process v1: a parked run is due by its deadline only under the resume switch', () => {
-  it('reads the deadline only when resume is on, and a hold always', () => {
+describe('process v1: a parked run is due by its hold, or by its deadline when it holds nothing', () => {
+  it('reads a hold first, then the deadline', () => {
     const run = { hold_until: null, hold_terms: JSON.stringify({ also: [], admits: [], deadline: DEADLINE }) };
-    expect(processDueBy(run, true)).toBe(DEADLINE);
-    expect(processDueBy(run, false)).toBeNull();
-    expect(processDueBy({ ...run, hold_until: iso(T0 + 5_000) }, false)).toBe(iso(T0 + 5_000));
+    expect(processDueBy(run)).toBe(DEADLINE);
+    expect(processDueBy({ ...run, hold_until: iso(T0 + 5_000) })).toBe(iso(T0 + 5_000));
+    expect(processDueBy({ hold_until: null, hold_terms: null })).toBeNull();
   });
 
-  it('parks a run past its deadline for the hourly re-check when the scope says the switch is off, and by the deadline when on', async () => {
-    expect(await parkedAt(holdless(), false)).toEqual({ next: iso(T0 + PROCESS_WAIT_RECHECK_MS), asked: 1 });
-    expect(await parkedAt(holdless(), true)).toEqual({ next: DEADLINE, asked: 1 });
-    // A host that gives no answer is off.
-    expect((await parkedAt(holdless(), undefined)).next).toBe(iso(T0 + PROCESS_WAIT_RECHECK_MS));
-  });
-
-  it('does not ask the scope for a run that holds something, or records no deadline', async () => {
-    const held = holdless({ hold_entity_type: 'doc', hold_entity_id: 'd1', hold_until: iso(T0 + 5_000), hold_terms: null });
-    expect(await parkedAt(held, true)).toEqual({ next: iso(T0 + 5_000), asked: 0 });
-    expect(await parkedAt(holdless({ hold_terms: null }), true)).toEqual({ next: iso(T0 + PROCESS_WAIT_RECHECK_MS), asked: 0 });
+  it('parks a holdless run by its deadline, a held one by its hold, and one with neither for the hourly re-check', async () => {
+    expect(await parkedAt(holdless())).toBe(DEADLINE);
+    expect(await parkedAt(holdless({ hold_entity_type: 'doc', hold_entity_id: 'd1', hold_until: iso(T0 + 5_000), hold_terms: null }))).toBe(iso(T0 + 5_000));
+    expect(await parkedAt(holdless({ hold_terms: null }))).toBe(iso(T0 + PROCESS_WAIT_RECHECK_MS));
   });
 });
 
