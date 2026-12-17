@@ -1089,6 +1089,7 @@ export {
   switchRecordsOf,
   switchSubjectOf,
   switchSupersededMessage,
+  switchedOffByOf,
   switchedOffOf,
   switchesBackfillSqlOf,
   switchesDdlOf,

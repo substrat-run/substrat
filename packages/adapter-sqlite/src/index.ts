@@ -841,6 +841,7 @@ import {
   auditWarningOf,
   switchNotFoundMessage,
   switchRecordsOf,
+  switchedOffByOf,
   switchedOffOf,
   switchesBackfillSqlOf,
   switchesTableExists,
@@ -12010,48 +12011,20 @@ export class SqliteScopeHost implements ScopeHost {
     };
 
     /**
-     * The status read's admin-log join (#1674): the `intent` row of the `revokeFromSystem`
-     * still in force for each OFF module — actor, reason, when. Paired to its `applied` row
-     * by `operationId`, so a refused or failed attempt (only possible on a module this
-     * scope has never switched off before, per `switchSystemSchedules`'s `held` check, so
-     * never the explanation for a module that is currently off) is never read as one.
+     * The status read's explanation (#1674): who switched each OFF subject off, why, and when, from
+     * the switch's own record (`switchedOffByOf`, K-70), never from the admin log, which may keep only
+     * a window. The record holds the newest call's actor, reason and time, and is undone for a call
+     * that held nothing or threw, so a refused or failed attempt is never read as one.
      */
     const lastSwitchedOffBy = (
       tenantId: TenantId,
       scopeId: ScopeId,
-      /** The revoking action, and the payload field naming its subject. */
-      action: 'revokeFromSystem' | 'revokeFromPeer',
-      key: 'moduleId' | 'vertical',
+      kind: SwitchKind,
       subjects: Set<string>,
     ): Map<string, { actor: PlatformActorId; reason: string; at: Instant }> => {
-      const moduleIds = subjects;
-      const rows = this.directory
-        .prepare(
-          `SELECT actor, after, at FROM _substrat_admin_log
-            WHERE tenant_id = ? AND scope_id = ? AND action = ?
-            ORDER BY id DESC`,
-        )
-        .all(tenantId, scopeId, action) as { actor: string; after: string | null; at: string }[];
-      const appliedOps = new Set<string>();
-      for (const row of rows) {
-        if (!row.after) continue;
-        const payload = JSON.parse(row.after) as { phase?: string; operationId?: string };
-        if (payload.phase === 'applied' && payload.operationId) appliedOps.add(payload.operationId);
-      }
       const result = new Map<string, { actor: PlatformActorId; reason: string; at: Instant }>();
-      for (const row of rows) {
-        if (result.size === moduleIds.size) break;
-        if (!row.after) continue;
-        const payload = JSON.parse(row.after) as Record<string, unknown>;
-        const subject = payload[key];
-        if (payload.phase !== 'intent' || !payload.operationId || typeof subject !== 'string') continue;
-        if (!moduleIds.has(subject) || result.has(subject)) continue;
-        if (!appliedOps.has(String(payload.operationId)) || typeof payload.reason !== 'string') continue;
-        result.set(subject, {
-          actor: row.actor as PlatformActorId,
-          reason: payload.reason,
-          at: row.at as Instant,
-        });
+      for (const [subject, by] of switchedOffByOf(switchSqlOf(this.directory), kind, tenantId, scopeId)) {
+        if (subjects.has(subject)) result.set(subject, { actor: by.actor as PlatformActorId, reason: by.reason, at: by.at as Instant });
       }
       return result;
     };
@@ -12062,7 +12035,7 @@ export class SqliteScopeHost implements ScopeHost {
       scopeId: ScopeId,
       moduleIds: Set<string>,
     ): Map<string, { actor: PlatformActorId; reason: string; at: Instant }> =>
-      lastSwitchedOffBy(tenantId, scopeId, 'revokeFromSystem', 'moduleId', moduleIds);
+      lastSwitchedOffBy(tenantId, scopeId, 'system', moduleIds);
 
     /**
      * The status read (#1674): every module this scope holds or has held system authority
@@ -12124,7 +12097,7 @@ export class SqliteScopeHost implements ScopeHost {
       );
       const offPeers = new Set(states.filter((p) => p.calls === 'off').map((p) => p.vertical));
       const explanations =
-        offPeers.size > 0 ? lastSwitchedOffBy(tenantId, scopeId, 'revokeFromPeer', 'vertical', offPeers) : new Map();
+        offPeers.size > 0 ? lastSwitchedOffBy(tenantId, scopeId, 'peer', offPeers) : new Map();
       const result = states.map((p) => ({
         vertical: verticalSlugOf.parse(p.vertical),
         calls: p.calls,

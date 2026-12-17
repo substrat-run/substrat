@@ -1683,6 +1683,7 @@ export const INDEX_VALUE_EXPORTS = [
   'switchSubjectOf',
   'switchSupersededMessage',
   'switchSystemSchedules',
+  'switchedOffByOf',
   'switchedOffOf',
   'switchesBackfillSqlOf',
   'switchesDdlOf',
