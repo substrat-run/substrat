@@ -207,7 +207,7 @@ export const bankidPlugin = (opts: BankIdPluginOptions) => {
               if (!opts.emailStep || !user || !isPlaceholderAddress(user.email)) {
                 throw new APIError('CONFLICT', { message: 'This BankID is already connected to another account' });
               }
-              const merged = opts.emailStep.merge(user.id, pending.linkUserId);
+              const merged = await opts.emailStep.merge(user.id, pending.linkUserId);
               if ('refused' in merged) throw new APIError('CONFLICT', { message: merged.refused });
               user = await ctx.context.internalAdapter.findUserById(merged.survivor);
             } else {

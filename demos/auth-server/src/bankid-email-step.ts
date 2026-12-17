@@ -34,8 +34,8 @@ export interface BankIdEmailStepOptions {
   allowSignup: boolean;
   /** `ACCOUNT_LINKING`: may a proven address join an account that already holds it? */
   autoLinkAccounts: boolean;
-  /** Join a placeholder account to another, in one transaction (`account-merge.ts`). */
-  merge(placeholderId: string, otherId: string): MergeOutcome;
+  /** Join a placeholder account to another (`account-merge.ts`): one transaction on one object. */
+  merge(placeholderId: string, otherId: string): MergeOutcome | Promise<MergeOutcome>;
 }
 
 export interface ParkedIdentity {
@@ -201,7 +201,7 @@ export const bankidEmailEndpoints = (opts: BankIdEmailStepOptions) => {
 
         let userId: string;
         if (identity.userId && existing) {
-          const merged = opts.merge(identity.userId, existing.user.id);
+          const merged = await opts.merge(identity.userId, existing.user.id);
           if ('refused' in merged) throw new APIError('CONFLICT', { message: merged.refused });
           userId = merged.survivor;
         } else if (identity.userId) {

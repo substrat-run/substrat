@@ -20,7 +20,7 @@ import { introspectTables, introspectTable } from './introspect.js';
 import { exportDump } from './dump.js';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
-import { mergeAccounts } from './account-merge.js';
+import { mergeAccounts, mergeAccountsAcross } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
 import { buildAuth } from './auth.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
@@ -351,8 +351,14 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // here because a DO's writes commit one by one outside `transactionSync`.
       ...(cfg.requireEmail ?? true ? {
         requireEmail: {
-          merge: (placeholderId: string, otherId: string) =>
-            this.ctx.storage.transactionSync(() => mergeAccounts(this.ctx.storage.sql, placeholderId, otherId, Date.now())),
+          merge: (placeholderId: string, otherId: string) => {
+            const people = this.people();
+            if (!people.inOneObject) {
+              const issuer = { sql: this.ctx.storage.sql, transaction: <T,>(fn: () => T) => this.ctx.storage.transactionSync(fn) };
+              return mergeAccountsAcross(issuer, people, placeholderId, otherId, Date.now());
+            }
+            return this.ctx.storage.transactionSync(() => mergeAccounts(this.ctx.storage.sql, placeholderId, otherId, Date.now()));
+          },
         },
       } : {}),
     };

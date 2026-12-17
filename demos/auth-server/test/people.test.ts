@@ -9,13 +9,15 @@ import type { SqlExec } from '../src/introspect.js';
 import { managementApiApp } from '../src/management-api.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
-import { carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
+import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { partitionedPeople } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
 import { applyReport, placesWhere, registerPlace } from '../src/places.js';
 import { adminErasePerson } from '../src/user-erasure.js';
+import { adminMergeAccountsAcross, mergeAccountsAcross } from '../src/account-merge.js';
+import { bankidPlaceholderAddress } from '../src/placeholder-address.js';
 import { normalizePersonalNumber } from '../src/personal-number.js';
 import { BANKID_SCHEMA, scimApp } from '../src/scim.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
@@ -418,4 +420,65 @@ describe('SCIM on a partitioned issuer', () => {
     expect(await claimOf('email', 'fay@people.test')).toBeUndefined();
     expect(partitionDbs.some((db) => db.prepare("SELECT 1 FROM user WHERE email = 'fay@people.test'").get())).toBe(false);
   });
+});
+
+describe('joining two accounts on a partitioned issuer', () => {
+  const issuer = { sql: sqlOver(configDb), transaction: <T>(fn: () => T): T => configDb.transaction(fn)() };
+  const partitionOfEmail = async (email: string) => partitionOf(await hashedBucket(email), COUNT);
+  /** An address placed in (or out of) partition `index`. */
+  const addressIn = async (prefix: string, index: number, same: boolean) => {
+    for (let n = 0; ; n += 1) if (((await partitionOfEmail(`${prefix}${n}@people.test`)) === index) === same) return `${prefix}${n}@people.test`;
+  };
+  /** A person with no password, placed and claimed as Better Auth's own writes are. */
+  const person = async (email: string, providers: [string, string][] = []) => {
+    const ctx = await auth.$context;
+    const user = (await ctx.adapter.create({ model: 'user', data: { email, name: email, emailVerified: true, createdAt: new Date(), updatedAt: new Date() } })) as { id: string };
+    for (const [providerId, accountId] of providers) {
+      await ctx.adapter.create({ model: 'account', data: { userId: user.id, providerId, accountId, createdAt: new Date(), updatedAt: new Date() } });
+    }
+    return user.id;
+  };
+  const accountsOf = (id: string) =>
+    partitionDbs.flatMap((db, i) => (db.prepare('SELECT id, provider_id, account_id FROM account WHERE user_id = ?').all(id) as { id: string; provider_id: string; account_id: string }[]).map((r) => ({ ...r, partition: i })));
+  const claimBucket = async (value: string) => findClaim(sqlOver(await homeOf(value)), 'provider-account', value);
+
+  it("moves the retired account's sign-in methods to the survivor's partition, from another partition or the same one", async () => {
+    const gusEmail = await addressIn('gus', 0, true);
+    const gus = await person(gusEmail, [['google', 'g-1']]);
+    const hal = await person(await addressIn('hal', 0, false), [['github', '88']]);
+    const jo = await person(await addressIn('jo', 0, true), [['github', '99']]);
+    await people.ofUser(hal, 'recordLogin', hal);
+
+    for (const retired of [hal, jo]) {
+      expect(await adminMergeAccountsAcross(issuer, people, gus, retired, Date.now())).toEqual({ survivor: gus });
+      expect(accountsOf(retired)).toEqual([]);
+      expect(partitionDbs.some((db) => db.prepare('SELECT 1 FROM user WHERE id = ?').get(retired))).toBe(false);
+    }
+    const moved = accountsOf(gus);
+    expect(moved.map((a) => `${a.provider_id}:${a.account_id}`).sort()).toEqual(['github:88', 'github:99', 'google:g-1']);
+    // Every method in Gus's partition, under an id that carries it, and claimed for it.
+    expect(new Set(moved.map((a) => a.partition))).toEqual(new Set([0]));
+    expect(moved.every((a) => partitionOf(carriedBucket(a.id)!, COUNT) === 0)).toBe(true);
+    for (const value of ['github:88', 'github:99']) expect(await claimBucket(value)).toBe(carriedBucket(gus));
+    expect((await people.ofUser(gus, 'readActivity', gus))?.loginsCount).toBe(1);
+  });
+
+  it('lets a bound placeholder survive a BankID join and take the other account’s address', async () => {
+    const placeholder = await person(bankidPlaceholderAddress(), [['bankid', '198001012385']]);
+    const ivyEmail = 'ivy@people.test';
+    const ivy = await person(ivyEmail, [['github', 'ivy-1']]);
+    // An app bound the placeholder's sub, so it is the one that must survive.
+    const home = partitionDbs[partitionOf(carriedBucket(placeholder)!, COUNT)]!;
+    home.prepare('INSERT INTO place_member (sub, app_scope_id) VALUES (?, ?)').run(placeholder, '01J00000000000000000000APP');
+    const placeholderEmail = (home.prepare('SELECT email FROM user WHERE id = ?').get(placeholder) as { email: string }).email;
+
+    expect(await mergeAccountsAcross(issuer, people, placeholder, ivy, Date.now())).toEqual({ survivor: placeholder });
+    expect(home.prepare('SELECT email, email_verified FROM user WHERE id = ?').get(placeholder)).toEqual({ email: ivyEmail, email_verified: 1 });
+    expect(await claimOf('email', ivyEmail)).toBe(carriedBucket(placeholder));
+    expect(await claimOf('email', placeholderEmail)).toBeUndefined();
+    expect(await claimBucket('github:ivy-1')).toBe(carriedBucket(placeholder));
+    expect(partitionDbs.some((db) => db.prepare('SELECT 1 FROM user WHERE id = ?').get(ivy))).toBe(false);
+  });
+
+  const claimOf = async (kind: 'email', value: string) => findClaim(sqlOver(await homeOf(value)), kind, value);
 });

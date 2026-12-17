@@ -6,7 +6,7 @@ import { problemResponse, refuseStatus } from '@substrat-run/vertical-host';
 import { z } from 'zod';
 import type { SqlExec } from './introspect.js';
 import type { SessionSubject } from './do-contract.js';
-import { adminMergeAccounts } from './account-merge.js';
+import { adminMergeAccounts, adminMergeAccountsAcross } from './account-merge.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
 import { imageOrigins, isScreenName, readPageTemplate, sampleVariables, templatedPage } from './page-template.js';
 import { removeTemplate, saveTemplate, templateFromBody } from './page-template-api.js';
@@ -1323,7 +1323,9 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.post('/users/:userId/merge', async (c) => {
     const parsed = z.object({ from: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HTTPException(400, { message: 'body must be { from: <user id> }' });
-    const outcome = deps.transaction(() => adminMergeAccounts(deps.sql, c.req.param('userId'), parsed.data.from, wallClock()));
+    const outcome = people.inOneObject
+      ? deps.transaction(() => adminMergeAccounts(deps.sql, c.req.param('userId'), parsed.data.from, wallClock()))
+      : await adminMergeAccountsAcross({ sql: deps.sql, transaction: deps.transaction }, people, c.req.param('userId'), parsed.data.from, wallClock());
     if ('refused' in outcome) throw new HTTPException(outcome.refused === 'unknown user' ? 404 : 409, { message: outcome.refused });
     return c.json({ merged: parsed.data.from, into: outcome.survivor });
   });
