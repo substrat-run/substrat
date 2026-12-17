@@ -223,7 +223,7 @@ describe("a login's places, where its people are", () => {
 
   it('keeps each entry with its person, and reads a login’s places from them and the registry', async () => {
     // An id carrying a partition, with nothing issued for it there.
-    const stranger = carryingBucket(await hashedBucket('nobody@people.test'), 'Stranger');
+    const stranger = carryingBucket(await hashedBucket('nobody@people.test'), 'Stranger'.padEnd(32, '0'));
     expect(await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea, stranger] }))).toEqual({ added: 2, removed: 0, dropped: 1 });
     expect(memberIn(ada)).toEqual([partitionOf(await hashedBucket(PERSON.email), COUNT)]);
     expect(memberIn(bea)).toHaveLength(1);
