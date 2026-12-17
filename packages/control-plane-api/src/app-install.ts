@@ -213,7 +213,8 @@ export async function bindPeopleMasterStep(
  * a control plane without the route (404, 501). A refusal records a FAILED step carrying the control
  * plane's words, and the install still completes, as the people step's does: the install route
  * refused, before anything was made, what the plan refused then, so this one is something that moved
- * since, or a resume, and the app's peers panel is where the binding is made.
+ * since, or a resume, and the app's peers panel is where the binding is made. Another install's optional
+ * use the install form said this install is bound for, and that was not bound (`hostUses`), fails it too.
  */
 export async function bindContractsStep(
   cp: TenantPlane,
@@ -230,8 +231,17 @@ export async function bindContractsStep(
     await step('contracts', () => Promise.reject(e)).catch(() => {});
     return;
   }
-  if (answer.outcome === 'no-uses') return;
-  await step('contracts', async () => {}).catch(() => {});
+  // D-89: a host use the install form promised and the write did not bind (`left`, `failed`) fails the
+  // step by name, whatever the install's own uses came to, so the admin learns which wait on a peers panel.
+  const unbound = (answer.hostUses ?? []).filter((u) => u.outcome !== 'bound');
+  if (answer.outcome === 'no-uses' && unbound.length === 0) return;
+  await step('contracts', async () => {
+    if (unbound.length > 0) {
+      throw new Error(
+        `not bound, choose on each app's peers panel: ${unbound.map((u) => `${u.contract} for ${u.scopeId} (${u.outcome}${u.reason ? `: ${u.reason}` : ''})`).join('; ')}`,
+      );
+    }
+  }).catch(() => {});
 }
 
 /**
