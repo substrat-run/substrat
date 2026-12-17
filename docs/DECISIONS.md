@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-177 decisions · 96 plan · 81 kernel
+179 decisions · 97 plan · 82 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -66,7 +66,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-33](decisions/D-033-the-builder-portal-is-the-platform-vertical-milestone-one-is.md) | 2026-07-19 | plan | The builder portal is the platform vertical; milestone one is demo instantiation, not git push <br>*amended by D-80* | #31, #33, #35, #39 |
 | [D-34](decisions/D-034-workers-for-platforms-is-verified-to-fit-so-connect-a-git-re.md) | 2026-07-19 | plan | Workers for Platforms is verified to fit, so \"connect a git repo\" is a COMMERCIAL gate, not… |  |
 | [K-21](decisions/K-021-revoking-a-tuple-tombstones-it-and-assignment-authority-is-a.md) | 2026-07-19 | kernel | Revoking a tuple tombstones it, and assignment authority is a set comparison the kernel owns |  |
-| [K-22](decisions/K-022-the-membership-seam-is-a-connector-and-orgid-becomes-a-brand.md) | 2026-07-19 | kernel | The membership seam is a connector, and OrgId becomes a branded ULID | #53 |
+| [K-22](decisions/K-022-the-membership-seam-is-a-connector-and-orgid-becomes-a-brand.md) | 2026-07-19 | kernel | The membership seam is a connector, and OrgId becomes a branded ULID <br>*amended by K-82* | #53 |
 | [K-23](decisions/K-023-identity-pools-are-registered-and-declare-topology-rather-th.md) | 2026-07-19 | kernel | Identity pools are registered, and declare topology rather than audience | #48 |
 | [K-24](decisions/K-024-staff-reads-are-audited-into-a-separate-access-log-that-drai.md) | 2026-07-19 | kernel | Staff reads are audited into a separate access log that drains rather than expires <br>*amended by K-73* | #43, #42 |
 | [K-25](decisions/K-025-the-idp-is-not-fronted-whatever-mints-externalid-becomes-the.md) | 2026-07-19 | kernel | The IdP is not fronted: whatever mints externalId becomes the identity of record |  |
@@ -188,3 +188,5 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* | #286, #3314 |
 | [K-80](decisions/K-080-a-person-s-peer-call-may-start-a-process-which-keeps-that-call-s-ceiling-and-calling-app-at-every-step.md) | 2026-12-11 | kernel | A person's peer call may start a process, which keeps that call's ceiling and calling app at every step <br>*amends K-77* | #3475 |
 | [K-81](decisions/K-081-a-queued-call-from-another-app-may-start-a-process-which-runs-each-step-as-that-app-and-stops-at-the-next-step-once-its-grant-is-revoked.md) | 2026-12-12 | kernel | A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked <br>*amends K-77* | #3475 |
+| [D-97](decisions/D-097-a-proof-on-the-deployed-edge-that-needs-a-migration-runs-in-test-with-a-migration-a-person-acknowledges.md) | 2026-12-17 | plan | A proof on the deployed edge that needs a migration runs in TEST, with a migration a person acknowledges | #3466 |
+| [K-82](decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md) | 2026-12-17 | kernel | A scope whose roles are its own effects membership in its own store, with the removal fence beside the role <br>*awaiting ratification* <br>*amends K-22* | #1343 |

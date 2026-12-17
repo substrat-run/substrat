@@ -578,6 +578,12 @@ export async function runWireWalk(
             'secret-held',
             `it holds ${named(outcome.bindings)} as a secret binding, which the walk never writes over: nothing was written; a person removes the secret, then walks again`,
           );
+        case 'props-unread':
+          // Nothing was written: the write sends back what was read, and these would lose their props.
+          return failed(
+            'props-unread',
+            `its settings read ${named(outcome.bindings)} without the props its upload gave them, so a write would send them back without them and every call over them would be refused: nothing was written; push it again to change its settings`,
+          );
         case 'concurrent-change':
           return failed('concurrent-change', `its bindings changed between reads ${CONCURRENT_RETRIES} times; nothing was written`);
         case 'serve-in-flight': {
