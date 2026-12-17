@@ -384,6 +384,11 @@ export async function emitEntry(
   // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
   // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
   const delegated = onPeer.length > 0;
+  // D-89 (row 14 step 3-2): an offer that opens keys lets an install bound to it, whose use is as the
+  // person, read for that person with them; the door is handed every module's offers.
+  const offered = people === undefined &&
+    (provision.MODULES as { manifest?: { offers?: { permissions: unknown[] }[] } }[])
+      .some((m) => (m.manifest?.offers ?? []).some((o) => o.permissions.length > 0));
   const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     throw new CannotRun(
@@ -466,6 +471,7 @@ export async function emitEntry(
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
       ...(delegated ? { delegations: true } : {}),
+      ...(offered ? { offers: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),
@@ -502,6 +508,13 @@ export async function emitEntry(
   if (delegated && !content.includes('delegations')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the delegations ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an app that owns its people take a call made for one of them.`,
+    );
+  }
+
+  // `offers:` as the option is written, never the word: an older emitter's prose says "offers" too.
+  if (offered && !/\boffers"?:/.test(content)) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the offers ${s.permissions} declares.\n  Remedy: upgrade it to a release that lets an install bound to an offer read for the person it acts for.`,
     );
   }
 

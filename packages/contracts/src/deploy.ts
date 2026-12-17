@@ -2273,6 +2273,16 @@ export const permissionRegistryUse = z
   .strict();
 export type PermissionRegistryUse = z.infer<typeof permissionRegistryUse>;
 
+/**
+ * D-89 (row 14 step 3-2): the contracts a version uses as the person signed in to it (`as: 'person'`),
+ * read off its registry, sorted. The registry carries only uses widened past the default (as the app,
+ * without personal data), so a version pushed before uses were carried reads as using none this way,
+ * and is granted nothing for them.
+ */
+export function personUsesOf(registry: Pick<PermissionRegistry, 'uses'> | undefined): string[] {
+  return [...new Set((registry?.uses ?? []).filter((u) => u.as === 'person').map((u) => u.contract))].sort();
+}
+
 export const permissionRegistry = z.object({
   permissions: z.array(permissionRegistryEntry),
   roles: z.array(roleDefinition),

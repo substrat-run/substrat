@@ -88,6 +88,9 @@ install of an app that USES the contract to an instance of this one, and that in
 as `vertical:<slug>`, then holds the permissions shown on that instance alone and may
 invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant
 switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
+An install whose use of a contract acts **as the person** may also read here for the person
+signed in to it, with the keys shown and within what that person holds here, never writing,
+unless the delegations section names the contract, whose keys then stand instead.
 
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |

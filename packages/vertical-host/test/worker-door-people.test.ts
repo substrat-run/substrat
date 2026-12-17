@@ -439,6 +439,25 @@ describe('an app that owns its people takes a call made for one of them (D-96)',
     expect(await ownerApp(ada, [{ ...through[0]!, channels: ['mcp'] }] as never).call('todo')).toEqual({ admitted: false, reason: 'not-delegated' });
   });
 
+  // D-89 (row 14 step 3-2): an offer's keys reach a bound person-use install as a delegation through its
+  // contract would; the scope host counts them only for a bound install, and a declared entry stands instead.
+  it('through an offer: its keys handed on as bound, unless a delegation names the contract', async () => {
+    const offered = (delegations: unknown[] | undefined) => {
+      const directory = { ...directoryOf(), boundPrincipal: vi.fn(async () => ada) };
+      const door = workerDoor<object>({
+        directory: () => directory as never, nodeFor: () => node, hostFor: () => hostOf() as never, envSpec: [],
+        ...(delegations ? { delegations: delegations as never } : {}),
+        offers: [{ contract: '@todo/lists@1', permissions: ['notes:read'] }, { contract: '@todo/feed@1', permissions: [] }],
+      });
+      return door.platform.delegatedPeer!({}, node, { vertical: 'todo', scope: scopeId.parse(ulid()) }, GOOD);
+    };
+    expect(await offered(undefined)).toEqual({
+      admitted: true, principal: ada, scope: [], bound: [{ contract: '@todo/lists@1', keys: ['notes:read'] }], actor: 'todo-client', readOnly: true,
+    });
+    expect(await offered([{ contract: '@todo/lists@1', permissions: ['notes:read'], channels: ['mcp'] }])).toEqual({ admitted: false, reason: 'not-delegated' });
+    expect(() => workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [], people: PEOPLE, offers: [] })).toThrow(/through its offers/);
+  });
+
   it('a login bound to nobody here is unknown, and a token that does not verify token-refused', async () => {
     expect(await ownerApp(null).call('todo')).toEqual({ admitted: false, reason: 'unknown' });
     expect(await ownerApp().call('todo', 'eyJ.forged.sig')).toEqual({ admitted: false, reason: 'token-refused' });

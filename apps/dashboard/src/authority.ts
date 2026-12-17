@@ -2427,6 +2427,23 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return res?.delegations == null ? null : z.array(manifestDelegation).parse(res.delegations);
   }
 
+  /**
+   * D-89 (row 14 step 3-2): what one VERSION says about a call made for a person through a contract,
+   * off `/flow` beside `delegations`: the delegations its offers imply (`offered`), and the contracts
+   * it uses as the person (`personUses`). `null` when the plane does not serve the fields, which a
+   * caller reads as nothing offered and nothing used, so no grant comes of it. A failed read throws.
+   */
+  async versionPersonCalls(
+    verticalSlug: string,
+    versionId: string,
+  ): Promise<{ offered: ManifestDelegation[]; personUses: string[] } | null> {
+    const res = await this.call<{ offerDelegations?: unknown; personUses?: unknown }>(
+      `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(versionId)}/flow`,
+    );
+    if (res?.offerDelegations == null || res.personUses == null) return null;
+    return { offered: z.array(manifestDelegation).parse(res.offerDelegations), personUses: z.array(z.string()).parse(res.personUses) };
+  }
+
   // -- read-only scope-DB introspection (§5.4 admin-query RPC; the Data tab) ---
   // Pinned to this tenant like every other call, so a scope id from another tenant
   // cannot be addressed — it fails closed below the seam (K-3) exactly as provisioning does.

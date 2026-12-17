@@ -237,6 +237,25 @@ describe('substrat entry (#3525)', () => {
     expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).delegations).toBe(expected);
   });
 
+  // D-89 (row 14 step 3-2): an app whose modules offer keys hands its door the offers.
+  it.each<[string, string, string, true | undefined]>([
+    ['an offer that opens keys', '["desk:read"]', RENDER_CONFIG, true],
+    ['an offer that opens none', '[]', RENDER_CONFIG, undefined],
+  ])('%s (D-89)', async (_label, permissions, emitter, expected) => {
+    const at = join(root, 'src/provision.ts');
+    write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { offers: [{ contract: '@acme/desk@1', operations: [], permissions: ${permissions} }] };\n`);
+    pinEmitter(root, '9.9.9', emitter);
+    await emitEntry(root);
+    expect(JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!).offers).toBe(expected);
+  });
+
+  it('refuses an emitter that does not render the offers (D-89)', async () => {
+    const at = join(root, 'src/provision.ts');
+    write(root, 'src/provision.ts', `${readFileSync(at, 'utf8')}(MODULES as any[])[0].manifest = { offers: [{ contract: '@acme/desk@1', operations: [], permissions: ['desk:read'] }] };\n`);
+    pinEmitter(root, '9.9.9', RENDER_CONFIG.replace('JSON.stringify(config)', "JSON.stringify({ ...config, offers: undefined }) + ' it offers the modules\\' event contract'"));
+    await expect(emitEntry(root)).rejects.toThrow(/does not render the offers/);
+  });
+
   it("passes a master's refreshTokens to the emitter", async () => {
     declarePeople((s) => {
       delete s.people;

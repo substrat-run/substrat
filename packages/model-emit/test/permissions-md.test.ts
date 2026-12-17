@@ -105,6 +105,8 @@ describe('renderPermissionsMd', () => {
     });
     expect(md).toContain('Offered to bound installs');
     expect(md).toContain('| `@acme/desk.ticket@1` | `desk` | `desk/open` | `ticket:write` |');
+    // D-89 (row 14 step 3-2): keys in an offer are also a person-use install's reach, said only then.
+    expect(md).toContain('acts **as the person** may also read here');
     const render = (offer: { operations: string[]; permissions: string[] }) => () =>
       renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(offer), roles, entityGrants } });
     expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);
@@ -152,6 +154,7 @@ describe('renderPermissionsMd', () => {
     ];
     const render = (events: string[]) => () =>
       renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(events), roles, entityGrants } });
+    expect(render(['desk.ticket-opened'])()).not.toContain('acts **as the person**');
     expect(render(['desk.ticket-opened'])()).toContain(
       '| `@acme/desk.ticket@1` | `desk` | — none — | — none — | `desk.ticket-opened` (without `ticket:read`) |',
     );

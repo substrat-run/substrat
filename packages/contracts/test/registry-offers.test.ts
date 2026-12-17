@@ -5,7 +5,8 @@
  * before, so its digest does not move.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPermissionRegistry, pushedPermissionRegistry, type PermissionsInput } from '../src/deploy.js';
+import { buildPermissionRegistry, personUsesOf, pushedPermissionRegistry, type PermissionRegistryUse, type PermissionsInput } from '../src/deploy.js';
+import { offerDelegations } from '../src/manifest.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
 type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[] };
@@ -92,5 +93,32 @@ describe('the promote diff itemises an offer', () => {
     const moved = reg([{ contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'], declaredBy: ['@fixture/items'] }]);
     expect(hasRegistryChange(diffRegistries(narrow, moved))).toBe(false);
     expect(unitemisedRegistryChanges(narrow, moved)).toEqual(['offers']);
+  });
+});
+
+// D-89 (row 14 step 3-2): an offer that opens keys lets a bound install whose use is as the person read
+// for that person with them; a delegation the modules declare for the same contract stands instead.
+describe('the delegations an offer implies, and the contracts a version uses as the person', () => {
+  it('one peer delegation per contract with keys, merged, never for one a declaration names', () => {
+    expect(
+      offerDelegations(
+        [{ contract: '@acme/lists@1' }, {}],
+        [
+          { contract: '@acme/lists@1', permissions: ['lists:write'] },
+          { contract: '@acme/people@1', permissions: ['lists:read'] },
+          { contract: '@acme/people@1', permissions: ['lists:write', 'lists:read'] },
+          { contract: '@acme/feed@1', permissions: [] },
+        ],
+      ),
+    ).toEqual([{ contract: '@acme/people@1', permissions: ['lists:read', 'lists:write'], channels: ['peer'] }]);
+  });
+
+  it('reads only the uses as the person, and none off a registry that carries none', () => {
+    const uses: PermissionRegistryUse[] = [
+      { contract: '@acme/people@1', as: 'person', personalData: false },
+      { contract: '@acme/feed@1', as: 'app', personalData: true },
+    ];
+    expect(personUsesOf({ uses })).toEqual(['@acme/people@1']);
+    expect(personUsesOf(undefined)).toEqual([]);
   });
 });

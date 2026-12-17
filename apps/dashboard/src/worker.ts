@@ -82,7 +82,15 @@ import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswe
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
-import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
+import {
+  delegationsReconcile,
+  logDelegations,
+  reconcileDelegations,
+  runningDelegationsReader,
+  runningPersonCallsReader,
+  runningVersionReader,
+  type DelegationsReconcile,
+} from './delegations.js';
 import { deriveOperationHealth } from './operation-health.js';
 import { deriveConnectionSweep, sweepWindowCutoff, type SweepSighting } from './connection-sweep.js';
 import { deriveFleetHealth, followUpUnsweptApps, resolveSweepable, type UnmetSetup } from './fleet-health.js';
@@ -1100,14 +1108,17 @@ async function delegationsPassFor(
   // The tenant slug is not caught: without it a pinned install of an actor reads as absent,
   // and the pass would revoke its grant over a failed read.
   const [apps, slugs, tenant] = await Promise.all([allApps(dash), oidcProviderSlugsFor(host, cp), cp.getTenant()]);
+  const running = runningVersionReader(cp);
   return reconcileDelegations({
     apps,
     isIssuer: (a) => slugs.has(a.vertical_slug),
     issuerOf: async (appScopeId) =>
       ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
-    declaredOf: runningDelegationsReader(cp),
+    declaredOf: runningDelegationsReader(cp, running),
     // D-89 (row 14): a host delegating through a contract delegates to the installs bound to it for it.
     boundTo: (hostScopeId) => cp.contractBindingsTo(hostScopeId),
+    // D-89 (row 14 step 3-2): and an offer's keys to an install bound for it that uses it as the person.
+    personCallsOf: runningPersonCallsReader(cp, running),
     tenantSlug: tenant?.slug ?? null,
     controlPlane: cp,
   });
