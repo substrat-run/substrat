@@ -356,17 +356,8 @@ export type PeerInvokePayload = z.infer<typeof peerInvokePayload>;
 /** The well-known intent kind string for `peerInvokePayload`. */
 export const PEER_INVOKE_KIND = 'peer-invoke';
 
-/**
- * D-90, a proposed K-77 amendment (K-77 step 3): the header the platform sends on the call it delivers
- * for a queued `peer-invoke`, saying the call was queued. Only on such a call may the calling app start
- * a process in the target (`InvokeOptions.queued`); a synchronous call never carries it. A header and
- * not a field of the strict invoke body, so a door from before it ignores it, and the target's kernel
- * then refuses the start as it always did. Behind the platform credential like every `/internal/*` call,
- * and the router strips every `x-substrat-*` header from a public request.
- */
-export const PEER_CALL_QUEUED_HEADER = 'x-substrat-peer-queued';
-/** The one value of {@link PEER_CALL_QUEUED_HEADER}; anything else is not queued. */
-export const PEER_CALL_QUEUED = 'queued';
+// The queued mark (`PEER_CALL_QUEUED_HEADER`, `PEER_CALL_QUEUED`, `PEER_CALL_QUEUED_QUERY`) is in
+// `invocation-record.ts`, beside the other peer-call marks, so the platform entry reads it without zod.
 
 /**
  * What the target's peer door answers a queued call: the operation's result and, when the call started
