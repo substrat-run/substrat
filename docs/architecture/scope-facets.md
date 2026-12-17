@@ -979,5 +979,19 @@ module and its operations are still evaluated there, and code there can reach th
 any tenant of its own app. So the gate still judges by its static props alone and bills the app, never the
 claimed tenant (the target's egress gate row), until the script's host is built from the version's declarations.
 
-Still to build: the script's host from the version's declarations, so the app's code is no longer
-evaluated in the script, and the gate trusting the claim once it is; then TEST.
+**A module as data.** The registration the script's host takes without the module's code is built in
+the kernel. `moduleDeclarationOf` turns a module's registration into one JSON value: its manifest and
+migrations, which operations, consumers, imports, withheld handlers and predicates it has, its jobs
+without their payload schemas, whether it has its own erasure step, and what the host reads off its
+bound operations (which take an input, the declared surface the trash refusal is derived from, the
+concurrency map, the opt-outs, the queries, the checks and the process each operation waits for).
+What only the code can show is refused there: an `operations` the binder did not make, a misdeclared
+erasure, a purge whose input is not its one strict field. `moduleDeclaration` is the parse it is read
+back with, and `declaredModuleRegistration` the registration made from it, in which every handler,
+input, consumer, import, withheld handler, predicate, erasure step and job payload refuses, naming the
+facet. Held in workerd (`adapter-cloudflare/test/declared-modules.test.ts`): every contract fixture
+module, registered from its declaration as JSON, leaves `CloudflareScopeHost` the registries its code
+leaves, and the declaration round-trips. Nothing carries a declaration yet.
+
+Still to build: the release carrying the declarations and the entry registering them, so the app's code
+is no longer evaluated in the script, and the gate trusting the claim once it is; then TEST.
