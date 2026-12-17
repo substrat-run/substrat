@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -1028,6 +1028,14 @@ export interface ControlPlaneApiOptions {
    * nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
+   * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
+   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration and a rollback are refused before the app is
+   * asked. Reading where a move stands, and withdrawing one, are never refused by it, so a selection
+   * taken back still lets staff see and stop what was registered.
+   */
+  scopeFacetMoveApps?: ReadonlySet<string> | 'all';
   /**
    * K-74, H (#3473): refuse a push whose version would still need the drain: one the platform could not
    * give its delivery broker, or whose scopes do not hand a sweeper's report to it
@@ -9339,6 +9347,99 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     await c.var.admin.recordDeliveryRedrive(c.get('actor'), { tenantId, scopeId, ...named, moved });
     if (moved && options.onDeliveryRedriven) afterResponse(c, options.onDeliveryRedriven({ tenantId, scopeId }));
     return c.json({ moved });
+  });
+
+  // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
+  // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
+  // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
+  // while the request waits. Registering and rolling back are refused for an app the selection does not
+  // name; reading and withdrawing are not, so staff can always see and stop what was registered. Each
+  // write lands in the admin log with the scope's own answer.
+  const facetMoveScope = async (c: Context<{ Variables: Vars }>, verb: string) => {
+    if (confinedTenant(c.get('principal')) !== null) return { refused: refuse(c, 'forbidden', `forbidden: ${verb} is staff-only`) } as const;
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return { refused: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return { refused: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope)) } as const;
+    return { tenantId, scopeId, scope, vertical } as const;
+  };
+  const facetMovesAllowed = (scope: Scope): boolean => {
+    const apps = options.scopeFacetMoveApps;
+    return scope.vertical != null && (apps === 'all' || (apps?.has(scope.vertical) ?? false));
+  };
+  const facetMovesRefused = (c: Context<{ Variables: Vars }>, scope: Scope) =>
+    refuse(c, 'conflict', `app '${scope.vertical ?? '(none)'}' is not selected for scope moves into a facet (SCOPE_FACET_MOVE_APPS); nothing was asked`);
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
+    const at = await facetMoveScope(c, 'reading a scope move');
+    if ('refused' in at) return at.refused;
+    try {
+      return c.json(await at.vertical.facetMoveState(at.scopeId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
+    const at = await facetMoveScope(c, 'moving a scope into a facet');
+    if ('refused' in at) return at.refused;
+    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
+    let answer: FacetMoveRequested;
+    try {
+      answer = await at.vertical.requestFacetMove(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    const outcome = 'registered' in answer ? 'registered' : answer.refused;
+    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'request', outcome });
+    if (!('registered' in answer)) return refuse(c, 'conflict', `the scope refused the move: ${answer.refused}; nothing was registered`, { reason: answer.refused });
+    return c.json(answer, 202);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-move/withdraw', async (c) => {
+    const at = await facetMoveScope(c, 'withdrawing a scope move');
+    if ('refused' in at) return at.refused;
+    let answer: FacetMoveWithdrawn;
+    try {
+      answer = await at.vertical.withdrawFacetMove(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    const outcome = 'refused' in answer ? answer.refused : answer.withdrawn ? 'withdrawn' : 'not-registered';
+    await c.var.admin.recordFacetMove(c.get('actor'), {
+      tenantId: at.tenantId,
+      scopeId: at.scopeId,
+      action: 'withdraw',
+      outcome,
+      ...('class' in answer ? { class: answer.class } : {}),
+    });
+    if ('refused' in answer) {
+      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: answer.refused });
+    }
+    return c.json(answer);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
+    const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
+    if ('refused' in at) return at.refused;
+    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
+    let answer: FacetRolledBack;
+    try {
+      answer = await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
+    } catch (e) {
+      // Written too: a rollback that failed may still have moved rows the next one meets.
+      const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
+      await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome });
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome: 'rolled-back', class: 'object' });
+    return c.json(answer);
   });
 
   // #3639 (D-83): the environment whose broker a view through `scope` reads: a named environment's,

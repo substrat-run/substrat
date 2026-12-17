@@ -429,6 +429,7 @@ export {
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export type { AppSelection } from './app-selection.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
