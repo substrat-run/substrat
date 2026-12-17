@@ -21842,8 +21842,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * ledger's store bindings ride along (the new one with them) and every door keeps its props, which a
    * settings write cannot (#4792). A serving script, the newest major's or an earlier one's, is served
    * again running the version it runs; a version's own script is uploaded again as its push did, stores
-   * added. Nothing is minted: a script holding values of its own is refused instead, since an upload
-   * without them would give it the shared ones back (re-wrap it, or push its app again).
+   * added. It mints only what any upload of the app mints: values of its own where the shared-credential
+   * withdrawal names the app, as its push and promote did. Where it does not, a script holding values of
+   * its own (a re-wrap) is refused instead, since the upload would give it the shared ones back (re-wrap
+   * it, or push its app again).
    */
   const reuploadForStores =
     (admin: HostAdmin, actor: PlatformActorId, slug: string): ReuploadScriptFn =>
@@ -21854,7 +21856,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const [stored] = admin.listWireAuth
         ? await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: scriptRef, limit: 1 })
         : [];
-      if (stored?.record.perDeployment) throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': ${STORE_ATTACH_OWN_VALUES}`);
+      // Values of its own are given again where the withdrawal names the app: every upload of it mints them, as its
+      // push and promote did. Elsewhere this upload would carry the shared ones onto a script holding its own.
+      const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
+      if (stored?.record.perDeployment && !mintsOwn) throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': ${STORE_ATTACH_OWN_VALUES}`);
       const serving = await admin.verticalServing(actor, slug);
       if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId);
       const major = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.ref === scriptRef);

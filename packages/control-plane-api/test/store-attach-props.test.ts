@@ -97,7 +97,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const appOf = () =>
+  const appOf = (over: Partial<Parameters<typeof createControlPlaneApi>[0]> = {}) =>
     createControlPlaneApi({
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
@@ -112,6 +112,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
       resolveVertical: async () => fakeVertical,
       resolveVerticalRef: async () => fakeVertical,
       patchScriptBindings: patcher,
+      ...over,
     });
   const manifest = (version: string, stores: boolean) => ({
     version,
@@ -260,7 +261,7 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     expect(scripts.get(stem)).toEqual(held);
   });
 
-  it('a script holding values of its own is not uploaded with the shared ones: the attach is refused, and nothing is written', async () => {
+  it('a script holding values of its own is not given the shared ones back: refused, unless the withdrawal names the app and the upload mints its own', async () => {
     const app = appOf();
     const t = await tenant('own-co');
     const { slug, stem } = await served(app, 'own-co', '0.1.0', true);
@@ -283,5 +284,15 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     expect(settingsWrites).toEqual([]);
     expect(uploads.length).toBe(before);
     expect(scripts.get(stem)).toEqual(held);
+
+    // Where the withdrawal names the app, every upload of it gives values of its own, as its promote did:
+    // the attach goes ahead by an upload.
+    const withdrawing = appOf({ wireCredentialWithdraw: 'fleet' });
+    const again = await withdrawing.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'second', name: 'Second' }),
+    });
+    expect(again.status, await again.clone().text()).toBe(201);
+    await attachedByUpload(stem, t, slug, before);
   });
 });
