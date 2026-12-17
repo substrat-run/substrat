@@ -63,7 +63,6 @@ function fakeAuth() {
           return Response.json({ ok: true, doName });
         },
         issuerState: async () => ({ needsSetup: true, signupEnabled: false, providers: [] }),
-        setupFirstAdmin: async () => ({ id: 'user-1' }),
         provisionInstance: async (meta, config) => {
           provisioned.push({ doName, meta, ...(config ? { config } : {}) });
         },
@@ -253,7 +252,8 @@ describe('/internal/provision (K-31)', () => {
 
   it('carries provision-time config to the DO, so an instance arrives configured', async () => {
     const body = { ...provisionBody(), config: { ADMIN_EMAIL: 'root@acme.test', ADMIN_PASSWORD: 'super-secret-1' } };
-    const res = await provision(body, PLATFORM_SECRET);
+    const installerSetup = { principal: body.owner, scopeId: body.scopeId, expiresAt: Date.now() + 60_000 };
+    const res = await provision({ ...body, installerSetup }, PLATFORM_SECRET);
     expect(res.status).toBe(201);
     expect(auth.provisioned[0]?.config).toEqual([
       { key: 'ADMIN_EMAIL', value: 'root@acme.test' },
