@@ -95,3 +95,32 @@ export function claimsOver(sql: SqlExec): PartitionClaims {
     release: async (kind, value, bucket) => releaseClaim(sql, kind, value, bucket),
   };
 }
+
+/**
+ * Delete the claims that expired before `cut`, in bounded statements walking the expiry index:
+ * a token's claim goes with the token (`src/expiry-prune.ts`, from the partition's alarm). An
+ * email's or a provider account's claim has no expiry and is never touched here.
+ */
+export function pruneExpiredClaims(sql: SqlExec, cut: number, batch: number, maxBatches: number): { deleted: number; more: boolean } {
+  let deleted = 0;
+  for (let i = 0; i < maxBatches; i++) {
+    const n = sql
+      .exec(
+        `DELETE FROM partition_claim WHERE (kind, key) IN (
+           SELECT kind, key FROM partition_claim WHERE expires_at IS NOT NULL AND expires_at < ? ORDER BY expires_at LIMIT ?
+         ) RETURNING kind`,
+        cut,
+        batch,
+      )
+      .toArray().length;
+    deleted += n;
+    if (n < batch) return { deleted, more: false };
+  }
+  return { deleted, more: true };
+}
+
+/** The earliest expiry at or after `cut` among the claims that expire, or null when none does. */
+export function nextClaimExpiry(sql: SqlExec, cut: number): number | null {
+  const row = sql.exec('SELECT min(expires_at) AS at FROM partition_claim WHERE expires_at >= ?', cut).toArray()[0];
+  return row?.at == null ? null : Number(row.at);
+}

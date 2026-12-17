@@ -30,7 +30,15 @@ import {
 } from '@substrat-run/contracts';
 import { isPrimaryScope, majorOf, peerVerticalSpellings, scriptMajorOf, type HostAdmin, type MajorsServed } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
-import { contractBindingPlan, useMisfits, type ContractBindingPlan, type OfferingInstall } from './contract-binding.js';
+import {
+  contractBindingPlan,
+  heldBindingsOf,
+  hostUsesBoundBy,
+  useMisfits,
+  type ContractBindingPlan,
+  type HostUse,
+  type OfferingInstall,
+} from './contract-binding.js';
 
 /** The declaration in which a version names another app. */
 export type NamedVia = 'calls' | 'people';
@@ -77,6 +85,12 @@ export interface InstallPreflight {
    * is not a plugin. Reported, never enforced yet.
    */
   readonly contracts: ContractBindingPlan | null;
+  /**
+   * The optional uses of the tenant's installs that an install of this version would be bound for
+   * (`hostUsesBoundBy`, D-89): the review an admin installs on, so each is shown before it is written.
+   * Empty when the version offers nothing. Absent from a control plane that predates it.
+   */
+  readonly hostUses?: readonly HostUse[];
 }
 
 /**
@@ -105,7 +119,7 @@ export function namedAppsOf(
 }
 
 export interface InstallPreflightDeps {
-  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals'>;
+  readonly admin: Pick<HostAdmin, 'verticalServing' | 'listChannels' | 'getVersion' | 'versionManifest' | 'listScopes' | 'getTenant' | 'listVerticals' | 'peerBindings' | 'getScopeRecord'>;
   readonly actor: PlatformActorId;
   /** The majors an app serves (K-65), as the control plane reads them for the release notice. */
   readonly majorsServed: (app: string) => Promise<MajorsServed>;
@@ -155,11 +169,13 @@ export async function installPreflightOf(
 ): Promise<InstallPreflight> {
   const versionId = await versionToBind(deps, vertical);
   const record = versionId ? await deps.admin.getVersion(deps.actor, versionId, vertical) : null;
-  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null };
+  if (!versionId || !record) return { vertical, version: null, declared: false, named: [], missing: [], contracts: null, hostUses: [] };
   const manifestJson = await deps.admin.versionManifest(deps.actor, vertical, versionId);
   const { declared, named } = namedAppsOf(manifestJson, vertical);
   const contracts = appContractsOfManifestJson(manifestJson);
   const uses = usesContracts(contracts);
+  const offers = contracts?.offers ?? {};
+  const installs = uses || Object.keys(offers).length > 0 ? await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES) : [];
 
   const tenant = { id: tenantId, slug: (await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null };
   const resolved: NamedApp[] = [];
@@ -189,8 +205,38 @@ export async function installPreflightOf(
     declared,
     named: resolved,
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
-    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(await contractInstallsOf(deps, tenantId, BINDABLE_INSTALL_STATUSES)), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
+    contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(installs), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
+    // A new install has no scope yet, and is never a child scope: an install of an app makes a home scope.
+    hostUses: await hostUsesOf(deps, tenantId, { scopeId: '', app: vertical, plugin: contracts?.plugin === true, child: false, offers }, installs),
   };
+}
+
+/**
+ * The optional uses among `installs` (the tenant's active installs with their declarations) that
+ * `offering` would be bound for (`hostUsesBoundBy`). Reads the rows of an install only where it has an
+ * optional use of a contract `offering` offers, so most reads are none.
+ */
+export async function hostUsesOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'>,
+  tenantId: TenantId,
+  offering: OfferingInstall,
+  installs: readonly ContractInstall[],
+): Promise<HostUse[]> {
+  const using = installs.filter(
+    (i) => i.scope.id !== offering.scopeId && Object.entries(i.declared.uses ?? {}).some(([contract, use]) => use.optional === true && offering.offers[contract]),
+  );
+  if (using.length === 0) return [];
+  const verticals = await deps.admin.listVerticals(deps.actor);
+  const hosts = await Promise.all(
+    using.map(async (i) => ({
+      scopeId: i.scope.id,
+      app: i.app,
+      declared: i.declared,
+      builtForScope: verticals.find((v) => v.slug === i.app)?.builtForScope ?? null,
+      rows: await heldBindingsOf(deps.admin, deps.actor, { tenantId, scopeId: i.scope.id }),
+    })),
+  );
+  return hostUsesBoundBy(offering, offeringInstallsIn(installs.filter((i) => i.scope.id !== offering.scopeId)), hosts);
 }
 
 /** The one scope `app` was built for (D-94, `Vertical.builtForScope`), or null: built for no one scope. */

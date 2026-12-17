@@ -4,7 +4,9 @@ import type { JSONWebKeySet, JWTPayload } from 'jose';
 import type { SqlExec } from './introspect.js';
 import { ensureMachineResource, machineCaller, machineTokenVerifier, type MachineCallerDeps } from './machine-caller.js';
 import { isPlaceholderAddress } from './placeholder-address.js';
-import { readActivity, readClientActivity } from './user-activity.js';
+import { localPeople, type People } from './people.js';
+import type { ManagementUser } from './person-ops.js';
+import { namedClientActivity } from './user-activity.js';
 import { readPageTemplate } from './page-template.js';
 import { removeTemplate, saveTemplate, templateFromBody } from './page-template-api.js';
 
@@ -152,7 +154,10 @@ export function managementTokenVerifier(
   return machineTokenVerifier(jwks, issuer, managementAudience(issuer));
 }
 
-export type ManagementApiDeps = MachineCallerDeps;
+export type ManagementApiDeps = MachineCallerDeps & {
+  /** Where a person's rows are (K-71); the issuer's own SQLite when absent. */
+  people?: People;
+};
 
 type Env = { Variables: { scopes: readonly string[]; clientId: string } };
 
@@ -234,20 +239,6 @@ interface Auth0User {
   blocked?: boolean;
 }
 
-interface UserRow {
-  id: string;
-  email: string;
-  email_verified: number;
-  name: string | null;
-  image: string | null;
-  phone_number: string | null;
-  created_at: number;
-  updated_at: number;
-  banned: number | null;
-}
-
-const USER_COLUMNS = 'id, email, email_verified, name, image, phone_number, created_at, updated_at, banned';
-
 /**
  * Providers whose account id is personal data, so the identity's `user_id` is withheld. BankID's
  * is the personal number (`bankid-plugin.ts`).
@@ -274,14 +265,8 @@ function identityOf(row: { provider_id: string; account_id: string }): Auth0Iden
 
 const iso = (ms: number): string => new Date(Number(ms)).toISOString();
 
-function toAuth0User(sql: SqlExec, row: UserRow): Auth0User {
-  const identities = (
-    sql.exec('SELECT provider_id, account_id FROM account WHERE user_id = ? ORDER BY created_at', row.id).toArray() as {
-      provider_id: string;
-      account_id: string;
-    }[]
-  ).map(identityOf);
-  const activity = readActivity(sql, row.id);
+function toAuth0User({ row, identities: accounts, activity }: ManagementUser): Auth0User {
+  const identities = accounts.map(identityOf);
   // A BankID placeholder address is this issuer's stand-in, never the person's: Auth0 has no
   // email at all for such a user, and neither does this answer.
   const placeholder = isPlaceholderAddress(row.email);
@@ -300,13 +285,12 @@ function toAuth0User(sql: SqlExec, row: UserRow): Auth0User {
   };
 }
 
-function userRow(sql: SqlExec, where: 'id' | 'email', value: string): UserRow | undefined {
-  return sql.exec(`SELECT ${USER_COLUMNS} FROM user WHERE ${where} = ?`, value).toArray()[0] as unknown as UserRow | undefined;
-}
 
 /** The Hono app for `/api/v2/*`. Mount it at `/api/v2`. */
 export function createManagementApi(deps: ManagementApiDeps): Hono<Env> {
   const api = new Hono<Env>();
+  const people = deps.people ?? localPeople(deps.sql);
+  const userById = (id: string) => people.ofUser(id, 'managementUser', 'id', id);
 
   api.onError((err, c) => {
     console.error('management api: unexpected error', err);
@@ -328,7 +312,7 @@ export function createManagementApi(deps: ManagementApiDeps): Hono<Env> {
 
   // GET /api/v2/users-by-email — Auth0's exact-match lookup. Emails here are stored lowercased,
   // so, as in Auth0's own database connections, a differently-cased query finds nobody.
-  api.get('/users-by-email', (c) => {
+  api.get('/users-by-email', async (c) => {
     const refused = requireScope(c, 'read:users') ?? refuseQuery(c, ['email', 'fields', 'include_fields']);
     if (refused) return refused;
     const projection = projectionOf(c);
@@ -338,19 +322,19 @@ export function createManagementApi(deps: ManagementApiDeps): Hono<Env> {
       return auth0Error(c, 400, `Query validation error: 'Missing required property: email' on property query.`, 'invalid_query_string');
     }
     if (isPlaceholderAddress(email)) return c.json([]);
-    const row = userRow(deps.sql, 'email', email);
-    return c.json(row ? [project(toAuth0User(deps.sql, row), projection)] : []);
+    const user = await people.ofEmail(email, 'managementUser', 'email', email);
+    return c.json(user ? [project(toAuth0User(user), projection)] : []);
   });
 
   // GET /api/v2/users/{id}
-  api.get('/users/:id', (c) => {
+  api.get('/users/:id', async (c) => {
     const refused = requireScope(c, 'read:users') ?? refuseQuery(c, ['fields', 'include_fields']);
     if (refused) return refused;
     const projection = projectionOf(c);
     if (projection instanceof Response) return projection;
-    const row = userRow(deps.sql, 'id', c.req.param('id'));
-    if (!row) return auth0Error(c, 404, 'The user does not exist.', 'inexistent_user');
-    return c.json(project(toAuth0User(deps.sql, row), projection));
+    const user = await userById(c.req.param('id'));
+    if (!user) return auth0Error(c, 404, 'The user does not exist.', 'inexistent_user');
+    return c.json(project(toAuth0User(user), projection));
   });
 
   /**
@@ -358,14 +342,16 @@ export function createManagementApi(deps: ManagementApiDeps): Hono<Env> {
    * got a token for this person (`user-activity.ts`). Auth0 keeps no such record, so there is no
    * Auth0 shape to follow; the `x-` prefix is what keeps it from ever meaning an Auth0 endpoint.
    */
-  api.get('/users/:id/x-client-activity', (c) => {
+  api.get('/users/:id/x-client-activity', async (c) => {
     const refused = requireScope(c, 'read:users') ?? refuseQuery(c, []);
     if (refused) return refused;
     const id = c.req.param('id');
-    if (!userRow(deps.sql, 'id', id)) return auth0Error(c, 404, 'The user does not exist.', 'inexistent_user');
+    if (!(await userById(id))) return auth0Error(c, 404, 'The user does not exist.', 'inexistent_user');
+    // The person's rows where they are; each application's name from this issuer's clients.
+    const rows = (await people.ofUser(id, 'clientActivityRows', id)) ?? [];
     return c.json({
       user_id: id,
-      clients: readClientActivity(deps.sql, id).map((a) => ({
+      clients: namedClientActivity(deps.sql, rows).map((a) => ({
         client_id: a.clientId,
         ...(a.name ? { name: a.name } : {}),
         last_token_at: iso(a.lastTokenAt),
