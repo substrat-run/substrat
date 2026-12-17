@@ -1,9 +1,9 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
-import type { OutsideConnectorScriptUploader } from './outside-connector-worker.js';
-import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
+import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -385,7 +385,7 @@ import { chooseScopeConnection, readScopeConnectionChoice } from './connection-c
 import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
-import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
@@ -1127,7 +1127,15 @@ export interface ControlPlaneApiOptions {
    * routes answer 501. `deploy` (#2614, RFC Q1) puts an admitted release up as its own script in the
    * outside connectors' dispatch namespace; absent, a release is approved and never deployed.
    */
-  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader };
+  outsideConnectorReleases?: {
+    bytes: OutsideConnectorReleaseBytes;
+    deploy?: OutsideConnectorScriptUploader;
+    /**
+     * #2614 (RFC Q1): the binding to that namespace, through which a connection's release is called.
+     * Absent, a connection that runs a release has no probe here, as a provider with no inspector.
+     */
+    namespace?: OutsideConnectorNamespace;
+  };
   /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
@@ -5653,6 +5661,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           probeCandidate,
           prepareCandidate,
           accountFromProbe,
+          ...withOutsideRelease(c.var.admin, c.get('actor')),
           ...(options.verticalConnectorDeclaration ? { declarationOf: options.verticalConnectorDeclaration } : {}),
           ...(options.onConnectionUpserted
             ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
@@ -5675,6 +5684,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // #2614 (RFC §3): the outside connectors a connection may be made to, each as its current release
+  // declares it: the credential fields and where each may be sent, the standing grants, the roles. The
+  // connect door holds a new connection to the same release. Empty where none is approved.
+  app.get('/tenants/:tenantId/connectors/outside', async (c) => {
+    tenantIdSchema.parse(c.req.param('tenantId'));
+    const outside = options.outsideConnectorReleases;
+    if (!outside) return c.json({ connectors: [] });
+    const actor = c.get('actor');
+    const providers = (await outsideConnectorProviders({ admin: c.var.admin, actor })).filter((p) => !options.connectionInspectors?.[p]);
+    const entries = await Promise.all(providers.map((provider) => outsideConnectorCatalogEntry({ admin: c.var.admin, actor, bytes: outside.bytes, provider })));
+    return c.json({ connectors: entries.filter((e) => e !== undefined) });
+  });
+
   // #3410: the end of a consent round a vertical asked for as a scope's OWN connection
   // (`/internal/connections/connect-url` with `owner: 'scope'`). The route above is always the
   // tenant's; here the scope's request is the round's signed state, which this plane minted and
@@ -5691,6 +5713,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             probeCandidate,
             prepareCandidate,
             accountFromProbe,
+            ...withOutsideRelease(c.var.admin, c.get('actor')),
             ...(options.onConnectionUpserted
               ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
               : {}),
@@ -5820,8 +5843,63 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   ): ConnectionInspector | undefined =>
     options.connectionInspectors?.[provider] ??
     (isVerticalConnectorProvider(provider) ? options.verticalConnectorInspector?.(provider, context) : undefined);
+  /** #2614: the platform's own subject for the approval reads a connection's probe makes. */
+  const OUTSIDE_CONNECTOR_PROBE_ACTOR = platformActorIdSchema.parse('01JZ00000000000000000000XP');
+  /**
+   * #2614 (RFC §3, §4): a connection that runs an outside connector's release is probed by that release,
+   * in its own script, as the connection: the relay adds the credential, the release is handed none.
+   * A failure to reach it is an inconclusive probe, never a refusal of the credential.
+   */
+  const outsideInspectorOf = (row: Connection): ConnectionInspector | undefined => {
+    const outside = options.outsideConnectorReleases;
+    const digest = row.releaseDigest;
+    if (!outside?.namespace || !digest) return undefined;
+    const namespace = outside.namespace;
+    return {
+      probe: async (host, connection) => {
+        const inconclusive = (error: string): ConnectionProbe => ({ ok: false, refused: false, accountRef: null, accountLabel: null, facts: [], error: error.slice(0, 500) });
+        try {
+          const answer = await callOutsideConnector({
+            admin: host.admin,
+            actor: OUTSIDE_CONNECTOR_PROBE_ACTOR,
+            bytes: outside.bytes,
+            provider: connection.provider,
+            digest,
+            call: {
+              role: 'probe',
+              provider: connection.provider,
+              connection: {
+                id: connection.id,
+                tenantId: connection.tenantId,
+                vertical: connection.vertical,
+                provider: connection.provider,
+                externalAccountRef: connection.externalAccountRef,
+                expiresAt: connection.expiresAt,
+                secret: {},
+              },
+              state: [],
+            },
+            transport: outsideConnectorWorkerTransport(namespace, { tenantId: connection.tenantId, vertical: connection.vertical, connectionId: connection.id }),
+          });
+          return answer.ok ? connectionProbe.parse(answer.result) : { ...inconclusive(answer.error), refused: answer.refused };
+        } catch (e) {
+          return inconclusive(`release ${digest} could not be asked: ${String((e as Error)?.message ?? e)}`);
+        }
+      },
+    };
+  };
   /** {@link inspectorFor} for a connection row, which names its own tenant and vertical. */
-  const inspectorOf = (row: Connection) => inspectorFor(row.provider, { tenantId: row.tenantId, vertical: row.vertical, scopeId: null });
+  const inspectorOf = (row: Connection) =>
+    inspectorFor(row.provider, { tenantId: row.tenantId, vertical: row.vertical, scopeId: null }) ?? outsideInspectorOf(row);
+  /**
+   * #2614 (RFC §3): the release an outside provider's connection is held to at the connect door: the one
+   * `digest` names, admitted, or the provider's current release. A compiled or namespaced provider, or
+   * one with no admitted release, is no outside connector here, and is connected as before.
+   */
+  const withOutsideRelease = (admin: HostAdmin, actor: PlatformActorId): { outsideRelease?: OutsideConnectorReleaseOf } =>
+    options.outsideConnectorReleases
+      ? { outsideRelease: outsideConnectorReleaseOf({ admin, actor, bytes: options.outsideConnectorReleases.bytes, compiled: (provider) => !!options.connectionInspectors?.[provider] }) }
+      : {};
   /**
    * The connect-time gate (#605), as the relay consumes it: ask the provider about a
    * candidate credential, or answer `undefined` when this platform has no probe for it —

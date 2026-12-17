@@ -236,6 +236,9 @@ import type {
   StoreProof,
   OutsideConnectorReleaseAudit,
   OutsideConnectorSelection,
+  OutsideConnectorStart,
+  OutsideConnectorStartAsk,
+  OutsideReleaseHolders,
 } from '@substrat-run/contracts';
 import type { ConnectionUseOutcome } from './connector-calls.js';
 import type { ScopeDelegation } from './delegation-ceiling.js';
@@ -3158,14 +3161,31 @@ export interface HostAdmin {
   /**
    * A normal revoke of an outside connector release (RFC §3): the same row
    * {@link recordOutsideConnectorRelease} writes, written only while no live connection of that provider
-   * holds the digest, read and written in one directory unit. Answers the connections that hold it, at
-   * most {@link OUTSIDE_RELEASE_HOLDERS_MAX}; an empty answer is a revoke that was written. An emergency
-   * revoke is not asked here.
+   * holds the digest and no delivery is stamped with it ({@link beginOutsideConnectorStart}), read and
+   * written in one directory unit. Answers what holds it, at most {@link OUTSIDE_RELEASE_HOLDERS_MAX} of
+   * each; an answer naming nothing is a revoke that was written. An emergency revoke is not asked here.
    */
   revokeOutsideConnectorReleaseUnlessSelected?(
     actor: PlatformActorId,
     entry: Extract<OutsideConnectorReleaseAudit, { action: 'revoke' }>,
-  ): Promise<ConnectionId[]>;
+  ): Promise<OutsideReleaseHolders>;
+  /**
+   * Write a start of a call into an outside connector release (RFC §3, the provider's shared hold): a
+   * lease row, ending `leaseMs` from now. A start that names a delivery stamps `digest` on that delivery
+   * if it carries none, and runs the one it carries otherwise: the answer's `digest` is the release the
+   * call runs. Expired leases are cleared on the way. Fleet machinery, no actor and not audited, as the
+   * drain is; the approval is the caller's to read AFTER this, so a revoke written first is seen.
+   */
+  beginOutsideConnectorStart?(ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart>;
+  /** A start's call has returned, whatever it answered: its lease row goes. Unknown ids are no-ops. */
+  endOutsideConnectorStart?(startId: string): Promise<void>;
+  /** A delivery settled (done, failed, or given up): its stamp goes, and with it what it held. */
+  settleOutsideConnectorDelivery?(key: string): Promise<void>;
+  /**
+   * The latest lease end among the starts of `(provider, digest)` not ended and not run out, or null:
+   * what a revoke, once written, waits for (the provider's exclusive hold).
+   */
+  outsideConnectorStartsPending?(provider: string, digest: string): Promise<string | null>;
   /**
    * Move a connection to an outside connector release (RFC §3, Q2), audited as
    * `selectOutsideConnectorRelease` in the unit that writes it. A compare-and-set: `false`, and nothing
