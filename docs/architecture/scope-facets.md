@@ -295,8 +295,10 @@ Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFac
 `rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
 the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
 does not prove nothing changed. An `asked` row with no answer after it is a call whose outcome was not
-written; the applied answer still reaches the caller. Each call is bounded (`AUDITED_CALL_DEADLINE_MS`),
-so a stalled deployment answers 504 rather than holding the request. The door's answers are held to one vocabulary,
+written; the applied answer still reaches the caller. Each call is bounded, so a stalled deployment
+answers 504 rather than holding the request: the read, the request and the withdrawal at
+`AUDITED_CALL_DEADLINE_MS` (60 s), the rollback at `FACET_ROLLBACK_DEADLINE_MS` (15 minutes, the
+transition lease), since its copy runs inside the call and is as large as the move in was. The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
 
 **Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary

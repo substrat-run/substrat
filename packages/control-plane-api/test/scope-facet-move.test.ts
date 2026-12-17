@@ -1,11 +1,19 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ControlPlaneError, createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import {
+  AUDITED_CALL_DEADLINE_MS,
+  ControlPlaneError,
+  createControlPlaneApi,
+  DEV_ACTOR_HEADER,
+  FACET_ROLLBACK_DEADLINE_MS,
+  UNSAFE_devPlatformActorAuth,
+  VerticalClient,
+} from '../src/index.js';
 
 /**
  * Track B (scope-facets.md §6): staff move one scope into a facet and back. The scope's own deployment
@@ -189,5 +197,37 @@ describe('/tenants/:tenantId/scopes/:scopeId/facet-move (Track B)', () => {
     calls.length = 0;
     for (const action of ['request', 'rollback']) expect((await wave({ vertical: 'acme/other', tenantIds: [t], action })).status).toBe(409);
     expect(calls).toEqual([]);
+  });
+
+  it('bounds the short calls at the audited deadline and a rollback, which copies, at its own', async () => {
+    // A deployment that never answers: each exchange ends only when its signal aborts.
+    const aborted: string[] = [];
+    const client = new VerticalClient({
+      platformSecret: 'secret',
+      fetch: ((url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init!.signal!.addEventListener('abort', () => {
+            aborted.push(new URL(url).pathname);
+            reject(init!.signal!.reason);
+          });
+        })) as unknown as typeof fetch,
+    });
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const read = client.facetMoveState(s).catch((e: unknown) => e);
+      const rollback = client.rollbackScopeFromFacet(t, s).catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(AUDITED_CALL_DEADLINE_MS);
+      expect(await read).toMatchObject({ status: 504 });
+      expect(aborted).toEqual(['/internal/facet-move']);
+      await vi.advanceTimersByTimeAsync(FACET_ROLLBACK_DEADLINE_MS - AUDITED_CALL_DEADLINE_MS - 1);
+      expect(aborted).toEqual(['/internal/facet-move']);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await rollback).toMatchObject({ status: 504 });
+      expect(aborted).toEqual(['/internal/facet-move', '/internal/facet-rollback']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

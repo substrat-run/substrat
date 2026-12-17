@@ -483,6 +483,15 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 export const AUDITED_CALL_DEADLINE_MS = 60_000;
 
 /**
+ * How long a rollback of a scope out of its facet may run (#3466, scope-facets.md §6). Its copy runs
+ * inline in the request and is as large as the scope's move in was, which a wake may have run for
+ * minutes, so `AUDITED_CALL_DEADLINE_MS` would cut every large rollback off part-way and leave the
+ * transition claimed until its lease lapsed. Sized to that lease (adapter-cloudflare's
+ * `SCOPE_TRANSITION_LEASE_MS`, 15 minutes), past which the scope's claim is no longer this call's.
+ */
+export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
+
+/**
  * How long one call of a paged copy may run (#2450): a page read, a page staged, a stage dropped.
  * A page is at most `SCOPE_DUMP_PAGE_MAX_BYTES`, seconds of work, so a call past this has stalled.
  * Answered 504, it ends the job step it held up as a transient fault: a cancel or forget, which
@@ -2986,8 +2995,10 @@ export class VerticalClient {
    * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
    * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
    * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
-   * below is bounded by `AUDITED_CALL_DEADLINE_MS` (a 504 past it), so one stalled deployment does
-   * not hold a staff wave or a progress page; a write that times out may still have changed the scope.
+   * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
+   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * changed the scope.
    */
   async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
     return this.facetMoveAnswer(
@@ -3017,10 +3028,10 @@ export class VerticalClient {
 
   /**
    * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
-   * tombstoned and the route moved back. Bounded by `deadlineMs` (`AUDITED_CALL_DEADLINE_MS` unless
+   * tombstoned and the route moved back. Bounded by `deadlineMs` (`FACET_ROLLBACK_DEADLINE_MS` unless
    * named); a call that times out may have rolled the scope back, which the state read says.
    */
-  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = AUDITED_CALL_DEADLINE_MS): Promise<FacetRolledBack> {
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = FACET_ROLLBACK_DEADLINE_MS): Promise<FacetRolledBack> {
     return this.facetMoveAnswer(
       'facet rollback',
       facetRolledBack,
