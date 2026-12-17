@@ -100,6 +100,8 @@ writeFileSync(
       FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'facet.ts'), { nodeCompat: true })),
       PLATFORM_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'platform-facet.ts'), { nodeCompat: true })),
       TYPED_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'typed-facet.ts'), { nodeCompat: true })),
+      // 25d A: an app's routes facet, loaded as text by the fixture's main module.
+      ROUTES_FACET_BUNDLE: new TextDecoder().decode(await bundledEntry(join(fixture, 'routes-facet.ts'), { nodeCompat: true })),
       SUBSTRAT_VERSION_ID: '01JTESTFACETRE1EASE0000000A',
       SUBSTRAT_VERTICAL: 'facets-fixture',
       SIGNED_RELAY_ROUTER_PUBLIC: routerPair.publicKey,
