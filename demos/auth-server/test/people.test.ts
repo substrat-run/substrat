@@ -11,7 +11,7 @@ import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { hashedBucket, partitionOf } from '../src/partition-route.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
-import { partitionedPeople } from '../src/people.js';
+import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
@@ -183,5 +183,30 @@ describe("a partitioned issuer's own person rows", () => {
 
     expect(held('removed-client')).toEqual([0, 0, 0, 0]);
     expect(held('kept-client').reduce((a, b) => a + b)).toBe(2);
+  });
+
+  it('forgets removed clients before removing them, so a failed forget leaves them to retry', async () => {
+    const forgot: string[] = [];
+    let failures = 1;
+    const flaky: People = {
+      ...localPeople(sqlOver(configDb)),
+      everywhere: async (_op, ...args) => {
+        if (failures-- > 0) throw new Error('a partition was reset');
+        forgot.push(String(args[0]));
+      },
+    };
+    const removed: string[][] = [];
+    const remove = (ids: string[]) => () => {
+      removed.push(ids);
+      return { deleted: ids };
+    };
+
+    await expect(forgetThenRemove(flaky, ['a', null], remove(['a']), (r) => r.deleted)).rejects.toThrow('reset');
+    expect(removed).toEqual([]);
+    // The retry forgets first, and a client the removal took that was not read as a target (one
+    // recorded while the forget awaited) is forgotten after, once.
+    expect(await forgetThenRemove(flaky, ['a'], remove(['a', 'b']), (r) => r.deleted)).toEqual({ deleted: ['a', 'b'] });
+    expect(removed).toEqual([['a', 'b']]);
+    expect(forgot).toEqual(['a', 'b']);
   });
 });
