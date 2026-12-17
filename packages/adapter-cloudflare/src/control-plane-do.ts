@@ -126,6 +126,8 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  withPersonalUses,
+  withPersonalUsesOfTargets,
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
@@ -5711,14 +5713,18 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  // D-89 (row 14 step 3-3): each with the contracts its caller runs a use of with personal data, read
+  // here from the versions, which the tenant's own object does not hold (`withPersonalUses`).
   contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
-    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'contractsTo', targetScopeId });
-    return this.whenLevel(tenantId, () => contractBindingsToIn(this.kernelSql, tenantId, targetScopeId));
+    if (this.peersCutOver(tenantId)) {
+      return this.peerRead<ContractBindingTo[]>(tenantId, { kind: 'contractsTo', targetScopeId }).then((rows) => withPersonalUses(this.kernelSql, rows));
+    }
+    return this.whenLevel(tenantId, () => withPersonalUses(this.kernelSql, contractBindingsToIn(this.kernelSql, tenantId, targetScopeId)));
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
   contractBindingTargets(): ContractBindingsOfTarget[] {
-    return contractBindingTargetsIn(this.kernelSql);
+    return withPersonalUsesOfTargets(this.kernelSql, contractBindingTargetsIn(this.kernelSql));
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */

@@ -2782,6 +2782,15 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     await same([binding(gone, 1, '["a"]')]);
     expect(await directory.setPeerBinding(t, caller, 'todo', target)).toEqual({ ok: true, changed: true, previous: gone });
     await same([binding(target, 0, '["a"]')]);
+    // D-89 (row 14 step 3-3): the object lists the binding; the caller's running use, which the
+    // directory alone holds, says whether personal data reaches it.
+    await asFallback(directory, (sql) => {
+      insertOf(sql, 'vertical_versions', {
+        id: 'pv', vertical_slug: 'meridian', manifest_json: JSON.stringify({ registry: { uses: [{ contract: 'a', as: 'app', personalData: true }] } }),
+      });
+      sql.exec(`UPDATE scopes SET vertical_version_id = 'pv' WHERE scope_id = ?`, caller);
+    });
+    expect(await directory.contractBindingsTo(t, target)).toMatchObject([{ callerScopeId: caller, contracts: ['a'], personal: ['a'] }]);
     expect(await directory.setPeerBinding(t, caller, 'todo', null)).toMatchObject({ ok: true, changed: true });
     await same([]);
   });
