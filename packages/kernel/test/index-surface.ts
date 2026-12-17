@@ -12,6 +12,8 @@ export const INDEX_VALUE_EXPORTS = [
   // K-73: the platform's bookkeeping reads as one access row a pass; both adapters write it.
   'ACCESS_SUMMARY_METHOD',
   'ACTIVE_CONTENT_TYPES',
+  // K-70: the admin log's whole archive in the lake, sealed per owner.
+  'ADMIN_ARCHIVE_KEYS_DDL',
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
@@ -169,6 +171,8 @@ export const INDEX_VALUE_EXPORTS = [
   'DIRECTORY_CLAIMS_DDL',
   // K-68 (directory split), step 3a: the crossing ledger, built by both adapters' directories.
   'DIRECTORY_CROSSINGS_DDL',
+  'DIRECTORY_LAKE_ARCHIVED',
+  'DIRECTORY_LAKE_ARCHIVE_VERSION',
   // D-78: the tables each lake data set reads; a directory object's export leaves them out.
   'DIRECTORY_LAKE_DATASETS',
   // K-70: the backfill route's data set enum and the control plane's switch.
@@ -532,6 +536,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addStatePlans',
   // #2166: the host's hold on the updated stamps — both adapters call it, nothing else does.
   'addUpdatedStampPlans',
+  'adminArchiveKeyRecords',
+  'adminArchiveOwnerOf',
   'admissionBackoffMs',
   'admissionMissOutcome',
   // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
@@ -983,6 +989,7 @@ export const INDEX_VALUE_EXPORTS = [
   'invocationLine',
   'isAcceptedReadSignals',
   'isActiveContentType',
+  'isAdminArchiveOwner',
   // K-81: a process another app started by a queued call, its starter read back each step.
   'isAppStarter',
   'isAppStoreProofMinter',
@@ -1537,6 +1544,7 @@ export const INDEX_VALUE_EXPORTS = [
   'scriptMajorOf',
   // D-83 (#3530): a peer recording scrubbed by the directory whatever its mark says; both adapters await it.
   'scrubbedPeerRecordingOf',
+  'sealAdminArchive',
   'sealTo',
   // #3530 step 6: the keys a scope seals to by its reach; both adapters apply the one rule.
   'sealingKeysForReach',
