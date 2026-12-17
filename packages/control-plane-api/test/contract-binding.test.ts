@@ -195,7 +195,9 @@ describe('contractBindingTargets — the rows an install writes, from its plan a
     const crmLists = contractBindingPlan({ uses: { [LISTS]: { ...use({ id: 'string' }), optional: true } } }, [crm], null);
     expect(contractBindingTargets(crmLists, {}, [row('crm', 's-crm-old', [])])).toEqual({ bind: [] });
     expect(contractBindingTargets(crmLists, {}, [row('todo', 's-todo-a', [LISTS])])).toEqual({ bind: [] });
-    expect(contractBindingTargets(crmLists, {}, [row('crm', 's-crm-old', [LISTS], true), row('crm', 's-crm', [])])).toEqual({
+    // A gone install's row still holds its app's place, which the peers panel changes; it holds no contract.
+    expect(contractBindingTargets(crmLists, {}, [row('crm', 's-crm-old', [LISTS], true)])).toEqual({ bind: [] });
+    expect(contractBindingTargets(crmLists, {}, [row('todo', 's-todo-a', [LISTS], true), row('crm', 's-crm', [])])).toEqual({
       bind: [{ app: 'crm', targetScopeId: 's-crm', contracts: [LISTS] }],
     });
     expect(contractBindingTargets(alone, { uses: { [LISTS]: 's-todo-a' } }, [row('crm', 's-crm', [LISTS])])).toMatchObject({ bind: [{ targetScopeId: 's-todo-a' }] });
