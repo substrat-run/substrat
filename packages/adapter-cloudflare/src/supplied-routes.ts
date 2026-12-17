@@ -23,7 +23,7 @@
  * control-plane-api's `platform-entry.test.ts` holds them equal.
  */
 import { env as ambientEnv, exports as ambientExports, WorkerEntrypoint } from 'cloudflare:workers';
-import { dispatchToRoutesFacet, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 
 const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
 const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
@@ -156,7 +156,7 @@ export function suppliedRoutes(options: SuppliedRoutesOptions): Record<string, u
   return {
     ...app,
     async fetch(request: Request, env: Record<string, unknown>, ctx: ExecutionContext): Promise<Response> {
-      if (isPlatformPath(request.url)) return onward(request, env, ctx);
+      if (isPlatformPath(request.url) || isDoorPath(request.url)) return onward(request, env, ctx);
       let node: { tenantId: string; scopeId: string } | null;
       try {
         node = routedNode(request.headers, env);

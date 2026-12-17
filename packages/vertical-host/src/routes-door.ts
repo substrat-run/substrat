@@ -18,7 +18,7 @@
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
 import { principalId, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
-import { dispatchToRoutesFacet, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 
 export * from './routes-wire.js';
@@ -77,7 +77,7 @@ export interface RoutesFacetDispatchDeps<E extends object> {
  */
 export function routesFacetDispatch<E extends object>(deps: RoutesFacetDispatchDeps<E>): MiddlewareHandler<{ Bindings: E }> {
   return async (c, next) => {
-    if (isPlatformPath(c.req.url)) return next();
+    if (isPlatformPath(c.req.url) || isDoorPath(c.req.url)) return next();
     const node = deps.nodeFor(c.req.raw, c.env);
     const outcome = await dispatchToRoutesFacet(c.req.raw, node, (request) => deps.facet(c, node).fetch(request));
     if ('answered' in outcome) return outcome.answered;
