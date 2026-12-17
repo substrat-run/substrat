@@ -19,6 +19,13 @@ tracking: ["#3395"]
 > the end, and [#3395](https://github.com/substrat-run/substrat/issues/3395) has the measurements.
 >
 > **Ratified 2026-12-09 by the owner.**
+>
+> **Owner's answer, 2026-12-17, for calls made as the signed-in person
+> ([D-96](./D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md)).**
+> That path reads this read model and never the control plane's `ControlPlaneDO` directly. It keeps its own
+> in-memory cache of at most 60 seconds, 10 chosen, so a rebind takes effect after KV's propagation plus the
+> cache. A KV miss does not fall back to a synchronous directory read, which is an exception to "the
+> directory answers every miss" below. Built in [#4727](https://github.com/substrat-run/substrat/pull/4727).
 
 **The control plane's directory object leaves the request path.** The directory publishes what
 the router needs to Workers KV, and the router reads memory → KV → the directory. The directory
