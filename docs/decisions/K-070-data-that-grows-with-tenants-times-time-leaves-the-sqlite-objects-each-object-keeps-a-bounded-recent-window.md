@@ -24,7 +24,9 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 > lake under one key per tenant, with platform rows under a platform key. A tenant's key is shredded when
 > the tenant is deleted, so the archive lives as long as the tenant. The directory's window is required
 > configuration: unset keeps every row, and it is 35 days when a person turns it on. Pruning is a person's
-> step. Not built.
+> step. The sealed archive is on `main` behind `DIRECTORY_LAKE_ADMIN_ARCHIVE`, off
+> ([#4770](https://github.com/substrat-run/substrat/pull/4770)). Its backfill and census, the shred on a
+> tenant's deletion and the window are not built.
 
 **No Durable Object or D1 database holds data that grows with tenants times time without a bound**,
 except, for now, the admin log. The owner decided on 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)) not to window it on the strength of
