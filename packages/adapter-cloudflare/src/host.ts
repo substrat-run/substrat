@@ -2222,12 +2222,12 @@ interface ScopeStubRpc {
   /** `ctx.canAssign`'s bound for a named principal (#1931); `null` for a role the tenant lacks. */
   canAssignFor(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId, roleKey: string, atTenant?: boolean): Promise<Coverage | null>;
   assignScopeRoleBoundedFor(
-    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, assignee: PrincipalId, roleKey: string,
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, assignee: PrincipalId, roleKey: string, writer?: ScopeRoleWriter,
   ): Promise<Coverage | null | { refused: string }>;
   /** #1150: the scope's role roster, and the two bounded writes over it — see `scope-do.ts`. */
   scopeRoleHoldersFor(scopeId: ScopeId, principal?: PrincipalId): Promise<ScopeRoleHolder[]>;
   changeScopeRoleBoundedFor(
-    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string, writer?: ScopeRoleWriter,
   ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }>;
   /** #2430: why a role may not be conferred through a door here, or null — see `scope-do.ts`. */
   reservedRoleRefusalFor(tenantId: TenantId, roleKey: string, door: 'person' | 'platform'): Promise<string | null>;
@@ -2245,7 +2245,7 @@ interface ScopeStubRpc {
   /** `dropped` (#2531): the tombstones of the roles a projection dropped; absent from an older ScopeDO. */
   roleStateHere(tenantId: TenantId): Promise<RoleState>;
   revokeScopeRolesBoundedFor(
-    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+    tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, writer?: ScopeRoleWriter,
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
   /** Every module this scope holds or has held system authority for, and where each
    *  stands (#1674) — the kernel's `systemGrantsStatus`, run in the scope's own storage. */
@@ -8465,8 +8465,9 @@ export class CloudflareScopeHost implements ScopeHost {
       throw unknownScopeForTenant(tenantId, scopeId);
     }
     await this.peerScopeGate(tenantId, scopeId, 'assignScopeRoleBounded');
+    const by = principalId.parse(caller);
     const bound = await this.scopeStub(scopeId).assignScopeRoleBoundedFor(
-      tenantId, scopeId, principalId.parse(caller), principalId.parse(assignee), roleKey,
+      tenantId, scopeId, by, principalId.parse(assignee), roleKey, this.roleWriter('assignScopeRoleBounded', by),
     );
     if (!bound) throw unknownRoleError(roleKey);
     if ('refused' in bound) throw substratError('forbidden', bound.refused);
@@ -8483,8 +8484,9 @@ export class CloudflareScopeHost implements ScopeHost {
   ): Promise<Coverage> {
     await this.scopeRoleGate(tenantId, scopeId, 'changeScopeRoleBounded');
     const target = principalId.parse(principal);
+    const by = principalId.parse(caller);
     const bound = await this.scopeStub(scopeId).changeScopeRoleBoundedFor(
-      tenantId, scopeId, principalId.parse(caller), target, from, to,
+      tenantId, scopeId, by, target, from, to, this.roleWriter('changeScopeRoleBounded', by),
     );
     if (bound === 'not-held') throw substratError('conflict', `${target} does not hold '${from}' at this scope`);
     if (bound === 'unknown-to') throw unknownRoleError(to);
@@ -8496,8 +8498,9 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
   ): Promise<{ coverage: Coverage; revoked: string[] }> {
     await this.scopeRoleGate(tenantId, scopeId, 'revokeScopeRolesBounded');
+    const by = principalId.parse(caller);
     const result = await this.scopeStub(scopeId).revokeScopeRolesBoundedFor(
-      tenantId, scopeId, principalId.parse(caller), principalId.parse(principal),
+      tenantId, scopeId, by, principalId.parse(principal), this.roleWriter('revokeScopeRolesBounded', by),
     );
     return { coverage: coverage.parse(result.coverage), revoked: result.revoked };
   }
