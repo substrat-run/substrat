@@ -145,8 +145,13 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       switch (route.to) {
         case 'config':
           return 'config';
-        case 'partition':
-          return ofBucket(route.from === 'carried' ? carried(route.field, route.value) : await hashedBucket(route.value));
+        case 'partition': {
+          if (route.from === 'hashed') return ofBucket(await hashedBucket(route.value));
+          // Every row's id is minted carrying its bucket, so one carrying none matches no row: a
+          // mistyped or pre-partition id reads as not found, as it did on one object.
+          const bucket = carriedBucket(route.value);
+          return bucket === undefined ? 'nowhere' : ofBucket(bucket);
+        }
         case 'claim': {
           const claimed: ClaimedBucket | undefined = await (await claimsFor(route.value)).find(route.claim, route.value);
           if (claimed === undefined) return 'nowhere';
@@ -207,9 +212,11 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       }
       const offset = typeof args.offset === 'number' ? args.offset : 0;
       const limit = typeof args.limit === 'number' ? args.limit : undefined;
-      const each = { ...args, offset: undefined, limit: limit === undefined ? undefined : offset + limit };
-      const pages = await Promise.all(indexes.map((i) => partition(i).adapter.findMany(each as never)));
+      // Each partition returns its first rows in the merge's own order, or a page is a slice of
+      // insertion-order prefixes and skips people: the default order is handed down too.
       const sortBy = (args.sortBy as { field: string; direction: 'asc' | 'desc' } | undefined) ?? { field: 'id', direction: 'asc' };
+      const each = { ...args, sortBy, offset: undefined, limit: limit === undefined ? undefined : offset + limit };
+      const pages = await Promise.all(indexes.map((i) => partition(i).adapter.findMany(each as never)));
       const sign = sortBy.direction === 'desc' ? -1 : 1;
       const rows = (pages.flat() as Record<string, unknown>[]).sort((a, b) => {
         const x = a[sortBy.field] as never;
@@ -251,12 +258,28 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       const before = releasing
         ? ((await call('findMany', { model, where: args.where })) as Record<string, unknown>[])
         : [];
-      if (newEmail !== undefined) await put('email', newEmail, bucket);
+      // A claim this change takes names this user's bucket, not the one the address hashes to, so
+      // a failed or empty update must give it back, or the address is locked for everyone else.
+      let took = false;
+      if (newEmail !== undefined) {
+        took = (await (await claimsFor(newEmail)).find('email', newEmail)) === undefined;
+        await put('email', newEmail, bucket);
+      }
       if (model === 'oauthClient' && (method === 'delete' || method === 'deleteMany')) {
         const clients = (await call('findMany', { model, where: args.where })) as { clientId?: unknown }[];
         for (const { clientId } of clients) if (typeof clientId === 'string') await deleteHeldFor(clientId);
       }
-      const result = await call(method, args);
+      let result: unknown;
+      try {
+        result = await call(method, args);
+      } catch (error) {
+        if (took) await release('email', newEmail!, bucket);
+        throw error;
+      }
+      if (took && (result === null || result === undefined)) {
+        await release('email', newEmail!, bucket);
+        return result;
+      }
       for (const row of before) {
         const claim = claimOf(model, row);
         if (!claim) continue;
