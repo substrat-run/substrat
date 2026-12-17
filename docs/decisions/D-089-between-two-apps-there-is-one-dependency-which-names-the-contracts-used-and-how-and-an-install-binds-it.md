@@ -29,8 +29,9 @@ tracking: ["#3535", "#3611", "#3977", "#4170"]
 >
 > - **Offers travel with a push (step 3-2).** A push sends each module's offers, and a bound use as the
 >   person gets the offer's keys. Offers are in the permission registry, so widening one stops at the
->   permission checkpoint. Built in [#4747](https://github.com/substrat-run/substrat/pull/4747) and
->   [#4752](https://github.com/substrat-run/substrat/pull/4752), both open on this date.
+>   permission checkpoint. Push and the registry's copy are
+>   built ([#4747](https://github.com/substrat-run/substrat/pull/4747)). The keys a bound use gets
+>   ([#4752](https://github.com/substrat-run/substrat/pull/4752)) are open on this date.
 >
 > - **Personal data (step 3-3), option A.** A personal output field is derived from the entity where
 >   possible and declared otherwise. The receiving app's entry strips it for a caller not bound for personal
