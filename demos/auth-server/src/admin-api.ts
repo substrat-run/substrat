@@ -1293,23 +1293,22 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.delete('/users/:userId/sign-in-methods/:accountId', async (c) => {
     const userId = c.req.param('userId');
     const accountId = c.req.param('accountId');
-    const found = await people.ofUser(userId, 'signInMethods', userId);
-    // Same distinction the read makes: an unknown person and a person with nothing to remove
-    // are different answers, and only the first is a 404 on the user.
-    if (!found?.exists) throw new HTTPException(404, { message: `unknown user '${userId}'` });
-    const { rows } = found;
-    const target = rows.find((row) => row.id === accountId);
-    if (!target) throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
-    const othersUsable = rows.some((row) => row.id !== accountId && Boolean(row.usable));
-    if (Boolean(target.usable) && !othersUsable) {
+    // The guard runs inside the operation, where the person is, so it and the delete are one
+    // step there (`removeSignInMethod`); an id carrying no partition is nobody, as on the read.
+    const outcome = (await people.ofUser(userId, 'removeSignInMethod', userId, accountId)) ?? { refused: 'no-user' as const };
+    if ('refused' in outcome) {
+      // Same distinction the read makes: an unknown person and a person with nothing to remove
+      // are different answers, and only the first is a 404 on the user.
+      if (outcome.refused === 'no-user') throw new HTTPException(404, { message: `unknown user '${userId}'` });
+      if (outcome.refused === 'not-theirs') throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
       throw new HTTPException(409, {
         message:
           'this is their only way to sign in — set a password or connect another provider first, or remove the account itself',
       });
     }
-    const removed = await people.ofUser(userId, 'removeSignInMethod', userId, accountId);
+    const { removed } = outcome;
     // On a partitioned issuer the account was reachable by its provider through a claim (K-71).
-    if (removed) await people.release('provider-account', `${removed.provider_id}:${removed.account_id}`, userId);
+    await people.release('provider-account', `${removed.provider_id}:${removed.account_id}`, userId);
     return c.json({ removed: accountId });
   });
 
