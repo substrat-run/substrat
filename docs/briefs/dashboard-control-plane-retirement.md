@@ -100,7 +100,7 @@ Exit check: every table with rows has a phase below that owns it, or the explici
 
 ### Phase 1 — scope-local permissions in production
 
-Code: a staff route that walks the active dashboard teams a page at a time and runs `reconcileTenantProjection` on each, reporting how many converged and which did not; a 404 while its credential is unset. It flips no flag. A dashboard team's directory holds one dashboard scope, so the fan-out is one scope per team (`scope-local-permissions.md` §9 question 1); phase 0's counts confirm it.
+Code (on `main`): `POST /api/internal/projection-reconcile` walks the dashboard teams a page at a time (`?limit`, `?cursor`) and runs `reconcileTenantProjection` on each active one, answering how many converged, how many were inactive and left alone, which did not converge and why, and the next cursor. It answers 404 while its own credential is unset; the inventory's credential does not open it. It flips no flag: with scope-local permissions off it answers that it is off and reaches no team, since the host projects nothing then and a count of converged teams would be false. A dashboard team's directory holds one dashboard scope, so the fan-out is one scope per team (`scope-local-permissions.md` §9 question 1); phase 0's counts confirm it.
 
 Steps: in the test environment, where the flag is already on, run the reconcile and paste back its summary. Walk the permission matrix by hand: owner, invited member after accepting, removed member (denied on the next request), a member who left, a deleted team, an entitlement-gated action. Paste pass or fail per row. Then set the production flag and do the same there, on a team staff own.
 
