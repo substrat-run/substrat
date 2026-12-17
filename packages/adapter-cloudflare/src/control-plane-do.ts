@@ -92,6 +92,7 @@ import {
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
   type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
   type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
@@ -9565,7 +9566,7 @@ export class ControlPlaneDO extends DurableObject {
    * on the code before it would ignore the option and move the capture mark instead.
    */
   advanceDirectoryLakeArchiveBackfill(
-    page: { after: number; next: number | null; done: boolean },
+    page: DirectoryLakeArchivePage,
     audit: AdminEntryInput,
   ): DirectoryLakeArchiveState {
     let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;

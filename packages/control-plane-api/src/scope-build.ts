@@ -102,7 +102,8 @@ export interface ReapedWorkspace {
  * or undefined where there can be none. Called before the reap backs up or wipes anything, and it throws
  * while a turn or a build runs there or the studio does not answer, so an ordinary running build stops
  * a reap that has touched nothing. The builder is asked only about a scope somebody was let into: each
- * admission is written to the admin log, which is never swept, before it is answered, so a scope without
+ * admission is written to the admin log before it is answered (and the admin log's window stays shut
+ * while this reads it, `ADMIN_LOG_RECORD_READERS`), so a scope without
  * one has no workspace, and its reap does not wait for the builder. Nor has a copy of a scope. The log
  * is read again at the removal: an admission already on its way when the scope was archived lands late.
  */

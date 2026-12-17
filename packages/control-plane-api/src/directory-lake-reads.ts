@@ -689,6 +689,26 @@ export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
 export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = ['access_log'];
 
 /**
+ * The decisions that read the admin log as their own record, not as history: each asks for the newest
+ * row of an action, or walks every row, with no `since` the window would keep. A pruned row changes
+ * what they decide, and none of them reads through `readDirectoryHistory`, so `DIRECTORY_LAKE_READS`
+ * does not reach them. While any is listed the admin log is not pruned, whatever the switches say
+ * (`prunableDirectoryDatasets`). A reader leaves the list when what it decides from has a record of its
+ * own that no window prunes, written in the same unit as its admin row.
+ *
+ * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
+ * wire's down channel counts, the audited-change feed) are not listed: the directory keeps those rows.
+ */
+export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [
+  { reader: 'reapedWorkspaceOf (scope-build.ts)', decides: 'whether a reaped scope was ever admitted to the studio (admitStudioBuilder), so its workspace goes with it' },
+  { reader: 'findStoreDriverDeployAttestation and goodRolloutRow (store-releases.ts)', decides: "a store driver's deploy attestation (rebuildStoreDriver) and the rollout it last ended good on" },
+  { reader: 'wireDownChannelAdmitted (wire-down-channel.ts)', decides: 'whether a fleet walk admitted the signed-only down channel (walkWireAuth); with the walk pruned, the flip falls back to dual' },
+  { reader: 'wireConfirmation (wire-readiness.ts)', decides: 'the last applied confirming fleet walk (walkWireAuth)' },
+  { reader: 'the pass receipts (reconcile-progress.ts)', decides: "the switch or receipt before a scope's pass receipt" },
+  { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
+];
+
+/**
  * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
  * its lake copy (`DIRECTORY_LAKE_WINDOWED_ON_COPY`), and those whose history is read from the lake
  * (`DIRECTORY_LAKE_HISTORY_READ`) while reads are `on`. The rest are refused with the reason, so a
@@ -700,8 +720,9 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * the switch names it (`all` does not, as for the access log: its census is read first); its whole
  * archive is on (`adminLog.archive`); its window has been chosen (`adminLog.windowDays`, which has no
  * default); and its reads are `on`, so a staff read of its history turns to the lake for the rows the
- * prune takes. The kernel then still refuses it (`not-archived`) until the archive's own backfill has
- * walked every admin row the lake held only as a projection.
+ * prune takes. And it stays refused while any decision reads it as its own record
+ * (`ADMIN_LOG_RECORD_READERS`), which today is always. The kernel then still refuses it (`not-archived`)
+ * until the archive's own backfill has walked every admin row the lake held only as a projection.
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
@@ -718,7 +739,9 @@ export function prunableDirectoryDatasets(
       else if (!adminLog.archive) refused.push({ dataset, reason: 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)' });
       else if (adminLog.windowDays === null) refused.push({ dataset, reason: 'no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)' });
       else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads} for it, not on` });
-      else allowed.push(dataset);
+      else if (ADMIN_LOG_RECORD_READERS.length > 0) {
+        refused.push({ dataset, reason: `decisions still read it as their own record: ${ADMIN_LOG_RECORD_READERS.map((r) => r.reader).join('; ')}` });
+      } else allowed.push(dataset);
     } else if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
       if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
       else allowed.push(dataset);
