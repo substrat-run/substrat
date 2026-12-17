@@ -105,6 +105,12 @@ import {
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsOf,
+  readOutsideConnectorReleases,
+  type OutsideConnectorReleaseFilter,
+  type OutsideConnectorReleaseRecord,
   beginOutsideConnectorStartIn,
   endOutsideConnectorStartIn,
   outsideConnectorStartsPendingIn,
@@ -1752,6 +1758,8 @@ const DIRECTORY_DDL = `
   -- #2614: the provider's hold around an outside connector release, and the release stamped on
   -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
   ${OUTSIDE_CONNECTOR_HOLD_DDL}
+  -- K-70: each outside connector release's own record, caught up from its admin rows.
+  ${OUTSIDE_CONNECTOR_RELEASES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -3259,6 +3267,8 @@ export class ControlPlaneDO extends DurableObject {
     }
     // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
     this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+    // K-70: every record an admin row is the source of, caught up the same way.
+    for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.sql.exec(stmt);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
@@ -9786,6 +9796,14 @@ export class ControlPlaneDO extends DurableObject {
       entry.onBehalfOf == null ? null : JSON.stringify(entry.onBehalfOf),
       entry.at,
     );
+    // K-70: a row that is the source of a record of its own catches that record up in the same unit:
+    // synchronous statements with no await between them, inside whatever transaction the caller holds.
+    for (const stmt of adminRecordCatchUpsOf(entry.action)) this.sql.exec(stmt);
+  }
+
+  /** Outside connector releases' own records, as the filter confines them (K-70). */
+  outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): OutsideConnectorReleaseRecord[] {
+    return readOutsideConnectorReleases(this.kernelSql, filter);
   }
 
   auditLog(query: AuditLogQuery): AdminLogEntry[] {
