@@ -135,8 +135,11 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     // A rewind to another bookmark, or forced; the signed one gets past the supervisor, to the facet's
     // own refusal of a bookmark it never recorded before a migration.
     const rewind = await signed(t, s, post('/internal/rewind', { scopeId: s, bookmark: 'bm-1', force: false, tenantId: t }));
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(FINALLY);
-    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(FINALLY);
+    // Each a definite refusal (`REWIND_REFUSED`), so the host drops the switch-hold claim it wrote for it.
+    const definite = (refusal: RegExp) => new RegExp(`^rewind refused: .*${refusal.source}`);
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-2', { tenantId: t })).rejects.toThrow(definite(FINALLY));
+    await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { force: true, tenantId: t })).rejects.toThrow(definite(FINALLY));
+    await expect(host.withPlatformProof(null).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(definite(FOR_NOW));
     await expect(host.withPlatformProof(rewind).rewindScopeLocal(s, 'bm-1', { tenantId: t })).rejects.toThrow(/rewind refused: unknown bookmark/);
     // A restore's dump travels once, in the signed body: a call that carries a dump of its own (the
     // app's code asking the supervisor itself) is refused; the host's, which leaves it out, loads the signed one.

@@ -38,6 +38,7 @@
  * is never skipped for a socket; it may be pushed twice.
  */
 import { DurableObject, RpcTarget } from 'cloudflare:workers';
+import { REWIND_REFUSED } from './rewind-refusal.js';
 import {
   DEV_NODE_SCOPE_ID,
   DEV_NODE_TENANT_ID,
@@ -1249,13 +1250,16 @@ export function defineScopeSupervisorDO(
         clockSeconds: now,
       });
       if (verdict.ok) return verdict.args;
+      // Refused before anything changed: a rewind says so (`REWIND_REFUSED`), or the host's rewind
+      // reads the throw as ambiguous and arms the switch-hold claim it wrote for it (#1819).
+      const definite = method === 'rewindToBookmark' ? REWIND_REFUSED : '';
       if (verdict.reason === 'missing' || verdict.reason === 'version') {
         throw new Error(
-          `scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,
+          `${definite}scope supervisor: '${method}' refused for now: it carries no version 2 signature of the control plane, which this scope holds it to`,
         );
       }
       console.warn(JSON.stringify({ supervisor: 'signed-platform-refused', method, reason: verdict.reason, wire: verdict.wire ?? null, scopeId }));
-      throw new Error(`scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope`);
+      throw new Error(`${definite}scope supervisor: '${method}' refused: the control plane's call was not signed for it at this scope`);
     }
 
     // -- a relayed message, signed -----------------------------------------------------------
