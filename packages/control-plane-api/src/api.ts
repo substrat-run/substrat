@@ -21889,12 +21889,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // scripts, or those the body names, is uploaded again onto itself, in place, from what its push stored,
   // exactly as that push uploaded it: the same version, the shared values, nothing minted, no scope moved.
   // A dry run unless the body says `apply: true`. A name that is not one of the app's live version scripts
-  // is refused before anything is uploaded. Each upload writes its `recordWireAuth` row in the admin log
-  // under the person who asked, as every upload's record is written.
+  // is refused before anything is uploaded, and one whose record holds values of its own is left alone
+  // (`own-values`), since uploading it with none minted would put the shared ones back. Each upload writes
+  // its `recordWireAuth` row in the admin log under the person who asked, as every upload's record is written.
   app.post('/verticals/:slug/version-scripts/reupload', async (c) => {
     const actor = await byAPerson(c, { write: 'a version script re-upload', person: 'a version script is uploaded again by a person' });
     const admin = c.var.admin;
-    if (!options.deployVertical || !options.fetchVerticalModules) {
+    if (!admin.listWireAuth || !options.deployVertical || !options.fetchVerticalModules) {
       throw new ControlPlaneError(501, 'this control plane does not upload version scripts again');
     }
     const slug = c.req.param('slug');
@@ -21915,9 +21916,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const targets = named ? [...new Set(named)].map((ref) => byRef.get(ref)!) : live;
-    const scripts: { deploymentRef: string; versionId: string; action: 'would-reupload' | 'reuploaded' | 'failed'; reason?: string }[] = [];
+    const scripts: { deploymentRef: string; versionId: string; action: 'would-reupload' | 'reuploaded' | 'own-values' | 'failed'; reason?: string }[] = [];
     for (const target of targets) {
       const base = { deploymentRef: target.deploymentRef, versionId: target.versionId };
+      // A script holding values of its own (a re-wrap's, or a withdrawal's) would get the shared ones back
+      // from an upload that mints nothing: it is not uploaded, dry or applied, and a person decides.
+      const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.deploymentRef, limit: 1 });
+      if (stored?.record.perDeployment) {
+        scripts.push({ ...base, action: 'own-values', reason: VERSION_SCRIPT_OWN_VALUES });
+        continue;
+      }
       if (!apply) {
         scripts.push({ ...base, action: 'would-reupload' });
         continue;
@@ -22145,6 +22153,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   return app;
 }
+
+/** Why the version script re-upload leaves a script alone: it holds values of its own, which it mints none of. */
+const VERSION_SCRIPT_OWN_VALUES =
+  'it holds values of its own, and an upload that mints nothing would give it the shared ones back: not uploaded; re-wrap it, or push its app again';
 
 /** The most a wire walk's request body may be: a cursor and up to `WIRE_WALK_RELEASE_MAX` script names. */
 const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;

@@ -500,14 +500,19 @@ describe('the fleet walk', () => {
       });
       return { status: res.status, body: (await res.json()) as { apply: boolean; scripts: { deploymentRef: string; action: string }[]; detail?: string } };
     };
+    // The served version's own script was re-wrapped earlier: its record holds values of its own.
+    const rewrapped = (await recordsOf(v.slug))[servedOwn]!;
+    const perDeployment = { routerDigest: await deploymentCredentialDigest('own-router'), platformDigest: await deploymentCredentialDigest('own-platform') };
+    await host.admin.recordWireAuth!(person, { ...rewrapped, record: { ...rewrapped.record, perDeployment }, recordedAt: new Date().toISOString() });
+    const servedOwnBindings = structuredClone(scripts.get(servedOwn));
     const uploads = () => [...migrationsSent.values()].flat().length;
     const uploaded = uploads();
     const rows = (await host.admin.auditLog(person, { action: 'recordWireAuth' })).length;
 
-    // A dry run names both live version scripts, and uploads nothing.
+    // A dry run names both live version scripts, the re-wrapped one as left alone, and uploads nothing.
     const dry = await reupload({});
     expect(dry.body).toEqual({ apply: false, scripts: [
-      { deploymentRef: servedOwn, versionId: v.served, action: 'would-reupload' },
+      { deploymentRef: servedOwn, versionId: v.served, action: 'own-values', reason: expect.stringContaining('values of its own') },
       { deploymentRef: version, versionId: before.version!.id, action: 'would-reupload' },
     ] });
     expect(uploads()).toBe(uploaded);
@@ -522,8 +527,11 @@ describe('the fleet walk', () => {
     expect((await reupload({ apply: true }, { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()) })).status).toBe(403);
     expect(uploads()).toBe(uploaded);
 
-    const applied = await reupload({ apply: true, scripts: [version] });
-    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([[version, 'reuploaded']]);
+    // Applied to every live version script: the re-wrapped one keeps its own values and is not uploaded.
+    const applied = await reupload({ apply: true });
+    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([[servedOwn, 'own-values'], [version, 'reuploaded']]);
+    expect(scripts.get(servedOwn)).toEqual(servedOwnBindings);
+    expect((await recordsOf(v.slug))[servedOwn]?.record.perDeployment).toEqual(perDeployment);
     // Its push's bindings again, binding for binding: the door's props back, the shared values, nothing minted.
     const key = (b: ScriptBinding) => JSON.stringify(Object.entries(b).sort(([a], [b2]) => a.localeCompare(b2)));
     expect(new Set(scripts.get(version)!.map(key))).toEqual(new Set(pushed.map(key)));
