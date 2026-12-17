@@ -438,6 +438,30 @@ export const PLATFORM_BROKER_FACET_KEY = 'substrat.broker-facet';
  * scopes, and loads its facet through the same Worker Loader.
  */
 export const PLATFORM_FEATURE_BROKER_FACET = 'broker-facet';
+/**
+ * 25d, alternative A (scope-facets.md §9): the names an app's routes facet takes in an upload. A release
+ * whose scopes are supervised may carry its routes and door modules as a Text module under
+ * {@link PLATFORM_ROUTES_FACET_MODULE}, which the platform's own routes module loads through the scope
+ * facet's Worker Loader, an isolate per (release, tenant, app), for each request the router asserted.
+ * The handles the routes facet holds are that module's entrypoints, {@link PLATFORM_ROUTES_LIVE_ENTRYPOINT}
+ * and {@link PLATFORM_ROUTES_DOOR_ENTRYPOINT}, their props pinning the asserted tenant; what they answer
+ * is what the app's entry registers under {@link PLATFORM_ROUTES_DOOR_KEY}. The platform's module
+ * publishes the door hooks' way into the same isolate under {@link PLATFORM_ROUTES_HOOKS_KEY}.
+ */
+export const PLATFORM_ROUTES_FACET_MODULE = 'substrat-routes-facet.txt';
+/** The `Symbol.for` key the app's entry registers the platform's side of the routes handles under. */
+export const PLATFORM_ROUTES_DOOR_KEY = 'substrat.routes-door';
+/** The `Symbol.for` key the platform's routes module publishes its loader of the app's door hooks under. */
+export const PLATFORM_ROUTES_HOOKS_KEY = 'substrat.routes-hooks';
+/** The live-read handle's entrypoint, a fetcher: a WebSocket does not cross RPC. */
+export const PLATFORM_ROUTES_LIVE_ENTRYPOINT = 'SubstratRoutesLive';
+/** The door handle's entrypoint, RPC. */
+export const PLATFORM_ROUTES_DOOR_ENTRYPOINT = 'SubstratRoutesDoor';
+/**
+ * The plane uploads a bundle carrying {@link PLATFORM_ROUTES_FACET_MODULE}. Behind a switch of its own,
+ * off everywhere: a plane that does not list it refuses such a bundle.
+ */
+export const PLATFORM_FEATURE_ROUTES_FACET = 'routes-facet';
 
 /** Why a vertical's sweeper wiring cannot work, as {@link sweeperConflict} reads it. */
 export type SweeperConflict =

@@ -1,7 +1,8 @@
 /**
  * 25d, alternative A (`docs/architecture/scope-facets.md` §9): the platform's side of an app's routes
- * in an isolate of their own. Called by nothing yet: the uploader's main module will mount it, behind
- * a switch of its own that is off everywhere.
+ * in an isolate of their own. The uploader's routes module (`supplied-routes.ts` in adapter-cloudflare)
+ * dispatches with the same core, contracts' `dispatchToRoutesFacet`; this middleware is for an entry
+ * that mounts its routes facet itself, and is called by nothing yet.
  *
  * - `routesFacetDispatch` stands where the generated entry mounts the app's routes today. It reads the
  *   node from the router's verified assertion, hands the request to the routes facet with that node
@@ -17,17 +18,15 @@
 import { Hono, type Context, type ExecutionContext, type MiddlewareHandler } from 'hono';
 import { principalId, substratError, type EntityRef, type PrincipalId, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { InvokeOptions, ScopeStub, ScopeStubOptions } from '@substrat-run/kernel';
-import { EXPORTED_EVENTS_HEADER, PLATFORM_REQUEST_HEADER } from '@substrat-run/contracts/wire-headers';
+import { dispatchToRoutesFacet, isDoorPath, isPlatformPath } from '@substrat-run/contracts/routes-dispatch';
 import type { DoorNode, WorkerDoor, WorkerDoorDeps } from './worker-door.js';
 
 export * from './routes-wire.js';
 import {
-  ROUTES_NODE_HEADER,
   ROUTES_ATTACHMENT_VERBS,
   ROUTES_DESK_DIRECTORY_VERBS,
   ROUTES_DESK_HOST_VERBS,
   ROUTES_DOOR_VERBS,
-  ROUTES_UNMATCHED_HEADER,
   refusalOf,
   routesInvokeOptions,
   valueOf,
@@ -57,23 +56,6 @@ export function pinnedNodeFor<E>(nodeFor: (req: Request, env: E) => DoorNode): (
   return (req, env) => PINNED.get(req) ?? nodeFor(req, env);
 }
 
-/** The response headers of the platform's a routes facet may set: the drain kicks `stub(c)` flags. */
-const KEPT_RESPONSE_HEADERS: ReadonlySet<string> = new Set([PLATFORM_REQUEST_HEADER, EXPORTED_EVENTS_HEADER]);
-
-function withoutPlatformResponseHeaders(response: Response): Response {
-  const headers = new Headers();
-  response.headers.forEach((value, name) => {
-    const lower = name.toLowerCase();
-    if (lower.startsWith('x-substrat-') && !KEPT_RESPONSE_HEADERS.has(lower)) return;
-    headers.append(name, value);
-  });
-  // A 101 keeps its socket: the live read's answer comes back through here too.
-  const webSocket = (response as Response & { webSocket?: unknown }).webSocket;
-  const init: ResponseInit & { webSocket?: unknown } = { status: response.status, statusText: response.statusText, headers };
-  if (webSocket != null) init.webSocket = webSocket;
-  return new Response(response.body, init as ResponseInit);
-}
-
 /** What the dispatcher needs from the entry. */
 export interface RoutesFacetDispatchDeps<E extends object> {
   /** The routed (tenant, scope), from the router's verified assertion: the entry's own `nodeFor`. */
@@ -82,62 +64,26 @@ export interface RoutesFacetDispatchDeps<E extends object> {
   readonly facet: (c: Context<{ Bindings: E }>, node: DoorNode) => { fetch(request: Request): Promise<Response> };
 }
 
-/** The control plane's calls: the platform's own, never handed to the app's routes. */
-const PLATFORM_PATH_PREFIX = '/internal/';
-
 /**
  * The app's routes, in the routes facet. Mount it where the generated entry mounts `mountRoutes`:
  * behind the door's own routes, ahead of the declared operations and the catch-alls. A control plane's
- * call (`/internal/*`) is never handed to it.
+ * call (`/internal/*`) and a path of the door's (contracts' `ROUTES_DOOR_PATHS`) are never handed to it. What it hands the facet, and how an unmatched answer's
+ * body comes back, is contracts' `dispatchToRoutesFacet`, which the platform's own routes module runs
+ * too.
  *
- * The facet gets the request without the platform's headers (the router's assertion carries the secret
- * it is checked with) and with the node in `ROUTES_NODE_HEADER`. Any answer but an unmatched one is the
- * route's, without the platform's response headers but the drain kicks.
- *
- * The body is not copied: it streams once, to the facet. An answer marked `ROUTES_UNMATCHED_HEADER`
- * hands it back unread as its own body, and the request goes on to the platform's routes carrying it.
- * A copy kept here would hold every byte a matched route reads until the route answered, so an upload
- * would sit in this isolate twice (#4740 review). What the platform then reads is what the facet handed
- * back, so an app can change it; it gains nothing by it, since its routes already act as the caller
- * through the door, and the control plane's calls never reach it.
+ * What the platform's routes read of an unmatched request is what the facet handed back, so an app can
+ * change it; it gains nothing by it, since its routes already act as the caller through the door, and
+ * the control plane's calls never reach it.
  */
 export function routesFacetDispatch<E extends object>(deps: RoutesFacetDispatchDeps<E>): MiddlewareHandler<{ Bindings: E }> {
   return async (c, next) => {
-    if (new URL(c.req.url).pathname.startsWith(PLATFORM_PATH_PREFIX)) return next();
+    if (isPlatformPath(c.req.url) || isDoorPath(c.req.url)) return next();
     const node = deps.nodeFor(c.req.raw, c.env);
-    const raw = c.req.raw;
-    const headers = withoutPlatformHeaders(raw.headers);
-    headers.set(ROUTES_NODE_HEADER, JSON.stringify({ tenantId: node.tenantId, scopeId: node.scopeId }));
-    const hasBody = raw.body !== null;
-    const forwarded = new Request(raw.url, {
-      method: raw.method,
-      headers,
-      body: raw.body,
-      ...(hasBody ? { duplex: 'half' } : {}),
-      redirect: raw.redirect,
-    } as RequestInit);
-    const answer = await deps.facet(c, node).fetch(forwarded);
-    if (answer.headers.get(ROUTES_UNMATCHED_HEADER) !== null) {
-      if (hasBody) {
-        // The body came back unread: the platform's routes read it from here. Its length is the
-        // facet's to keep, so the request is sent on without one.
-        const kept = new Headers(raw.headers);
-        kept.delete('content-length');
-        c.req.raw = new Request(raw.url, { method: raw.method, headers: kept, body: answer.body, duplex: 'half' } as RequestInit);
-      } else {
-        letGo(answer.body);
-      }
-      await next();
-      return;
-    }
-    return withoutPlatformResponseHeaders(answer);
+    const outcome = await dispatchToRoutesFacet(c.req.raw, node, (request) => deps.facet(c, node).fetch(request));
+    if ('answered' in outcome) return outcome.answered;
+    c.req.raw = outcome.onward;
+    await next();
   };
-}
-
-/** Cancel a body nobody will read, without waiting on it. A locked one is its reader's to finish. */
-function letGo(body: ReadableStream | null): void {
-  if (body === null || body.locked) return;
-  body.cancel().catch(() => undefined);
 }
 
 const refusal = refusalOf;

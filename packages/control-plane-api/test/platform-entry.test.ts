@@ -21,6 +21,11 @@ import {
   PLATFORM_PASS_JOBS_KEY,
   PLATFORM_PASSES_BINDING,
   PLATFORM_PASSES_MODULE,
+  PLATFORM_ROUTES_DOOR_ENTRYPOINT,
+  PLATFORM_ROUTES_DOOR_KEY,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_ROUTES_HOOKS_KEY,
+  PLATFORM_ROUTES_LIVE_ENTRYPOINT,
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
@@ -35,14 +40,22 @@ import {
   PLATFORM_SWEEPER_VAR as VERTICAL_HOST_SWEEPER_VAR,
   SCOPE_SWEEP_HOST_KEY as VERTICAL_HOST_SWEEP_HOST_KEY,
 } from '@substrat-run/vertical-host';
-import { CONTAINER_PASS_DOOR_HOST, CONTAINER_PASSES_KEY, observeStoreCall } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SOURCE, PLATFORM_ENTRY_ALS_FALLBACK, PLATFORM_ENTRY_ALS_IMPORT, PLATFORM_PASS_BOX_SOURCE } from '../src/platform-entry.generated.js';
+import { CONTAINER_PASS_DOOR_HOST, CONTAINER_PASSES_KEY, observeStoreCall, SCOPE_WORK_VERTICAL_BINDING } from '@substrat-run/kernel';
+import {
+  PLATFORM_BROKER_SOURCE,
+  PLATFORM_ENTRY_ALS_FALLBACK,
+  PLATFORM_ENTRY_ALS_IMPORT,
+  PLATFORM_PASS_BOX_SOURCE,
+  PLATFORM_ROUTES_COMPATIBILITY,
+  PLATFORM_ROUTES_SOURCE,
+} from '../src/platform-entry.generated.js';
 import {
   ASYNC_LOCAL_STORAGE_FLAG,
   deployedDoClasses,
   PLATFORM_BROKER_MODULE,
   PLATFORM_ENTRY_MODULE,
   PLATFORM_PASS_BOX_MODULE,
+  PLATFORM_ROUTES_MODULE,
   PLATFORM_SWEEPER_MODULE,
   TEXT_MODULE,
   platformEntryFlags,
@@ -50,6 +63,7 @@ import {
   platformBrokerFacetDecision,
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
+  platformRoutesFacetDecision,
   platformScopeFacetDecision,
   platformEntrySkipReason,
   platformSweeperDecision,
@@ -819,5 +833,64 @@ describe('the platform supplies the scope sweeper (#1902)', () => {
       const { meta } = await upload({ supplySweeper: true }, { priorDoClasses: ['ScopeDO'], priorMigrationTag: 'v1' });
       expect(meta['migrations']).toEqual({ old_tag: 'v1', new_tag: 'v2', new_sqlite_classes: ['SweeperDO'] });
     });
+  });
+});
+
+describe('the platform\'s routes module in front of a routes facet (25d A, scope-facets.md §9)', () => {
+  /** A vertical whose adapter reads the scope facet and registers the routes door, and the facets it packed. */
+  const current = js('worker.js', `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; export default {}`);
+  const scopeFacet = { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE };
+  // The routes facet names the key too: only the vertical's own scripts may say the adapter registers it.
+  const routesFacet = { name: PLATFORM_ROUTES_FACET_MODULE, content: new TextEncoder().encode(`Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")`), contentType: TEXT_MODULE };
+
+  it('spells contracts\' names as contracts does, in a module that imports none of contracts\' main entry', () => {
+    for (const name of [PLATFORM_ROUTES_DOOR_KEY, PLATFORM_ROUTES_HOOKS_KEY, PLATFORM_ROUTES_LIVE_ENTRYPOINT, PLATFORM_ROUTES_DOOR_ENTRYPOINT, PLATFORM_SCOPE_LOADER_BINDING, SCOPE_WORK_VERTICAL_BINDING]) {
+      expect(PLATFORM_ROUTES_SOURCE).toContain(JSON.stringify(name));
+    }
+    expect(PLATFORM_ROUTES_SOURCE).toContain(`from "./${PLATFORM_ROUTES_FACET_MODULE}"`);
+  });
+
+  it('puts it in front of a bundle carrying a routes facet its adapter registers, refuses one it cannot serve, and gives the rest none', () => {
+    const supervised = { supply: true };
+    expect(platformRoutesFacetDecision(bundle([current, scopeFacet, routesFacet]), supervised)).toEqual({ supply: true });
+    expect(platformRoutesFacetDecision(bundle([current, scopeFacet]), supervised)).toEqual({ supply: false });
+    expect(platformRoutesFacetDecision(bundle([current, routesFacet]), { supply: false })).toEqual({ refuse: expect.stringMatching(/not served through the supervisor/) });
+    const older = js('worker.js', `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; export default {}`);
+    expect(platformRoutesFacetDecision(bundle([older, scopeFacet, { ...routesFacet, contentType: 'application/javascript+module' }]), supervised)).toEqual({
+      refuse: expect.stringMatching(/predates registering the routes door/),
+    });
+    // Flags that take away the module's loopback handles, or the env its hooks loader reads.
+    for (const flag of ['disable_ctx_exports', 'disallow_importable_env']) {
+      expect(platformRoutesFacetDecision({ ...bundle([current, scopeFacet, routesFacet]), compatibilityFlags: ['nodejs_compat', flag] }, supervised)).toEqual({
+        refuse: expect.stringContaining(`'${flag}'`),
+      });
+    }
+    expect(platformRoutesFacetDecision({ ...bundle([current, scopeFacet, routesFacet]), compatibilityFlags: ['nodejs_compat'] }, supervised)).toEqual({ supply: true });
+  });
+
+  it('stands between the platform entry and the app\'s, under the release\'s compatibility, and only beside a scope facet', () => {
+    const uploaded = withPlatformEntry({
+      ...bundle([current, scopeFacet, { ...routesFacet, contentType: 'application/javascript+module' }]),
+      bindings: [],
+      compatibilityDate: '2025-06-01',
+      compatibilityFlags: ['nodejs_compat'],
+      supplyScopeFacet: true,
+      supplyRoutesFacet: true,
+    });
+    const entry = textOf(uploaded.modules[0]!);
+    expect(entry).toContain(`"./${PLATFORM_ROUTES_MODULE}"`);
+    expect(entry).not.toContain('"./worker.js"');
+    const routes = textOf(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_MODULE)!);
+    expect(routes).toContain('"./worker.js"');
+    expect(routes).not.toContain(PLATFORM_ROUTES_COMPATIBILITY);
+    expect(routes).toContain(JSON.stringify({ date: '2025-06-01', flags: ['nodejs_compat'] }));
+    expect(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_FACET_MODULE)?.contentType).toBe(TEXT_MODULE);
+    // `ctx.exports` is on by default only from 2025-11-17; the handles are reached through it.
+    expect(uploaded.compatibilityFlags).toContain('enable_ctx_exports');
+
+    // Without a scope facet there is no loader to load it through, so the module is not added.
+    const alone = withPlatformEntry({ ...bundle([current, routesFacet]), bindings: [], supplyRoutesFacet: true });
+    expect(alone.modules.map((m) => m.name)).not.toContain(PLATFORM_ROUTES_MODULE);
+    expect(textOf(alone.modules[0]!)).toContain('"./worker.js"');
   });
 });

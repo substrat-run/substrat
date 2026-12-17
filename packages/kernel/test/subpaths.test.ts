@@ -78,7 +78,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the fourteen', () => {
+  it('the kernel has the two the platform entry reaches, contracts the fifteen', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -95,6 +95,8 @@ describe('zero-import subpaths (#1998)', () => {
       './public-read',
       // #3708: the router's geo codes, whose normaliser wire-signing's unsigned-header list checks with.
       './routed-geo',
+      // 25d A: the dispatch to an app's routes facet, which the platform's routes module bundles alone.
+      './routes-dispatch',
       './scope-store-envelope',
       // K-67: the person actor and the session rule, which a store driver bundles alone.
       './store-actor',

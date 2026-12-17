@@ -8,6 +8,10 @@ import {
   PLATFORM_BROKER_FACET_KEY,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_FEATURES_HEADER,
+  PLATFORM_ROUTES_DOOR_KEY,
+  PLATFORM_ROUTES_FACET_MODULE,
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   platformActorId,
@@ -28,6 +32,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
   let host: SqliteScopeHost;
   let off: ReturnType<typeof createControlPlaneApi>;
   let on: ReturnType<typeof createControlPlaneApi>;
+  let routesOn: ReturnType<typeof createControlPlaneApi>;
   const auth = { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()) };
   const deployVertical = vi.fn(async (_ref: string, _bundle: VerticalBundle) => {});
 
@@ -37,13 +42,14 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     const common = { host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical };
     off = createControlPlaneApi(common);
     on = createControlPlaneApi({ ...common, scopeFacets: true });
+    routesOn = createControlPlaneApi({ ...common, scopeFacets: true, routesFacets: true });
   });
   afterAll(async () => {
     await host.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const push = (app: typeof on, worker: string, facet = true, brokerFacet = false) => {
+  const push = (app: typeof on, worker: string, facet = true, brokerFacet = false, routesFacet = false) => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version: '0.1.0',
@@ -57,6 +63,7 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
     if (facet) fd.set(PLATFORM_SCOPE_FACET_MODULE, new Blob(['export class ScopeFacet {}'], { type: 'text/plain' }), PLATFORM_SCOPE_FACET_MODULE);
     if (brokerFacet) fd.set(PLATFORM_BROKER_FACET_MODULE, new Blob(['export class BrokerFacet {}'], { type: 'text/plain' }), PLATFORM_BROKER_FACET_MODULE);
+    if (routesFacet) fd.set(PLATFORM_ROUTES_FACET_MODULE, new Blob(['export default {}'], { type: 'text/plain' }), PLATFORM_ROUTES_FACET_MODULE);
     return app.request(`/verticals/desk-${ulid().toLowerCase()}/deploy`, { method: 'POST', headers: auth, body: fd });
   };
 
@@ -102,5 +109,31 @@ describe('a push carrying a supervised scope\'s facet (#3466)', () => {
     const [, uploaded] = deployVertical.mock.calls.at(-1)!;
     expect(uploaded).toMatchObject({ supplyBroker: true, supplyScopeFacet: true, supplyBrokerFacet: true });
     expect(uploaded.modules.find((m) => m.name === PLATFORM_BROKER_FACET_MODULE)?.contentType).toBe('text/plain');
+  });
+
+  // 25d A (scope-facets.md §9): a routes facet. The worker's adapter reads the scope facet's key and
+  // registers the routes door the platform's routes module forwards to.
+  const ROUTED = `globalThis[Symbol.for("${PLATFORM_SCOPE_FACET_KEY}")]; globalThis[Symbol.for("${PLATFORM_ROUTES_DOOR_KEY}")]; export default { fetch() { return new Response("ok") } }`;
+
+  it('a routes facet is refused by a plane without its own switch and without supervised scopes, and uploaded where both hold', async () => {
+    const calls = deployVertical.mock.calls.length;
+    const scopesOnly = await push(on, ROUTED, true, false, true);
+    expect(scopesOnly.status).toBe(422);
+    expect(await scopesOnly.text()).toMatch(/does not serve one yet/);
+    expect((await on.request('/verticals', { headers: auth })).headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).not.toContain(PLATFORM_FEATURE_ROUTES_FACET);
+    const unsupervised = await push(routesOn, ROUTED, false, false, true);
+    expect(unsupervised.status).toBe(422);
+    expect(await unsupervised.text()).toMatch(/scopes are not served through the supervisor/);
+    const older = await push(routesOn, CURRENT, true, false, true);
+    expect(older.status).toBe(422);
+    expect(await older.text()).toMatch(/predates registering the routes door/);
+    expect(deployVertical.mock.calls.length).toBe(calls);
+
+    const taken = await push(routesOn, ROUTED, true, false, true);
+    expect(taken.status, await taken.clone().text()).toBe(201);
+    expect(taken.headers.get(PLATFORM_FEATURES_HEADER)?.split(',')).toContain(PLATFORM_FEATURE_ROUTES_FACET);
+    const [, uploaded] = deployVertical.mock.calls.at(-1)!;
+    expect(uploaded).toMatchObject({ supplyScopeFacet: true, supplyRoutesFacet: true });
+    expect(uploaded.modules.find((m) => m.name === PLATFORM_ROUTES_FACET_MODULE)?.contentType).toBe('text/plain');
   });
 });

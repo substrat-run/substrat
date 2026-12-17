@@ -189,6 +189,8 @@ import {
   PLATFORM_FEATURE_BROKER_FACET,
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_FEATURE_ROUTES_FACET,
   type ScopeStoreNeed,
   type StoreErasure,
   type StoreDriverRegistration,
@@ -588,6 +590,7 @@ import {
   platformBrokerSweepHandOffDecision,
   platformPassesDecision,
   platformScopeFacetDecision,
+  platformRoutesFacetDecision,
   platformSweeperDecision,
 } from './platform-entry.js';
 import {
@@ -1028,6 +1031,14 @@ export interface ControlPlaneApiOptions {
    * nothing is listed. A version accepted while it was on is never refused at a later upload.
    */
   scopeFacets?: boolean;
+  /**
+   * Serve an app's routes facet (25d A, scope-facets.md §9): a push whose bundle carries one
+   * (`PLATFORM_ROUTES_FACET_MODULE`) is uploaded with the platform's routes module in front of its entry,
+   * and the plane lists `PLATFORM_FEATURE_ROUTES_FACET`. Its own switch, beside `scopeFacets` and only
+   * for a release whose scopes are supervised. Absent ⇒ off: such a push is refused, and nothing is
+   * listed. A version accepted while it was on is never refused at a later upload.
+   */
+  routesFacets?: boolean;
   /**
    * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
    * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
@@ -3536,6 +3547,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       ...(options.sourceBuilds?.toolchain ? [PLATFORM_FEATURE_SOURCE_BUILDER_TOOLCHAIN] : []),
       // #3466: a supervised broker's facet rides the same switch as the scope's.
       ...(options.scopeFacets ? [PLATFORM_FEATURE_SCOPE_FACET, PLATFORM_FEATURE_BROKER_FACET] : []),
+      // 25d A: a routes facet, behind its own switch.
+      ...(options.routesFacets ? [PLATFORM_FEATURE_ROUTES_FACET] : []),
     ].join(','));
     if (advisory?.minVersion) c.header(CLI_MIN_VERSION_HEADER, advisory.minVersion);
     if (advisory?.latestVersion) c.header(CLI_LATEST_VERSION_HEADER, advisory.latestVersion);
@@ -14924,6 +14937,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
+    if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     // #301 PR-2: every serving upload re-derives the per-tenant store D1 bindings from
     // the ledger and sends them WITH the bundle's own bindings — an upload's `bindings`
@@ -14997,6 +15013,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
+        ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
         // Q10 (#3374 decision (c)): only the staff re-wrap passes values of the script's own.
         ...(opts.ownLegacyValues ? { ownLegacyValues: opts.ownLegacyValues } : {}),
         // #340/#578: the version's static files travel with it onto the serving script —
@@ -15271,6 +15288,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3466 (scope-facets.md §8): a supervised broker's facet, read from the same bundle the same way.
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
+    if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const doClasses = deployedDoClasses(manifest.doClasses, manifest.platformSweeper, supplyBroker, supplyPasses);
     const wire = await deployVerticalScript(
       deps.deployVertical,
@@ -15308,6 +15328,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(supplyScopeFacet ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
+        ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {
@@ -16569,6 +16590,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const brokerFacetSupply = platformBrokerFacetDecision({ modules }, brokerSupply, facetSupply);
     if ('refuse' in brokerFacetSupply) return refuseStatus(c, 422, brokerFacetSupply.refuse);
+    // 25d A (scope-facets.md §9): an app's routes facet, behind a switch of its own, off everywhere.
+    if (modules.some((m) => m.name === PLATFORM_ROUTES_FACET_MODULE) && !options.routesFacets) {
+      return refuseStatus(
+        c,
+        422,
+        'this release carries its routes as a routes facet, and this platform does not serve one yet: ' +
+          'push it without the routes facet',
+      );
+    }
+    const routesFacetSupply = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetSupply);
+    if ('refuse' in routesFacetSupply) return refuseStatus(c, 422, routesFacetSupply.refuse);
 
     // #2351: the migrations the bundle registers, read before anything is uploaded. Where the
     // manifest carries migrations they must be the registered ones, or the push is refused, and
@@ -16637,6 +16669,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           ...(passesSupply.supply ? { supplyPasses: true } : {}),
           ...(facetSupply.supply ? { supplyScopeFacet: true } : {}),
           ...(brokerFacetSupply.supply ? { supplyBrokerFacet: true } : {}),
+          ...(routesFacetSupply.supply ? { supplyRoutesFacet: true } : {}),
           // #340: the verified bytes go up with the bundle. The manifest's routing config
           // rides along untouched — it decides what the RUNTIME does with paths, and carries
           // no reach, so there is nothing in it for the sandbox contract to refuse.
@@ -21566,6 +21599,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if ('refuse' in facetDecision) throw new ControlPlaneError(422, facetDecision.refuse);
     const brokerFacetDecision = platformBrokerFacetDecision({ modules }, { supply: supplyBroker }, facetDecision);
     if ('refuse' in brokerFacetDecision) throw new ControlPlaneError(422, brokerFacetDecision.refuse);
+    // 25d A: the routes facet, read from the same bundle the same way; the push accepted it.
+    const routesFacetDecision = platformRoutesFacetDecision({ modules, compatibilityFlags: manifest.compatibilityFlags }, facetDecision);
+    if ('refuse' in routesFacetDecision) throw new ControlPlaneError(422, routesFacetDecision.refuse);
     const wire = await deployVerticalScript(
       options.deployVertical,
       admin,
@@ -21597,6 +21633,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ...(supplyPasses ? { supplyPasses: true } : {}),
         ...(facetDecision.supply ? { supplyScopeFacet: true } : {}),
         ...(brokerFacetDecision.supply ? { supplyBrokerFacet: true } : {}),
+        ...(routesFacetDecision.supply ? { supplyRoutesFacet: true } : {}),
         ...(manifest.assets
           ? {
               assets: {

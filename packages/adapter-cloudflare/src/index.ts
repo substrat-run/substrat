@@ -149,6 +149,8 @@ export {
   RoutesLiveDoorEntrypoint,
   loadRoutesFacet,
   loadRoutesFacetHooks,
+  registerRoutesDoor,
+  routesFacetHooksFrom,
   routesFacetId,
   routesScopeTarget,
   ROUTES_FACET_DOOR_BINDING,

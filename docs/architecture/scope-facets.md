@@ -868,7 +868,57 @@ Shown in local workerd (`scope-facets/routes-isolate.test.ts`): the fixture's ma
 routes facet, bundled as a release would carry it, with no network. Through the handle a live read
 reaches the scope's supervisor. The reader gets the scope's pushes, its `ping` is answered, a second
 socket goes through the same cached isolate, and both close. Another tenant's scope is `404` whatever
-tenant the routes name. The same `101` returned from an RPC method is refused. Still to build: the
-uploader's main module with the app's code as text, behind the switch; the split in `renderEntry` and the CLI's packing; then a workerd
-proof that a route reaches no other tenant's scope through them, that the network is closed and that
-only the exit writes the tenant claim, and after it TEST.
+tenant the routes name. The same `101` returned from an RPC method is refused.
+
+**The upload, behind its switch.** A release whose scopes are supervised may carry its routes as a Text
+module (`substrat-routes-facet.txt`). The control plane takes one only with its own switch on
+(`routesFacets`, the `ROUTES_FACETS` var, set in no environment), lists `routes-facet` in its features
+then, and refuses one beside unsupervised scopes, from an adapter that registers no routes door, or
+declaring `disable_ctx_exports` or `disallow_importable_env`, which take away the module's loopback handles
+and the env its hooks loader reads
+(`platformRoutesFacetDecision`, read again on every later upload of the version). For such a release the
+uploader puts the platform's routes module (`substrat-platform-routes.js`, built by
+`tools/platform-entry-emit.mts` from adapter-cloudflare's `supplied-routes.ts`, 9 KB) between the
+platform entry and the app's entry:
+
+- For every request but the control plane's and the door's it reads the routed node with the same `readRoutedNode`
+  check the platform entry makes, before any of the app's code runs, and hands the request to the routes
+  facet with contracts' `dispatchToRoutesFacet` (the core vertical-host's `routesFacetDispatch` runs
+  too). The facet is loaded through the scope facet's loader under (the version, the tenant, the app,
+  from the platform's `SUBSTRAT_VERSION_ID` and `SUBSTRAT_VERTICAL`), under the release's own
+  compatibility, with no network and no binding but the two handles.
+- An answer marked unmatched goes on to the app's entry with its body, and so does a request no router
+  asserted or whose assertion does not hold, which the entry answers as it does today. When the body
+  came back, the request handed on is a new one, and it keeps what the platform entry recorded of the
+  one it stands for: the invocation stamp, so the app's own log writes no second line, and the caller
+  the wire gate verified (`ROUTES_CARRIED_REQUEST_RECORDS`).
+- The door's own paths (`ROUTES_DOOR_PATHS` in contracts: sign-in, `/api/me`, the owner claim, invites,
+  unbinding, files) go to the app's entry unasked, whatever the method, because the generated entry
+  mounts the door ahead of the app's routes; a route that would match one never sees it. vertical-host's
+  suite holds the list equal to what a door with every option mounts.
+- The handles are the module's own entrypoints (`SubstratRoutesLive`, `SubstratRoutesDoor`), so their
+  props are the platform's. They forward to the handle classes the app's entry registers
+  (`registerRoutesDoor`), as the supplied broker forwards to the broker the entry registered; an entry
+  that registers none has its routes refused. **That registration is a temporary bridge**: the door is
+  built by the app's entry, in the script, so the platform reaches it through a `Symbol.for` key the
+  entry writes. It goes when the script's host is built from the version's declarations and the
+  platform builds the door itself.
+- The door hooks reach the same isolate through the loader the module publishes
+  (`routesFacetHooksFrom`), over the script's own env and loopback exports.
+
+Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`): a routed request
+reaches the route with the asserted node, without the router's header, a door pinned to the asserted
+tenant, no network and no binding but the handles, and a platform header the route sets does not come
+back out; an unmatched request reaches the app's entry with its body and the platform's stamp, written
+as one invocation line; the control plane's path, the door's paths though a route claims them, an
+unrouted request and a forged assertion never reach the routes; a door hook in the routes isolate
+invokes back through the scope it is handed. What still runs in the script's isolate is the app's own
+entry, which builds the door: until the script's host is built from the version's declarations, the
+app's code is still evaluated there.
+
+Still to build: the split in `renderEntry` (the routes and door modules out of the entry, the entry
+registering the handles, and push refusing an entry `renderEntry` did not render) and the CLI's packing;
+the script's host from the version's declarations, so the app's entry no longer runs in the script; the
+egress gate as the routes' way out; then a workerd proof that a route reaches no other tenant's scope
+through them, that the network is closed and that only the exit writes the tenant claim, and after it
+TEST.

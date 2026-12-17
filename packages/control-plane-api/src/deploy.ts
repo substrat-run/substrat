@@ -129,6 +129,12 @@ export interface VerticalBundle {
    * the supplied broker class forwards to; the scope facet's loader is the one it loads through.
    */
   supplyBrokerFacet?: boolean;
+  /**
+   * Carry an app's routes facet (25d A, scope-facets.md §9): `platformRoutesFacetDecision` read from the
+   * bundle. The platform's routes module stands in front of the app's entry and hands each routed request
+   * to the routes facet, loaded through the scope facet's Worker Loader.
+   */
+  supplyRoutesFacet?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller

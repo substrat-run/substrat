@@ -1118,6 +1118,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   SCOPE_FACETS?: string;
   /**
+   * 25d A (scope-facets.md §9): `on` serves an app's routes facet: a push whose bundle carries one, and
+   * whose scopes are supervised, is uploaded with the platform's routes module in front of its entry, and
+   * the plane lists `routes-facet`. Unset, or anything else, refuses such a push. Its own switch, set in
+   * no environment.
+   */
+  ROUTES_FACETS?: string;
+  /**
    * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
    * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
    * accepts it, and it keeps the drain. Set in no environment.
@@ -8125,6 +8132,7 @@ export default {
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
         ...scopeFacetMoveUploadOptions(env),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
