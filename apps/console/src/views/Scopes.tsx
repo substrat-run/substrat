@@ -19,8 +19,7 @@ import {
   statusTone,
 } from '../lib/fleet';
 import { boundHostnames } from '../lib/portal';
-import { retireScope } from '../lib/retire';
-import { walkAll } from '../lib/api';
+import { affectedScopes, retireScope } from '../lib/retire';
 import type { Api } from '../lib/api';
 import { StaleScopes } from './StaleScopes';
 
@@ -101,7 +100,7 @@ const BULK_ACTIONS: {
   past: string;
 }[] = [
   { action: 'unsuspend', label: 'Unsuspend', variant: 'secondary', past: 'unsuspended' },
-  { action: 'unarchive', label: 'Restore', variant: 'secondary', past: 'restored' },
+  { action: 'unarchive', label: 'Reactivate', variant: 'secondary', past: 'reactivated' },
   { action: 'suspend', label: 'Suspend', variant: 'danger', past: 'suspended' },
   { action: 'archive', label: 'Archive', variant: 'secondary', past: 'archived' },
   { action: 'reap', label: 'Reap storage', variant: 'danger', past: 'reaped' },
@@ -135,12 +134,18 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
   // The bulk reap gate (destructive, no restore) — armed by typing the count.
   const [bulkReap, setBulkReap] = useState(false);
   // The bulk PRUNE gate — the cleanup counterpart: retire every dead scope in the
-  // selection at once (a fork is deleted; anything else is unbound → archived → reaped),
+  // selection at once (a fork is deleted; anything else is archived → unbound → reaped),
   // spanning the states the plain lifecycle levers can't (forks, provisioning). Same
   // type-the-count arming as reap, since it, too, wipes storage with no restore.
   const [bulkPrune, setBulkPrune] = useState(false);
   const [bulkArmed, setBulkArmed] = useState('');
   const [bulkBusy, setBulkBusy] = useState(false);
+
+  useEffect(() => {
+    setBulkReap(false);
+    setBulkPrune(false);
+    setBulkArmed('');
+  }, [scopes, hostnames]);
 
   useEffect(() => {
     let cancelled = false;
@@ -232,13 +237,14 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
     );
   }
 
-  const apiForAction: Record<BulkAction, (t: TenantId, s: ScopeId) => Promise<unknown>> = {
-    suspend: api.suspendScope,
-    unsuspend: api.unsuspendScope,
-    archive: api.archiveScope,
-    unarchive: api.unarchiveScope,
-    reap: api.reapScope,
-  };
+  function applyAction(action: BulkAction, s: Scope) {
+    if (action === 'suspend') return api.suspendScope(s.tenantId, s.id);
+    if (action === 'unsuspend') return api.unsuspendScope(s.tenantId, s.id);
+    if (action === 'reap' && affectedScopes(s, scopes, action).some((m) => bindingCounts.has(m.id))) {
+      throw new Error('Review bound addresses before reaping.');
+    }
+    return retireScope(api, s, scopes, hostnames, action);
+  }
 
   // Fan the per-scope endpoints out sequentially — each stays its own audited
   // transition, and a mid-run failure (illegal transition, race) is counted, not
@@ -248,16 +254,18 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    let reason = '';
     // Backups that landed alongside a reap (#493) — counted so the toast can say the
     // copies exist. A reap that reports fewer backups than scopes is the signal worth
     // seeing, which is why this is a count and not a boolean.
     let backedUp = 0;
     for (const s of targets) {
       try {
-        const res = await apiForAction[action](s.tenantId, s.id);
+        const res = await applyAction(action, s);
         if (action === 'reap' && (res as { backup?: unknown } | null)?.backup) backedUp++;
         ok++;
-      } catch {
+      } catch (e) {
+        reason ||= (e as Error).message;
         failed++;
       }
     }
@@ -265,7 +273,7 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
     clearSelection();
     onChanged();
     const detail = [
-      failed > 0 ? `${failed} failed` : null,
+      failed > 0 ? `${failed} unconfirmed · ${reason}` : null,
       action === 'reap' && ok > 0 ? `${backedUp} of ${ok} backed up` : null,
     ]
       .filter(Boolean)
@@ -295,23 +303,19 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
   }
   const pruneTargets = selectedRows.filter(isPrunable);
 
-  // Retire one dead scope, in `retireScope`'s order.
-  async function pruneOne(s: Scope) {
-    const hostnames = (await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }))).map((h) => h.hostname);
-    await retireScope(api, s, { archived: effectiveStatus(s, tenants.get(s.tenantId)) === 'archived', hostnames });
-  }
-
   // Fan the prune out sequentially — each step is its own audited action, and a mid-run
   // failure is counted, not fatal — then refresh and clear the selection once.
   async function runPrune(targets: Scope[]) {
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    let reason = '';
     for (const s of targets) {
       try {
-        await pruneOne(s);
+        await retireScope(api, s, scopes, hostnames);
         ok++;
-      } catch {
+      } catch (e) {
+        reason ||= (e as Error).message;
         failed++;
       }
     }
@@ -320,7 +324,7 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
     onChanged();
     onToast(
       `${ok} scope${ok === 1 ? '' : 's'} pruned`,
-      failed > 0 ? `${failed} failed` : undefined,
+      failed > 0 ? `${failed} unconfirmed · ${reason}` : undefined,
       failed > 0 ? 'danger' : 'success',
     );
   }
@@ -584,10 +588,8 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
               between "irreversible" and "unrecoverable", and the operator is deciding
               exactly that. */}
           <p style={{ margin: 0, fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: '18px' }}>
-            A <strong>full backup is taken first</strong> and kept in the platform's backup
-            store — the reap is refused if it cannot be written. The scope's data stays
-            recoverable from that copy (Restore), even though the scope itself does not
-            come back.
+            A fresh backup is verified before each reap. Reactivation cannot undo a reap.
+            Backup retention follows platform policy.
           </p>
           {/* Still-bound targets are refused by the reap guard, not wiped — call it out
               here rather than let the operator watch them fail one by one. Prune is the
@@ -671,8 +673,8 @@ export function Scopes({ api, scopes, tenants, entitlements, hostnames, onOpen, 
             <strong>
               {pruneTargets.length} scope{pruneTargets.length === 1 ? '' : 's'}
             </strong>{' '}
-            with no active app — each has its hostnames released, then a snapshot fork is
-            deleted and every other scope is archived and reaped. It{' '}
+            with no active app. Each family needs verified fresh backups before any addresses are released.
+            A snapshot fork is deleted and every other scope is archived and reaped. It{' '}
             <strong>cannot be undone</strong>: storage is wiped, there is no restore. Live
             (active) and suspended scopes are never included.
           </p>

@@ -10,7 +10,8 @@ import {
   statusLabel,
   statusTone,
 } from '../lib/fleet';
-import { boundHostnames, portalUrl } from '../lib/portal';
+import { ArchiveBackupFailed, affectedScopes, retireScope } from '../lib/retire';
+import { portalUrl } from '../lib/portal';
 import {
   d1DatabaseUrl,
   dispatchScriptUrl,
@@ -34,6 +35,7 @@ import { BrokerDeadLettersCard } from '../patterns/BrokerDeadLettersCard';
 export interface ScopeDetailProps {
   api: Api;
   scope: Scope;
+  scopes: Scope[];
   tenants: Map<TenantId, Tenant>;
   hostnames: HostnameBinding[];
   /** Where this platform runs — turns the refs below into dashboard links. Null = none. */
@@ -81,10 +83,18 @@ function RefLink({ href, children }: { href: string | null; children: string }) 
  * where a scope is acted on. Reap is the one irreversible lever, so it opens a
  * type-the-slug gate rather than acting on click.
  */
-export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
+export function ScopeDetail({ api, scope, scopes, tenants, hostnames, runtime, onBack, onChanged, onToast }: ScopeDetailProps) {
   const [confirmReap, setConfirmReap] = useState(false);
   const [reapArmed, setReapArmed] = useState('');
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [failedArchive, setFailedArchive] = useState<Scope | null>(null);
+  // Never carry an armed dialog onto a refreshed directory snapshot.
+  useEffect(() => {
+    setConfirmArchive(false);
+    setFailedArchive(null);
+    setConfirmReap(false);
+    setReapArmed('');
+  }, [scope, scopes, hostnames]);
   // Role-projection health (#321): fetched lazily on select so the fleet list stays
   // one directory read while this detail still reveals the silent "active but zero
   // roles" condition. Null = not-yet/unavailable (degrades to nothing shown).
@@ -107,10 +117,9 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
 
   const eff = effectiveStatus(scope, tenants.get(scope.tenantId));
   const actions = availableActions(eff);
-  // The hostnames this scope resolves — the load-bearing fact for both destructive
-  // levers here. Archive takes them dark (an outage); reap is refused until they're
-  // released (#500/#501). A serving scope always has ≥1, which is what makes it live.
-  const bound = boundHostnames(scope, hostnames);
+  // Include every address affected by the parent's archive or reap.
+  const family = affectedScopes(scope, scopes, 'reap');
+  const bound = hostnames.filter((h) => family.some((s) => s.id === h.scopeId));
 
   // Probe the scope's role projection. Only an ACTIVE scope can exhibit the silent-deny
   // condition; skip the call otherwise.
@@ -185,13 +194,28 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
   // scope's data. Nothing resolved ⇒ null ⇒ the DO link falls back to the list.
   const scopeNamespace = doNamespaces?.[0] ?? null;
 
+  async function archive(withoutBackup: boolean) {
+    setConfirmArchive(false);
+    setFailedArchive(null);
+    try {
+      const result = await retireScope(api, scope, scopes, hostnames, 'archive', withoutBackup);
+      onChanged();
+      onToast('Scope archived', result.archivedAt === null
+        ? 'No verified backup. Data retained and automatic reap held until manual action.'
+        : 'Fresh backup verified. Archive retention applies.');
+    } catch (e) {
+      if (e instanceof ArchiveBackupFailed) setFailedArchive(scope);
+      else onToast('Archive not confirmed', (e as Error).message, 'danger');
+    }
+  }
+
   async function run<T>(fn: () => Promise<T>, title: string, detail?: string | ((result: T) => string)) {
     try {
       const result = await fn();
       onChanged();
       onToast(title, typeof detail === 'function' ? detail(result) : detail);
     } catch (e) {
-      onToast('Refused', (e as Error).message, 'danger');
+      onToast('Action not confirmed', (e as Error).message, 'danger');
     }
   }
 
@@ -218,8 +242,8 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
               </Button>
             )}
             {actions.includes('unarchive') && (
-              <Button onClick={() => run(() => api.unarchiveScope(scope.tenantId, scope.id), 'Scope restored', `${scope.slug} · migrations replay on next access`)}>
-                Restore scope
+              <Button onClick={() => run(() => retireScope(api, scope, scopes, hostnames, 'unarchive'), 'Scope reactivated', `${scope.slug} · existing data retained`)}>
+                Reactivate scope
               </Button>
             )}
             {actions.includes('suspend') && (
@@ -351,7 +375,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
         ) : null}
         {eff === 'reaped' && (
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-            Storage reaped — this scope's Durable Object was wiped (§4.4). The row is kept
+            Scope reaped. The directory status alone cannot confirm that all storage was removed. The row is kept
             as a tombstone for the audit trail and to keep its slug burned; there is no
             restore.
           </p>
@@ -374,7 +398,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
             Still provisioning — it should settle into <code>active</code> on its own. If it
             has stalled (a failed migration or a dispatch gap can strand a scope here), Archive
-            abandons it; once archived it can be reaped. Restore replays from the start.
+            abandons it; once archived it can be reaped. Reactivation keeps the existing data.
           </p>
         )}
         {eff === 'archiving' && (
@@ -477,14 +501,8 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
             ? () => {
                 setConfirmReap(false);
                 setReapArmed('');
-                // The reap guard refuses while any hostname is bound, so release them
-                // first — the same unbind→reap order the bulk Prune lever runs. With no
-                // bindings this loop is empty and it is a plain reap.
                 void run(
-                  async () => {
-                    for (const h of bound) await api.unbindHostname(h.hostname);
-                    await api.reapScope(scope.tenantId, scope.id);
-                  },
+                  () => retireScope(api, scope, scopes, hostnames, 'reap'),
                   'Storage reaped',
                   bound.length > 0
                     ? `${scope.slug} · ${bound.length} hostname${bound.length === 1 ? '' : 's'} released, Durable Object wiped`
@@ -500,7 +518,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            This permanently wipes the scope's Durable Object storage — every table, event,
+            The server verifies a fresh backup of each affected scope first. Reap permanently wipes storage for this scope and its unreaped children — every table, event,
             and migration record. It <strong>cannot be undone</strong>: unlike archive, there
             is no restore. The directory row is kept as a tombstone (audit trail + burned slug).
           </p>
@@ -519,8 +537,7 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
               }}
             >
               <span style={{ fontSize: 12.5, color: 'var(--status-warning-fg)', lineHeight: '18px' }}>
-                <strong>This scope is still serving.</strong> Reap is refused while a hostname
-                is bound, so confirming first unbinds {bound.length === 1 ? 'it' : `all ${bound.length}`} —
+                <strong>Addresses will go offline.</strong> After verification the server releases {bound.length === 1 ? 'it' : `all ${bound.length}`} —
                 taking the app <strong>offline for good</strong> — then wipes storage.
               </span>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 2, fontFamily: 'var(--font-mono)', fontSize: 12 }}>
@@ -547,6 +564,20 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
         </div>
       </Dialog>
 
+      <Dialog
+        open={failedArchive === scope}
+        title={`Backup failed for ${scopeHandle(scope, tenants)}`}
+        danger
+        confirmLabel="Archive without a backup"
+        onCancel={() => setFailedArchive(null)}
+        onConfirm={() => void archive(true)}
+      >
+        The scope and its addresses have not changed. Archiving takes the app offline.
+        The server will try the backup again. If it still fails, the data stays in place,
+        automatic reap is held for newly archived scopes and this decision is audited.
+        A successful backup starts normal archive retention, which may be zero days.
+      </Dialog>
+
       {/* Archive confirmation — archive is reversible (Restore replays migrations on next
           access), but a serving scope stops resolving the moment it archives. Name the
           hostnames going dark so "Archive" on a live install is a decision, not a reflex. */}
@@ -555,17 +586,14 @@ export function ScopeDetail({ api, scope, tenants, hostnames, runtime, onBack, o
         title={`Archive ${scopeHandle(scope, tenants)}?`}
         confirmLabel={bound.length > 0 ? 'Take offline & archive' : 'Archive'}
         width={520}
-        onConfirm={() => {
-          setConfirmArchive(false);
-          void run(() => api.archiveScope(scope.tenantId, scope.id), 'Scope archived', scope.slug);
-        }}
+        onConfirm={() => void archive(false)}
         onCancel={() => setConfirmArchive(false)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)', lineHeight: '19px' }}>
-            Archiving suspends the scope and starts its auto-reap clock (§4.4). It is{' '}
-            <strong>reversible</strong> — Restore brings it back and replays migrations on next
-            access — but the app goes offline until then.
+            The server verifies fresh backups before archiving this scope and its children.
+            The app goes offline. Reactivation keeps existing data and is possible only before reap.
+            With zero retention the next sweep can reap archived scopes.
           </p>
           {bound.length > 0 ? (
             <div

@@ -127,9 +127,16 @@ const touchedScope = (store: Pick<ScopeStore, 'touched'>, scopeId: string): void
 
 // -- reads ------------------------------------------------------------------
 
+// Read the counters with the row, so returning to the same status still invalidates confirmation.
+const scopeWithLifecycle = `SELECT scopes.*,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'directory:epoch'), 0) AS directory_epoch,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'tenant:' || scopes.tenant_id), 0) AS tenant_revision,
+  COALESCE((SELECT revision FROM lifecycle_revisions WHERE subject = 'scope:' || scopes.scope_id), 0)
+  AS scope_revision FROM scopes`;
+
 /** Cross-checks the pair (K-3): a scope under a different tenant reads as absent. */
 export function readScopeRecordIn(sql: SqlStorage, tenantId: string, scopeId: string): ScopeRow | undefined {
-  const row = sql.exec('SELECT * FROM scopes WHERE scope_id = ?', scopeId).toArray()[0] as ScopeRow | undefined;
+  const row = sql.exec(scopeWithLifecycle + ' WHERE scope_id = ?', scopeId).toArray()[0] as ScopeRow | undefined;
   return row && row.tenant_id === tenantId ? row : undefined;
 }
 
@@ -333,8 +340,13 @@ export function judgeTransitionIn(sql: SqlStorage, tenantId: string, scopeId: st
  * beside it (`scopeTransitioned`: a peer binding to it invalidated, a reap's switch records, deliveries
  * and storage, and the lifecycle revision, #1713).
  */
-export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: string, previous: string, to: ScopeStatus, at: string): void {
+export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: string, previous: string, to: ScopeStatus, at: string | null): void {
   if (to === 'archived') {
+    // No retention clock on an emergency archive. Pin an expiring fork in this same unit.
+    if (at === null) {
+      const pinned = store.sql.exec('UPDATE scopes SET expires_at = NULL WHERE scope_id = ? AND reap_claimed_at IS NULL', scopeId);
+      if (!pinned.rowsWritten) throw new Error('Archive refused because a reap has already claimed this scope');
+    }
     store.sql.exec('UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?', to, at, previous, scopeId);
   } else if (to === 'active') {
     store.sql.exec('UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?', to, scopeId);
@@ -366,7 +378,7 @@ export function transitionScopeIn(store: ScopeStore, tenantId: string, scopeId: 
  * #2995 (K-64): archive a scope and its children in `from` in one unit. The parent is judged as any
  * transition is; a child already archived or reaped is left as it is. A refused parent archives none.
  */
-export function archiveScopeFamilyIn(store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], action: string, at: string): FamilyArchiveOutcome {
+export function archiveScopeFamilyIn(store: ScopeStore, tenantId: string, scopeId: string, from: readonly string[], action: string, at: string | null): FamilyArchiveOutcome {
   const judged = judgeTransitionIn(store.sql, tenantId, scopeId, from, 'archived', action);
   if (!judged.ok) return judged;
   const children = (store.sql
@@ -681,7 +693,7 @@ export type ScopeOp =
   | { kind: 'provision'; scopeId: string; record: ScopeProvisionRecord; createdAt: string; servingRef: string | null }
   | { kind: 'migrationState'; scopeId: string; schemaVersion: string; failure: { version: string; error: string } | null; at: string }
   | ({ kind: 'transition'; scopeId: string; from: string[]; to: ScopeStatus; action: string; at: string } & OwnedOnWire)
-  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string } & OwnedOnWire)
+  | ({ kind: 'archiveFamily'; scopeId: string; from: string[]; action: string; at: string | null } & OwnedOnWire)
   | { kind: 'expiresAt'; scopeId: string; expiresAt: string | null; audit: ScopeAdminEntry | null }
   | { kind: 'signIn'; scopeId: string; signIn: ScopeSignIn | null; audit: ScopeAdminEntry | null }
   | { kind: 'keepAlive'; scopeId: string; status: string; expectedExpiresAt: string | null; expiresAt: string | null; audit: ScopeAdminEntry | null }
@@ -792,7 +804,7 @@ export function listScopesIn(sql: SqlStorage, filter: ScopeListFilter): ScopeRow
     params.push(filter.parentScopeId);
   }
   const keyset = keysetTail(where, params, 'scope_id', filter);
-  return sql.exec('SELECT * FROM scopes' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + keyset, ...params).toArray() as unknown as ScopeRow[];
+  return sql.exec(scopeWithLifecycle + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + keyset, ...params).toArray() as unknown as ScopeRow[];
 }
 
 /**

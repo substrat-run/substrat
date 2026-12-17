@@ -4878,6 +4878,12 @@ export async function reapRetainedScope(
 ): Promise<void> {
   const { host, resolveRef, resolveVersion } = deps;
   const actor = SWEEP_ACTOR;
+  // Check again before descending: a stale scheduled job or a parent's reap must respect
+  // a staff archive held without a recovery copy. Tenant deletion has its own lifecycle.
+  const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
+  if (!opts.whileTenantDeleting && rec?.status === 'archived' && rec.archivedAt === null) {
+    throw new Error('Automatic reap held until a verified recovery copy is available');
+  }
   // #2995 (K-64): a child does not outlive its parent, and the directory refuses a parent's reap while
   // a child of it is not reaped. Archiving the parent archived its children, so each is past the same
   // retention: reaped first, through this same sequence. A refused child stops the parent's reap, and
@@ -4885,7 +4891,6 @@ export async function reapRetainedScope(
   for (const child of await unreapedChildrenOf(host.admin, actor, tenantId, scopeId)) {
     await reapRetainedScope(deps, tenantId, child.id, opts);
   }
-  const rec = await host.admin.getScopeRecord(actor, tenantId, scopeId);
   // D-94: before the claim, which cannot be undone, so a build running there leaves the scope whole.
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);

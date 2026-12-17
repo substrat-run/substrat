@@ -2215,6 +2215,7 @@ interface TenantRow {
 }
 
 interface ScopeRow {
+  scope_revision?: number;
   scope_id: string;
   tenant_id: string;
   parent_scope_id: string | null;
@@ -11392,6 +11393,7 @@ export class SqliteScopeHost implements ScopeHost {
     // should fail loudly rather than surface as an untyped hole in the console.
     const mapScope = (r: ScopeRow): Scope =>
       scopeSchema.parse({
+        ...(r.scope_revision !== undefined ? { lifecycleRevision: { epoch: 0, tenant: 0, scope: r.scope_revision } } : {}),
         id: r.scope_id,
         tenantId: r.tenant_id,
         parentScopeId: r.parent_scope_id,
@@ -11423,6 +11425,11 @@ export class SqliteScopeHost implements ScopeHost {
         createdAt: r.created_at,
       });
     // The directory rows `listScopes` and `listScopesReadable` map, filtered and paged alike.
+    // SQLite records every transition in the permanent admin log in the same transaction.
+    const scopeWithLifecycle = `SELECT scopes.*, (
+      SELECT COUNT(*) FROM _substrat_admin_log WHERE scope_id = scopes.scope_id
+        AND action IN ('activateScope','suspendScope','unsuspendScope','archiveScope','unarchiveScope','reapScope')
+    ) AS scope_revision FROM scopes`;
     const scopeRows = (filter?: ScopeFilter): ScopeRow[] => {
       const where: string[] = [];
       const params: (string | number)[] = [];
@@ -11449,7 +11456,7 @@ export class SqliteScopeHost implements ScopeHost {
       }
       const tail = keysetTail(where, params, 'scope_id', filter);
       const sql =
-        'SELECT * FROM scopes' + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
+        scopeWithLifecycle + (where.length ? ` WHERE ${where.join(' AND ')}` : '') + tail;
       return this.directory.prepare(sql).all(...params) as ScopeRow[];
     };
     // The (version, scope) pair a bind and its impact read both start from, and the refusals
@@ -11531,9 +11538,13 @@ export class SqliteScopeHost implements ScopeHost {
         // re-archive dates from the new event; `reaped` keeps it as terminal history.
         // #1524: the status it left is recorded beside the stamp and cleared with it.
         if (to === 'archived') {
+          if (afterExtra?.backupError) {
+            const pinned = this.directory.prepare('UPDATE scopes SET expires_at = NULL WHERE scope_id = ? AND reap_claimed_at IS NULL').run(scopeId);
+            if (!pinned.changes) throw substratError('conflict', 'Archive refused because a reap has already claimed this scope');
+          }
           this.directory
             .prepare('UPDATE scopes SET status = ?, archived_at = ?, archived_from_status = ? WHERE scope_id = ?')
-            .run(to, new Date().toISOString(), row.status, scopeId);
+            .run(to, afterExtra?.backupError ? null : new Date().toISOString(), row.status, scopeId);
         } else if (to === 'active') {
           this.directory
             .prepare('UPDATE scopes SET status = ?, archived_at = NULL, archived_from_status = NULL WHERE scope_id = ?')
@@ -15125,7 +15136,7 @@ export class SqliteScopeHost implements ScopeHost {
         );
       },
       getScopeRecord: async (actor, tenantId: TenantId, scopeId: ScopeId): Promise<Scope | undefined> => {
-        const r = this.directory.prepare('SELECT * FROM scopes WHERE scope_id = ?').get(scopeId) as
+        const r = this.directory.prepare(scopeWithLifecycle + ' WHERE scope_id = ?').get(scopeId) as
           | ScopeRow
           | undefined;
         // Cross-check the pair (K-3): a scope that exists under a DIFFERENT tenant
@@ -15326,7 +15337,7 @@ export class SqliteScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) =>
+      archiveScope: async (actor, tenantId, scopeId, opts) =>
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever (it can't reach a
         // terminal state that frees the name).
@@ -15336,9 +15347,9 @@ export class SqliteScopeHost implements ScopeHost {
         // archives none of them. A child already archived stays as it is.
         this.directory.transaction(() => {
           for (const child of this.childScopesOf(tenantId, scopeId, ['provisioning', 'active', 'suspended'])) {
-            transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId });
+            transitionScope(actor, 'archiveScope', tenantId, child, ['provisioning', 'active', 'suspended'], 'archived', { withParent: scopeId, ...opts });
           }
-          transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived');
+          transitionScope(actor, 'archiveScope', tenantId, scopeId, ['provisioning', 'active', 'suspended'], 'archived', opts);
         })(),
       unarchiveScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unarchiveScope', tenantId, scopeId, ['archived'], 'active'),

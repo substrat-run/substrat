@@ -9,6 +9,7 @@ import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
+import { recordWipe, resumeWipe, verifiedWriter } from './verified-backup.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
@@ -139,6 +140,8 @@ import {
   scopeId as scopeIdSchema,
   scopeDumpSample,
   scopeStatus,
+  hostnameBinding,
+  lifecycleRevision,
   requestRollupReading,
   costRollupReading,
   staffPlatformCosts,
@@ -2215,6 +2218,17 @@ class ReapBackupRefused extends ControlPlaneError {
     super(409, message);
   }
 }
+
+const retirementBody = z.object({
+  action: z.enum(['archive', 'unarchive', 'reap', 'retire']),
+  archiveWithoutBackup: z.literal(true).optional(),
+  family: z.array(z.object({
+    id: scopeIdSchema,
+    status: scopeStatus,
+    lifecycleRevision,
+    addresses: z.array(hostnameBinding),
+  })).min(1),
+}).strict();
 
 const reapScopeBody = z
   .object({
@@ -10095,81 +10109,85 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json({ plugins: await pluginHostsOf({ admin: c.var.admin, actor: c.get('actor') }, tenantId) });
   });
 
-  for (const [action, run] of Object.entries(transitions)) {
-    app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, async (c) => {
-      const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
-      const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-      // #2005: a copy made before the copy marker existed holds none, and a CP-less host that
-      // finds none runs its effects. So a copy is marked BEFORE it comes back to life, and a
-      // hosted copy whose marker cannot be written is refused here rather than reactivated.
-      if (REACTIVATIONS.has(action)) {
-        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-        if (rec && !isPrimaryScope(rec)) {
-          // ANY failed marker write keeps the scope parked: a 503 that says what to do, and an
-          // ops-failure row, whether the step reported it (no deployment resolves) or the vertical
-          // refused (an older one has no /internal/mark-copy and answers 404). Passing a 404 or
-          // a vertical's error through would read as "no such scope" and leave no trace.
-          let failure: { error: string; cause: unknown } | undefined;
-          try {
-            const step = await markScopeIfCopy(c, rec);
-            if ('fail' in step) failure = { error: step.fail.error, cause: NO_CAUSE };
-          } catch (e) {
-            failure = { error: e instanceof Error ? e.message : String(e), cause: e };
-          }
-          if (failure) {
-            const error =
-              `${action} refused: this copy could not be marked as one (${failure.error}); ` +
-              'redeploy the app so it can mark it, then retry — the scope stays as it was';
-            recordFailure(
-              {
-                actor: c.get('actor'),
-                operation: `scope.${action}`,
-                stage: 'mark-copy',
-                tenantId,
-                scopeId,
-                vertical: rec.vertical,
-                version: rec.verticalVersionId,
-                status: 503,
-                message: error,
-              },
-              failure.cause,
-            );
-            c.set('failureRecorded', true);
-            return refuse(c, 'unavailable', error);
-          }
-        }
-      }
-      // App-contracts §6, the retire guard: an install another live install's contract binding names
-      // is not archived from under it. The binding is the caller's to move first.
-      if (action === 'archive') {
-        const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
-        const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
-        if (refusal) return refuse(c, 'conflict', refusal);
-      }
-      // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
-      // After the transition, so an archive never waits on an auth-server; a failure is answered, and
-      // the same request repeated finishes the client instead of being refused as no transition.
-      const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
-      const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
-      const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
-      if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
-      if (plugin) {
+  for (const action of Object.keys(transitions) as (keyof typeof transitions)[]) {
+    app.post(`/tenants/:tenantId/scopes/:scopeId/${action}`, (c) =>
+      transition(c, tenantIdSchema.parse(c.req.param('tenantId')), scopeIdSchema.parse(c.req.param('scopeId')), action));
+  }
+
+  async function transition(c: Context<{ Variables: Vars }>, tenantId: TenantId, scopeId: ScopeId, action: keyof typeof transitions, backupError?: string) {
+    const run = transitions[action];
+    // #2005: a copy made before the copy marker existed holds none, and a CP-less host that
+    // finds none runs its effects. So a copy is marked BEFORE it comes back to life, and a
+    // hosted copy whose marker cannot be written is refused here rather than reactivated.
+    if (REACTIVATIONS.has(action)) {
+      const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      if (rec && !isPrimaryScope(rec)) {
+        // ANY failed marker write keeps the scope parked: a 503 that says what to do, and an
+        // ops-failure row, whether the step reported it (no deployment resolves) or the vertical
+        // refused (an older one has no /internal/mark-copy and answers 404). Passing a 404 or
+        // a vertical's error through would read as "no such scope" and leave no trace.
+        let failure: { error: string; cause: unknown } | undefined;
         try {
-          await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
+          const step = await markScopeIfCopy(c, rec);
+          if ('fail' in step) failure = { error: step.fail.error, cause: NO_CAUSE };
         } catch (e) {
-          if (!(e instanceof ManagedSignInIncomplete)) throw e;
-          return refuseStatus(
-            c,
-            502,
-            settled === 'archived'
-              ? `scope ${scopeId} is archived, but people may still be able to sign in with its client at an auth-server — repeat this request to retry; reaping the scope removes the client too`
-              : `scope ${scopeId} is active again, but its sign-in may still be off at an auth-server — repeat this request to retry`,
-            { reason: e.message },
+          failure = { error: e instanceof Error ? e.message : String(e), cause: e };
+        }
+        if (failure) {
+          const error =
+            `${action} refused: this copy could not be marked as one (${failure.error}); ` +
+            'redeploy the app so it can mark it, then retry — the scope stays as it was';
+          recordFailure(
+            {
+              actor: c.get('actor'),
+              operation: `scope.${action}`,
+              stage: 'mark-copy',
+              tenantId,
+              scopeId,
+              vertical: rec.vertical,
+              version: rec.verticalVersionId,
+              status: 503,
+              message: error,
+            },
+            failure.cause,
           );
+          c.set('failureRecorded', true);
+          return refuse(c, 'unavailable', error);
         }
       }
-      return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));
-    });
+    }
+    // App-contracts §6, the retire guard: an install another live install's contract binding names
+    // is not archived from under it. The binding is the caller's to move first.
+    if (action === 'archive') {
+      const rec = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      const refusal = installBoundRefusal(rec ? await boundToThis(c, rec) : []);
+      if (refusal) return refuse(c, 'conflict', refusal);
+    }
+    // D-94: the sign-in client of a plugin built for a scope is off while the plugin is archived.
+    // After the transition, so an archive never waits on an auth-server; a failure is answered, and
+    // the same request repeated finishes the client instead of being refused as no transition.
+    const settled = action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : null;
+    const before = settled ? await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId) : undefined;
+    const plugin = before?.vertical && isPrimaryScope(before) ? (await builtForScopeOf(c.var.admin, c.get('actor'), before.vertical)) !== null : false;
+    if (action === 'archive' && backupError) {
+      await c.var.admin.archiveScope(c.get('actor'), tenantId, scopeId, { backupError });
+    } else if (!(plugin && before!.status === settled)) await run(c.var.admin, c.get('actor'), tenantId, scopeId);
+    if (plugin) {
+      try {
+        await pauseManagedSignIn(managedSignInDeps(c), tenantId, scopeId, settled === 'archived');
+      } catch (e) {
+        if (!(e instanceof ManagedSignInIncomplete)) throw e;
+        return refuseStatus(
+          c,
+          502,
+          settled === 'archived'
+            ? `scope ${scopeId} is archived, but people may still be able to sign in with its client at an auth-server — repeat this request to retry; reaping the scope removes the client too`
+            : `scope ${scopeId} is active again, but its sign-in may still be off at an auth-server — repeat this request to retry`,
+          { reason: e.message },
+        );
+      }
+    }
+    return c.json(await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId));
   }
 
   // -- snapshots (preview-and-snapshots.md §3/§9) -----------------------------
@@ -10658,6 +10676,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     row: { outlives: boolean } = { outlives: false },
     /** #3261: also remove a managed tenant's sign-in at its manager's auth-servers (throws `ManagedSignInIncomplete`). */
     signIn: { managed?: boolean } = {},
+    confirmed?: (member: Scope, starting: boolean) => Promise<HostnameBinding[]>,
   ): Promise<boolean> => {
     const actor = c.get('actor');
     const dispatch = options.resolveVerticalRef;
@@ -10666,6 +10685,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (dispatch) await claimScopeScriptReap({ admin: c.var.admin, actor }, scope.tenantId, scope.id);
     else await assertNoUnreachableScopeCopies(c.var.admin, actor, scope.tenantId, scope.id);
     const fenceStores = await platformStoresFence(c, scope, row);
+    // Managed sign-in removal can commit the fence too. Record the verified copy before
+    // either destructive step, then recheck the addresses at the point of release.
+    if (confirmed) await confirmed(scope, true);
     // #3261, D-72: past every refusal above, which touch nothing, and before the unroute and the
     // wipe, so an auth-server that cannot be reached stops the reap with the scope whole, and a
     // refused reap keeps the client the scope still signs in with.
@@ -10677,7 +10699,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Stop routing first: that is the fast path, which ends new requests. A call already past the
     // router, or signed and still on its way, is what the fence below is for (D-71). It would
     // otherwise recreate the store object after the wipe, and nothing left could reach it.
-    await unrouteScope(c.var.admin, actor, scope);
+    if (confirmed) {
+      // Only release the names the operator saw. Never drain a newly bound name in a loop.
+      for (const row of await confirmed(scope, false)) {
+        await c.var.admin.unbindHostname(actor, row.hostname, { tenantId: scope.tenantId, scopeId: scope.id });
+        if (row.customHostnameId && options.provisionHostname) {
+          await options.provisionHostname.remove(row.customHostnameId).catch(() => {});
+        }
+      }
+    } else await unrouteScope(c.var.admin, actor, scope);
     // A preview fork reaped through this door (the console's Prune/Retire, the dashboard's
     // Retire) holds sign-in clients and an MCP registration at its team's auth servers (#1704):
     // archived, cleared and retired here exactly as `reapPreview` does. Anything else is a no-op.
@@ -10763,7 +10793,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    *   One an earlier try of this reap wiped answers that try's backup, so the retry converges and
    *   records the copy that holds the data.
    */
-  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope): Promise<ScopeBackup> => {
+  const backupScope = async (c: ReqCtx, tenantId: TenantId, scope: Scope, verify?: Map<ScopeBackup, string>): Promise<ScopeBackup> => {
     const route = await routeOf(c, scope);
     // By script: one script can carry several ledger entries, and it holds one copy.
     const candidates = new Set(
@@ -10784,11 +10814,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     try {
-      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null });
+      const taken = await takeBackup(c, tenantId, scope, undefined, { refuseEmpty: scope.verticalVersionId !== null, verify });
       if ('job' in taken) throw new ControlPlaneError(500, 'a backup with no job to hand off to handed one off');
       return taken.backup;
     } catch (e) {
-      const earlier = e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
+      const earlier = !verify && e instanceof ReapBackupRefused ? await backupSinceArchive(tenantId, scope) : null;
       if (earlier) return earlier;
       throw e;
     }
@@ -10825,7 +10855,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * `refuseEmpty`: refuse (409) a copy that holds nothing, with nothing kept (a reap, `backupScope`,
      * and a promote). `expiresAt` (K-79): when the store deletes this backup; without it, it is kept.
      */
-    opts: { refuseEmpty?: boolean; expiresAt?: string } = {},
+    opts: { refuseEmpty?: boolean; expiresAt?: string; verify?: Map<ScopeBackup, string> } = {},
   ): Promise<{ backup: ScopeBackup } | { job: StoreMoveJobRecord }> => {
     const store = options.scopeBackups;
     if (!store) {
@@ -10853,11 +10883,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // (#2207), a page at a time into entries of their own (D-69); a store it cannot name or reach
     // refuses the backup rather than omitting it. Resolved before anything is written.
     const reach = await platformStoreReach(c, scope);
-    const writer = store.begin({
+    const capture = {
       vertical: scope.vertical,
       header: { ...header, stores: reach ? [] : header.stores },
       ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
-    });
+    };
+    const writer = opts.verify ? verifiedWriter(store, capture, opts.verify) : store.begin(capture);
     const backup = backupStage(writer, sealerFor(c, tenantId, scope.id));
     // #2839: from a vertical, the data moves into the store a page at a time, as a paged copy
     // moves it into another scope (#2450): captured, so a scope taking writes meanwhile is still
@@ -11909,10 +11940,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/tenants/:tenantId/scopes/:scopeId/reap', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
-    const actor = c.get('actor');
     // Body is optional so the bare `POST …/reap` every existing caller sends still
     // parses; `backup` tri-states on purpose (see the ordering comment below).
     const { backup: wantsBackup } = await readJsonBody(c, reapScopeBody);
+    return reap(c, tenantId, scopeId, wantsBackup);
+  });
+
+  async function reap(c: Context<{ Variables: Vars }>, tenantId: TenantId, scopeId: ScopeId, wantsBackup: boolean | undefined,
+    protectedRun?: { copies: Map<string, ScopeBackup>; confirm: (member: Scope, starting: boolean) => Promise<HostnameBinding[]> }) {
+    const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     // #2995 (K-64): a child does not outlive its parent. Its children are reaped first, each through
@@ -11924,6 +11960,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (member.status !== 'archived') {
         const what = member.id === scopeId ? `scope ${scopeId}` : `child ${member.id} of scope ${scopeId}`;
         return refuse(c, 'conflict', `${what} is ${member.status}, not archived — only an archived scope may be reaped`);
+      }
+      if (protectedRun) {
+        if (!protectedRun.copies.has(member.id)) return refuse(c, 'conflict', 'Scope family changed. Reload and confirm again.');
+        continue;
       }
       // Refuse a scope that still resolves a hostname BEFORE any delegation — the vertical's
       // `deleteScope` below wipes the hosted DO's bytes, so this must gate ahead of it, not
@@ -11951,7 +11991,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Its own try/catch, OUTSIDE the reap's: a backup failure and a reap failure are
     // different facts to an operator, and collapsing a dead bucket into the generic 500
     // would read as "the reap broke" when the scope is in fact untouched (#321's lesson).
-    const backups = new Map<string, ScopeBackup>();
+    const backups = protectedRun?.copies ?? new Map<string, ScopeBackup>();
     // D-94: asked before all of it, so a build running in a scope's studio workspace stops a reap that
     // has touched nothing. Every scope here is archived, so nobody is let in to build for it any more.
     const workspaces = new Map<string, ReapedWorkspace>();
@@ -11964,7 +12004,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw e;
       }
     }
-    if (!(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
+    if (!protectedRun && !(wantsBackup === false || (wantsBackup === undefined && !options.scopeBackups))) {
       const fenced = await refuseBackupOfFenced(c, family);
       if (fenced) return fenced;
       for (const member of family) {
@@ -11991,7 +12031,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // explicitly declined one), so stranding is a bookkeeping fact, not data loss.
       let storageStranded = false;
       for (const member of family) {
-        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
+        if (await reapScopeStorage(c, member, { outlives: true }, { managed: true }, protectedRun?.confirm)) storageStranded = true;
         const copy = backups.get(member.id);
         await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
         await c.var.admin.reapScope(actor, tenantId, member.id, {
@@ -12013,6 +12053,121 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       throw e;
     }
+  }
+
+  // The existing staff console uses a separate route so an older server cannot silently
+  // ignore a confirmation and execute an unprotected transition.
+  app.post('/tenants/:tenantId/scopes/:scopeId/retirement', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const { action, family, archiveWithoutBackup } = await readJsonBody(c, retirementBody);
+    if (archiveWithoutBackup && action !== 'archive') return refuseStatus(c, 400, 'Only archive can keep data in place without a verified backup.');
+    const expected = new Map(family.map((m) => [m.id, m]));
+    const changed = () => new ControlPlaneError(409, 'Scope family, status, revision or addresses changed. Reload and confirm again.');
+    const addresses = async (id: ScopeId) => {
+      const rows: HostnameBinding[] = [];
+      for (;;) {
+        const page = await c.var.admin.listHostnames(actor, { tenantId, scopeId: id, limit: 100, cursor: rows.at(-1)?.hostname });
+        rows.push(...page);
+        if (page.length < 100) return rows;
+      }
+    };
+    const byName = (a: HostnameBinding, b: HostnameBinding) => a.hostname.localeCompare(b.hostname);
+    const check = async (id: ScopeId) => {
+      const seen = expected.get(id);
+      const current = await c.var.admin.getScopeRecord(actor, tenantId, id);
+      if (!seen || !current || current.status !== seen.status || current.lifecycleRevision?.scope !== seen.lifecycleRevision.scope ||
+          current.lifecycleRevision.tenant !== seen.lifecycleRevision.tenant || current.lifecycleRevision.epoch !== seen.lifecycleRevision.epoch) throw changed();
+      const names = await addresses(id);
+      if (JSON.stringify(names.map((h) => hostnameBinding.parse(h)).sort(byName)) !== JSON.stringify(seen.addresses.sort(byName))) throw changed();
+      return { current, names };
+    };
+    const root = (await check(scopeId)).current;
+    const fork = action === 'retire' && root.forkedFrom !== null;
+    const members = async () => {
+      const children = action === 'unarchive' || fork ? [] : await unreapedChildrenOf(c.var.admin, actor, tenantId, scopeId);
+      if (children.length + 1 !== expected.size || expected.size !== family.length) throw changed();
+      const all = [];
+      for (const id of [...children.map((m) => m.id), scopeId]) all.push((await check(id)).current);
+      return all;
+    };
+    const targets = await members();
+    if (action === 'reap' && targets.some((m) => m.status !== 'archived')) throw changed();
+    if (action === 'unarchive' && root.status !== 'archived') throw changed();
+    if (root.status === 'reaped') throw changed();
+    const wiping = action === 'reap' || action === 'retire';
+    const store = options.scopeBackups;
+    const verified = new Map<ScopeBackup, string>();
+    const resumed = new Set<ScopeBackup>();
+    const resume = async (member: Scope) => {
+      if (!wiping || !store) return null;
+      const copy = await resumeWipe(store, member);
+      if (copy) resumed.add(copy);
+      return copy;
+    };
+    const copies = new Map<string, ScopeBackup>();
+    for (const member of targets) {
+      try {
+        // A fenced store may already be wiped. Never replace its recovery copy with a
+        // new capture of the remaining stores. Otherwise prefer a fresh capture.
+        if (await c.var.admin.scopeStoresFencedAt(actor, tenantId, member.id) !== null) {
+          const earlier = await resume(member);
+          if (!earlier) return refuse(c, 'conflict', 'Storage is fenced and the verified recovery copy could not be confirmed.');
+          copies.set(member.id, earlier);
+        } else {
+          try {
+            copies.set(member.id, await backupScope(c, tenantId, member, verified));
+          } catch (error) {
+            if (!(error instanceof ReapBackupRefused && error.reason === 'backup_empty')) throw error;
+            const earlier = await resume(member);
+            if (!earlier) throw error;
+            copies.set(member.id, earlier);
+          }
+        }
+      } catch (error) {
+        // A failed attempt can take just as long as a successful one. Never offer or apply
+        // the exception to a different plan. Keep provider text out of the audit log.
+        await members();
+        if (archiveWithoutBackup) {
+          const reason = error instanceof ReapBackupRefused ? error.reason
+            : error instanceof ControlPlaneError ? `backup_failed_http_${error.status}`
+            : 'backup_write_or_verification_failed';
+          return transition(c, tenantId, scopeId, 'archive', `${member.id}: ${reason}`);
+        }
+        const hint = action === 'archive' ? ' Open Scope Detail to acknowledge an archive without a backup.' : '';
+        return refuseStatus(c, 502, 'A fresh recovery copy could not be written and verified. No scope or address was changed.' + hint,
+          { reason: action === 'archive' ? 'archive_backup_failed' : 'backup_failed' });
+      }
+    }
+    await members();
+    if (action === 'archive' || action === 'unarchive') return transition(c, tenantId, scopeId, action);
+    if (!store?.reapReceipt) return refuse(c, 'unavailable', 'Backup store cannot record a recoverable wipe.');
+    const confirm = async (member: Scope, starting: boolean) => {
+      if (member.id !== scopeId) await check(scopeId);
+      const { current, names } = await check(member.id);
+      const copy = copies.get(member.id)!;
+      if (starting && !resumed.has(copy)) await recordWipe(store, current, copy, verified.get(copy)!);
+      return names;
+    };
+    if (fork) {
+      const storageStranded = await reapScopeStorage(c, root, undefined, undefined, confirm);
+      await c.var.host.deleteSnapshot(actor, tenantId, scopeId);
+      return c.json({ deleted: scopeId, storageStranded, backup: copies.get(scopeId) });
+    }
+    if (action === 'retire' && root.status !== 'archived') {
+      const archived = await transition(c, tenantId, scopeId, 'archive');
+      if (!archived.ok) return archived;
+      // The archive transaction advances each newly archived member exactly once.
+      for (const seen of family) {
+        if (seen.status === 'archived') continue;
+        seen.status = 'archived';
+        seen.lifecycleRevision.scope++;
+      }
+      await members();
+    }
+    return reap(c, tenantId, scopeId, true, { copies, confirm });
   });
 
   // The governed pull (preview-and-snapshots.md §6/§8) — the ONE route that

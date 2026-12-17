@@ -1140,6 +1140,7 @@ export interface ControlPlaneStub {
     scopeId: string,
     from: string[],
     action: string,
+    holdRetention?: boolean,
   ): Promise<
     | { ok: true; status: string; vertical: string | null; children: { scopeId: string; status: string; vertical: string | null }[] }
     | { ok: false; code: ErrorCode | null; message: string }
@@ -9505,6 +9506,9 @@ export class CloudflareScopeHost implements ScopeHost {
 
     const mapScope = (r: ScopeRow): Scope =>
       scopeSchema.parse({
+        ...(r.scope_revision !== undefined ? {
+          lifecycleRevision: { epoch: r.directory_epoch, tenant: r.tenant_revision, scope: r.scope_revision },
+        } : {}),
         id: r.scope_id,
         tenantId: r.tenant_id,
         parentScopeId: r.parent_scope_id,
@@ -12523,7 +12527,7 @@ export class CloudflareScopeHost implements ScopeHost {
         transitionScope(actor, 'suspendScope', tenantId, scopeId, ['active'], 'suspended'),
       unsuspendScope: async (actor, tenantId, scopeId) =>
         transitionScope(actor, 'unsuspendScope', tenantId, scopeId, ['suspended'], 'active'),
-      archiveScope: async (actor, tenantId, scopeId) => {
+      archiveScope: async (actor, tenantId, scopeId, opts) => {
         // Also from `provisioning`: a scope whose provisioning never completed (a failed
         // create) must be abandonable, or its slug is stranded forever.
         //
@@ -12532,7 +12536,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // none. A child already archived stays as it is. Each is then delivered its lifecycle, as a
         // single archive is, so a child's own deployment stops serving it too.
         const from: ScopeStatus[] = ['provisioning', 'active', 'suspended'];
-        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope');
+        const before = await this.cp.archiveScopeFamilyOrRefusal(tenantId, scopeId, from, 'archiveScope', !!opts);
         if (!before.ok) throw before.code ? substratError(before.code, before.message) : new Error(before.message);
         for (const child of before.children) {
           await this.recordAdmin(
@@ -12540,10 +12544,10 @@ export class CloudflareScopeHost implements ScopeHost {
             'archiveScope',
             { tenantId, scopeId: child.scopeId as ScopeId, vertical: child.vertical },
             { status: child.status },
-            { status: 'archived', withParent: scopeId },
+            { status: 'archived', withParent: scopeId, ...opts },
           );
         }
-        await this.recordAdmin(actor, 'archiveScope', { tenantId, scopeId, vertical: before.vertical }, { status: before.status }, { status: 'archived' });
+        await this.recordAdmin(actor, 'archiveScope', { tenantId, scopeId, vertical: before.vertical }, { status: before.status }, { status: 'archived', ...opts });
         for (const child of before.children) await this.deliverLifecycles(actor, { scopeId: child.scopeId as ScopeId });
         await this.deliverLifecycles(actor, { scopeId });
       },

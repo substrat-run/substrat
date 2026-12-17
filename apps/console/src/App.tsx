@@ -417,6 +417,7 @@ export function App() {
           <ScopeDetail
             api={api}
             scope={scopeDetail}
+            scopes={scopes}
             tenants={tenantMap}
             hostnames={hostnames}
             runtime={runtime}

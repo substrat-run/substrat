@@ -121,7 +121,7 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       }
       return steps;
     };
-    return { app, driver, deployment, loads, bucket, objects, jobs, settle };
+    return { app, driver, deployment, loads, bucket, objects, jobs, settle, backups };
   };
 
   const install = async (tenant = t): Promise<ScopeId> => {
@@ -146,6 +146,26 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   };
   const restore = (w: ReturnType<typeof world>, s: string, capturedAt: string) =>
     w.app.request(`/tenants/${t}/scopes/${s}/backups/${capturedAt}/restore`, { method: 'POST', headers: auth });
+
+  it('reads every stored page before archive, even with an older good copy', async () => {
+    const w = world();
+    const { s } = await backedUp(w);
+    const row = (await host.admin.getScopeRecord(staff, t, s))!;
+    const archive = () => w.app.request(`/tenants/${t}/scopes/${s}/retirement`, {
+      method: 'POST', headers: auth, body: JSON.stringify({ action: 'archive', family: [
+        { id: s, status: row.status, lifecycleRevision: row.lifecycleRevision, addresses: [] },
+      ] }),
+    });
+    const read = w.backups.get;
+    w.backups.get = async (key) => {
+      const held = (await read(key))!;
+      return { ...held, storePage: async (part, seq) => seq === 2 ? [] : held.storePage(part, seq) };
+    };
+    expect((await archive()).status).toBe(502);
+    expect((await host.admin.getScopeRecord(staff, t, s))?.status).toBe('active');
+    w.backups.get = read;
+    expect((await archive()).status).toBe(200);
+  });
 
   it('a backup holds each store as store-page entries its manifest names, and restores them: staged, loaded, then committed', async () => {
     const w = world();

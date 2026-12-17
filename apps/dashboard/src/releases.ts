@@ -73,7 +73,8 @@ export function deriveReleases(input: {
   const pinned = new Map<string, number>();
   let tracking = 0;
   for (const s of scopes) {
-    if (s.archivedAt !== null) continue;
+    // An emergency archive holds the retention clock at null, even on its later tombstone.
+    if (s.status === 'archived' || s.status === 'reaped') continue;
     if (s.verticalVersionId === null || s.verticalVersionId === undefined) tracking += 1;
     else pinned.set(s.verticalVersionId, (pinned.get(s.verticalVersionId) ?? 0) + 1);
   }

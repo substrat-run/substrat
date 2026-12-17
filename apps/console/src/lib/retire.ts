@@ -1,21 +1,44 @@
-import type { Scope } from '@substrat-run/contracts';
-import type { Api } from './api';
+import type { HostnameBinding, Scope } from '@substrat-run/contracts';
+import { ApiError, type Api } from './api';
 
-/**
- * Take one scope down for good. A fork releases its names and is deleted outright. A primary is
- * archived, then releases its names, then is reaped:
- *
- * - archive comes first because the plane refuses it for an install another app is bound to
- *   (app-contracts §6), and a refused one must keep serving under its names;
- * - the names go before the reap because a scope that still resolves one is never wiped.
- */
+export class ArchiveBackupFailed extends Error {}
+
+type Action = Parameters<Api['confirmedScopeAction']>[2]['action'];
+
+export function affectedScopes(scope: Scope, scopes: Scope[], action: Action) {
+  if (action === 'unarchive' || (action === 'retire' && scope.forkedFrom)) return [scope];
+  return [scope, ...scopes.filter((s) => s.parentScopeId === scope.id && s.status !== 'reaped')];
+}
+
 export async function retireScope(
-  plane: Pick<Api, 'archiveScope' | 'unbindHostname' | 'reapScope' | 'deleteScope'>,
-  scope: Pick<Scope, 'id' | 'tenantId' | 'forkedFrom'>,
-  opts: { archived: boolean; hostnames: readonly string[] },
-): Promise<void> {
-  if (!scope.forkedFrom && !opts.archived) await plane.archiveScope(scope.tenantId, scope.id);
-  for (const h of opts.hostnames) await plane.unbindHostname(h);
-  if (scope.forkedFrom) await plane.deleteScope(scope.tenantId, scope.id);
-  else await plane.reapScope(scope.tenantId, scope.id);
+  plane: Pick<Api, 'confirmedScopeAction'>,
+  scope: Scope,
+  scopes: Scope[],
+  bindings: HostnameBinding[],
+  action: Action = 'retire',
+  archiveWithoutBackup = false,
+) {
+  const family = affectedScopes(scope, scopes, action).map(({ id, status, lifecycleRevision }) => {
+    if (!lifecycleRevision) throw new Error('Lifecycle revision unavailable. Reload before continuing.');
+    return { id, status, lifecycleRevision, addresses: bindings.filter((h) => h.scopeId === id) };
+  });
+  const result = await plane.confirmedScopeAction(scope.tenantId, scope.id, {
+    action, family, ...(action === 'archive' && archiveWithoutBackup ? { archiveWithoutBackup: true } : {}),
+  }).catch((e: unknown) => {
+    if (action === 'archive' && !archiveWithoutBackup && e instanceof ApiError && e.status === 502 && e.body) {
+      let reason: unknown;
+      try { reason = JSON.parse(e.body)?.reason; } catch { /* an interrupted response cannot authorize an exception */ }
+      if (reason === 'archive_backup_failed') throw new ArchiveBackupFailed(e.message);
+    }
+    const detail = e instanceof Error ? e.message : 'Outcome unknown.';
+    throw new Error(`${detail} Reload and check the scope and addresses before retrying.`, { cause: e });
+  });
+  if (result?.storageStranded) throw new Error('The directory changed but some storage could not be removed.');
+  if (result?.incomplete || result?.sourceUnknown) {
+    throw new Error('Changes may already have taken effect. Erasure replay is incomplete or unverified. Previously erased data may be present.');
+  }
+  const done = action === 'retire' && scope.forkedFrom ? result?.deleted === scope.id
+    : result?.status === (action === 'archive' ? 'archived' : action === 'unarchive' ? 'active' : 'reaped');
+  if (!done) throw new Error('Outcome unknown. Reload and check the scope before retrying.');
+  return result;
 }

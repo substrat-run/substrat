@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ChannelName,
+  HostnameBinding,
   OpsFailureEntry,
   PromotionAcknowledgement,
   Scope,
@@ -34,7 +35,7 @@ import { walkAll } from '../lib/api';
 import type { InstallReview } from '@substrat-run/control-plane-api/browser';
 import { ReconcileProgress } from './ReconcileProgress';
 import type { Api, EgressReport } from '../lib/api';
-import { retireScope } from '../lib/retire';
+import { affectedScopes, retireScope } from '../lib/retire';
 import { moveScopes, readMoveReviews, reviewsToShow, type ScopeMoveReview } from '../lib/rebind';
 import {
   boundAcknowledgement,
@@ -152,6 +153,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
   // what the retire panel below lets an operator clear. Excludes `reaped` tombstones
   // (terminal, they never block the delete). The retire dialog target + its hostnames,
   // plus a type-to-confirm guard because retiring a primary scope reaps it.
+  const [bindings, setBindings] = useState<HostnameBinding[]>([]);
   const [boundScopes, setBoundScopes] = useState<Scope[]>([]);
   const [retire, setRetire] = useState<{ scope: Scope; hostnames: string[] } | null>(null);
   const [retireInput, setRetireInput] = useState('');
@@ -198,10 +200,11 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         // computations over the whole version set — a channel pointer whose version fell
         // outside a loaded page would render as "unset", a lie. Only the versions TABLE
         // below windows what it shows.
-        const [vs, ch, sc, fl, eg] = await Promise.all([
+        const [vs, ch, sc, hs, fl, eg] = await Promise.all([
           walkAll((p) => api.listVersions(slug, p)),
           walkAll((p) => api.listChannels(slug, p)),
           walkAll((p) => api.listScopes({ vertical: slug, ...p })),
+          walkAll((p) => api.listHostnames(p)),
           // The last 7 days of operational failures (#559) — one page is plenty for a
           // strip; the Failures view has the full history. Tolerated to empty: a control
           // plane predating the route must not fail the whole detail.
@@ -225,6 +228,9 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         setEgress(eg);
         // Reaped rows are terminal tombstones that never block the delete — the retire
         // panel lists only what still does (live + archived).
+        setRetire(null);
+        setBulkRetire(null);
+        setBindings(hs);
         setBoundScopes(sc.filter((s) => s.status !== 'reaped'));
         shown.current = true;
         setDetail(requestOk(true));
@@ -281,26 +287,20 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
       onChanged();
       toastAfter(await loadDetail(vertical.slug), title, detail);
     } catch (e) {
-      onToast('Refused', (e as Error).message, 'danger');
+      onToast(key === 'retire' ? 'Retirement not confirmed' : 'Refused', (e as Error).message, 'danger');
     } finally {
       setBusy(null);
     }
   }
 
-  // Open the retire confirm for one bound scope, pre-loading the hostnames it will
-  // release so the dialog can name exactly what goes offline (the visibility the
-  // incident lacked — a reap that named nothing).
-  async function openRetire(s: Scope) {
-    setBusy(`open-retire:${s.id}`);
-    try {
-      const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
-      setRetireInput('');
-      setRetire({ scope: s, hostnames: hs.map((h) => h.hostname) });
-    } catch (e) {
-      onToast('Failed to load hostnames', (e as Error).message, 'danger');
-    } finally {
-      setBusy(null);
-    }
+  function addressesOf(s: Scope) {
+    const family = affectedScopes(s, boundScopes, 'retire');
+    return bindings.filter((h) => family.some((m) => m.id === h.scopeId)).map((h) => h.hostname);
+  }
+
+  function openRetire(s: Scope) {
+    setRetireInput('');
+    setRetire({ scope: s, hostnames: addressesOf(s) });
   }
 
   // Retire one scope, in `retireScope`'s order (a fork is hard-deleted).
@@ -309,7 +309,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     const s = retire.scope;
     await run(
       'retire',
-      () => retireScope(api, s, { archived: s.status === 'archived', hostnames: retire.hostnames }),
+      () => retireScope(api, s, boundScopes, bindings),
       s.forkedFrom ? 'Snapshot deleted' : 'Scope retired',
       s.slug,
     ).then(() => setRetire(null));
@@ -402,23 +402,10 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     );
   }
 
-  // Open the bulk retire confirm: pre-load every selected scope's hostnames so the
-  // dialog can name exactly what goes offline (the reap-safety lesson, at bulk scale).
-  async function openBulkRetire() {
-    setBusy('open-bulk-retire');
-    try {
-      const hostnames = new Map<ScopeId, string[]>();
-      for (const s of selectedScopes) {
-        const hs = await walkAll((p) => api.listHostnames({ scopeId: s.id, ...p }));
-        hostnames.set(s.id, hs.map((h) => h.hostname));
-      }
-      setBulkArmed('');
-      setBulkRetire({ scopes: selectedScopes, hostnames });
-    } catch (e) {
-      onToast('Failed to load hostnames', (e as Error).message, 'danger');
-    } finally {
-      setBusy(null);
-    }
+  function openBulkRetire() {
+    const hostnames = new Map(selectedScopes.map((s) => [s.id, addressesOf(s)]));
+    setBulkArmed('');
+    setBulkRetire({ scopes: selectedScopes, hostnames });
   }
 
   // Retire the whole selection, each scope in `retireScope`'s order. A mid-run failure is counted, not fatal — the
@@ -428,11 +415,13 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     setBulkBusy(true);
     let ok = 0;
     let failed = 0;
+    let reason = '';
     for (const s of bulkRetire.scopes) {
       try {
-        await retireScope(api, s, { archived: s.status === 'archived', hostnames: bulkRetire.hostnames.get(s.id) ?? [] });
+        await retireScope(api, s, boundScopes, bindings);
         ok++;
-      } catch {
+      } catch (e) {
+        reason ||= (e as Error).message;
         failed++;
       }
     }
@@ -444,7 +433,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
     toastAfter(
       stale,
       `${ok} scope${ok === 1 ? '' : 's'} retired`,
-      failed > 0 ? `${failed} failed` : undefined,
+      failed > 0 ? `${failed} unconfirmed · ${reason}` : undefined,
       failed > 0 ? 'danger' : 'success',
     );
   }
@@ -536,7 +525,6 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         <Button
           size="sm"
           variant="danger"
-          loading={busy === `open-retire:${s.id}`}
           disabled={pageBusy}
           onClick={() => void openRetire(s)}
         >
@@ -1111,7 +1099,6 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
                   <Button
                     size="sm"
                     variant="danger"
-                    loading={busy === 'open-bulk-retire'}
                     disabled={pageBusy}
                     onClick={() => void openBulkRetire()}
                   >
@@ -1191,8 +1178,8 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         title={retire ? `Retire ${retire.scope.slug}` : ''}
         description={
           retire?.scope.forkedFrom
-            ? 'Deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
-            : 'Archives the scope, unbinds every hostname below, then reaps it — its storage is wiped. Irreversible; there is no restore.'
+            ? 'Verifies a fresh backup, then deletes this snapshot fork — its storage, hostnames, and directory row. Irreversible.'
+            : 'Verifies fresh backups, archives the scope and its children, releases the listed addresses and reaps them — its storage is wiped. Irreversible; there is no restore.'
         }
         confirmLabel={retire?.scope.forkedFrom ? 'Delete snapshot' : 'Retire scope'}
         confirmDisabled={retireInput !== retire?.scope.slug}
@@ -1307,7 +1294,7 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         open={bulkRetire !== null}
         danger
         title={bulkRetire ? `Retire ${bulkRetire.scopes.length} scope${bulkRetire.scopes.length === 1 ? '' : 's'}` : ''}
-        description="For each scope: unbinds its hostnames, then archives and reaps it (a snapshot fork is hard-deleted). Storage is wiped. Irreversible; there is no restore."
+        description="Verifies fresh backups for each family before archiving, releasing addresses and reaping (a snapshot fork is hard-deleted). Storage is wiped. Irreversible; there is no restore."
         confirmLabel="Retire scopes"
         confirmDisabled={bulkArmed !== String(bulkRetire?.scopes.length ?? 0)}
         busy={bulkBusy}

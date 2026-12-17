@@ -612,6 +612,14 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
    * ever deliver, because provision runs at install and never again.
    */
   reprovisionScope = (t: TenantId, s: ScopeId): Promise<ReprovisionedScope> => this.post(`/tenants/${t}/scopes/${s}/provision`);
+  confirmedScopeAction = (t: TenantId, s: ScopeId, input: {
+    action: 'archive' | 'unarchive' | 'reap' | 'retire';
+    archiveWithoutBackup?: true;
+    family: { id: ScopeId; status: Scope['status']; lifecycleRevision: NonNullable<Scope['lifecycleRevision']>; addresses: HostnameBinding[] }[];
+  }): Promise<{
+    status?: Scope['status']; archivedAt?: string | null; deleted?: ScopeId; backup?: ScopeBackup; storageStranded?: boolean;
+    incomplete?: boolean; sourceUnknown?: boolean;
+  }> => this.post(`/tenants/${t}/scopes/${s}/retirement`, input);
   archiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/archive`);
   unarchiveScope = (t: TenantId, s: ScopeId): Promise<Scope> => this.post(`/tenants/${t}/scopes/${s}/unarchive`);
   // archived → reaped (§4.4): irreversibly wipe the scope's DO storage, keeping the
