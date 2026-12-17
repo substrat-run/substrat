@@ -5,12 +5,13 @@
 
 # Permission snapshot — @substrat-run/dashboard
 
-13 keys · 2 modules · 4 roles
+15 keys · 2 modules · 4 roles
 
 ## 1. Registry — every key a registered manifest declares
 
 | Key | Description | Declared by |
 | --- | --- | --- |
+| `dashboard:give-support-access` | Give an app’s developer a time-bound read of the team’s traces, and revoke it | `@substrat-run/dashboard` |
 | `dashboard:manage-dead-letters` | Read an app’s undelivered messages with their content, and resend or discard them | `@substrat-run/dashboard` |
 | `dashboard:manage-findings` | Acknowledge, resolve or reopen findings, and create or revoke suppress rules | `@substrat-run/dashboard` |
 | `dashboard:manage-integrations` | Connect and disconnect third-party providers (GitHub, Scrive) for this tenant | `@substrat-run/dashboard` |
@@ -19,6 +20,7 @@
 | `dashboard:read` | Read the tenant’s apps | `@substrat-run/dashboard` |
 | `dashboard:read-event-lake` | Read the team’s events across all its apps from the event lake | `@substrat-run/dashboard` |
 | `dashboard:read-findings` | Read the tenant’s findings and suppress rules | `@substrat-run/dashboard` |
+| `dashboard:read-support-traces` | Read another team’s trace under a support grant that team gave one of this team’s apps | `@substrat-run/dashboard` |
 | `dashboard:restore-app-data` | Replace an app’s data, and its permission state, with an uploaded dump | `@substrat-run/dashboard` |
 | `dashboard:subject-access` | Download everything an app holds about one person, to answer their access request | `@substrat-run/dashboard` |
 | `invites:read` | List invitations and their state | `@substrat-run/engine-invites` |
@@ -31,15 +33,16 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 
 | Role | Permissions |
 | --- | --- |
-| `admin` | `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
+| `admin` | `dashboard:give-support-access`, `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:read-support-traces`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
 | `member` | `dashboard:manage-findings`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-findings` |
-| `owner` | `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
+| `owner` | `dashboard:give-support-access`, `dashboard:manage-dead-letters`, `dashboard:manage-findings`, `dashboard:manage-integrations`, `dashboard:manage-members`, `dashboard:provision-app`, `dashboard:read`, `dashboard:read-event-lake`, `dashboard:read-findings`, `dashboard:read-support-traces`, `dashboard:restore-app-data`, `dashboard:subject-access`, `invites:read`, `invites:revoke`, `invites:send` |
 | `viewer` | `dashboard:read`, `dashboard:read-findings` |
 
 ## 3. Coverage — which roles hold each key
 
 | Key | Held by |
 | --- | --- |
+| `dashboard:give-support-access` | `admin`, `owner` |
 | `dashboard:manage-dead-letters` | `admin`, `owner` |
 | `dashboard:manage-findings` | `admin`, `member`, `owner` |
 | `dashboard:manage-integrations` | `admin`, `owner` |
@@ -48,6 +51,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `dashboard:read` | `admin`, `member`, `owner`, `viewer` |
 | `dashboard:read-event-lake` | `admin`, `owner` |
 | `dashboard:read-findings` | `admin`, `member`, `owner`, `viewer` |
+| `dashboard:read-support-traces` | `admin`, `owner` |
 | `dashboard:restore-app-data` | `admin`, `owner` |
 | `dashboard:subject-access` | `admin`, `owner` |
 | `invites:read` | `admin`, `owner` |
@@ -75,6 +79,8 @@ shapes.
 | `dashboard/authorize-rewind` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-scope-change` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/authorize-subject-access` | `dashboard:subject-access` | the scope | `@substrat-run/dashboard` |
+| `dashboard/authorize-support-grants` | `dashboard:give-support-access` | the scope | `@substrat-run/dashboard` |
+| `dashboard/authorize-support-trace-read` | `dashboard:read-support-traces` | the scope | `@substrat-run/dashboard` |
 | `dashboard/begin-connection` | `dashboard:manage-integrations` | the scope | `@substrat-run/dashboard` |
 | `dashboard/bind-app-hostname` | `dashboard:provision-app` | the scope | `@substrat-run/dashboard` |
 | `dashboard/consume-connect-link` | `dashboard:manage-integrations` | the scope | `@substrat-run/dashboard` |
