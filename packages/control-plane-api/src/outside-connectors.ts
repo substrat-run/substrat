@@ -52,6 +52,7 @@ import {
   SubstratError,
   substratError,
   type OutsideConnectorIsolationCondition,
+  type OutsideConnectorBindingOption,
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   type PlatformActorId,
@@ -392,6 +393,8 @@ export interface OutsideConnectorCatalogEntry {
   readonly outbound: readonly string[];
   /** The credential's fields; a value is sent only to its hosts, added by the relay. */
   readonly credentialFields: readonly { readonly name: string; readonly sentTo: readonly string[] }[];
+  /** The options a binding takes, as declared: what a bind form draws, and what the platform checks before the release sees them. */
+  readonly bindingOptions: readonly OutsideConnectorBindingOption[];
 }
 
 /** The catalog entry of `provider`, from its current release (RFC §3), or undefined when it has none. */
@@ -413,6 +416,7 @@ export async function outsideConnectorCatalogEntry(input: {
     grants: manifest.grants,
     outbound: manifest.outbound,
     credentialFields: manifest.credentialFields.map((f) => ({ name: f.name, sentTo: f.sentTo })),
+    bindingOptions: manifest.bindingOptions ?? [],
   };
 }
 
@@ -571,9 +575,11 @@ export const OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON = 'outside_connector_selec
 /**
  * What a move from one release to another would change under a connection (RFC §3), each in words: the
  * protocol, a role the target drops, the standing grants, the credential's fields or where each is sent,
- * and the file-source contract. Any one refuses the move: the connection's grants and stored credential
- * are the ones its present release was connected with. The hosts a release may call are not compared:
- * they are the release's own, which a person reviewed when approving it.
+ * the file-source contract, and a binding option the target would judge differently. Any one refuses the
+ * move: the connection's grants and stored credential are the ones its present release was connected
+ * with, and its bindings were checked against the present release's options. A binding option the target
+ * adds is no change if it is optional, and nor is an option's label or description. The hosts a release
+ * may call are not compared: they are the release's own, which a person reviewed when approving it.
  */
 export function outsideConnectorMoveProblems(from: OutsideConnectorManifest, to: OutsideConnectorManifest): string[] {
   const set = (list: readonly string[]) => [...list].sort().join(', ');
@@ -588,6 +594,26 @@ export function outsideConnectorMoveProblems(from: OutsideConnectorManifest, to:
   changed('the standing grants', set(from.grants), set(to.grants));
   changed('the credential fields', fields(from), fields(to));
   changed('the file-source contract', String(from.fileSourceContract ?? ''), String(to.fileSourceContract ?? ''));
+  problems.push(...bindingOptionMoveProblems(from.bindingOptions ?? [], to.bindingOptions ?? []));
+  return problems;
+}
+
+/** How binding options checked against `from` would be judged differently by `to`, each in words. */
+function bindingOptionMoveProblems(from: readonly OutsideConnectorBindingOption[], to: readonly OutsideConnectorBindingOption[]): string[] {
+  // What judges a value: everything but the words a form shows.
+  const judged = (o: OutsideConnectorBindingOption) => {
+    const { label: _label, description: _description, ...rest } = o;
+    return JSON.stringify(Object.fromEntries(Object.entries({ ...rest, required: rest.required ?? false }).sort(([a], [b]) => a.localeCompare(b))));
+  };
+  const target = new Map(to.map((o) => [o.name, o]));
+  const problems: string[] = [];
+  for (const option of from) {
+    const next = target.get(option.name);
+    if (!next) problems.push(`the binding option '${option.name}', which it no longer takes`);
+    else if (judged(option) !== judged(next)) problems.push(`the binding option '${option.name}' (${judged(option)} → ${judged(next)})`);
+  }
+  const held = new Set(from.map((o) => o.name));
+  for (const option of to) if (option.required && !held.has(option.name)) problems.push(`a binding option it now requires ('${option.name}')`);
   return problems;
 }
 

@@ -10,6 +10,7 @@
  * If a check stops biting, tsc reports "Unused '@ts-expect-error' directive"
  * and `pnpm --filter @substrat-run/contracts typecheck` goes red.
  */
+import { peerSpec } from '../src/peer.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineEntities } from '../src/model.js';
@@ -816,6 +817,15 @@ describe('peersDeclaredBy (#1706)', () => {
   it('refuses a receive-only peer that states nothing — the contract requires a key', () => {
     expect(() => peersDeclaredBy(operations, { 'acme/ledger': [] })).toThrow(/names no operation and no permissions/);
     expect(() => peersDeclaredBy(operations, { 'acme/ledger': {} })).toThrow(/names no operation and no permissions/);
+  });
+
+  // D-89: a name-only entry, both lists written out empty, grants nothing and keeps the app's name.
+  it('takes a name-only peer written out as no operation and no key, and the manifest schema admits only that empty shape', () => {
+    expect(peersDeclaredBy(operations, { 'acme/ledger': { operations: [], permissions: [] } })).toEqual({
+      peers: [{ vertical: 'acme/ledger', operations: [], permissions: [] }],
+    });
+    expect(peerSpec.safeParse({ vertical: 'acme/ledger', operations: [], permissions: [] }).success).toBe(true);
+    expect(peerSpec.safeParse({ vertical: 'acme/ledger', operations: ['customer/open'], permissions: [] }).success).toBe(false);
   });
 
   it('refuses an operation this module does not declare', () => {

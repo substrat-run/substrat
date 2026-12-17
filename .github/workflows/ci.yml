@@ -1212,6 +1212,9 @@ jobs:
       # The two signers' deploys (control plane, router) run the signers' release gate first
       # (tools/wire-release-gate.mjs, RFC wire-signing §7): while any environment may be
       # signed-only, a signer that would stop signing is refused.
+      # #2614: the outside connectors' relay, the outbound worker the control plane's OUTSIDE_CONNECTORS
+      # binding names, so it deploys before the control plane (TEST only, owner decision 2026-12-17).
+      - run: pnpm --filter @substrat-run/vertical-egress cf:deploy:outside-connector-relay:test
       - run: pnpm --filter @substrat-run/control-plane cf:deploy:test
       # Outbound worker for the test dispatch namespace (#442) — before the router, which
       # names it in `dispatch_namespaces.outbound`.

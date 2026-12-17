@@ -694,7 +694,10 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| --- | --- | --- | --- |`,
       ...peers.map(
         (p) =>
-          `| ${code(p.vertical)} | ${code(p.module)} | ${sorted(p.operations).map(code).join(', ') || '— none (receive only) —'} | ${sorted(p.permissions).map(code).join(', ')} |`,
+          // D-89: a name-only entry invokes nothing and holds nothing; it only keeps the app's name here.
+          p.operations.length === 0 && p.permissions.length === 0
+            ? `| ${code(p.vertical)} | ${code(p.module)} | — none (name only) — | nothing |`
+            : `| ${code(p.vertical)} | ${code(p.module)} | ${sorted(p.operations).map(code).join(', ') || '— none (receive only) —'} | ${sorted(p.permissions).map(code).join(', ')} |`,
       ),
       ``,
     );

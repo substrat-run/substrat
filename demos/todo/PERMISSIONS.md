@@ -79,7 +79,7 @@ below, and is admitted only while this app is admitted here and switched on (#31
 
 | App | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
+| `notes` | `@substrat-run/demo-todo` | — none (name only) — | nothing |
 
 ## 7. Offered to bound installs — what an app using a contract may do here
 
