@@ -21860,12 +21860,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // push and promote did. Elsewhere this upload would carry the shared ones onto a script holding its own.
       const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
       if (stored?.record.perDeployment && !mintsOwn) throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': ${STORE_ATTACH_OWN_VALUES}`);
+      // A script that holds values of its own is given new ones by name, so an upload that could not hold
+      // them refuses (409, nothing uploaded) rather than carrying the shared ones onto it.
+      const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
       const serving = await admin.verticalServing(actor, slug);
-      if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId);
+      if (serving?.ref === scriptRef) return serveVersionInPlace(admin, actor, slug, serving.versionId, own ? { ownLegacyValues: own } : {});
       const major = (await verticalOf(admin, actor, slug))?.earlierMajors?.find((m) => m.ref === scriptRef);
-      if (major) return serveVersionInPlace(admin, actor, slug, major.versionId, { earlierMajor: major.major });
+      if (major) return serveVersionInPlace(admin, actor, slug, major.versionId, { earlierMajor: major.major, ...(own ? { ownLegacyValues: own } : {}) });
       const version = (await admin.listVersions(actor, slug)).find((v) => v.deploymentRef === scriptRef);
-      if (version) return uploadVersionScriptAgain(admin, actor, slug, version.id, undefined, scriptRef, true);
+      if (version) return uploadVersionScriptAgain(admin, actor, slug, version.id, own, scriptRef, true);
       throw new ControlPlaneError(409, `the store binding was not attached to '${scriptRef}': it is no script of '${slug}' this plane uploads`);
     };
 

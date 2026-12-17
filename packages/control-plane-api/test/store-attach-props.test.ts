@@ -18,6 +18,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { supersedeMajor, ulid } from '@substrat-run/kernel';
 import { platformActorId, SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT, scopeId, tenantId, tenantStoreBindingName, type TenantId } from '@substrat-run/contracts';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
+import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import {
   createWfpBindingsPatcher,
   createWfpUploader,
@@ -32,6 +33,9 @@ import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { heldManifest } from './held-manifest.js';
 
 type Binding = { type: string; name: string; [k: string]: unknown };
+
+/** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one. */
+const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
 
 describe('a store attach keeps the doors an upload gave a script', () => {
   let dir: string;
@@ -285,14 +289,40 @@ describe('a store attach keeps the doors an upload gave a script', () => {
     expect(uploads.length).toBe(before);
     expect(scripts.get(stem)).toEqual(held);
 
-    // Where the withdrawal names the app, every upload of it gives values of its own, as its promote did:
-    // the attach goes ahead by an upload.
-    const withdrawing = appOf({ wireCredentialWithdraw: 'fleet' });
-    const again = await withdrawing.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
-      method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: 'second', name: 'Second' }),
+    // Where the withdrawal names the app, the upload is given new values of its own, as its push and promote
+    // are; one that could not hold them (no key lists here) refuses rather than carry the shared ones.
+    const installAs = (plane: ReturnType<typeof appOf>, name: string) =>
+      plane.request(`/verticals/${encodeURIComponent(slug)}/instances`, {
+        method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
+        body: JSON.stringify({ tenantId: t, scopeId: scopeId.parse(ulid()), owner, slug: name, name }),
+      });
+    const unheld = await installAs(appOf({ wireCredentialWithdraw: 'fleet' }), 'second');
+    expect(unheld.status).toBe(409);
+    expect(await unheld.text()).toContain('cannot hold values of its own');
+    expect(uploads.length).toBe(before);
+    expect(scripts.get(stem)).toEqual(held);
+    const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
+    const kind = 'application/javascript+module';
+    const holding = appOf({
+      deployVertical: createWfpUploader({
+        accountId: 'acct', namespace: 'ns', apiToken: 'tok', scopePrompts: { service: 'substrat-control-plane' },
+        injectSecrets: { SHARED_ROUTER: 'shared-router-value', SHARED_PLATFORM: 'shared-platform-value' },
+        legacyCredentialNames: { router: 'SHARED_ROUTER', platform: 'SHARED_PLATFORM' },
+      }),
+      wireCredentialWithdraw: 'fleet',
+      wireUpload: { rollout: 'fleet', routerKeys: `${r1!.publicKey},${r2!.publicKey}`, platformKeys: `${p1!.publicKey},${p2!.publicKey}` },
+      // A bundle whose scope host keeps nonces, so the envelope alone proves every call.
+      fetchVerticalModules: async () => [
+        { name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode('export default {}'), contentType: kind },
+        { name: 'worker.js', content: new TextEncoder().encode(KEEPS_NONCES), contentType: kind },
+      ],
     });
-    expect(again.status, await again.clone().text()).toBe(201);
+    const minted = await installAs(holding, 'third');
+    expect(minted.status, await minted.clone().text()).toBe(201);
     await attachedByUpload(stem, t, slug, before);
+    vi.mocked(host.admin.listWireAuth!).mockRestore();
+    const [after] = await host.admin.listWireAuth!(staff, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: stem, limit: 1 });
+    expect(after!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String), platformDigest: expect.any(String) });
+    expect(after!.record.perDeployment).not.toEqual(perDeployment);
   });
 });
