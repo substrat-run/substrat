@@ -19,6 +19,9 @@
  */
 import {
   OUTSIDE_CONNECTOR_CALL_LIMITS,
+  OUTSIDE_CONNECTOR_START_EXPIRED_STATUS,
+  OUTSIDE_CONNECTOR_START_LEASE_HEADER,
+  OUTSIDE_CONNECTOR_START_REFUSED_HEADER,
   substratError,
   OUTSIDE_CONNECTOR_EGRESS_PARAMETER,
   outsideConnectorEgressCall,
@@ -45,10 +48,44 @@ export interface OutsideConnectorScriptUploaderOptions {
   fetch?: typeof fetch;
 }
 
-/** The upload's metadata: the entry, the runtime date, and no bindings at all. */
+/**
+ * The module the script starts in, which the platform adds beside the release's own (RFC §3): it
+ * refuses a call whose start lease has run out, and only then loads the release's entry, by a dynamic
+ * import, so none of the release's code has run when it refuses. The lease header is removed before
+ * the release sees the request. The release's bytes, and so its digest, are untouched.
+ */
+export const OUTSIDE_CONNECTOR_START_MODULE = '__substrat_start.js';
+
+export function outsideConnectorStartModule(entry: string): string {
+  const lease = JSON.stringify(OUTSIDE_CONNECTOR_START_LEASE_HEADER);
+  return [
+    `// The platform's start check, added beside the release at upload (outside-connectors.md §3).`,
+    `export default {`,
+    `  async fetch(request, env, ctx) {`,
+    `    const expires = Date.parse(request.headers.get(${lease}) ?? '');`,
+    `    if (!(expires > Date.now())) {`,
+    `      return new Response('the start lease ran out before the release was loaded', {`,
+    `        status: ${OUTSIDE_CONNECTOR_START_EXPIRED_STATUS},`,
+    `        headers: { ${JSON.stringify(OUTSIDE_CONNECTOR_START_REFUSED_HEADER)}: 'expired' },`,
+    `      });`,
+    `    }`,
+    `    const headers = new Headers(request.headers);`,
+    `    headers.delete(${lease});`,
+    `    const release = await import(${JSON.stringify(`./${entry}`)});`,
+    `    // Any default export Workers takes as a fetch handler: an object, or a class (a WorkerEntrypoint),`,
+    `    // made as the runtime makes it, with fetch on its prototype.`,
+    `    const handler = typeof release.default === 'function' ? new release.default(ctx, env) : release.default;`,
+    `    return handler.fetch(new Request(request, { headers }), env, ctx);`,
+    `  },`,
+    `};`,
+    ``,
+  ].join('\n');
+}
+
+/** The upload's metadata: the platform's start module, the runtime date, and no bindings at all. */
 export function outsideConnectorScriptMetadata(release: OutsideConnectorRelease): Record<string, unknown> {
   return {
-    main_module: release.manifest.entry,
+    main_module: OUTSIDE_CONNECTOR_START_MODULE,
     compatibility_date: OUTSIDE_CONNECTOR_COMPATIBILITY_DATE,
     // Nothing: the script reaches the world through the namespace's outbound worker alone, and holds
     // no value it could hand there. An empty list, written out, so a default never adds one.
@@ -64,8 +101,16 @@ export function createOutsideConnectorScriptUploader(opts: OutsideConnectorScrip
   const send = opts.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   return async (release) => {
     const scriptName = outsideConnectorScriptName(release.digest);
+    if (release.modules.some((m) => m.name === OUTSIDE_CONNECTOR_START_MODULE)) {
+      throw new ControlPlaneError(409, `release ${release.digest} names a module ${OUTSIDE_CONNECTOR_START_MODULE}, which is the platform's own`);
+    }
     const form = new FormData();
     form.set('metadata', new Blob([JSON.stringify(outsideConnectorScriptMetadata(release))], { type: 'application/json' }), 'metadata.json');
+    form.set(
+      OUTSIDE_CONNECTOR_START_MODULE,
+      new Blob([outsideConnectorStartModule(release.manifest.entry)], { type: 'application/javascript+module' }),
+      OUTSIDE_CONNECTOR_START_MODULE,
+    );
     for (const m of release.modules) form.set(m.name, new Blob([m.content as BlobPart], { type: m.contentType }), m.name);
     const url =
       `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}` +

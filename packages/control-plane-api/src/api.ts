@@ -1,9 +1,10 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
-import type { OutsideConnectorScriptUploader } from './outside-connector-worker.js';
-import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
+import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
+import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
+import { OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES, admitOutsideConnectorRelease, approveOutsideConnectorRelease, callOutsideConnector, outsideConnectorCatalogEntry, outsideConnectorReleaseOf, outsideConnectorProviders, liveOutsideConnectorApproval, readOutsideConnectorRelease, revokeOutsideConnectorRelease, selectOutsideConnectorRelease, storeOutsideConnectorRelease, type OutsideConnectorReleaseBytes } from './outside-connectors.js';
 import type { BuilderTurnsService } from './builder-turns.js';
 import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js';
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
@@ -385,7 +386,7 @@ import { chooseScopeConnection, readScopeConnectionChoice } from './connection-c
 import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
-import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
@@ -614,6 +615,7 @@ import {
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
+import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
@@ -1027,6 +1029,14 @@ export interface ControlPlaneApiOptions {
    */
   scopeFacets?: boolean;
   /**
+   * Track B (scope-facets.md §6): the apps (exact registry IDs, or `all`) whose scopes staff may move
+   * into a facet and roll back: the same selection the uploader binds `SUBSTRAT_SCOPE_FACET_MOVE` by
+   * (`scopeFacetMoveApps`). Absent ⇒ none: a registration and a rollback are refused before the app is
+   * asked. Reading where a move stands, and withdrawing one, are never refused by it, so a selection
+   * taken back still lets staff see and stop what was registered.
+   */
+  scopeFacetMoveApps?: ReadonlySet<string> | 'all';
+  /**
    * K-74, H (#3473): refuse a push whose version would still need the drain: one the platform could not
    * give its delivery broker, or whose scopes do not hand a sweeper's report to it
    * (`brokerHandOffRefusal`). An issuer is never refused here. Absent ⇒ off: such a version is accepted
@@ -1118,7 +1128,15 @@ export interface ControlPlaneApiOptions {
    * routes answer 501. `deploy` (#2614, RFC Q1) puts an admitted release up as its own script in the
    * outside connectors' dispatch namespace; absent, a release is approved and never deployed.
    */
-  outsideConnectorReleases?: { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader };
+  outsideConnectorReleases?: {
+    bytes: OutsideConnectorReleaseBytes;
+    deploy?: OutsideConnectorScriptUploader;
+    /**
+     * #2614 (RFC Q1): the binding to that namespace, through which a connection's release is called.
+     * Absent, a connection that runs a release has no probe here, as a provider with no inspector.
+     */
+    namespace?: OutsideConnectorNamespace;
+  };
   /**
    * Reads a script's module contents back from the platform runtime (#286) — the
    * archive script is the bundle store the serving upload reads from. Host-injected
@@ -5627,6 +5645,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           probeCandidate,
           prepareCandidate,
           accountFromProbe,
+          ...withOutsideRelease(c.var.admin, c.get('actor')),
           ...(options.verticalConnectorDeclaration ? { declarationOf: options.verticalConnectorDeclaration } : {}),
           ...(options.onConnectionUpserted
             ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
@@ -5649,6 +5668,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // #2614 (RFC §3): the outside connectors a connection may be made to, each as its current release
+  // declares it: the credential fields and where each may be sent, the standing grants, the roles. The
+  // connect door holds a new connection to the same release. Empty where none is approved.
+  app.get('/tenants/:tenantId/connectors/outside', async (c) => {
+    tenantIdSchema.parse(c.req.param('tenantId'));
+    const outside = options.outsideConnectorReleases;
+    if (!outside) return c.json({ connectors: [] });
+    const actor = c.get('actor');
+    const providers = (await outsideConnectorProviders({ admin: c.var.admin, actor })).filter((p) => !options.connectionInspectors?.[p]);
+    const entries = await Promise.all(providers.map((provider) => outsideConnectorCatalogEntry({ admin: c.var.admin, actor, bytes: outside.bytes, provider })));
+    return c.json({ connectors: entries.filter((e) => e !== undefined) });
+  });
+
   // #3410: the end of a consent round a vertical asked for as a scope's OWN connection
   // (`/internal/connections/connect-url` with `owner: 'scope'`). The route above is always the
   // tenant's; here the scope's request is the round's signed state, which this plane minted and
@@ -5665,6 +5697,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             probeCandidate,
             prepareCandidate,
             accountFromProbe,
+            ...withOutsideRelease(c.var.admin, c.get('actor')),
             ...(options.onConnectionUpserted
               ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
               : {}),
@@ -5794,8 +5827,74 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   ): ConnectionInspector | undefined =>
     options.connectionInspectors?.[provider] ??
     (isVerticalConnectorProvider(provider) ? options.verticalConnectorInspector?.(provider, context) : undefined);
+  /** #2614: the platform's own subject for the approval reads a connection's probe makes. */
+  const OUTSIDE_CONNECTOR_PROBE_ACTOR = platformActorIdSchema.parse('01JZ00000000000000000000XP');
+  /**
+   * #2614 (RFC §3, §4): a connection that runs an outside connector's release is probed by that release,
+   * in its own script, as the connection: the relay adds the credential, the release is handed none.
+   * A failure to reach it is an inconclusive probe, never a refusal of the credential. Its bindings are
+   * the platform's, written through the release's own `bind` (`outside-connector-bindings.ts`).
+   */
+  const outsideInspectorOf = (row: Connection): ConnectionInspector | undefined => {
+    const outside = options.outsideConnectorReleases;
+    const digest = row.releaseDigest;
+    if (!outside?.namespace || !digest) return undefined;
+    const namespace = outside.namespace;
+    const run = (host: ScopeHost) => ({
+      host,
+      actor: OUTSIDE_CONNECTOR_PROBE_ACTOR,
+      bytes: outside.bytes,
+      transport: (target: { tenantId: string; vertical: string; connectionId: string }) => outsideConnectorWorkerTransport(namespace, target),
+      now: () => new Date().toISOString(),
+    });
+    return {
+      bindings: outsideConnectorBindings,
+      bindScope: (host, connection, target) => bindOutsideConnectorScope(run(host), host, connection, target as unknown as OutsideBindTarget),
+      unbindScope: unbindOutside,
+      probe: async (host, connection) => {
+        const inconclusive = (error: string): ConnectionProbe => ({ ok: false, refused: false, accountRef: null, accountLabel: null, facts: [], error: error.slice(0, 500) });
+        try {
+          const answer = await callOutsideConnector({
+            admin: host.admin,
+            actor: OUTSIDE_CONNECTOR_PROBE_ACTOR,
+            bytes: outside.bytes,
+            provider: connection.provider,
+            digest,
+            call: {
+              role: 'probe',
+              provider: connection.provider,
+              connection: {
+                id: connection.id,
+                tenantId: connection.tenantId,
+                vertical: connection.vertical,
+                provider: connection.provider,
+                externalAccountRef: connection.externalAccountRef,
+                expiresAt: connection.expiresAt,
+                secret: {},
+              },
+              state: [],
+            },
+            transport: outsideConnectorWorkerTransport(namespace, { tenantId: connection.tenantId, vertical: connection.vertical, connectionId: connection.id }),
+          });
+          return answer.ok ? connectionProbe.parse(answer.result) : { ...inconclusive(answer.error), refused: answer.refused };
+        } catch (e) {
+          return inconclusive(`release ${digest} could not be asked: ${String((e as Error)?.message ?? e)}`);
+        }
+      },
+    };
+  };
   /** {@link inspectorFor} for a connection row, which names its own tenant and vertical. */
-  const inspectorOf = (row: Connection) => inspectorFor(row.provider, { tenantId: row.tenantId, vertical: row.vertical, scopeId: null });
+  const inspectorOf = (row: Connection) =>
+    inspectorFor(row.provider, { tenantId: row.tenantId, vertical: row.vertical, scopeId: null }) ?? outsideInspectorOf(row);
+  /**
+   * #2614 (RFC §3): the release an outside provider's connection is held to at the connect door: the one
+   * `digest` names, admitted, or the provider's current release. A compiled or namespaced provider, or
+   * one with no admitted release, is no outside connector here, and is connected as before.
+   */
+  const withOutsideRelease = (admin: HostAdmin, actor: PlatformActorId): { outsideRelease?: OutsideConnectorReleaseOf } =>
+    options.outsideConnectorReleases
+      ? { outsideRelease: outsideConnectorReleaseOf({ admin, actor, bytes: options.outsideConnectorReleases.bytes, compiled: (provider) => !!options.connectionInspectors?.[provider] }) }
+      : {};
   /**
    * The connect-time gate (#605), as the relay consumes it: ask the provider about a
    * candidate credential, or answer `undefined` when this platform has no probe for it —
@@ -5849,7 +5948,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (target.status !== 'active' || !target.vertical || target.vertical !== row.vertical) {
       return refuseStatus(c, 409, 'connection and target must share an active app scope');
     }
-    const schema = connectionBindingOptions(row.provider).extend({
+    const schema = connectionBindingOptions(row.provider, row).extend({
       operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/),
       permission: permissionKey,
     });
@@ -9248,6 +9347,99 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     await c.var.admin.recordDeliveryRedrive(c.get('actor'), { tenantId, scopeId, ...named, moved });
     if (moved && options.onDeliveryRedriven) afterResponse(c, options.onDeliveryRedriven({ tenantId, scopeId }));
     return c.json({ moved });
+  });
+
+  // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, and back.
+  // Staff only. The app's deployment does the move: a registration is run by the scope's own wake
+  // (K-69), where the uploader set the move switch; a withdrawal stops one not yet run; a rollback runs
+  // while the request waits. Registering and rolling back are refused for an app the selection does not
+  // name; reading and withdrawing are not, so staff can always see and stop what was registered. Each
+  // write lands in the admin log with the scope's own answer.
+  const facetMoveScope = async (c: Context<{ Variables: Vars }>, verb: string) => {
+    if (confinedTenant(c.get('principal')) !== null) return { refused: refuse(c, 'forbidden', `forbidden: ${verb} is staff-only`) } as const;
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    if (!scope) return { refused: refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`) } as const;
+    const vertical = await verticalForScope(c, scope);
+    if (!vertical) return { refused: refuseStatus(c, 501, await diagnoseUnboundScope(c.var.admin, c.get('actor'), scope)) } as const;
+    return { tenantId, scopeId, scope, vertical } as const;
+  };
+  const facetMovesAllowed = (scope: Scope): boolean => {
+    const apps = options.scopeFacetMoveApps;
+    return scope.vertical != null && (apps === 'all' || (apps?.has(scope.vertical) ?? false));
+  };
+  const facetMovesRefused = (c: Context<{ Variables: Vars }>, scope: Scope) =>
+    refuse(c, 'conflict', `app '${scope.vertical ?? '(none)'}' is not selected for scope moves into a facet (SCOPE_FACET_MOVE_APPS); nothing was asked`);
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
+    const at = await facetMoveScope(c, 'reading a scope move');
+    if ('refused' in at) return at.refused;
+    try {
+      return c.json(await at.vertical.facetMoveState(at.scopeId));
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-move', async (c) => {
+    const at = await facetMoveScope(c, 'moving a scope into a facet');
+    if ('refused' in at) return at.refused;
+    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
+    let answer: FacetMoveRequested;
+    try {
+      answer = await at.vertical.requestFacetMove(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    const outcome = 'registered' in answer ? 'registered' : answer.refused;
+    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'request', outcome });
+    if (!('registered' in answer)) return refuse(c, 'conflict', `the scope refused the move: ${answer.refused}; nothing was registered`, { reason: answer.refused });
+    return c.json(answer, 202);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-move/withdraw', async (c) => {
+    const at = await facetMoveScope(c, 'withdrawing a scope move');
+    if ('refused' in at) return at.refused;
+    let answer: FacetMoveWithdrawn;
+    try {
+      answer = await at.vertical.withdrawFacetMove(at.scopeId);
+    } catch (e) {
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    const outcome = 'refused' in answer ? answer.refused : answer.withdrawn ? 'withdrawn' : 'not-registered';
+    await c.var.admin.recordFacetMove(c.get('actor'), {
+      tenantId: at.tenantId,
+      scopeId: at.scopeId,
+      action: 'withdraw',
+      outcome,
+      ...('class' in answer ? { class: answer.class } : {}),
+    });
+    if ('refused' in answer) {
+      return refuse(c, 'conflict', 'a move or a rollback holds the scope now and may still route it; ask again once it ends', { reason: answer.refused });
+    }
+    return c.json(answer);
+  });
+
+  app.post('/tenants/:tenantId/scopes/:scopeId/facet-rollback', async (c) => {
+    const at = await facetMoveScope(c, 'rolling a scope back out of a facet');
+    if ('refused' in at) return at.refused;
+    if (!facetMovesAllowed(at.scope)) return facetMovesRefused(c, at.scope);
+    let answer: FacetRolledBack;
+    try {
+      answer = await at.vertical.rollbackScopeFromFacet(at.tenantId, at.scopeId);
+    } catch (e) {
+      // Written too: a rollback that failed may still have moved rows the next one meets.
+      const outcome = e instanceof ControlPlaneError ? `failed-${e.status}` : 'failed';
+      await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome });
+      if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+      throw e;
+    }
+    await c.var.admin.recordFacetMove(c.get('actor'), { tenantId: at.tenantId, scopeId: at.scopeId, action: 'rollback', outcome: 'rolled-back', class: 'object' });
+    return c.json(answer);
   });
 
   // #3639 (D-83): the environment whose broker a view through `scope` reads: a named environment's,
@@ -16677,6 +16869,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (narrowed.length === 0) return c.json([]);
     const rows = await options.observability.serviceMetricsSeries({ hours, services: narrowed });
     return c.json(rows.filter((r) => owned.has(r.service)));
+  });
+
+  // D-90: which deployed apps make a synchronous call into another app, as themselves, that is
+  // not a query, so `PEER_CALLS_QUERY_ONLY` would refuse it. A fleet read: staff only, by both
+  // allowlists' default-deny and again here, since no tenant's answer is a narrowing of it.
+  app.get('/observability/peer-calls', async (c) => {
+    if (confinedTenant(c.get('principal')) !== null) throw new ControlPlaneError(403, 'the peer-call read is the fleet’s, for staff');
+    if (!options.observability?.peerCallCounts) {
+      return refuseStatus(c, 501, 'the peer-call read is not configured on this control plane');
+    }
+    const { hours } = z
+      .object({ hours: z.coerce.number().int().min(1).max(PEER_CALL_READ_HOURS_MAX).default(PEER_CALL_READ_HOURS_MAX) })
+      .parse({ hours: c.req.query('hours') });
+    const now = Date.now();
+    const counts = await options.observability.peerCallCounts({
+      since: new Date(now - hours * 3_600_000).toISOString(),
+      until: new Date(now).toISOString(),
+    });
+    return c.json(peerCallReport(counts));
   });
 
   app.get('/observability/logs', async (c) => {

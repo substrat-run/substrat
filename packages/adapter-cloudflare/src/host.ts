@@ -178,6 +178,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   type EventEffectsInput,
@@ -357,6 +358,8 @@ import {
   storeDriverDumpPageBytes,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideConnectorStart,
+  type OutsideConnectorStartAsk,
   connectionId,
   studioBuilderAdmission,
   studioInstallConfirmation,
@@ -1790,7 +1793,12 @@ export interface ControlPlaneStub {
   revokeConnectionAndAudit: AuditRequired<ControlPlaneStub['revokeConnection']>;
   // #2614: an outside connector release chosen by a connection, and revoked while none holds it.
   selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntry): Promise<boolean>;
-  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<string[]>;
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntry): Promise<{ connections: string[]; deliveries: string[] }>;
+  // #2614: the provider's hold around an outside connector release (outside-connectors.md §3).
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart>;
+  endOutsideConnectorStart(startId: string): Promise<void>;
+  settleOutsideConnectorDelivery(key: string): Promise<void>;
+  outsideConnectorStartsPending(provider: string, digest: string): Promise<string | null>;
   linkIdentityAndAudit: AuditRequired<ControlPlaneStub['linkIdentity']>;
   unlinkIdentityAndAudit: AuditRequired<ControlPlaneStub['unlinkIdentity']>;
   markAccessLogDrainedAndAudit: AuditRequired<ControlPlaneStub['markAccessLogDrained']>;
@@ -2469,6 +2477,8 @@ interface ScopeStubRpc {
   requestFacetMove(scopeId: string): Promise<{ registered: FacetMoveRegistration } | { refused: 'switched-off' | 'moved' | 'not-provisioned' }>;
   /** Track B: the class serving the scope, and a move registered on it. */
   facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }>;
+  /** Track B: withdraw a move registered on the scope and not yet run. */
+  withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }>;
   /** Track B: claim (or renew) the one move or rollback under way on the scope. */
   claimScopeTransition(
     id: string,
@@ -12030,8 +12040,12 @@ export class CloudflareScopeHost implements ScopeHost {
       revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
         const holders = await this.directory('revokeOutsideReleaseUnlessSelected', entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX,
           this.adminEntry(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry));
-        return holders.map((id) => connectionId.parse(id));
+        return { connections: holders.connections.map((id) => connectionId.parse(id)), deliveries: holders.deliveries };
       },
+      beginOutsideConnectorStart: async (ask) => this.cp.beginOutsideConnectorStart(ask),
+      endOutsideConnectorStart: async (startId) => this.cp.endOutsideConnectorStart(startId),
+      settleOutsideConnectorDelivery: async (key) => this.cp.settleOutsideConnectorDelivery(key),
+      outsideConnectorStartsPending: async (provider, digest) => this.cp.outsideConnectorStartsPending(provider, digest),
       selectOutsideConnectorRelease: async (actor, selection) => {
         const row = await this.cp.readConnection(selection.connectionId);
         if (!row) throw new Error(`connection not found: ${selection.connectionId}`);
@@ -13460,6 +13474,11 @@ export class CloudflareScopeHost implements ScopeHost {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         await this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
       },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        await this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
+      },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {
         const { tenantId, scopeId, action, ...after } = brokerDeadLetterAudit.parse(entry);
@@ -14737,6 +14756,11 @@ export class CloudflareScopeHost implements ScopeHost {
   /** Where one scope's move stands: the class serving it, and a move still owed. */
   async facetMoveStateLocal(scopeId: ScopeId): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
     return this.objectFormStub(scopeId).facetMoveState();
+  }
+
+  /** Withdraw a move registered on one scope and not yet run (a paused or stopped wave). */
+  async withdrawFacetMoveLocal(scopeId: ScopeId): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+    return this.objectFormStub(scopeId).withdrawFacetMove();
   }
 
   /** The shared coordinator has only a placeholder ScopeDO for a scope served by another deployment.

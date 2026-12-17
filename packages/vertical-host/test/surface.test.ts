@@ -821,6 +821,32 @@ describe('mountPlatformSurface — the full route set is mounted', () => {
     expect((await appWith(fakeHost()).request(url, { headers: authed() }, ENV)).status).toBe(501);
   });
 
+  // Track B (scope-facets.md §6): a move into a facet, as the platform asks a deployed app for it. The
+  // scope's answer crosses parsed; a host that predates the move answers 501, and an answer of another
+  // shape is a 500, never passed on.
+  it('registers, reads, withdraws and rolls back a scope move behind the gate, and 501s on a host that cannot', async () => {
+    const tenant = '01KTENANT0000000000000000A';
+    const host = fakeHost({
+      requestFacetMoveLocal: async (s) => ({ registered: { scopeId: s, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 } }),
+      facetMoveStateLocal: async () => ({ class: 'object', registration: null }),
+      withdrawFacetMoveLocal: async () => ({ refused: 'in-flight' }),
+      rollbackScopeFromFacetLocal: async (_s, opts) => ({ class: 'object', attempt: opts?.tenantId === tenant ? 1 : 0, pages: 2, batches: 1, check: {} } as never),
+    });
+    const post = (app: ReturnType<typeof appWith>, path: string, body: unknown) =>
+      app.request(path, { method: 'POST', headers: { ...authed(), 'content-type': 'application/json' }, body: JSON.stringify(body) }, ENV);
+    const app = appWith(host);
+    expect(await (await post(app, '/internal/facet-move', { scopeId: SCOPE })).json()).toEqual({
+      registered: { scopeId: SCOPE, requestedAt: '2026-12-16T00:00:00.000Z', attempts: 0 },
+    });
+    expect(await (await app.request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).json()).toEqual({ class: 'object', registration: null });
+    expect(await (await post(app, '/internal/facet-move/withdraw', { scopeId: SCOPE })).json()).toEqual({ refused: 'in-flight' });
+    expect(await (await post(app, '/internal/facet-rollback', { scopeId: SCOPE, tenantId: tenant })).json()).toEqual({ class: 'object', attempt: 1, pages: 2, batches: 1 });
+    expect((await app.request('/internal/facet-move', { method: 'POST', body: JSON.stringify({ scopeId: SCOPE }) }, ENV)).status).toBe(403);
+    expect((await post(appWith(fakeHost()), '/internal/facet-move', { scopeId: SCOPE })).status).toBe(501);
+    const odd = fakeHost({ facetMoveStateLocal: async () => ({ class: 'elsewhere' }) as never });
+    expect((await appWith(odd).request(`/internal/facet-move?scopeId=${SCOPE}`, { headers: authed() }, ENV)).status).toBe(500);
+  });
+
   // #2541: a scope the deployment does not hold is the host's refusal, and the route lets it through
   // as a 409 on both size reads: not a 404, which the platform reads as "this deployment predates
   // the route", and not a 200 with a size of 0.

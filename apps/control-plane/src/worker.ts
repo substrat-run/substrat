@@ -85,6 +85,7 @@ import {
   CONNECT_CREDENTIAL_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
+  outsideConnectorProvider,
   isVerticalConnectorProvider,
   type ConnectionReach,
   STORE_DRIVERS,
@@ -132,6 +133,7 @@ import {
   type CrossVerticalOptions,
   type PlatformSweepReport,
   type ReconcileOutcome,
+  type ConnectionBinder,
   type ScopeHost,
   type SecretBox,
   type SweepRunInput,
@@ -232,6 +234,7 @@ import {
   storeCallPersonApps,
   intentCapsBrokerApps,
   readSignalsApps,
+  scopeFacetMoveApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -298,6 +301,13 @@ import {
   resolveInjectedCredential,
   admitOutsideConnectorRelease,
   createOutsideConnectorScriptUploader,
+  outsideConnectorBinder,
+  outsideConnectorBindings,
+  outsideConnectorDispatchHandler,
+  outsideConnectorSweeper,
+  type OutsideConnectorRunDeps,
+  outsideConnectorWorkerTransport,
+  type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -368,6 +378,8 @@ import {
   type OutsideConnectorReleaseBytes,
   type OutsideConnectorNamespace,
   type OutsideConnectorScriptUploader,
+  type OutsideConnectorReleaseOf,
+  outsideConnectorReleaseOf,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -1983,6 +1995,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve. Only TEST's wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
+  /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
+  SCOPE_FACET_MOVE_APPS?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -2263,6 +2277,8 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
+    // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
+    ...scopeFacetMoveUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2405,6 +2421,18 @@ function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<str
   return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
 }
 
+let scopeFacetMoveRefusalLogged = false;
+
+/** Track B: the apps whose scripts get `SUBSTRAT_SCOPE_FACET_MOVE`; a refused setting names none, once logged. */
+function scopeFacetMoveUploadOptions(env: Env): { scopeFacetMoveApps?: ReadonlySet<string> | 'all' } {
+  const selection = scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS);
+  if (selection.state === 'refused' && !scopeFacetMoveRefusalLogged) {
+    scopeFacetMoveRefusalLogged = true;
+    console.warn(`No pushed app moves a scope into a facet. SCOPE_FACET_MOVE_APPS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { scopeFacetMoveApps: selection.apps } : {};
+}
+
 let brokerDeliveryLakeRefusalLogged = false;
 
 function brokerDeliveryLakeUploadOptions(
@@ -2525,7 +2553,7 @@ function storeReleasesFor(env: Env) {
  */
 function outsideConnectorReleasesFor(
   env: Env,
-): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader } | undefined {
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader; namespace?: OutsideConnectorNamespace } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
   // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
@@ -2535,7 +2563,8 @@ function outsideConnectorReleasesFor(
       ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
       : undefined;
   return {
-    ...(deploy ? { deploy } : {}),
+    // The binding is used only beside the namespace scripts are put up in, so a call reaches what was deployed.
+    ...(deploy ? { deploy, ...(env.OUTSIDE_CONNECTORS ? { namespace: env.OUTSIDE_CONNECTORS } : {}) } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);
@@ -2545,6 +2574,78 @@ function outsideConnectorReleasesFor(
         await bucket.put(key, bytes);
       },
     },
+  };
+}
+
+/**
+ * #2614 (outside-connectors.md §3): the drain's handler for a routed event of an outside connector, a
+ * provider no registration compiles in: delivered through the release its connection selects, stamped on
+ * the delivery. None without releases deployed to their namespace, so such an intent settles as before,
+ * an unknown kind; none for a compiled provider, whose kind a registration answers or leaves undrainable.
+ */
+function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRequestHandler | undefined {
+  if (!kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)) return undefined;
+  const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
+  if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+  if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return outsideConnectorDispatchHandler(provider, {
+    host,
+    actor: SWEEP_ACTOR,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+  });
+}
+
+/**
+ * #2614 (outside-connectors.md §3, §5): what binding and polling an outside connection reads, or none
+ * when the connection runs no release, its provider is compiled in, or releases are not deployed to
+ * their namespace. Such a connection is then bound and swept by nothing, as before.
+ */
+function outsideRunDepsFor(env: Env, host: ScopeHost, actor: PlatformActorId, connection: Connection): OutsideConnectorRunDeps | undefined {
+  if (!connection.releaseDigest || isVerticalConnectorProvider(connection.provider)) return undefined;
+  if (CONNECTORS.some((c) => c.provider === connection.provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return {
+    host,
+    actor,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+    now: () => new Date().toISOString(),
+  };
+}
+
+/**
+ * The `binderFor` every connection-landings read takes: a vertical-defined provider's binder
+ * (`verticalConnectorBinderFor`), else an outside connection's, through the release it runs. One
+ * function, so the sweep and the relay doors cannot disagree on which connections are found bound.
+ */
+function connectionBinderFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId): (connection: Connection) => ConnectionBinder | undefined {
+  const vertical = verticalConnectorBinderFor(env, host, actor);
+  return (connection) => {
+    const own = vertical(connection);
+    if (own) return own;
+    const deps = outsideRunDepsFor(env, host, actor, connection);
+    return deps ? outsideConnectorBinder(deps) : undefined;
+  };
+}
+
+/** #2614: the upsert relay's `outsideRelease` on a vertical's doors, when this control plane keeps releases. */
+function outsideReleaseOptionFor(env: Env): { outsideRelease?: OutsideConnectorReleaseOf } {
+  const releases = outsideConnectorReleasesFor(env);
+  if (!releases) return {};
+  const host = hostFor(env);
+  return {
+    outsideRelease: outsideConnectorReleaseOf({
+      admin: host.admin,
+      actor: CONNECTION_RELAY_ACTOR,
+      bytes: releases.bytes,
+      compiled: (provider) => !!connectionInspectorsFor(env)[provider],
+    }),
   };
 }
 
@@ -3045,7 +3146,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
   const landings = {
     read: (slug: string, versionId: string) => host.versionConnectionLandings(slug, versionId),
     binders: connectionBindersFor(env),
-    binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+    binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
     bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
@@ -3092,6 +3193,9 @@ function connectionUpsertOptionsFor(
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
     declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    // #2614 (RFC §3): an outside provider's fields and standing grants are its approved release's, on
+    // this door as on the tenant's: the same reading, so no door holds a connection to the caller's.
+    ...outsideReleaseOptionFor(env),
     // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
     // environment given connections of its own may hold its own of with no landing (Scrive).
     scopeOwned: {
@@ -5855,7 +5959,7 @@ async function drainOneScope(
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
-        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
+        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : outsideDispatchFor(env, host, kind),
       ownConnectionKind: drainOwnConnectionKind(env),
       ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
@@ -6025,10 +6129,12 @@ function connectorSweepOptionsFor(
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
     // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
     // connector that declares it, one for the whole connection, landed here in each scope (#3376).
-    sweeperFor: (c) =>
-      isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
-        : undefined,
+    // An outside connection (#2614) is swept, and bound below, by the release it runs, in its own script.
+    sweeperFor: (c) => {
+      if (isVerticalConnectorProvider(c.provider)) return verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c);
+      const outside = outsideRunDepsFor(env, host, SWEEP_ACTOR, c);
+      return outside ? outsideConnectorSweeper(outside, c) : undefined;
+    },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
@@ -6036,7 +6142,7 @@ function connectorSweepOptionsFor(
     connectionLandings: {
       read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
       binders: connectionBindersFor(env),
-      binderFor: verticalConnectorBinderFor(env, host, SWEEP_ACTOR),
+      binderFor: connectionBinderFor(env, host, SWEEP_ACTOR),
     },
     recordSweepRun,
     recordFailure,
@@ -7319,7 +7425,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
         });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
@@ -7334,7 +7440,7 @@ export default {
             // A vertical-defined provider's bindings are its own (vertical-connectors.md §6.1), as
             // the bind and unbind routes above read them: without this its connection is never
             // found bound, and the poll below would answer that nothing is.
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           // A first-party connector's own scope poll, or a vertical-defined provider's: the call its
           // pass makes for the one binding. Only a provider that is neither answers 501.
@@ -7359,7 +7465,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
@@ -7383,7 +7489,10 @@ export default {
                     scopeId: null,
                   })
                 : undefined)
-            )?.bindings?.(h, conn),
+            )?.bindings?.(h, conn) ??
+            // #2614: an outside connection's, on the condition its bind and unbind doors use, so a
+            // binding the vertical made through them reads back.
+            (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
         { read: true },
       ),
@@ -8016,6 +8125,7 @@ export default {
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...scopeFacetMoveUploadOptions(env),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
@@ -8108,7 +8218,7 @@ export default {
         connectionLandings: {
           read: (slug, versionId) => apiHost.versionConnectionLandings(slug, versionId),
           binders: connectionBindersFor(env),
-          binderFor: verticalConnectorBinderFor(env, apiHost, SERVICE_ACTOR),
+          binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),

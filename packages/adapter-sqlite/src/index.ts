@@ -274,6 +274,7 @@ import {
   copyMarkAudit,
   orphanSweepAudit,
   deliveryRedriveAudit,
+  facetMoveAudit,
   brokerDeadLetterAudit,
   brokerQueueMoveAudit,
   redrainEventsInput,
@@ -302,6 +303,7 @@ import {
   storeOperationKeyOf,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_RELEASE_HOLDERS_MAX,
+  type OutsideReleaseHolders,
   connectionId,
   type PeerBinding,
   studioBuilderAdmission,
@@ -563,6 +565,12 @@ import {
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   consumeConnectLinkRow,
   insertConnectLink,
   listConnectLinks as listConnectLinkRows,
@@ -3667,6 +3675,9 @@ export class SqliteScopeHost implements ScopeHost {
       -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
       -- both adapters build the same table.
       ${CONNECT_LINKS_DDL}
+      -- #2614: the provider's hold around an outside connector release, and the release stamped on
+      -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+      ${OUTSIDE_CONNECTOR_HOLD_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -15072,19 +15083,29 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
       },
       revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
-        let holders: ConnectionId[] = [];
+        let holders: OutsideReleaseHolders = { connections: [], deliveries: [] };
         this.directoryWriteAndAudit(
           () => {
-            const rows = this.directory
-              .prepare('SELECT id FROM _substrat_connections WHERE provider = ? AND release_digest = ? AND revoked_at IS NULL ORDER BY id LIMIT ?')
-              .all(entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX) as { id: string }[];
-            holders = rows.map((r) => connectionId.parse(r.id));
-            return holders.length === 0;
+            const held = outsideReleaseHoldersIn(switchSqlOf(this.directory), entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX, Date.parse(this.clock()));
+            holders = { connections: held.connections.map((id) => connectionId.parse(id)), deliveries: held.deliveries };
+            return holders.connections.length === 0 && holders.deliveries.length === 0;
           },
           () => this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke, { tenantId: null }, null, entry, this.clock()),
         );
         return holders;
       },
+      beginOutsideConnectorStart: async (ask) =>
+        this.directory.transaction(() =>
+          beginOutsideConnectorStartIn(switchSqlOf(this.directory), ask, { nowMs: Date.parse(this.clock()), startId: ulid() }),
+        )(),
+      endOutsideConnectorStart: async (startId) => {
+        endOutsideConnectorStartIn(switchSqlOf(this.directory), startId);
+      },
+      settleOutsideConnectorDelivery: async (key) => {
+        settleOutsideConnectorDeliveryIn(switchSqlOf(this.directory), key);
+      },
+      outsideConnectorStartsPending: async (provider, digest) =>
+        outsideConnectorStartsPendingIn(switchSqlOf(this.directory), provider, digest, Date.parse(this.clock())),
       selectOutsideConnectorRelease: async (actor, selection) => {
         const row = this.connectionRow(selection.connectionId);
         return this.directoryWriteAndAudit(
@@ -16675,6 +16696,11 @@ export class SqliteScopeHost implements ScopeHost {
       recordDeliveryRedrive: async (actor, entry) => {
         const { tenantId, scopeId, ...after } = deliveryRedriveAudit.parse(entry);
         this.recordAdmin(actor, 'redriveDelivery', { tenantId, scopeId }, null, after);
+      },
+      /** Track B: one staff move on a scope's place, written after the scope's own answer. */
+      recordFacetMove: async (actor, entry) => {
+        const { tenantId, scopeId, action, ...after } = facetMoveAudit.parse(entry);
+        this.recordAdmin(actor, action === 'request' ? 'requestScopeFacetMove' : action === 'withdraw' ? 'withdrawScopeFacetMove' : 'rollBackScopeFacet', { tenantId, scopeId }, null, after);
       },
       /** #3474: one resend or discard of a broker dead letter, written after the broker's own move. */
       recordBrokerDeadLetter: async (actor, entry) => {

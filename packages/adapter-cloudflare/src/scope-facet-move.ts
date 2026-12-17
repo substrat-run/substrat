@@ -41,6 +41,7 @@
  * (`supervisedScope`), and a scope starts its own move only under `SUBSTRAT_SCOPE_FACET_MOVE=on`
  * with `SCOPE_SUPERVISED` bound. No environment sets either.
  */
+import { SCOPE_FACET_MOVE_VAR, SCOPE_SUPERVISED_BINDING as SUPERVISED_BINDING } from '@substrat-run/contracts';
 import type {
   ScopeDumpChange,
   ScopeDumpChanges,
@@ -62,9 +63,9 @@ import type { ScopeWakeState } from './scope-wake.js';
 export type ScopeClass = 'object' | 'supervised';
 
 /** The switch a scope's own wake reads before it moves itself: `on`, or nothing moves. */
-export const SCOPE_FACET_MOVE_SWITCH = 'SUBSTRAT_SCOPE_FACET_MOVE';
+export const SCOPE_FACET_MOVE_SWITCH = SCOPE_FACET_MOVE_VAR;
 /** The binding naming the supervisor class a scope moves into, in an app that runs both. */
-export const SCOPE_SUPERVISED_BINDING = 'SCOPE_SUPERVISED';
+export const SCOPE_SUPERVISED_BINDING = SUPERVISED_BINDING;
 
 /** The object form's key-value key holding the record of the class. */
 export const SCOPE_CLASS_KEY = 'substrat:scope-class';

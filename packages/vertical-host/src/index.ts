@@ -156,6 +156,8 @@ import {
   type ProcessRunStatus,
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   PEER_CALL_OWNER_HEADER,
   TRACEPARENT_HEADER,
   type ScopeId,
@@ -248,6 +250,13 @@ import {
   SUPERVISOR_SIGNED_PEER_VAR,
   SUPERVISOR_SIGNED_PLATFORM_VAR,
   SUPERVISOR_SIGNED_RELAY_VAR,
+  facetMoveRequested,
+  facetMoveState,
+  facetMoveWithdrawn,
+  facetRolledBack,
+  type FacetMoveRequested,
+  type FacetMoveStateWire,
+  type FacetMoveWithdrawn,
   signedPlatformProofOf,
   signedRelayProofOf,
   supervisorSignedRelayOn,
@@ -596,6 +605,16 @@ export interface VerticalScopeHost {
    * scope classes, or null where it runs one. A scope served from either is billed for both.
    */
   supervisedScopeObjectIdLocal?(scopeId: ScopeId): string | null;
+  /**
+   * Track B, a move of an existing scope into a facet (scope-facets.md §6, broker RFC §6.6): register a
+   * move the scope's own wake runs, read where it stands, withdraw it before it runs, and roll a moved
+   * scope back. OPTIONAL for the reason `databaseSizeLocal` is: a host built before them satisfies this
+   * interface without them, and each route answers 501.
+   */
+  requestFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveRequested>;
+  facetMoveStateLocal?(scopeId: ScopeId): Promise<FacetMoveStateWire>;
+  withdrawFacetMoveLocal?(scopeId: ScopeId): Promise<FacetMoveWithdrawn>;
+  rollbackScopeFromFacetLocal?(scopeId: ScopeId, opts?: { tenantId?: TenantId }): Promise<{ class: 'object'; attempt: number; pages: number; batches: number }>;
   /**
    * One orphan-attachment pass over a scope this deployment holds (#2314). OPTIONAL for the reason
    * `databaseSizeLocal` is: a host built before it satisfies this interface without it, and the
@@ -2484,6 +2503,53 @@ export function mountPlatformSurface<Env extends object>(
     return c.json({ objectId: await host.scopeObjectIdLocal(scope), ...(supervisedObjectId !== null ? { supervisedObjectId } : {}) });
   });
 
+  // Track B (scope-facets.md §6, broker RFC §6.6): a move of one existing scope into a facet, as the
+  // platform runs it on a deployed app. A registration is run by the scope's own wake (K-69), where the
+  // uploader set the move switch beside the supervisor class; a withdrawal stops one not yet run; a
+  // rollback runs here and now. Each answers the scope's own word, parsed by the shared vocabulary.
+  // Behind the one gate above, as every route here is.
+  const facetMoveHost = <K extends 'requestFacetMoveLocal' | 'facetMoveStateLocal' | 'withdrawFacetMoveLocal' | 'rollbackScopeFromFacetLocal'>(
+    env: Env,
+    method: K,
+  ): NonNullable<VerticalScopeHost[K]> | null => {
+    const host = deps.hostFor(env);
+    const fn = host[method];
+    return fn ? (fn.bind(host) as NonNullable<VerticalScopeHost[K]>) : null;
+  };
+  const noFacetMoves = "this deployment cannot move a scope into a facet (scope-facets.md §6). Redeploy it";
+  // The scope's own answer, held to the shared shape. Another shape is this deployment's fault, a 500,
+  // never a 400 the platform would read as its own request refused.
+  const facetMoveAnswer = <T,>(schema: z.ZodType<T>, value: unknown): T => {
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) throw substratError('internal', 'the scope answered a move into a facet with an unexpected shape');
+    return parsed.data;
+  };
+  app.get('/internal/facet-move', async (c) => {
+    const scope = scopeIdOf.parse(c.req.query('scopeId'));
+    const read = facetMoveHost(c.env, 'facetMoveStateLocal');
+    if (!read) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetMoveState, await read(scope)));
+  });
+  app.post('/internal/facet-move', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const request = facetMoveHost(c.env, 'requestFacetMoveLocal');
+    if (!request) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetMoveRequested, await request(body.scopeId)));
+  });
+  app.post('/internal/facet-move/withdraw', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf }).parse(await c.req.json());
+    const withdraw = facetMoveHost(c.env, 'withdrawFacetMoveLocal');
+    if (!withdraw) return refuseStatus(c, 501, noFacetMoves);
+    return c.json(facetMoveAnswer(facetMoveWithdrawn, await withdraw(body.scopeId)));
+  });
+  app.post('/internal/facet-rollback', async (c) => {
+    const body = z.object({ scopeId: scopeIdOf, tenantId: tenantIdOf }).parse(await c.req.json());
+    const rollback = facetMoveHost(c.env, 'rollbackScopeFromFacetLocal');
+    if (!rollback) return refuseStatus(c, 501, noFacetMoves);
+    const out = await rollback(body.scopeId, { tenantId: body.tenantId });
+    return c.json(facetMoveAnswer(facetRolledBack, { class: out.class, attempt: out.attempt, pages: out.pages, batches: out.batches }));
+  });
+
   // #2501: what one scope's attachment rows sum to, for the storage gauge. Metadata only, like the
   // database size: one number crosses, no attachment does. Behind the one gate above, as every
   // route here is.
@@ -3301,6 +3367,9 @@ export function mountPlatformSurface<Env extends object>(
     // D-90, a proposed K-77 amendment: a call the platform delivers from the caller's queue, on which
     // the calling app may start a process here. Never for a person, and never a person question.
     const queued = onBehalf === undefined && body.asks === undefined && c.req.header(PEER_CALL_QUEUED_HEADER) === PEER_CALL_QUEUED;
+    // For the line alone: a call the platform placed from a queue, which the router's queued call
+    // carries as well, and which survives a signed call's entry. It admits nothing.
+    const placedFromQueue = queued || c.req.header(PEER_CALL_PLACED_HEADER) === PEER_CALL_PLACED_QUEUE;
     const processes: { job: string; runId: string }[] = [];
     // #2192: the call runs under this request's own id, so its events are stamped, and is
     // written as one line naming the calling request. The tenant is the body's, which the gate
@@ -3405,6 +3474,12 @@ export function mountPlatformSurface<Env extends object>(
           operation: body.operation,
           emitted,
           logLines,
+          // D-90: which app made a call as itself, and whether this app reads it as a query, so a
+          // read names the calls the query-only switch would refuse before it is on. A queued call
+          // may write, so it is marked as one instead, and the read counts it apart.
+          ...(onBehalf === undefined
+            ? { peerCaller: body.caller.vertical, ...(placedFromQueue ? { peerQueued: true } : { peerQuery: host.servesQuery?.(body.operation) }) }
+            : {}),
           started,
         });
       }

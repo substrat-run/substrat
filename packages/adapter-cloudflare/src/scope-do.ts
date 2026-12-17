@@ -13571,6 +13571,21 @@ function scopeClass(
       return { registered: registration };
     }
 
+    /**
+     * Withdraw a move registered on this scope and not yet run, so its wake copies nothing: how a wave
+     * is paused or stopped, scope by scope. Refused while a move or a rollback holds the scope's
+     * transition claim, since that run may still seal and route it; asked again after, it finds the
+     * scope moved or the registration gone. Idempotent: nothing registered is `withdrawn: false`.
+     */
+    async withdrawFacetMove(): Promise<{ withdrawn: boolean; class: ScopeClass } | { refused: 'in-flight' }> {
+      this.assertObjectForm('withdrawFacetMove');
+      const claim = await this.ctx.storage.get<ScopeTransitionClaim>(SCOPE_TRANSITION_KEY);
+      if (claim && claim.until > Date.now()) return { refused: 'in-flight' };
+      const held = await this.ctx.storage.get<FacetMoveRegistration>(FACET_MOVE_KEY);
+      if (held) await this.ctx.storage.delete(FACET_MOVE_KEY);
+      return { withdrawn: held !== undefined, class: await this.scopeClassHere() };
+    }
+
     /** Where this scope's move stands: the class serving it, and a move registered and not yet done. */
     async facetMoveState(): Promise<{ class: ScopeClass; registration: FacetMoveRegistration | null }> {
       this.assertObjectForm('facetMoveState');
