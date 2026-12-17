@@ -19,6 +19,10 @@ import { normalizedKey, type Claim } from './partition-route.js';
  * - `provider-account` and `oauth-token` are pointers, overwritten by the newest row. A token's
  *   claim carries the token's expiry and is pruned with it; a stale pointer only ever leads to a
  *   partition that answers "no such row".
+ * - `reservation` points at a verification row Better Auth's `reserveVerificationValue` wrote
+ *   under a deterministic id that carries no bucket. It carries the row's expiry and is pruned with
+ *   it, not released with the row: the id is derived from the identifier, as the row's partition
+ *   is, so a claim left behind still names the partition a re-reservation lands in.
  */
 
 /** The bucket a claim names: a number, `null` for the configuration object. */
