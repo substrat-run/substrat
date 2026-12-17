@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -550,7 +550,17 @@ export interface VerticalClientOptions {
   log?: (line: string) => void;
 }
 
+/** Only on a platform-authenticated call made for the installer. Never an editable setting. */
+export interface InstallerSetup {
+  /** Original creator when the dashboard confirmed ownership after their departure. */
+  predecessor?: PrincipalId;
+  scopeId: ScopeId;
+  principal: PrincipalId;
+  expiresAt: number;
+}
+
 export interface ProvisionInstanceInput {
+  installerSetup?: InstallerSetup;
   tenantId: TenantId;
   scopeId: ScopeId;
   /** The first admin — whoever asked for the instance. */
@@ -677,6 +687,7 @@ export interface ProvisionInstanceInput {
 }
 
 export interface ConfigureInstanceInput {
+  installerSetup?: InstallerSetup;
   /** The scope's tenant — CP-less verticals shard identity/config storage per tenant
    *  (e.g. Meridian's IdentityDO is addressed by tenant id), so the address rides along. */
   tenantId: TenantId;
@@ -972,7 +983,10 @@ export class VerticalClient {
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
   async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
+    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+    if (input.installerSetup && ack?.administratorReady !== true) {
+      throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
+    }
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
@@ -3197,7 +3211,9 @@ export class VerticalClient {
    *
    * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
    * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
-   * run beside the result, which `onProcess` is told. A door from before it ignores the header.
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header. The
+   * mark is in the URL's query too (`PEER_CALL_QUEUED_QUERY`), which the call's envelope signs, so on a
+   * call the envelope alone admits the platform entry hands the header on as proven (#4732).
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3210,7 +3226,7 @@ export class VerticalClient {
     onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
     const answer = await this.postInternal<unknown>(
-      '/internal/vertical-invoke',
+      `/internal/vertical-invoke?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`,
       {
         caller: input.caller,
         tenantId: input.tenantId,

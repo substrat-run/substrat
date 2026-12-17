@@ -18,6 +18,8 @@ import {
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
   findingsContractSuite,
+  supportGrantContractSuite,
+  supportGrantExpirySuite,
   directoryCrossingContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
@@ -1431,6 +1433,33 @@ grantExpiryContractSuite('adapter-sqlite', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'substrat-expiry-'));
   const clock = manualClock();
   const host = new SqliteScopeHost({ dir, clock: clock.read });
+  return {
+    host,
+    clock,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+supportGrantContractSuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-support-'));
+  const host = new SqliteScopeHost({ dir, checker: UNSAFE_allowAllChecker });
+  return {
+    host,
+    cleanup: async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+});
+
+// D-92 Q3: a support grant ends against the HOST's clock. SQLite only, for the reason above.
+supportGrantExpirySuite('adapter-sqlite', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'substrat-support-expiry-'));
+  const clock = manualClock();
+  const host = new SqliteScopeHost({ dir, clock: clock.read, checker: UNSAFE_allowAllChecker });
   return {
     host,
     clock,

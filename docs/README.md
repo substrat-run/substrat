@@ -175,6 +175,7 @@ How the platform works **today** — present tense. A document here may not open
 | [dashboard-teams.md](architecture/dashboard-teams.md) | `built` | One login, many teams; team = tenant. |
 | [dashboard.md](architecture/dashboard.md) | `built` | The tenant-facing self-service surface. apps/dashboard. |
 | [dependency-policy.md](architecture/dependency-policy.md) | `built` | Peer vs direct dependencies, and the declared-deps gate. |
+| [directory-object-export.md](architecture/directory-object-export.md) | `building` | Where a directory object's export goes, one set of destinations per jurisdiction, and the runbook for giving a jurisdiction its own. |
 | [error-model.md](architecture/error-model.md) | `built` | One error model — RFC 9457 problem+json, a closed code taxonomy, typed throws that survive the RPC hop. |
 | [generated-entry.md](architecture/generated-entry.md) | `building` | An app's worker entry, emitted from its model and provision module, and what the hand-written entries do that it must cover. |
 | [kernel-design.md](architecture/kernel-design.md) | `canonical` | Technical shape of the plan's decisions, and the K log. |
@@ -271,7 +272,7 @@ Handoffs with a short shelf life by design. They become `historical` once consum
 
 | document | status | |
 |---|---|---|
-| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `proposed` | Inventory of what the dashboard's own ControlPlaneDO holds, and the phased plan with rollback for moving it to the shared directory (#1343). Nothing here has been run. |
+| [dashboard-control-plane-retirement.md](briefs/dashboard-control-plane-retirement.md) | `building` | Inventory of what the dashboard's own ControlPlaneDO holds and serves, and the phased plan with rollback for retiring it into the tenants' directory objects through the shared directory (#1343, K-68). No phase has been run in any environment. |
 | [dashboard-ui.md](briefs/dashboard-ui.md) | `historical` | Visual UI brief handed to a design tool. Consumed. |
 | [first-flow.md](briefs/first-flow.md) | `historical` | The first end-to-end flow. Milestone completed. |
 | [model-package-adoption.md](briefs/model-package-adoption.md) | `historical` | What an external adopter can generate from Substrat's model packages, and what it still cannot. Re-derived 2026-09-09. |

@@ -99,6 +99,57 @@ describe('the grants a host declares', () => {
   });
 });
 
+// D-89 (row 14): a delegation naming a contract reaches the installs a tenant bound to this host for it.
+describe('the grants of a delegation through a contract', () => {
+  it('grants each live install bound here for the contract on the same issuer, and names the contract when none is', () => {
+    const CONTRACT = '@todo/lists@1';
+    const notes = row({ vertical_slug: 'notes' });
+    const otherIssuer = row({ vertical_slug: 'notes' });
+    const failed = row({ vertical_slug: 'notes', status: 'failed' });
+    const forOther = row({ vertical_slug: 'tags' });
+    const declared = [{ contract: CONTRACT, permissions: ['list:contribute'], channels: ['peer'] }] as ManifestDelegation[];
+    const base = {
+      declared,
+      hostIssuerScopeId: ISSUER_A,
+      apps: [notes, otherIssuer, failed, forOther],
+      tenantSlug: null,
+      issuerOfApp: new Map([[notes.app_scope_id, ISSUER_A], [otherIssuer.app_scope_id, ISSUER_B], [forOther.app_scope_id, ISSUER_A]]),
+    };
+    const { grants, skipped } = delegationGrantsFor({
+      ...base,
+      boundTo: [
+        { callerScopeId: notes.app_scope_id, contracts: [CONTRACT] },
+        { callerScopeId: otherIssuer.app_scope_id, contracts: [CONTRACT] },
+        { callerScopeId: failed.app_scope_id, contracts: [CONTRACT] },
+        { callerScopeId: forOther.app_scope_id, contracts: ['@todo/other@1'] },
+      ],
+    });
+    expect(grants).toEqual([{ actor: notes.app_scope_id, permissions: ['list:contribute'], channels: ['peer'] }]);
+    expect(skipped).toEqual([{ actor: CONTRACT, reason: 'other-issuer', scopeId: otherIssuer.app_scope_id }]);
+    expect(delegationGrantsFor({ ...base, boundTo: [] })).toEqual({ grants: [], skipped: [{ actor: CONTRACT, reason: 'not-bound' }] });
+  });
+
+  it('gives an install bound for two contracts one grant holding both keys, on the same channels only', () => {
+    const notes = row({ vertical_slug: 'notes' });
+    const declared = [
+      { contract: '@todo/lists@1', permissions: ['list:contribute'], channels: ['peer'] },
+      { contract: '@todo/people@1', permissions: ['person:read'], channels: ['peer'] },
+      // A grant carries one channel set for all its keys: this one's key would reach `peer` unasked.
+      { contract: '@todo/files@1', permissions: ['file:read'] },
+    ] as ManifestDelegation[];
+    const { grants, skipped } = delegationGrantsFor({
+      declared,
+      hostIssuerScopeId: ISSUER_A,
+      apps: [notes],
+      tenantSlug: null,
+      issuerOfApp: new Map([[notes.app_scope_id, ISSUER_A]]),
+      boundTo: [{ callerScopeId: notes.app_scope_id, contracts: ['@todo/lists@1', '@todo/people@1', '@todo/files@1'] }],
+    });
+    expect(grants).toEqual([{ actor: notes.app_scope_id, permissions: ['list:contribute', 'person:read'], channels: ['peer'] }]);
+    expect(skipped).toEqual([{ actor: '@todo/files@1', reason: 'duplicate', scopeId: notes.app_scope_id }]);
+  });
+});
+
 describe('the reconcile pass', () => {
   const issuerApp = row({ vertical_slug: 'auth-server', hostname: 'auth-acme.global.substrat.run' });
   const otherIssuer = row({ vertical_slug: 'auth-server', hostname: 'auth2-acme.global.substrat.run' });

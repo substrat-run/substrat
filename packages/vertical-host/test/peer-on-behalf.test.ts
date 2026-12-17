@@ -220,6 +220,16 @@ describe('/internal/vertical-invoke for a person (#3161)', () => {
     expect(delegatedPeer.mock.calls.map((c) => c[4])).toEqual([{ oneOwner: true }, {}, {}]);
   });
 
+  it('hands the broker’s write facts to the person hook beside the caller (D-96)', async () => {
+    answer = { admitted: true, principal: ada, scope: [READ], actor: 'todo-client' };
+    const body = call('peer/list');
+    const response = await post(door, { ...body, caller: { ...body.caller, personWrite: { boundHost: true, oneOwner: true } } });
+    expect(response.status).toBe(200);
+    expect(delegatedPeer).toHaveBeenCalledWith(
+      ENV, { tenantId: t, scopeId: s }, body.caller, TOKEN, { boundHost: true, oneOwner: true },
+    );
+  });
+
   it('a host that does not say it holds the call to reads runs nothing (D-96)', async () => {
     answer = { admitted: true, principal: ada, scope: [READ], actor: 'notes-client', readOnly: true };
     const invoke = vi.fn();

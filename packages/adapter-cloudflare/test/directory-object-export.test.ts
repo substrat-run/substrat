@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { tenantDirectoryStub, type TenantDirectoryDO } from '../src/directory-objects.js';
+import { directoryObjectExportReaderOf } from '../src/directory-object-restore.js';
 import {
   armDirectoryObjectExport,
   directoryObjectExportConfigOf,
@@ -13,6 +14,7 @@ import {
   retryDelayMs,
   runDirectoryObjectExport,
   s3CompatibleSink,
+  exportDestinationOf,
   signV4,
   type DirectoryObjectExportConfig,
   type ExportSink,
@@ -183,6 +185,52 @@ describe('directory object export (D-78)', () => {
     });
   });
 
+  it('an object in a jurisdiction with destinations of its own exports there only, and deletes its expired exports there', async () => {
+    const tenantId = `t-${ulid()}`;
+    // Opened as the other jurisdiction tests open theirs: the first write binds the object to `eu`.
+    const stub = tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global');
+    await runInDurableObject(stub, async (instance, { storage }) => {
+      ensureDirectoryObjectExport(storage.sql);
+      const own = (stamp: string) => `directory-objects/tenant/eu/${tenantId}/${stamp}-1.json.gz`;
+      const global = memorySink();
+      const globalOutside = memorySink();
+      const euBucket = memorySink([own('20200101T000000000Z'), own('20200102T000000000Z')]);
+      const euOutside = memorySink();
+      const config: DirectoryObjectExportConfig = {
+        intervalMs: 24 * HOUR, retryMs: HOUR, inAccount: global, outside: globalOutside,
+        jurisdictions: { eu: { inAccount: euBucket, outside: euOutside } },
+      };
+      Object.assign(instance, { exportConfig: config });
+      // A write to the object, bound in `eu`, arms its export now that `eu` has somewhere to go.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'eu', crossingOf(tenantId));
+      expect(await storage.getAlarm()).not.toBeNull();
+
+      const id = { kind: 'tenant' as const, tenantId, jurisdiction: 'eu' as const };
+      const out = await runDirectoryObjectExport(storage, id, config, Date.now());
+      expect(out).toMatchObject({ exported: { key: expect.stringMatching(new RegExp(`^directory-objects/tenant/eu/${tenantId}/`)), outside: true } });
+      // Written to `eu`'s two destinations, and never to `global`'s, which are not placed in `eu`.
+      expect(euOutside.puts.map((p) => p.key)).toEqual(euBucket.puts.map((p) => p.key));
+      expect(euBucket.puts).toHaveLength(1);
+      expect(global.puts).toEqual([]);
+      expect(globalOutside.puts).toEqual([]);
+      // The replaced export of 2020 is deleted from `eu`'s bucket, the bucket it was written to.
+      expect(euBucket.keys()).toEqual([own('20200102T000000000Z'), euBucket.puts[0]!.key]);
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({ outside: true, lastError: null });
+
+      // Its outside copy is its own or none: `global`'s is never borrowed for it.
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'eu', crossingOf(tenantId));
+      const noOutside: DirectoryObjectExportConfig = { ...config, jurisdictions: { eu: { inAccount: euBucket, outside: null } } };
+      expect(await runDirectoryObjectExport(storage, id, noOutside, Date.now() + 25 * HOUR)).toMatchObject({ exported: { outside: false } });
+      expect(globalOutside.puts).toEqual([]);
+      expect(readDirectoryObjectExportState(storage.sql)).toMatchObject({
+        outside: false, lastError: 'no copy outside the account is configured for jurisdiction eu',
+      });
+      // `us` has none, so a `us` object is still skipped and says why.
+      expect(exportDestinationOf(config, 'us')).toBeNull();
+      await storage.deleteAlarm();
+    });
+  });
+
   it('keeps an export 35 days after a newer one replaced it, and the newest whatever its age', () => {
     const at = (day: string, seq = 1) => `p/${day.replaceAll('-', '')}T000000000Z-${seq}.json.gz`;
     const now = Date.parse('2026-12-11T00:00:00.000Z'); // The cut is 2026-11-06.
@@ -271,6 +319,30 @@ describe('directory object export (D-78)', () => {
     expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket, DIRECTORY_OBJECT_EXPORT_HOURS: '6', ...outside, DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET: undefined }))
       .toMatchObject({ intervalMs: 6 * HOUR, outside: null });
     expect(directoryObjectExportConfigOf({ DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket, ...outside })!.outside).not.toBeNull();
+  });
+
+  it('a jurisdiction has destinations only where its own bucket is bound, and an outside copy only with its own settings', async () => {
+    const bucket = {} as R2Bucket;
+    const eu = {} as R2Bucket;
+    const on = { DIRECTORY_OBJECT_EXPORT: 'on', DIRECTORY_BACKUPS: bucket };
+    const outside = { DIRECTORY_OBJECT_EXPORT_OUTSIDE_URL: 'https://example.invalid/b', DIRECTORY_OBJECT_EXPORT_OUTSIDE_KEY_ID: 'k', DIRECTORY_OBJECT_EXPORT_OUTSIDE_SECRET: 's' };
+    const euOutside = { DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_URL: 'https://example.invalid/eu', DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_KEY_ID: 'k', DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_SECRET: 's' };
+    expect(directoryObjectExportConfigOf({ ...on, ...outside })!.jurisdictions).toEqual({});
+    // `eu`'s bucket bound: `eu` has a destination; `global`'s outside copy is not lent to it.
+    const euOnly = directoryObjectExportConfigOf({ ...on, ...outside, DIRECTORY_BACKUPS_EU: eu })!;
+    expect(exportDestinationOf(euOnly, 'eu')).toMatchObject({ outside: null });
+    expect(exportDestinationOf(euOnly, 'us')).toBeNull();
+    expect(exportDestinationOf(directoryObjectExportConfigOf({ ...on, ...euOutside, DIRECTORY_BACKUPS_EU: eu })!, 'eu')!.outside).not.toBeNull();
+    // Its own outside settings without its bucket give it nothing, and a jurisdiction is never on without the switch.
+    expect(exportDestinationOf(directoryObjectExportConfigOf({ ...on, ...euOutside })!, 'eu')).toBeNull();
+    expect(directoryObjectExportConfigOf({ DIRECTORY_BACKUPS_EU: eu })).toBeNull();
+
+    // A restore reads a tenant's exports from its own jurisdiction's bucket, never another's.
+    const listed = (name: string) => ({ list: async () => ({ objects: [{ key: name }] }), get: async () => null }) as unknown as R2Bucket;
+    const both = { DIRECTORY_BACKUPS: listed('global-key'), DIRECTORY_BACKUPS_EU: listed('eu-key') };
+    expect(await directoryObjectExportReaderOf(both, 'eu')!.list('')).toEqual(['eu-key']);
+    expect(await directoryObjectExportReaderOf(both, 'global')!.list('')).toEqual(['global-key']);
+    expect(directoryObjectExportReaderOf(both, 'us')).toBeNull();
   });
 
   it('signs as AWS publishes, and the outside sink sends a signed PUT and refuses a refusal', async () => {

@@ -30,6 +30,7 @@
  */
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
 import {
+  DIRECTORY_EXPORT_BUCKET_BINDING,
   DIRECTORY_OBJECT_EXPORT_FORMAT,
   DIRECTORY_OBJECT_EXPORT_PREFIX,
   exportedTables,
@@ -58,9 +59,13 @@ export interface ExportReader {
   get(key: string): Promise<ReadableStream | null>;
 }
 
-/** The bucket exports are written to in the account, or null where none is bound. Needs no switch: an old export is still one. */
-export function directoryObjectExportReaderOf(env: unknown): ExportReader | null {
-  const bucket = Reflect.get((env ?? {}) as object, 'DIRECTORY_BACKUPS') as R2Bucket | undefined;
+/**
+ * The bucket a jurisdiction's exports are written to in the account (`DIRECTORY_EXPORT_BUCKET_BINDING`), or
+ * null where none is bound. Needs no switch: an old export is still one. A tenant in a jurisdiction is read
+ * from its own jurisdiction's bucket only, never from `global`'s (D-78).
+ */
+export function directoryObjectExportReaderOf(env: unknown, jurisdiction: Jurisdiction = 'global'): ExportReader | null {
+  const bucket = Reflect.get((env ?? {}) as object, DIRECTORY_EXPORT_BUCKET_BINDING[jurisdiction]) as R2Bucket | undefined;
   if (!bucket) return null;
   return {
     list: async (prefix) => (await bucket.list({ prefix })).objects.map((o) => o.key),

@@ -7,5 +7,6 @@
   "roles": ["probe", "bind", "sweep", "dispatch"],
   "grants": ["files:land"],
   "outbound": ["api.fixturebox.example"],
-  "credentialFields": [{ "name": "apiKey", "sentTo": ["api.fixturebox.example"] }]
+  "credentialFields": [{ "name": "apiKey", "sentTo": ["api.fixturebox.example"] }],
+  "bindingOptions": [{ "name": "folder", "type": "string", "required": true, "maxLength": 256, "label": "Folder", "description": "The folder whose files land in the scope, as an absolute path" }]
 }
