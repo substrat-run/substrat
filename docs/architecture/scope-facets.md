@@ -291,9 +291,31 @@ scope through the app's door: `POST /tenants/:t/scopes/:s/facet-move` registers 
 since that run may still route it), and `POST …/facet-rollback` rolls a moved scope back while the
 request waits. Registering and rolling back are refused for an app the setting does not name, before the
 app is asked; reading and withdrawing are not, so what was registered can always be seen and stopped.
-Each write is in the admin log with the scope's own answer (`requestScopeFacetMove`,
-`withdrawScopeFacetMove`, `rollBackScopeFacet`). The door's answers are held to one vocabulary,
+Each write is in the admin log twice (`requestScopeFacetMove`, `withdrawScopeFacetMove`,
+`rollBackScopeFacet`): an `asked` row before the app is reached, whose failed write stops the call, then
+the scope's own answer, or `failed`/`failed-<status>` when the call threw, since a refusal or a timeout
+does not prove nothing changed. An `asked` row with no answer after it is a call whose outcome was not
+written; the applied answer still reaches the caller. Each call is bounded, so a stalled deployment
+answers 504 rather than holding the request: the read, the request and the withdrawal at
+`AUDITED_CALL_DEADLINE_MS` (60 s), the rollback at `FACET_ROLLBACK_DEADLINE_MS` (15 minutes, the
+transition lease), since its copy runs inside the call and is as large as the move in was. The door's answers are held to one vocabulary,
 `scope-facet-move.ts` in `@substrat-run/contracts`.
+
+**Waves.** `POST /facet-moves { vertical, tenantIds, action }` asks the same of one app's active primary
+scopes in up to 20 named tenants (a preview or a fork is never moved): `request` registers each move,
+`withdraw` withdraws each one not yet run, `rollback` rolls each moved scope back. A rollback wave
+reads each scope's class first and asks only those a facet serves: one its object still serves answers
+`not-moved` (or `move-registered` while a registration is still held, which a withdraw clears) and is
+neither asked nor logged. Each scope asked goes through the per-scope step above, so each leaves its
+own admin-log rows, and one scope's failure (its deployment unresolved, `failed`) stays in its own
+entry; the answer lists every
+scope's outcome and counts them. A wave over 100 scopes is refused before any is asked, so a wave is
+split by tenants. Nothing records a wave: a wave is the tenants named, so pausing one is withdrawing
+the same tenants, and stopping one is withdrawing them and rolling back what moved. `GET
+/facet-moves/progress?vertical&tenantId…` reads a page of at most 50 of those scopes, each from its
+deployment, as `object`, `registered`, `retrying` (a wake tried and the move did not finish),
+`supervised` or `unreachable` (its deployment unresolved or not answering), with counts and a cursor: progress is asked for, never kept by a pass
+over the fleet.
 
 **Rollback** is the same order the other way: copy from the supervisor into **the scope's own
 object-form object** (the only one its id names: its tombstone, which the load replaces), check,
@@ -308,8 +330,7 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**Not built.** Registering moves in waves (test tenants, a few customers, then waves) and counting
-their progress; a plan for a scope too large for one wake; and the cost of the record's read on every
+**Not built.** A plan for a scope too large for one wake; and the cost of the record's read on every
 call, which a cache would have to bound without letting a route outlive a move.
 
 ## 7. What is not built, and what is not measured
@@ -713,3 +734,60 @@ Without the transport or the modules, nothing is carried, the handle refuses eve
 broker answers a relayed message `no-broker`, as a script that binds none does. Held in local workerd
 (`packages/adapter-cloudflare/broker-facets/`). The router still holds every call (RFC §6.4), so a hop
 fails and is retried there as it does for a broker object.
+
+## 9. The app's routes out of the script's isolate (RFC §6.4)
+
+The script's main module is the platform entry, but it wraps the app's own entry, which `substrat push`
+built with the packages the app pins. Everything in that bundle runs in the script's isolate: the
+generated entry, the app's routes module (`entry.routes`) and its door hooks (`entry.door`). The
+supervisor pins the tenant on every call it forwards (§2), but a route or a hook runs before the
+supervisor is reached. So the tenant in a gated call or a container's public read is still the app's
+claim, and so are the egress gate's tenant line and the lake writer's tenant. RFC §6.4 asks that the
+script's isolate run no code the app wrote.
+
+**Decided: alternative A** (2026-12-17, over B, which replaces app-written routes with a closed
+vocabulary in the model). A's parts:
+
+- **The script.** For an app on Track B the uploader assembles the main module from the platform's own
+  build, as it supplies the sweeper and the broker today. The platform entry, a dispatcher that reads
+  the version's declared operations as data, and the door's sign-in all come from that build. The app's
+  code travels as Text modules: the scope facet and the broker facet as now, plus a **routes facet**
+  holding its routes and door modules, which the CLI packs as it packs the scope facet.
+- **The script's host** is built from the version's declarations as data: manifests, migrations,
+  permissions, jobs, schedules and operation schemas, read from what the push stored. Today the
+  generated entry registers the app's `MODULES` with `CloudflareScopeHost` in the script. The script
+  host never runs those handlers for a supervised scope, since the facet does, but registration takes
+  them. The same holds for the entry's `WORLD`, its `envSpec` and the operation schemas that
+  `mountOperations` parses with. Step one needs a registration the host accepts without code.
+- **The isolate.** The dispatcher verifies the router's assertion and loads the routes facet through
+  the Worker Loader with the id (release, tenant, app). `globalOutbound` is the egress gate, and the env
+  holds only the handles below.
+- **The handles** are loopback entrypoints whose props pin the asserted tenant. They are not RPC
+  targets made in a request, because the loader caches the isolate and keeps the env of its first load.
+  `door`, `stub` and `nodeFor` are RPC on them. **A live read is the one fetch**: workerd cannot
+  serialize a WebSocket across RPC (`DataCloneError`), and through a handle's `fetch` the `101` and its
+  socket pass both hops. A shim on the routes side keeps `door.liveReads(env).subscribe(…)` as the
+  app's API and turns it into that fetch.
+- **The door hooks** (`me`, `admits`, `ownerClaim.onClaimed`, `invites.send` and `cancel`) run in the
+  routes isolate. The platform's door calls them through the routes facet's entrypoint, each with a
+  scope handle pinned to the request's tenant.
+- **The switch** is its own, off everywhere, and applies only to an app whose release declares
+  `substrat.entry.scopes` as `"supervised"` or `"new-supervised"`. For such an app, push refuses an
+  entry that is not the one `renderEntry` renders from its declarations.
+
+What it buys: the platform pins the tenant before any app code runs. Row 33's exit claim and the lake
+writer's tenant become the platform's, and the relay can admit apps the platform did not write. What
+stays: the Worker Loader's isolate boundary, the same one the facets rest on, and an app can still
+forge within its own tenant. What it costs: one isolate per (release, tenant, app) with traffic on its
+own routes (declared operations go straight through the dispatcher), a cold start per tenant after
+eviction (not measured), and one hop inside the process per route call.
+
+**Shown so far:** the WebSocket path, in local workerd (`scope-facets/routes-isolate.test.ts`). The
+fixture's main module loads a routes module as text with no network and an env holding one loopback
+entrypoint pinned to the tenant. Through it, a live read reaches the scope's supervisor; the reader
+gets the scope's pushes, its `ping` is answered, a second socket goes through the same cached isolate,
+and both close. The same `101` returned from an RPC method is refused. Nothing else of A is built. Its
+steps: the uploader's main module with the app's code as text, behind the switch; the split in
+`renderEntry` and the CLI's packing; the dispatcher and the pinned handles; then a workerd proof that a
+route reaches no other tenant's scope, that the network is closed and that only the exit writes the
+tenant claim, and after it TEST.
