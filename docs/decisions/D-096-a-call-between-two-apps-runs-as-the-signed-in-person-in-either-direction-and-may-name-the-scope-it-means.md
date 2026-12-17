@@ -22,7 +22,7 @@ tracking: ["#3161", "#3436"]
 > in-memory cache, at most 60 seconds, and 10 seconds was chosen. A rebind therefore takes effect after KV's
 > propagation plus that cache, which is accepted because bindings change very rarely. A KV miss must not
 > fall back to a synchronous directory read. Built in
-> [#4727](https://github.com/substrat-run/substrat/pull/4727), open on this date.
+> [#4727](https://github.com/substrat-run/substrat/pull/4727).
 
 **An app calls another as itself, or as the person signed in to it.** The dependency says which, per
 contract, and as itself is the default (D-89). Both work the same way whichever app is the plugin and

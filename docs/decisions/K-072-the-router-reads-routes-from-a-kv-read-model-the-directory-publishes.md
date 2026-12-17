@@ -25,8 +25,7 @@ tracking: ["#3395"]
 > That path reads this read model and never the control plane's `ControlPlaneDO` directly. It keeps its own
 > in-memory cache of at most 60 seconds, 10 chosen, so a rebind takes effect after KV's propagation plus the
 > cache. A KV miss does not fall back to a synchronous directory read, which is an exception to "the
-> directory answers every miss" below. Built in [#4727](https://github.com/substrat-run/substrat/pull/4727),
-> open on this date.
+> directory answers every miss" below. Built in [#4727](https://github.com/substrat-run/substrat/pull/4727).
 
 **The control plane's directory object leaves the request path.** The directory publishes what
 the router needs to Workers KV, and the router reads memory → KV → the directory. The directory
