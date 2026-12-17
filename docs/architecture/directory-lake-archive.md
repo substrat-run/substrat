@@ -32,7 +32,10 @@ beside its projection, the whole source row sealed under its owner's archive key
   by the host's `SecretBox`, the same box the per-subject erasure keys use (#37).
 - **Shredded per owner.** `HostAdmin.shredAdminArchive` destroys one owner's key and keeps a tombstone,
   audited in both logs: every archived row of that owner, in every lake file that holds it, is
-  unreadable for good, and no later row is sealed readable. Nothing calls it on its own.
+  unreadable for good, and no later row is sealed readable.
+- **As long as the tenant.** The owner decided on 2026-12-17 that a tenant's archive lives as long as
+  the tenant. `reapTenant`, the irreversible last step of a tenant's deletion, destroys the tenant's
+  key in the same transaction and keeps the tombstone. The platform's key is shredded by no path.
 - **Never shipped half.** A batch the host cannot seal ships nothing and stays queued.
 
 ## How the directory knows the archive is whole
@@ -108,7 +111,8 @@ without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
 already in the lake keep their sealed copies, which only the directory's keys open. Switching it on
 again starts a new walk from row 0.
 
-**Not part of this runbook.** Shredding an owner's archive is the owner's decision, and has no switch.
+**Not part of this runbook.** A tenant's archive is shredded by its reap, and by nothing else; there is
+no staff route to `shredAdminArchive` yet.
 
 ## The admin log's window
 
