@@ -382,7 +382,7 @@ access**, picks the app, how far back the developer may read (at most 7 days) an
 access lasts (at most 7 days), and writes a reason. The page then shows a link to send the
 developer. The access ends on its own; **End now** ends it sooner.
 
-The developer opens the link in their own team, types the trace id and when the request was made,
+An owner or admin of the developer's team opens the link there, types the trace id and when the request was made,
 and the trace opens in the same panel as your own. They see only their app's part of it: the
 operations it ran, their outcomes, durations and times, never what a record holds, and nothing
 from your other apps. A trace from before the window you picked, or a read after the access

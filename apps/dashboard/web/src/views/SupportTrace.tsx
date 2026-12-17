@@ -16,9 +16,14 @@ import { TraceSlideOver } from './TraceSlideOver';
  * grant has ended, for a request older than it reaches back, or by a team that no longer publishes
  * the app — the page says what the plane said.
  */
-export function SupportTrace({ teamId, grantorTeamId, grantId, traceId: initialTrace = '', at: initialAt = '' }: {
+export function SupportTrace({ teamId, grantorTeamId, grantId, traceId: initialTrace = '', at: initialAt = '', canRead }: {
   /** This team: the one that publishes the app the grant was given to. */
   teamId: string;
+  /**
+   * A hint from the caller's role for what to draw: owners and admins read under a grant, members
+   * do not (the owner's decision, 2026-12-17). The plane is the gate.
+   */
+  canRead: boolean;
   grantorTeamId: string;
   grantId: string;
   traceId?: string;
@@ -39,19 +44,23 @@ export function SupportTrace({ teamId, grantorTeamId, grantId, traceId: initialT
         Another team gave your app's developer a read of its traces for a while. You see how one request went through your
         app — operations, outcomes and times, never what a record holds — and each read is recorded in that team's audit log.
       </div>
-      <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', fontSize: 12.5, rowGap: 6 }}>
-          <span style={{ color: 'var(--text-tertiary)' }}>Granting team</span>
-          <span style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{grantorTeamId}</span>
-          <span style={{ color: 'var(--text-tertiary)' }}>Grant</span>
-          <span style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{grantId}</span>
+      {!canRead ? (
+        <div role="status" style={{ ...card, padding: 20 }}>Ask a team owner or admin to read this trace: only they read under a support grant.</div>
+      ) : (
+        <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '120px 1fr', fontSize: 12.5, rowGap: 6 }}>
+            <span style={{ color: 'var(--text-tertiary)' }}>Granting team</span>
+            <span style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{grantorTeamId}</span>
+            <span style={{ color: 'var(--text-tertiary)' }}>Grant</span>
+            <span style={{ fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}>{grantId}</span>
+          </div>
+          <Input label="Trace id" mono placeholder="4bf92f3577b34da6a3ce929d0e0e4736" value={traceId} onChange={(e) => setTraceId(e.target.value)} />
+          <Input label="When the request was made" hint="UTC unless you add a zone." error={timeError} placeholder="2026-12-17 09:30" value={at} onChange={(e) => setAt(e.target.value)} />
+          <div>
+            <Button disabled={!trace || atMs === null} onClick={() => atMs !== null && setOpen({ traceId: trace, atMs })}>Read the trace</Button>
+          </div>
         </div>
-        <Input label="Trace id" mono placeholder="4bf92f3577b34da6a3ce929d0e0e4736" value={traceId} onChange={(e) => setTraceId(e.target.value)} />
-        <Input label="When the request was made" hint="UTC unless you add a zone." error={timeError} placeholder="2026-12-17 09:30" value={at} onChange={(e) => setAt(e.target.value)} />
-        <div>
-          <Button disabled={!trace || atMs === null} onClick={() => atMs !== null && setOpen({ traceId: trace, atMs })}>Read the trace</Button>
-        </div>
-      </div>
+      )}
       {open && (
         <TraceSlideOver
           key={`${open.traceId}@${open.atMs}`}

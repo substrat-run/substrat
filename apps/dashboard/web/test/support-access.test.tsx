@@ -103,7 +103,7 @@ const VIEW: TraceView = {
 
 it('reads the trace under the grant the link names, at the time typed, and shows only what came back', async () => {
   const read = vi.spyOn(api, 'supportTrace').mockResolvedValue({ grant: { id: 'G-LIVE', tenantId: 'TEAM-A', vertical: 'helpdesk', readsFrom: iso(NOW - 24 * HOUR), expiresAt: iso(NOW + 24 * HOUR) }, trace: VIEW });
-  await act(async () => root.render(<SupportTrace teamId="TEAM-DEV" grantorTeamId="TEAM-A" grantId="G-LIVE" />));
+  await act(async () => root.render(<SupportTrace teamId="TEAM-DEV" grantorTeamId="TEAM-A" grantId="G-LIVE" canRead />));
   expect(disabled(button('Read the trace')!)).toBe(true);
 
   const [trace, at] = [...container.querySelectorAll('wa-input')];
@@ -121,10 +121,18 @@ it('reads the trace under the grant the link names, at the time typed, and shows
 
 it('says what the plane refused', async () => {
   vi.spyOn(api, 'supportTrace').mockRejectedValue(new ApiError(403, 'The support grant has expired.', null));
-  await act(async () => root.render(<SupportTrace teamId="TEAM-DEV" grantorTeamId="TEAM-A" grantId="G-LIVE" traceId={VIEW.traceId} at="2026-12-17T10:00:00Z" />));
+  await act(async () => root.render(<SupportTrace teamId="TEAM-DEV" grantorTeamId="TEAM-A" grantId="G-LIVE" traceId={VIEW.traceId} at="2026-12-17T10:00:00Z" canRead />));
   await act(async () => button('Read the trace')!.click());
   await settle();
   expect(document.body.textContent).toContain('The support grant has expired.');
+});
+
+it('asks a member of the developer team to find an owner or admin, and offers no read', async () => {
+  const read = vi.spyOn(api, 'supportTrace');
+  await act(async () => root.render(<SupportTrace teamId="TEAM-DEV" grantorTeamId="TEAM-A" grantId="G-LIVE" traceId={VIEW.traceId} at="2026-12-17T10:00:00Z" canRead={false} />));
+  expect(container.textContent).toContain('Ask a team owner or admin to read this trace');
+  expect(button('Read the trace')).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
 });
 
 it('reads a time with no zone as UTC and refuses one that is not a time', () => {

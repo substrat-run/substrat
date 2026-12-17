@@ -1319,6 +1319,7 @@ export function App() {
           grantId={route.support.grant}
           traceId={route.support.trace}
           at={route.support.at}
+          canRead={isTeamAdmin}
         />
       ) : null}
 
