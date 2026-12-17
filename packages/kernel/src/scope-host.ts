@@ -1426,6 +1426,11 @@ export interface ReconcileOutcome {
    * reads as none, so an install the directory holds bindings to is reconciled again.
    */
   contracts?: string[];
+  /**
+   * #4795: the tenant's entitlements the reconcile delivered (`seatedEntitlementsOf`). Absent reads as
+   * unknown: the install is reconciled again.
+   */
+  entitlements?: string[];
 }
 
 export type MigrateScopeOutcome =
@@ -3681,6 +3686,11 @@ export interface HostAdmin {
    * what the provision reconcile compares each install's recorded list with. Recorded as an admin read.
    */
   contractBindingTargets(actor: PlatformActorId): Promise<ContractBindingsOfTarget[]>;
+  /**
+   * #4795: every tenant's entitlements in one read, for the sweep to tell which installs hold another
+   * list than their tenant does. A tenant holding none has no row.
+   */
+  fleetEntitlements(actor: PlatformActorId): Promise<(EntitlementGrant & { tenantId: TenantId })[]>;
 
   // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
 

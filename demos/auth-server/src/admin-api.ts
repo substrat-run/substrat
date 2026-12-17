@@ -1,3 +1,4 @@
+import { localPeople, type People } from './people.js';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { substratError } from '@substrat-run/contracts';
@@ -139,6 +140,8 @@ export interface OAuthClientAdminApi {
 export interface AdminApiDeps {
   /** This issuer's SQLite. */
   sql: SqlExec;
+  /** Where a person's rows are (K-71); the issuer's own SQLite when absent. */
+  people?: People;
   /** Resolve the session behind a request's cookies, or null. */
   session(headers: Headers): Promise<SessionSubject | null>;
   /** The live merge of worker env + delivered per-instance config. */
@@ -309,42 +312,6 @@ async function pluginCall(fn: () => Promise<unknown>): Promise<unknown> {
 /** SQLite's own clock, in the epoch-ms Better Auth stores dates as. */
 const NOW_MS = "cast(unixepoch('subsecond') * 1000 as integer)";
 
-/**
- * Whether an `account` row is actually a way in — as a PREDICATE over the hash, never the hash.
- * The answer the screen and the unlink guard both need is "is there a password", and selecting
- * the column to work it out would put a bcrypt hash in a variable one careless `c.json(row)`
- * away from the wire.
- *
- * Only a `credential` row can be false today: an upstream row exists because somebody completed
- * a round trip with that provider. Deliberately NOT narrowed further to the providers this
- * issuer currently offers — disabling a provider leaves its `account` rows alone on purpose
- * (see the provider delete above), and re-enabling it restores those sign-ins, so treating a
- * disabled provider's row as "not a way in" would turn a reversible state into a permitted,
- * irreversible unlink.
- */
-const METHOD_IS_USABLE = "(provider_id <> 'credential' OR (password IS NOT NULL AND password <> ''))";
-
-interface SignInMethodRow {
-  id: string;
-  provider_id: string;
-  account_id: string;
-  created_at: number | null;
-  usable: number;
-}
-
-/**
- * One person's `account` rows, in the shape both the read and the unlink need. One reader, so
- * the screen's idea of "this cannot be removed" and the server's refusal cannot drift apart.
- */
-function readSignInMethods(sql: SqlExec, userId: string): SignInMethodRow[] {
-  return sql
-    .exec(
-      `SELECT id, provider_id, account_id, created_at, ${METHOD_IS_USABLE} AS usable
-         FROM account WHERE user_id = ? ORDER BY created_at ASC`,
-      userId,
-    )
-    .toArray() as unknown as SignInMethodRow[];
-}
 
 /**
  * Refuse a client write whose `signIn` policy is not one (`src/sign-in-policy.ts`).
@@ -563,6 +530,7 @@ function parsedBody<T>(schema: z.ZodType<T>, value: unknown): T {
 
 export function createAdminApi(deps: AdminApiDeps): Hono {
   const app = new Hono();
+  const people = deps.people ?? localPeople(deps.sql);
 
   /** The gate. Identical to the dashboard's own: a Better Auth session holding `admin`. */
   app.use('*', async (c, next) => {
@@ -1239,7 +1207,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * the right revocation — `userinfo` authenticates a bearer token against its own row, so a
    * token outliving its client would keep reading user data.
    */
-  app.delete('/clients/:clientId', (c) => {
+  app.delete('/clients/:clientId', async (c) => {
     const clientId = c.req.param('clientId');
     if (!readClientRow(deps.sql, clientId)) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
     /**
@@ -1253,6 +1221,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         message: `'${CONSOLE_CLIENT_ID}' is the ${CONSOLE_CLIENT_NAME.toLowerCase()}, not a registered application — disable it instead, which restores this issuer's plain sign-in screen`,
       });
     }
+    // What its people hold of it first, wherever each is (K-71), so a forget that throws leaves
+    // the client here and a retry reaches it again (`forgetThenRemove`); on one object this is
+    // the delete below, done early.
+    await people.everywhere('forgetClient', clientId);
     for (const table of ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent']) {
       deps.sql.exec(`DELETE FROM "${table}" WHERE client_id = ?`, clientId);
     }
@@ -1277,13 +1249,13 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * because the screen has to be able to say "this account has a password" — the fact, never
    * the hash — and `usable` is that fact, in the one shape a browser can be told it.
    */
-  app.get('/users/:userId/sign-in-methods', (c) => {
+  app.get('/users/:userId/sign-in-methods', async (c) => {
     const userId = c.req.param('userId');
-    const user = deps.sql.exec('SELECT id FROM user WHERE id = ?', userId).toArray();
+    const found = await people.ofUser(userId, 'signInMethods', userId);
     // 404 rather than an empty list: "no such person" and "a person with no way in" are
     // different answers, and the second one is a real state an operator has to be able to see.
-    if (user.length === 0) throw new HTTPException(404, { message: `unknown user '${userId}'` });
-    const rows = readSignInMethods(deps.sql, userId);
+    if (!found?.exists) throw new HTTPException(404, { message: `unknown user '${userId}'` });
+    const { rows } = found;
     return c.json({
       methods: rows.map((row) => ({
         id: row.id,
@@ -1320,26 +1292,25 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * time; ending what they are in the middle of is `revoke-user-sessions`, a separate verb an
    * operator may or may not mean — and doing both from one button would take the choice away.
    */
-  app.delete('/users/:userId/sign-in-methods/:accountId', (c) => {
+  app.delete('/users/:userId/sign-in-methods/:accountId', async (c) => {
     const userId = c.req.param('userId');
     const accountId = c.req.param('accountId');
-    const rows = readSignInMethods(deps.sql, userId);
-    // Same distinction the read makes: an unknown person and a person with nothing to remove
-    // are different answers, and only the first is a 404 on the user.
-    if (rows.length === 0) {
-      const user = deps.sql.exec('SELECT id FROM user WHERE id = ?', userId).toArray();
-      if (user.length === 0) throw new HTTPException(404, { message: `unknown user '${userId}'` });
-    }
-    const target = rows.find((row) => row.id === accountId);
-    if (!target) throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
-    const othersUsable = rows.some((row) => row.id !== accountId && Boolean(row.usable));
-    if (Boolean(target.usable) && !othersUsable) {
+    // The guard runs inside the operation, where the person is, so it and the delete are one
+    // step there (`removeSignInMethod`); an id carrying no partition is nobody, as on the read.
+    const outcome = (await people.ofUser(userId, 'removeSignInMethod', userId, accountId)) ?? { refused: 'no-user' as const };
+    if ('refused' in outcome) {
+      // Same distinction the read makes: an unknown person and a person with nothing to remove
+      // are different answers, and only the first is a 404 on the user.
+      if (outcome.refused === 'no-user') throw new HTTPException(404, { message: `unknown user '${userId}'` });
+      if (outcome.refused === 'not-theirs') throw new HTTPException(404, { message: `'${userId}' has no sign-in method '${accountId}'` });
       throw new HTTPException(409, {
         message:
           'this is their only way to sign in — set a password or connect another provider first, or remove the account itself',
       });
     }
-    deps.sql.exec('DELETE FROM account WHERE id = ? AND user_id = ?', accountId, userId);
+    const { removed } = outcome;
+    // On a partitioned issuer the account was reachable by its provider through a claim (K-71).
+    await people.release('provider-account', `${removed.provider_id}:${removed.account_id}`, userId);
     return c.json({ removed: accountId });
   });
 

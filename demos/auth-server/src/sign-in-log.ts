@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { SqlExec } from './introspect.js';
-import { recordLogin } from './user-activity.js';
+import { localPeople, type People } from './people.js';
 
 /**
  * WHAT HAPPENED when someone tried to sign in — the issuer's own record of the attempts it
@@ -443,11 +443,17 @@ export function attributedSignInOf(context: object): string | null {
  * A `succeeded` row naming an account is also that account's login (`user-activity.ts`), kept
  * past the log's retention. A `succeeded` callback with no account is a LINK, which signs
  * nobody in, so it is not counted.
+ *
+ * The log is the issuer's own; the login is the person's, kept where they are (`people`, K-71).
+ * Neither may cost anyone a sign-in, so the login is not waited for, and a failure is dropped as
+ * `recordLogin` drops its own.
  */
-export function signInLoggerFor(sql: SqlExec): SignInLogger {
+export function signInLoggerFor(sql: SqlExec, people: People = localPeople(sql)): SignInLogger {
   return (attempt) => {
     recordSignInAttempt(sql, attempt);
-    if (attempt.outcome === 'succeeded' && attempt.userId) recordLogin(sql, attempt.userId);
+    if (attempt.outcome === 'succeeded' && attempt.userId) {
+      people.ofUser(attempt.userId, 'recordLogin', attempt.userId).catch(() => undefined);
+    }
   };
 }
 
