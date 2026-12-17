@@ -793,7 +793,7 @@ import {
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
-import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
+import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -1375,6 +1375,7 @@ export interface ControlPlaneStub {
   recordWireAuth(row: DeploymentWireAuth, audit: AdminEntry): Promise<boolean>;
   recordWireWalk(audit: AdminEntry): Promise<void>;
   wireDownChannel(): Promise<WireDownChannelRecord | null>;
+  outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -12076,6 +12077,11 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       recordOutsideConnectorRelease: async (actor, entry) => {
         await this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry);
+      },
+      outsideConnectorReleases: async (actor, filter) => {
+        const records = await this.cp.outsideConnectorReleases(filter);
+        await this.recordAccess(actor, 'outsideConnectorReleases', { tenantId: null }, filter, records.length);
+        return records;
       },
       revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
         const holders = await this.directory('revokeOutsideReleaseUnlessSelected', entry.provider, entry.digest, OUTSIDE_RELEASE_HOLDERS_MAX,
