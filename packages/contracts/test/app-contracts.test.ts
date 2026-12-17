@@ -91,6 +91,14 @@ describe('appContractsOf — the declaration, rendered into model.json (app-cont
     expect(required(uses!['@todo/lists@1']!.operations!.page!.output)).toEqual(['id']);
   });
 
+  // D-89 (owner decision 2026-12-17): an app may run without a contract it uses.
+  it('writes a use optional only when it is, and the parse a push applies keeps it', () => {
+    const { uses } = appContractsOf(todoOps, { uses: { '@todo/lists@1': { ...notesUse, optional: true }, '@todo/other@1': notesUse } });
+    expect(uses!['@todo/lists@1']).toMatchObject({ optional: true });
+    expect(uses!['@todo/other@1']).not.toHaveProperty('optional');
+    expect(emittedModel.parse(JSON.parse(JSON.stringify(emitModel({}, { appContracts: { uses } })))).uses).toEqual(uses);
+  });
+
   it('leaves a model that declares no contract unchanged', () => {
     expect(appContractsOf(todoOps, {})).toEqual({});
     expect(Object.keys(emitModel({}, { appContracts: {} }))).toEqual(['entities']);
@@ -108,6 +116,7 @@ describe('appContractsOf — the declaration, rendered into model.json (app-cont
       /uses @todo\/lists@1 made.payload is outside the comparable subset at meta/,
     ],
     ['a plugin that uses nothing', { plugin: true, offers: { '@notes/notes@1': { operations: { make: 'todo/make' } } } }, /a plugin uses at least one contract/],
+    ['a plugin with an optional use', { plugin: true, uses: { '@todo/lists@1': { ...notesUse, optional: true } } }, /a plugin's use is never optional: .*\(@todo\/lists@1\)/],
   ] as const)('refuses %s', (_, declared, message) => {
     expect(() => appContractsOf(todoOps, declared)).toThrow(message);
   });
@@ -126,6 +135,7 @@ describe('emittedModel — what substrat push and the deploy parse refuse in a m
     ],
     ['an offered operation that names none', { offers: { '@todo/lists@1': { operations: { r: resolve } } } }, /"r","operation"\],"message":"Invalid input: expected string/],
     ['a plugin that uses nothing', { plugin: true }, /a plugin uses at least one contract/],
+    ['a plugin with an optional use', { plugin: true, uses: { '@todo/lists@1': { operations: { resolve }, optional: true } } }, /a plugin's use is never optional/],
     ['a plugin marker that is not true', { plugin: false, uses: { '@todo/lists@1': { operations: { resolve } } } }, /"path":\["plugin"\],"message":"Invalid input: expected true"/],
   ])('refuses %s', (_, fields, message) => {
     const r = emittedModel.safeParse({ entities: {}, ...fields });
@@ -195,6 +205,29 @@ describe('an entity other apps keep copies of (K-75)', () => {
     // Another app's copy starts from the list, so the binding admits that call with the list's key.
     expect(offersDeclaredBy(ops, offer())).toEqual({ offers: [{ contract: name, operations: ['crm/list'], permissions: ['account:read'], copied: ['crm.created', 'crm.deleted', 'crm.moved', 'crm.renamed'] }] });
     expect(() => emitModel({}, { exports: exported.slice(1), appContracts: offer() })).toThrow(/whose events crm.created this app does not export/);
+  });
+
+  // D-89 (row 14 step 3-3): an offered operation's personal fields, which a use without personal data
+  // is answered without: the entity's own, found, and the rest named on the offer.
+  it("withholds the fields the entity an offered operation is about declares personal, and those the offer names", () => {
+    const withPage = { ...ops, 'crm/page': { input: z.object({}), output: fields, permission: 'account:read', paged: { over: { entity: 'account', sortable: ['name'] } } } };
+    const offered = (personal?: Record<string, string[]>, contract = name) =>
+      appContractsOf(withPage, { offers: { [contract]: { operations: { call: 'crm/call', page: 'crm/page', list: 'crm/list-plain' }, ...(personal ? { personal } : {}) } } }, entities);
+    const members = offered({ list: ['name'] }).offers![name]!.operations!;
+    expect([members.call!.personal, members.page!.personal, members.list!.personal]).toEqual([['phone'], ['phone'], ['name']]);
+    expect(offersDeclaredBy(withPage, offered()).offers[0]!.personal).toEqual([
+      { operation: 'crm/call', fields: ['phone'] },
+      { operation: 'crm/page', fields: ['phone'], paged: true },
+    ]);
+    expect(() => offered({ list: ['phone'] })).toThrow(/names personal field\(s\) phone, which its output does not carry/);
+    expect(() => offered({ gone: ['name'] })).toThrow(/personal fields of gone, which it serves by no operation/);
+    // A column the entity names in snake_case is found under the output's camelCase spelling.
+    const contacts = { 'crm/contacts': { input: z.object({}), output: z.object({ id: z.string(), displayName: z.string() }), permission: 'account:read', paged: { over: { entity: 'contact', sortable: ['id'] } } } };
+    const contact = { table: 'crm_contacts', fields: z.object({ id: z.string(), display_name: z.string() }), erasable: ['display_name'] };
+    expect(appContractsOf(contacts, { offers: { [name]: { operations: { contacts: 'crm/contacts' } } } }, { contact }).offers![name]!.operations!.contacts!.personal).toEqual(['displayName']);
+    // The platform's people contract withholds nothing (K-63).
+    expect(offered(undefined, 'identity.person@1').offers!['@substrat/identity.person@1']!.operations!.call!.personal).toBeUndefined();
+    expect(() => offered({ list: ['name'] }, 'identity.person@1')).toThrow(/the people contract withholds nothing/);
   });
 
   it.each([
