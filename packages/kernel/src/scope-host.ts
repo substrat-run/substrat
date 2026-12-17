@@ -11,6 +11,7 @@ import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannel
 import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
+import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
@@ -3138,6 +3139,14 @@ export interface HostAdmin {
    * reap reads it to know whether the scope has a studio workspace to delete with it. Access-logged (K-24).
    */
   studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
+  /**
+   * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
+   * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
+   * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
+   * admin log, which may keep only a window: what the parity reading judges a pass receipt's kind from.
+   * Access-logged (K-24).
+   */
+  passReceiptPrior?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
   /**
    * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
    * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.

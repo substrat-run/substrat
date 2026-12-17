@@ -332,6 +332,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'OutsideStopped',
   'PARENT_SCOPE_META_KEY',
+  // K-70: the row before each provision receipt, a record both adapters' directories carry.
+  'PASS_RECEIPT_RECORDS_DDL',
   // D-85: the pass-record switch — the uploader binds it, the scope object reads it.
   'PASS_RECORDS_BINDING',
   'PASS_RECORDS_ON',
@@ -1349,6 +1351,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycleFlow',
   'readOperationSeries',
   'readOutsideConnectorReleases',
+  'readPassReceiptPrior',
   'readPendingPlatformRequest',
   'readPendingPlatformRequestPage',
   // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.

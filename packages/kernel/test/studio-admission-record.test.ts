@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
-import { ALL_ADMIN_RECORD_CATCH_UPS, OUTSIDE_CONNECTOR_RELEASES_DDL, SCOPE_STUDIO_ADMISSIONS_DDL, STORE_DRIVER_DEPLOY_RECORDS_DDL, WIRE_WALK_PASSES_DDL, adminRecordCatchUpsOf, readStudioAdmission, type SwitchSql } from '../src/index.js';
+import { ALL_ADMIN_RECORD_CATCH_UPS, OUTSIDE_CONNECTOR_RELEASES_DDL, SCOPE_STUDIO_ADMISSIONS_DDL, STORE_DRIVER_DEPLOY_RECORDS_DDL, WIRE_WALK_PASSES_DDL, PASS_RECEIPT_RECORDS_DDL, adminRecordCatchUpsOf, readStudioAdmission, type SwitchSql } from '../src/index.js';
 
 /**
  * K-70: a scope's studio admission as a record of its own, so a reap still deletes the workspace of a
@@ -20,6 +20,7 @@ describe('the studio admission record (K-70)', () => {
     db.exec(OUTSIDE_CONNECTOR_RELEASES_DDL);
     db.exec(STORE_DRIVER_DEPLOY_RECORDS_DDL);
     db.exec(WIRE_WALK_PASSES_DDL);
+    db.exec(PASS_RECEIPT_RECORDS_DDL);
     const sql: SwitchSql = {
       all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],
       run: (q, ...p) => void db.prepare(q).run(...p),
