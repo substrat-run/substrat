@@ -879,25 +879,36 @@ uploader puts the platform's routes module (`substrat-platform-routes.js`, built
 `tools/platform-entry-emit.mts` from adapter-cloudflare's `supplied-routes.ts`, 9 KB) between the
 platform entry and the app's entry:
 
-- For every request but the control plane's it reads the routed node with the same `readRoutedNode`
+- For every request but the control plane's and the door's it reads the routed node with the same `readRoutedNode`
   check the platform entry makes, before any of the app's code runs, and hands the request to the routes
   facet with contracts' `dispatchToRoutesFacet` (the core vertical-host's `routesFacetDispatch` runs
   too). The facet is loaded through the scope facet's loader under (the version, the tenant, the app,
   from the platform's `SUBSTRAT_VERSION_ID` and `SUBSTRAT_VERTICAL`), under the release's own
   compatibility, with no network and no binding but the two handles.
 - An answer marked unmatched goes on to the app's entry with its body, and so does a request no router
-  asserted or whose assertion does not hold, which the entry answers as it does today.
+  asserted or whose assertion does not hold, which the entry answers as it does today. When the body
+  came back, the request handed on is a new one, and it keeps what the platform entry recorded of the
+  one it stands for: the invocation stamp, so the app's own log writes no second line, and the caller
+  the wire gate verified (`ROUTES_CARRIED_REQUEST_RECORDS`).
+- The door's own paths (`ROUTES_DOOR_PATHS` in contracts: sign-in, `/api/me`, the owner claim, invites,
+  unbinding, files) go to the app's entry unasked, whatever the method, because the generated entry
+  mounts the door ahead of the app's routes; a route that would match one never sees it. vertical-host's
+  suite holds the list equal to what a door with every option mounts.
 - The handles are the module's own entrypoints (`SubstratRoutesLive`, `SubstratRoutesDoor`), so their
   props are the platform's. They forward to the handle classes the app's entry registers
   (`registerRoutesDoor`), as the supplied broker forwards to the broker the entry registered; an entry
-  that registers none has its routes refused.
+  that registers none has its routes refused. **That registration is a temporary bridge**: the door is
+  built by the app's entry, in the script, so the platform reaches it through a `Symbol.for` key the
+  entry writes. It goes when the script's host is built from the version's declarations and the
+  platform builds the door itself.
 - The door hooks reach the same isolate through the loader the module publishes
   (`routesFacetHooksFrom`), over the script's own env and loopback exports.
 
 Shown on workerd as uploaded (`control-plane-api/test/platform-entry.workerd.test.ts`): a routed request
 reaches the route with the asserted node, without the router's header, a door pinned to the asserted
 tenant, no network and no binding but the handles, and a platform header the route sets does not come
-back out; an unmatched request reaches the app's entry with its body; the control plane's path, an
+back out; an unmatched request reaches the app's entry with its body and the platform's stamp, written
+as one invocation line; the control plane's path, the door's paths though a route claims them, an
 unrouted request and a forged assertion never reach the routes; a door hook in the routes isolate
 invokes back through the scope it is handed. What still runs in the script's isolate is the app's own
 entry, which builds the door: until the script's host is built from the version's declarations, the

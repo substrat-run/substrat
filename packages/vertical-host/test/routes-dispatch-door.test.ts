@@ -63,7 +63,8 @@ describe('an unmatched request rebuilt with its body is the request the platform
   it('carries the invocation stamp, so the app\'s own log finds it and writes no second line', async () => {
     const seen: { before?: string; after?: string } = {};
     const handler = withInvocationLog({
-      async fetch(request: Request) {
+      async fetch(incoming) {
+        const request = incoming as unknown as Request;
         seen.before = invocationStampOf(request)?.invocationId;
         const outcome = await dispatchToRoutesFacet(request, node, async (forwarded) =>
           new Response(forwarded.body, { headers: { [ROUTES_UNMATCHED_HEADER]: '1' } }),
@@ -73,7 +74,7 @@ describe('an unmatched request rebuilt with its body is the request the platform
         expect(outcome.onward).not.toBe(request);
         return new Response(await outcome.onward.text());
       },
-    });
+    }) as unknown as { fetch(request: Request, env: object, ctx: unknown): Promise<Response> };
     const res = await handler.fetch(new Request('https://acme.example/api/ops', { method: 'POST', body: 'hello' }), {}, {
       waitUntil: () => undefined,
       passThroughOnException: () => undefined,

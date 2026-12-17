@@ -67,7 +67,7 @@ export interface RoutesFacetDispatchDeps<E extends object> {
 /**
  * The app's routes, in the routes facet. Mount it where the generated entry mounts `mountRoutes`:
  * behind the door's own routes, ahead of the declared operations and the catch-alls. A control plane's
- * call (`/internal/*`) is never handed to it. What it hands the facet, and how an unmatched answer's
+ * call (`/internal/*`) and a path of the door's (contracts' `ROUTES_DOOR_PATHS`) are never handed to it. What it hands the facet, and how an unmatched answer's
  * body comes back, is contracts' `dispatchToRoutesFacet`, which the platform's own routes module runs
  * too.
  *
