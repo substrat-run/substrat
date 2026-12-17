@@ -165,26 +165,39 @@ describe("a partitioned issuer's own person rows", () => {
   });
 
   it("forgets a removed client's tokens, consents and activity in every partition", async () => {
-    const home = await homeOf(PERSON.email);
-    const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(PERSON.email) as { id: string }).id;
-    const held = (clientId: string) =>
-      partitionDbs.map(
-        (db) =>
-          (db.prepare('SELECT count(*) AS n FROM user_client_activity WHERE client_id = ?').get(clientId) as { n: number }).n +
-          (db.prepare('SELECT count(*) AS n FROM oauth_consent WHERE client_id = ?').get(clientId) as { n: number }).n,
-      );
-    for (const clientId of ['removed-client', 'kept-client']) {
-      await people.ofUser(id, 'recordClientToken', id, clientId);
-      home
-        .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
-        .run(`consent-${clientId}`, clientId, id);
+    // Two people in two partitions, each holding every kind of row for two clients.
+    const adaPartition = partitionOf(await hashedBucket(PERSON.email), COUNT);
+    let kit = '';
+    for (let n = 0; !kit; n += 1) if (partitionOf(await hashedBucket(`kit${n}@people.test`), COUNT) !== adaPartition) kit = `kit${n}@people.test`;
+    await auth.api.signUpEmail({ body: { email: kit, password: 'people-pass-9', name: 'Kit' } });
+    for (const email of [PERSON.email, kit]) {
+      const home = await homeOf(email);
+      const id = (home.prepare('SELECT id FROM user WHERE email = ?').get(email) as { id: string }).id;
+      for (const clientId of ['removed-client', 'kept-client']) {
+        const tag = `${clientId}-${id}`;
+        await people.ofUser(id, 'recordClientToken', id, clientId);
+        home
+          .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+          .run(`consent-${tag}`, clientId, id);
+        home
+          .prepare("INSERT INTO oauth_refresh_token (id, token, client_id, user_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, 0, 0, '[]')")
+          .run(`refresh-${tag}`, `refresh-token-${tag}`, clientId, id);
+        // An access token names its refresh token, so the forget must take it first.
+        home
+          .prepare("INSERT INTO oauth_access_token (id, token, client_id, user_id, refresh_id, expires_at, created_at, scopes) VALUES (?, ?, ?, ?, ?, 0, 0, '[]')")
+          .run(`access-${tag}`, `access-token-${tag}`, clientId, id, `refresh-${tag}`);
+      }
     }
-    expect(held('removed-client').reduce((a, b) => a + b)).toBe(2);
+    const TABLES = ['oauth_access_token', 'oauth_refresh_token', 'oauth_consent', 'user_client_activity'];
+    const held = (clientId: string) =>
+      partitionDbs.map((db) => TABLES.map((t) => (db.prepare(`SELECT count(*) AS n FROM ${t} WHERE client_id = ?`).get(clientId) as { n: number }).n));
+    const keptBefore = held('kept-client');
+    expect(held('removed-client').filter((counts) => counts.every((n) => n > 0))).toHaveLength(2);
 
     await people.everywhere('forgetClient', 'removed-client');
 
-    expect(held('removed-client')).toEqual([0, 0, 0, 0]);
-    expect(held('kept-client').reduce((a, b) => a + b)).toBe(2);
+    expect(held('removed-client').flat().every((n) => n === 0)).toBe(true);
+    expect(held('kept-client')).toEqual(keptBefore);
   });
 
   it('forgets removed clients before removing them, so a failed forget leaves them to retry', async () => {
