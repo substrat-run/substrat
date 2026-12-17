@@ -191,6 +191,29 @@ describe('applyWireSettings', () => {
     expect((await applyWireSettings(older.api, SCRIPT, wanted, { apply: true, identity: { ...ID, versionId: 'V1' } })).outcome).toBe('updated');
   });
 
+  it('a read that lags the write is read again on the endpoint’s schedule: `updated` once it holds the write, `verify` if it never does', async () => {
+    /** An endpoint whose first `stale` reads after the write answer what it held before (a write that landed). */
+    const lagging = (stale: number, rereadAfterWriteMs?: readonly number[]): WireSettingsApi => {
+      const fake = fakeApi(others());
+      let before: readonly ScriptBinding[] | null = null;
+      let lagged = 0;
+      return {
+        read: async (script) => (before !== null && lagged < stale ? ((lagged += 1), before) : fake.api.read(script)),
+        write: async (script, body) => {
+          before = await fake.api.read(script);
+          await fake.api.write(script, body);
+        },
+        ...(rereadAfterWriteMs ? { rereadAfterWriteMs } : {}),
+      };
+    };
+    expect(await applyWireSettings(lagging(2, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'updated' });
+    expect(await applyWireSettings(lagging(4, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // Without a schedule the first read after decides, as before.
+    expect(await applyWireSettings(lagging(1), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // The hosted endpoint's own schedule.
+    expect(createWfpWireSettingsApi({ accountId: 'a', namespace: 'n', apiToken: 't' }).rereadAfterWriteMs).toEqual([1_000, 2_000, 4_000]);
+  });
+
   it('a secret dropped by the write is a verify failure too, named, its value nowhere', async () => {
     const fake = fakeApi(others(), { onWrite: (next) => next.filter((b) => b.type !== 'secret_text') });
     const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
