@@ -170,11 +170,13 @@ export async function mintPreviewClient(
 }
 
 /**
- * Delete a preview's clients (see `previewClientRetire` for the three shapes). Reads its
- * targets from `preview_client` alone. Synchronous from first read to last write, so no
- * other request interleaves; the caller supplies the transaction.
+ * The clients `retirePreviewClients` would delete, and what it would answer, read the same way, so
+ * a caller can act on them first.
  */
-export function retirePreviewClients(sql: SqlExec, input: PreviewClientRetire): RetiredPreviewClients {
+export function previewRetireTargets(
+  sql: SqlExec,
+  input: PreviewClientRetire,
+): { targets: string[]; kept: boolean | null; superseded: boolean } {
   const rows = sql
     .exec(
       'SELECT generation, client_id FROM preview_client WHERE preview_scope_id = ? ORDER BY generation',
@@ -197,6 +199,16 @@ export function retirePreviewClients(sql: SqlExec, input: PreviewClientRetire): 
   } else {
     targets = rows;
   }
-  for (const t of targets) deleteClient(sql, t.clientId);
-  return { deleted: targets.map((t) => t.clientId), kept, superseded };
+  return { targets: targets.map((t) => t.clientId), kept, superseded };
+}
+
+/**
+ * Delete a preview's clients (see `previewClientRetire` for the three shapes). Reads its
+ * targets from `preview_client` alone. Synchronous from first read to last write, so no
+ * other request interleaves; the caller supplies the transaction.
+ */
+export function retirePreviewClients(sql: SqlExec, input: PreviewClientRetire): RetiredPreviewClients {
+  const { targets, kept, superseded } = previewRetireTargets(sql, input);
+  for (const clientId of targets) deleteClient(sql, clientId);
+  return { deleted: targets, kept, superseded };
 }
