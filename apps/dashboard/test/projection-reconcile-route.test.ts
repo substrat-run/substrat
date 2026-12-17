@@ -91,7 +91,7 @@ describe('POST /api/internal/projection-reconcile (#1343, phase 1)', () => {
     await team();
     const res = await reconcile({ PROJECTION_RECONCILE_TOKEN: TOKEN });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ enabled: false, reason: expect.stringContaining('off') });
+    expect(await res.json()).toEqual({ enabled: false, reason: expect.stringContaining('still reads its stored copy') });
     expect(reconciled).toEqual([]);
   });
 

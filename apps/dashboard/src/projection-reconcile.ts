@@ -11,6 +11,8 @@
  * With `SCOPE_LOCAL_PERMISSIONS` off the host projects nothing: `reconcileTenantProjection`
  * returns without reaching a scope. Counting those teams as converged would be the one answer
  * this walk must never give, so with the flag off it answers that it is off and walks nobody.
+ * It does not say that nothing is stale: the flag does not take a scope back to the directory, so a
+ * scope projected while it was on keeps reading its stored copy, and only a projection reaches it.
  */
 
 /** One team the walk may reach: its id, and whether it is active. */
@@ -44,7 +46,8 @@ export type ProjectionReconcileAnswer =
     };
 
 export const PROJECTION_RECONCILE_OFF =
-  'scope-local permissions are off in this deployment, so no scope reads a projection and nothing was reconciled';
+  'scope-local permissions are off in this deployment, so it projects nothing and this walk can repair nothing. ' +
+  'A scope projected while they were on still reads its stored copy, and stops receiving revocations, until they are on again and this walk is re-run';
 
 /** One page of the walk. Teams are reconciled one at a time: each is a write into a scope. */
 export async function reconcileProjections(
