@@ -1690,7 +1690,7 @@ export type {
 export { isPrimaryScope, isPrimaryScopeRow, INERT_SCOPE_REASON, runningVersionOf } from './scope-identity.js';
 export type { ServingPointer } from './scope-identity.js';
 // K-69: the provision reconcile's one rule, for the batched pass, the on-wake reconcile and the count.
-export { provisionReconcileTarget, reconcileProgressOf } from './provision-reconcile.js';
+export { entitlementsOfTenants, provisionReconcileTarget, reconcileProgressOf, seatedEntitlementsOf } from './provision-reconcile.js';
 export type { ProvisionReconcileTarget, ReconcileScopeFields } from './provision-reconcile.js';
 export { opsFailureReferenceWhere, withheldOpsFailure, withheldStaffFailure } from './ops-failure-reference.js';
 export { landingRefusalSaid } from './landing-refusal.js';
@@ -2028,6 +2028,7 @@ export {
   directoryLakeWindowStart,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   parseDirectoryLakeCapture,
   pruneDirectoryLakeWindow,
@@ -2038,8 +2039,13 @@ export {
   readDirectoryLakeCapture,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
+  type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
+  type DirectoryLakeArchiveWalk,
   type DirectoryLakeBackfillPage,
+  type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,

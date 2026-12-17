@@ -92,8 +92,11 @@ A **dispatched** app has no control plane to project from, so the platform deliv
 tenant's entitlements **with provisioning** (#310): the control-plane's provision endpoint gathers
 them itself (`admin.listEntitlements`, never trusting the caller) and hands them to the app,
 which projects them in `provisionScopeLocal`. A grant/revoke *after* provision rides a re-provision
-(idempotent, K-31 — the same channel role-definition changes use); expiry still enforces locally in
-the meantime because the projected row carries it.
+(idempotent, K-31 — the same channel role-definition changes use), which the platform runs itself
+(#4795): the install's receipt names the list it was delivered, and `provisionReconcileTarget` finds
+the install due while that differs from the tenant's. The grant and revoke routes also reconcile the
+installs at once. This converges rather than guarantees: until a reconcile lands, the scope's gate
+still admits a revoked key. Expiry enforces locally meanwhile, because the projected row carries it.
 
 **Identity links ride the same projection (#406).** The control plane stays the audited
 source of truth (`linkIdentity`/`unlinkIdentity`); a link/unlink is a tenant-level write, so

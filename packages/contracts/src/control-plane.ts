@@ -135,6 +135,9 @@ export const adminAction = z.enum([
   // K-70: a backfill walked a capturing data set to its end, so the rows it held before capture
   // began have reached the lake too.
   'backfillDirectoryLake',
+  // K-70: the admin archive's own backfill walked the admin log to where the archive began, each row
+  // sealed whole under its owner's key, so every admin row is in the lake whole.
+  'backfillAdminArchive',
   // K-70: directory rows older than the window deleted, once the lake held them. A deletion of the
   // record of tenants' activity from the directory, so it is recorded: how many, of what, before when.
   'pruneDirectoryLake',
@@ -1105,6 +1108,7 @@ export const ACCESS_LOG_METHODS = [
   'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',

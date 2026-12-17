@@ -81,7 +81,7 @@ import { OUTBOX_PRUNE_BATCH, OUTBOX_RETENTION_DAYS, outboxPruneDue } from './out
 import { contractsToInstalls, resolveVerticalInstanceFrom, type PeerTenant } from './peer.js';
 import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
-import { provisionReconcileTarget } from './provision-reconcile.js';
+import { entitlementsOfTenants, provisionReconcileTarget } from './provision-reconcile.js';
 import { mapBounded, message } from './map-bounded.js';
 import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
@@ -2189,6 +2189,7 @@ async function runPlatformSweepPass(
     );
     const serving = await servingPointersFor(host.admin, options.actor, scopes);
     const contractsTo = await contractsToInstalls(host.admin, options.actor);
+    const entitlementsOf = await entitlementsOfTenants(host.admin, options.actor);
     const behind: { id: ScopeId; tenantId: TenantId; target: string; receiptBehind: boolean }[] = [];
     const wakeOnly = options.provisionReconcileWakeOnly;
     let leftToWake = 0;
@@ -2197,7 +2198,12 @@ async function runPlatformSweepPass(
       // the progress count: no running version ⇒ nothing to target; a null receipt is "unknown",
       // never "up to date"; and a receipt whose retirements (#2185) or bound shapes (#2184) were
       // not reported for the version it runs is behind too, as is one whose contract bindings moved.
-      const due = provisionReconcileTarget(s, s.vertical ? serving.get(s.vertical) : null, contractsTo && (contractsTo.get(s.id) ?? []));
+      const due = provisionReconcileTarget(
+        s,
+        s.vertical ? serving.get(s.vertical) : null,
+        contractsTo && (contractsTo.get(s.id) ?? []),
+        entitlementsOf && (entitlementsOf.get(s.tenantId) ?? []),
+      );
       if (!due) continue;
       // #3540: an install of the one vertical left to the wake, behind on a receipt that names a
       // version, is the wake's: counted here, never reconciled here.

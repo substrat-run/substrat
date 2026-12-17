@@ -289,6 +289,10 @@ import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
+  DirectoryLakeArchiveState,
+  DirectoryLakeArchivePage,
+  DirectoryLakeBackfillReadOptions,
+  DirectoryLakeCaptureOptions,
   DirectoryLakeCaptureResult,
   DirectoryLakeCaptureState,
   DirectoryLakeDataset,
@@ -1420,6 +1424,11 @@ export interface ReconcileOutcome {
    * reads as none, so an install the directory holds bindings to is reconciled again.
    */
   contracts?: string[];
+  /**
+   * #4795: the tenant's entitlements the reconcile delivered (`seatedEntitlementsOf`). Absent reads as
+   * unknown: the install is reconciled again.
+   */
+  entitlements?: string[];
 }
 
 export type MigrateScopeOutcome =
@@ -3654,6 +3663,11 @@ export interface HostAdmin {
    * what the provision reconcile compares each install's recorded list with. Recorded as an admin read.
    */
   contractBindingTargets(actor: PlatformActorId): Promise<ContractBindingsOfTarget[]>;
+  /**
+   * #4795: every tenant's entitlements in one read, for the sweep to tell which installs hold another
+   * list than their tenant does. A tenant holding none has no row.
+   */
+  fleetEntitlements(actor: PlatformActorId): Promise<(EntitlementGrant & { tenantId: TenantId })[]>;
 
   // -- the home scope (K-64, D-75, #3625; kernel home-scope.ts) --
 
@@ -5887,8 +5901,13 @@ export interface HostAdmin {
    * their rows into the directory's outbox to the lake (`directory-lake.ts`). Idempotent; one
    * `setDirectoryLakeCapture` admin row, in the same transaction, only when something changed.
    * Optional, like every member a host may predate: the pass skips the phase without it.
+   * `options.archive` reconciles the admin log's whole archive record with it (`DirectoryLakeCaptureOptions`).
    */
-  setDirectoryLakeCapture?(actor: PlatformActorId, datasets: readonly DirectoryLakeDataset[]): Promise<DirectoryLakeCaptureResult>;
+  setDirectoryLakeCapture?(
+    actor: PlatformActorId,
+    datasets: readonly DirectoryLakeDataset[],
+    options?: DirectoryLakeCaptureOptions,
+  ): Promise<DirectoryLakeCaptureResult>;
 
   /** The capture switch as recorded: which data sets capture, since when, and whether backfilled. */
   directoryLakeCapture?(actor: PlatformActorId): Promise<DirectoryLakeCaptureState[]>;
@@ -5925,8 +5944,15 @@ export interface HostAdmin {
   /**
    * One page of the rows a data set held before its capture began, read by rowid after `after`,
    * in the outbox's shape. Writes nothing but its access row; the caller ships the page.
+   * `options.archive`: the admin archive's own walk, each row with its whole copy for `sealAdminArchive`.
    */
-  directoryLakeBackfill?(actor: PlatformActorId, dataset: DirectoryLakeDataset, after: number, limit: number): Promise<DirectoryLakeBackfillPage>;
+  directoryLakeBackfill?(
+    actor: PlatformActorId,
+    dataset: DirectoryLakeDataset,
+    after: number,
+    limit: number,
+    options?: DirectoryLakeBackfillReadOptions,
+  ): Promise<DirectoryLakeBackfillPage>;
 
   /**
    * K-70's census (the owner's decision of 2026-12-08, #3481): one page of the keys of the rows a
@@ -5946,6 +5972,17 @@ export interface HostAdmin {
     dataset: DirectoryLakeDataset,
     page: { after: number; next: number | null; done: boolean },
   ): Promise<DirectoryLakeCaptureState>;
+
+  /**
+   * K-70: `advanceDirectoryLakeBackfill` for the admin archive's own backfill: one page of whole admin
+   * rows, sealed and shipped (`advanceDirectoryLakeArchiveBackfill`). Refused while the archive is off.
+   * One `backfillAdminArchive` admin row per recorded page, in the same transaction. Refused for a page
+   * read against another archive record than the one now held (`page.archive`, the page's own).
+   */
+  advanceDirectoryLakeArchiveBackfill?(
+    actor: PlatformActorId,
+    page: DirectoryLakeArchivePage,
+  ): Promise<DirectoryLakeArchiveState>;
 
   /**
    * K-70's window: delete up to `limit` of a data set's rows older than `before`, only once the lake

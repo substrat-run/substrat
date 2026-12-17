@@ -1266,7 +1266,10 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * K-70: `on` ships each admin row with its whole copy sealed under its owner's archive key, beside
    * the projection (`sealAdminArchive` in the kernel), so the lake holds a whole archive an erasure
    * reaches. Off by default, and any value but `on` is off: the projection alone ships, as before. On,
-   * a batch the host cannot seal (no key in its box) ships nothing and stays queued.
+   * a batch the host cannot seal (no key in its box) ships nothing and stays queued. The pass also
+   * records where the archive began, and the admin log's prune is refused until the archive's own
+   * backfill has walked the rows before it (`scripts/directory-lake-backfill.mjs --archive`, runbook in
+   * docs/architecture/directory-lake-archive.md). Turned off, that record is dropped.
    */
   DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
   /**
@@ -5053,7 +5056,7 @@ export async function reconcileReachedScope(
     ),
   );
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
-  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome);
+  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }
 
 /**

@@ -76,6 +76,7 @@ import {
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
@@ -89,6 +90,10 @@ import {
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
+  type DirectoryLakeBackfillReadOptions,
+  type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -2281,6 +2286,7 @@ export const REPLIED_METHODS = [
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
   'advanceDirectoryLakeBackfill',
+  'advanceDirectoryLakeArchiveBackfill',
   'pruneDirectoryLakeWindow',
   'writeImpersonationAndAudit',
   'endImpersonationAndAudit',
@@ -5740,6 +5746,13 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  /** #4795: every tenant's entitlements, from the directory's own rows (a cut-over tenant's copy included). */
+  fleetEntitlements(): (EntitlementRow & { tenant_id: string })[] {
+    return this.sql
+      .exec(`SELECT tenant_id, entitlement_key, expires_at, quota, plan, granted_at, granted_by FROM _substrat_entitlements`)
+      .toArray() as unknown as (EntitlementRow & { tenant_id: string })[];
+  }
+
   contractBindingTargets(): ContractBindingsOfTarget[] {
     return withPersonalUsesOfTargets(this.kernelSql, contractBindingTargetsIn(this.kernelSql));
   }
@@ -7697,7 +7710,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -7714,12 +7727,13 @@ export class ControlPlaneDO extends DurableObject {
         const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
+          entitlements: entitlements ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
@@ -9468,12 +9482,20 @@ export class ControlPlaneDO extends DurableObject {
   // The writers take their admin entry as a required argument: a name an old DO does not know is
   // refused by `reply`, so none of them can be called on one that would drop the row.
 
-  setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntryInput): DirectoryLakeCaptureResult {
+  /** `options` last: an object on the code before it ignores it, and leaves the archive record off. */
+  setDirectoryLakeCapture(
+    datasets: readonly DirectoryLakeDataset[],
+    audit: AdminEntryInput,
+    options?: DirectoryLakeCaptureOptions,
+  ): DirectoryLakeCaptureResult {
     let result!: DirectoryLakeCaptureResult;
     this.writeAndAudit(() => {
-      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString());
-      return result.enabled.length > 0 || result.disabled.length > 0;
-    }, () => ({ ...audit, after: { enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset) } }));
+      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString(), options);
+      return result.enabled.length > 0 || result.disabled.length > 0 || result.archive !== undefined;
+    }, () => ({ ...audit, after: {
+      enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset),
+      ...(result.archive ? { archive: result.archive } : {}),
+    } }));
     return result;
   }
 
@@ -9521,8 +9543,9 @@ export class ControlPlaneDO extends DurableObject {
     return acked;
   }
 
-  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): DirectoryLakeBackfillPage {
-    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
+  /** `options` last: an object on the code before it ignores it and hands back no whole rows, which `sealAdminArchive` refuses. */
+  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): DirectoryLakeBackfillPage {
+    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit, options);
   }
 
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
@@ -9539,6 +9562,22 @@ export class ControlPlaneDO extends DurableObject {
       result = advanceDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, page, new Date().toISOString());
       return result.changed;
     }, () => ({ ...audit, after: { dataset, ...page } }));
+    return result.state;
+  }
+
+  /**
+   * The admin archive's own backfill mark. Its own method, never an option on the one above: an object
+   * on the code before it would ignore the option and move the capture mark instead.
+   */
+  advanceDirectoryLakeArchiveBackfill(
+    page: DirectoryLakeArchivePage,
+    audit: AdminEntryInput,
+  ): DirectoryLakeArchiveState {
+    let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;
+    this.writeAndAudit(() => {
+      result = advanceDirectoryLakeArchiveBackfill(doRedactionSql(this.sql), page, new Date().toISOString());
+      return result.changed;
+    }, () => ({ ...audit, after: { ...page } }));
     return result.state;
   }
 

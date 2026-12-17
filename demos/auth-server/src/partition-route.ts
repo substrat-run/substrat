@@ -190,7 +190,7 @@ const PLACED_WITH_THEIR_USER: ReadonlySet<string> = new Set([
 ]);
 
 /** The models whose row may belong to no person, and then stays in the configuration object. */
-const MAY_BELONG_TO_NOBODY: ReadonlySet<string> = new Set(['oauthAccessToken', 'oauthRefreshToken']);
+export const MAY_BELONG_TO_NOBODY: ReadonlySet<string> = new Set(['oauthAccessToken', 'oauthRefreshToken']);
 
 /** An equality on `field`, ANDed with the rest: the only condition a partition can be chosen from. */
 function equalityOn(where: readonly WhereClause[], field: string): string | undefined {
