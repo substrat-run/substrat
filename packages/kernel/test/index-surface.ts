@@ -15,6 +15,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  'APP_DECLARATIONS_FORMAT',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
   // D-93 Q3: the connector recordings an environment holds, a column both adapters' directories carry.
@@ -544,6 +545,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ancestorsWithin',
   // #4361 row 6: a read's token, for the live filter's refusal answers.
   'answerToken',
+  'appDeclarations',
+  'appDeclarationsOf',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
@@ -783,6 +786,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3221: the landing a running version declares, read as the pass reads it, for the door choosing an install's connection.
   // #3434: see assertSameAttachmentGate.
   'decideAttachmentRemove',
+  'declaredApp',
   'declaredJobsOf',
   'declaredLandingFor',
   'declaredModuleRegistration',

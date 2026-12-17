@@ -991,7 +991,21 @@ back with, and `declaredModuleRegistration` the registration made from it, in wh
 input, consumer, import, withheld handler, predicate, erasure step and job payload refuses, naming the
 facet. Held in workerd (`adapter-cloudflare/test/declared-modules.test.ts`): every contract fixture
 module, registered from its declaration as JSON, leaves `CloudflareScopeHost` the registries its code
-leaves, and the declaration round-trips. Nothing carries a declaration yet.
+leaves, and the declaration round-trips. A declaration also carries the payloads the module states for
+the messages it sends and receives, as JSON Schema, so the event contract `/api/docs` offers reads the
+same from a declared registration as from the code.
 
-Still to build: the release carrying the declarations and the entry registering them, so the app's code
-is no longer evaluated in the script, and the gate trusting the claim once it is; then TEST.
+**The entry holding the declarations.** An app's declarations are every module's beside the rest of
+its permission surface (roles, entity grants, scope types, stores, keys), its `envSpec` and its
+service roles: `appDeclarationsOf` makes them, `declaredApp` reads them back, re-running
+`definePermissions` over the declared modules. Where every scope runs as a facet and so do the routes
+(`scopes: "supervised"` with `routesFacet`), `substrat entry` has the kernel the app pins make them and
+`renderEntry` writes them into the entry, which builds `MODULES`, `ROLES` and `permissions` from them
+and imports no provision module. `new-supervised` keeps the import: its object class runs the modules
+in the script. Todo's entry rendered so runs in local workerd: a scope provisioned through it, served
+from a host holding only the declarations, and a person's erasure through its platform surface
+(`demos/todo/test/workerd/supervised.test.ts`).
+
+Still to build: the rest of the app's code out of the script. The entry still imports the operation
+declarations it mounts, the door module, the world and the API document; then the uploader assembling
+the main module from the platform's build, the gate trusting the claim once it does; then TEST.
