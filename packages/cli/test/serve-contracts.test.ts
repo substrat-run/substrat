@@ -34,6 +34,11 @@ describe('localContractBindings', () => {
       ['todo', [{ callerScopeId: scope, vertical: 'notes', contracts: [PERSON, ACCESS] }]],
     ]);
     expect(notes).toEqual([]);
+    // D-89 (row 14 step 3-3): a use that takes personal data is named, as a hosted binding names it.
+    const taking = app('notes', { uses: { ...uses(PERSON, ACCESS), [ACCESS]: { ...uses(ACCESS)![ACCESS]!, personalData: true } }, plugin: true });
+    expect(localContractBindings([taking, app('todo', { offers: offers([PERSON, ACCESS]) })], scope).to.get('todo')).toEqual([
+      { callerScopeId: scope, vertical: 'notes', contracts: [PERSON, ACCESS], personal: [ACCESS] },
+    ]);
   });
 
   it("gives a plugin one host, the first served that fits every use, and an app each use's own", () => {

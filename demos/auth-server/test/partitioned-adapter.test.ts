@@ -175,6 +175,32 @@ describe('a partitioned issuer', () => {
     for (const table of keysTo(configDb)) expect(config).toContain(table);
   });
 
+  it('issues a machine client a token that belongs to nobody, kept and introspected in the configuration object', async () => {
+    const reg = await call('/api/auth/oauth2/register', {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({ client_name: 'Machine RP', redirect_uris: ['https://app.partition.test/cb'], token_endpoint_auth_method: 'client_secret_post' }),
+    });
+    const client = (await reg.json()) as { client_id: string; client_secret: string };
+    configDb
+      .prepare(`UPDATE oauth_client SET grant_types = '["client_credentials"]', client_credentials_scopes = '["read:users"]' WHERE client_id = ?`)
+      .run(client.client_id);
+    const form = (path: string, body: Record<string, string>) =>
+      call(path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ ...body, client_id: client.client_id, client_secret: client.client_secret }).toString(),
+      });
+    // With no resource there is no audience, so Better Auth issues an opaque token with no user.
+    const issued = await form('/api/auth/oauth2/token', { grant_type: 'client_credentials' });
+    expect(issued.status).toBe(200);
+    const { access_token } = (await issued.json()) as { access_token: string };
+    expect(configDb.prepare('SELECT count(*) AS n FROM oauth_access_token WHERE client_id = ?').get(client.client_id)).toEqual({ n: 1 });
+    const introspected = await form('/api/auth/oauth2/introspect', { token: access_token, token_type_hint: 'access_token' });
+    expect(introspected.status).toBe(200);
+    expect(((await introspected.json()) as { active: boolean }).active).toBe(true);
+  });
+
   it('places each person in the partition their email hashes to, under an id carrying it', async () => {
     for (const { email } of PEOPLE) {
       const bucket = await hashedBucket(email);

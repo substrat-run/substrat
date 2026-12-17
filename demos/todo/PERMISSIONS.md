@@ -79,7 +79,7 @@ below, and is admitted only while this app is admitted here and switched on (#31
 
 | App | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person`, `todo/vouch-access` | `people:resolve`, `people:vouch` |
+| `notes` | `@substrat-run/demo-todo` | — none (name only) — | nothing |
 
 ## 7. Offered to bound installs — what an app using a contract may do here
 
@@ -102,9 +102,12 @@ shown are a ceiling over what the person already holds here, never a grant, so a
 person lacks stays refused. `mcp` is the two-step exchange this app's MCP endpoint
 takes; `peer` lets the app act for anyone signed in to it, on a peer call, with no step here.
 
+A row naming a contract names no app: whichever install a tenant binds here for that
+contract may act with its keys, on a peer call, and only while that binding stands.
+
 | Actor | Declared by | May act with | Channels |
 | --- | --- | --- | --- |
-| `notes` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
+| an install bound here for `@todo/lists@1` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
 
 ## 9. Operations — which key each checks
 

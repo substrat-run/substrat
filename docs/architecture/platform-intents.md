@@ -661,12 +661,15 @@ the scope asks instead (`packages/adapter-cloudflare/src/scope-wake.ts`):
 
 The intent phase is the scopes' wherever the control plane binds the drain object, with no switch:
 it ran behind `SCOPE_WAKE_PHASES=platform-requests` in production from 2026-12-11, and the switch
-was removed after the wait. `SCOPE_WAKE_PHASES` now names only whether the scopes own the lake too
-(`events`); unset, the default, the pass owns the lake and nothing changes for it but the commit's
-kick. The word `platform-requests` is still accepted and changes nothing. A phase the scopes own runs
-in check mode in the pass: work younger than an hour is left to its
-scope and counted `held`, older work is drained as before and counted `rescued` (a lost alarm, a
-drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
+was removed after the wait. The lake is the pass's, fixed in code (`LAKE_DRAIN_OWNER` in
+`apps/control-plane/src/scope-wake.ts`): a scope's own kick for it is answered `pass`, and nothing
+changes for it but that kick. `SCOPE_WAKE_PHASES` once named whether the scopes owned it too
+(`events`), and it is no longer read, whatever value an environment still holds. Handing the
+lake to the scopes would first need the `unwoken` split below for events, which the lake's check
+never had; the lake leaves the pass per install through its broker instead (K-74, A6,
+`DELIVERY_BROKER_LAKE`). The intent phase runs in check mode in the pass: work younger than an hour
+is left to its scope and counted `held`, older work is drained as before and counted `rescued` (a
+lost alarm, a drain that keeps failing), and each pass logs the counts as `scope-wake-check`.
 
 For intents, check mode holds only where holding can delay an intent and never fail an operation
 (#3461). A scope's drain object remembers when the scope's own wake last asked for its intents

@@ -639,3 +639,17 @@ pnpm --filter @substrat-run/demo-auth-server test      # scenario
 
 Seeded dev admin: `admin@auth.test` / `admin-demo-pass`. Demo relying party:
 `client_id=substrat-demo-rp`, redirect `http://localhost:5279/callback`.
+
+## First administrator
+
+On a hosted install, enter **Admin email** and **Admin password** together. The password
+must be 8–128 characters. If setup is pending after installation or an update, sign in
+to the dashboard with the account that installed the app. If that person has left, the current
+owner can finish setup. Open **Settings → Environment**,
+enter both values and save. Use an unused email address. Refresh the issuer and sign in.
+Saving settings again does not change an existing administrator’s password.
+
+For local development, set `ADMIN_EMAIL` and `ADMIN_PASSWORD` before starting the Node
+demo with `pnpm dev`. Its sample defaults are for local development only. For a standalone
+Worker, configure `ADMIN_EMAIL` as a Worker variable and `ADMIN_PASSWORD` as a Worker
+secret before first use. Both values must be present on the same deployment.
