@@ -412,7 +412,7 @@ describe('SCIM on a partitioned issuer', () => {
 
   it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {
     // A claim with no row behind it reads as free, and is still held: the race, frozen.
-    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'));
+    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'.padEnd(32, '0')));
     const res = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'fay', emails: [{ value: 'fay@people.test' }] } });
     expect(res).toMatchObject({ status: 409, body: { scimType: 'uniqueness' } });
     expect(await claimOf('email', 'fay@people.test')).toBeUndefined();
