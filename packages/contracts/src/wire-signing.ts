@@ -78,7 +78,18 @@
  * `routed-geo.ts`, which import nothing, so an entry bundle that imports this subpath pulls in no
  * schema and no zod.
  */
-import { FIELD_COVERAGE_HEADER, PARENT_REQUEST_ID_HEADER, PEER_CALL_HOLD_HEADER, PEER_CALL_HOLD_QUERY, PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, parentRequestIdOf } from './invocation-record.js';
+import {
+  FIELD_COVERAGE_HEADER,
+  PARENT_REQUEST_ID_HEADER,
+  PEER_CALL_HOLD_HEADER,
+  PEER_CALL_HOLD_QUERY,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
+  PEER_CALL_QUEUED,
+  PEER_CALL_QUEUED_HEADER,
+  PEER_CALL_QUEUED_QUERY,
+  parentRequestIdOf,
+} from './invocation-record.js';
 import { GEO_CONTINENT_HEADER, GEO_COUNTRY_HEADER, GEO_REGION_HEADER, routedGeo } from './routed-geo.js';
 import {
   base64UrlToBytes,
@@ -1472,7 +1483,8 @@ export function wireStreamSignerOf(settings: { readonly sign?: unknown; readonly
  * chosen. So when the envelope alone admits a request, the entry hands each on, on its own kind of
  * request, when its value passes that check, and drops it otherwise, as it drops every other
  * `x-substrat-*` header the envelope did not sign. Signing them instead would take a third envelope
- * version, since every deployed verifier already reads version 2's lines.
+ * version, since every deployed verifier already reads version 2's lines. A mark that grants something
+ * is never listed here: it rides the target the envelope signs ({@link wireSignedTargetHeadersOf}).
  */
 const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value: string) => boolean])[] = Object.freeze([
   [FIELD_COVERAGE_HEADER, 'route', (value: string) => ULID.test(value)],
@@ -1487,6 +1499,20 @@ const UNSIGNED: readonly (readonly [name: string, kind: WireKind, valid: (value:
 
 /** The listed headers by name, each with the kind of request it rides on. */
 export const WIRE_UNSIGNED_HEADERS: Readonly<Record<string, WireKind>> = Object.freeze(Object.fromEntries(UNSIGNED.map(([name, kind]) => [name, kind])));
+
+/**
+ * The headers a request's signed target proves, as name and value, for the entry to hand on beside the
+ * identity when the envelope alone admitted the request (#4732). One today: the queued mark of K-81, on
+ * the platform's call alone, when its URL's query carries {@link PEER_CALL_QUEUED_QUERY} exactly once
+ * with the one value. The target is what the envelope binds, so on an admitted request the query is the
+ * signer's word. A router's call never carries it: the router places no queued call that may start a
+ * process. Read from the very URL the envelope was verified against.
+ */
+export function wireSignedTargetHeadersOf(claims: Pick<WireClaims, 'iss' | 'kind'>, url: string): [name: string, value: string][] {
+  if (claims.iss !== 'platform' || claims.kind !== 'call') return [];
+  const marks = new URL(url).searchParams.getAll(PEER_CALL_QUEUED_QUERY);
+  return marks.length === 1 && marks[0] === PEER_CALL_QUEUED ? [[PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED]] : [];
+}
 
 /** A platform call a signer sends unsigned by design, and why. */
 export interface WireUnsignedRoute {

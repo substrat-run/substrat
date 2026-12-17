@@ -233,8 +233,7 @@ const ADMIN_PASSWORD = cfg.ADMIN_PASSWORD ?? 'admin-demo-pass';
 
 /** Seed the administrator so you can sign into the dashboard immediately. Idempotent. */
 async function seedAdmin(): Promise<void> {
-  const existing = sqlite.prepare('SELECT id FROM user WHERE email = ?').get(ADMIN_EMAIL) as { id: string } | undefined;
-  if (existing) return;
+  if (!needsSetup()) return;
   const created = await bootstrapAuth.api.signUpEmail({ body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD, name: 'Administrator' } });
   sqlite.prepare("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ?").run(created.user.id);
 }
@@ -246,13 +245,18 @@ await seedAdmin();
  * that tells you the credentials; the previous demo registration (if any) is removed first so
  * restarts do not pile up rows. Nothing outside this demo holds the old id.
  */
-async function seedDemo(): Promise<{ clientId: string; clientSecret: string }> {
+async function seedDemo(): Promise<{ clientId: string; clientSecret: string } | null> {
   const headers = new Headers();
   const signIn = await authFor().api.signInEmail({
     body: { email: ADMIN_EMAIL, password: ADMIN_PASSWORD },
     asResponse: true,
   });
   for (const cookie of signIn.headers.getSetCookie()) headers.append('cookie', cookie.split(';')[0] ?? '');
+  const session = signIn.ok ? await authFor().api.getSession({ headers }) : null;
+  if (!session || !('role' in session.user) || session.user.role !== 'admin') {
+    console.warn('Demo client unchanged. Use the existing administrator credentials to refresh it.');
+    return null;
+  }
   for (const stale of sqlite.prepare('SELECT client_id FROM oauth_client WHERE name = ?').all(DEMO_CLIENT.name) as {
     client_id: string;
   }[]) {
@@ -280,16 +284,8 @@ app.get('/api/setup-state', (c) =>
   }),
 );
 
-app.post('/api/setup', async (c) => {
-  const body = await c.req.json<{ email?: string; password?: string; name?: string }>();
-  if (!body.email || !body.password || !body.name) throw new HTTPException(400, { message: 'email, password and name are required' });
-  if (!needsSetup()) throw new HTTPException(409, { message: 'the auth server is already set up' });
-  // Bootstrapping the first admin is not sign-up, so it goes through Better Auth's internal
-  // API on an instance with sign-up ON — otherwise `ALLOW_SIGNUP=false` would leave a fresh
-  // issuer with no way to create anybody, including its own first administrator.
-  const created = await bootstrapAuth.api.signUpEmail({ body: { email: body.email, password: body.password, name: body.name } });
-  sqlite.prepare("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ?").run(created.user.id);
-  return c.json({ ok: true, id: created.user.id }, 201);
+app.post('/api/setup', () => {
+  throw new HTTPException(403, { message: 'Configure the administrator in the server environment.' });
 });
 
 /** The verified subject behind a request's cookies, or null. */
@@ -423,10 +419,12 @@ serve({ fetch: app.fetch, port: PORT });
 console.log(`\n  Auth Server demo (OIDC provider)  ${ORIGIN}`);
 console.log(`  admin dashboard                   http://localhost:${WEB_PORT}`);
 console.log(`  discovery                         ${ORIGIN}/.well-known/openid-configuration`);
-console.log(`  seeded admin                      ${ADMIN_EMAIL} / ${ADMIN_PASSWORD}`);
-console.log(`  demo relying party                client_id=${demo.clientId}`);
-console.log(`                                    client_secret=${demo.clientSecret}  (fresh each boot — stored hashed)`);
-console.log(`                                    redirect ${DEMO_CLIENT.redirectUris[0]}`);
+console.log(`  administrator configured through environment or demo defaults`);
+if (demo) {
+  console.log(`  demo relying party                client_id=${demo.clientId}`);
+  console.log(`                                    client_secret=${demo.clientSecret}  (fresh each boot — stored hashed)`);
+  console.log(`                                    redirect ${DEMO_CLIENT.redirectUris[0]}`);
+}
 if (seededConsole) {
   console.log(`  admin console application         client_id=${CONSOLE_CLIENT_ID}  (theme + sign-in methods for THIS screen)`);
 }

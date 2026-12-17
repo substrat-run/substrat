@@ -1190,6 +1190,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_BACKUPS?: R2Bucket;
   /**
+   * D-78 (owner decision 2026-12-08): the buckets an `eu` or a `us` tenant's directory object exports
+   * to in the account, each created in its jurisdiction. Read by the directory objects
+   * (`DIRECTORY_EXPORT_BUCKET_BINDING` in adapter-cloudflare). Bound in no environment: unbound, a tenant
+   * in that jurisdiction is not exported. Its copy outside the account is
+   * `DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_*` / `_US_*`, never `global`'s
+   * (docs/architecture/directory-object-export.md).
+   */
+  DIRECTORY_BACKUPS_EU?: R2Bucket;
+  DIRECTORY_BACKUPS_US?: R2Bucket;
+  /**
    * #3325: how the daily directory copy carries the tables it can read by reference instead of
    * copying them into a snapshot inside the directory first. `off` (unset: the copy is taken as
    * before), `verify` (taken as before, and the log line says what a by-reference copy would have
@@ -8286,6 +8296,11 @@ export default {
         // no credential — and absent when the account is not configured, which is the
         // self-host shape (the console then renders plain identifiers).
         platformRuntime: platformRuntimeFor(env),
+        // The windows the sweep below reaps and prunes by, so the console can say until when a delete is undone.
+        platformRetention: {
+          archivedScopeDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
+          scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
+        },
         doNamespaces: doNamespacesFor(env),
         // #493 — the recoverable copy a reap leaves behind. Undefined when the bucket
         // is not bound, which is what makes an asked-for backup refuse rather than

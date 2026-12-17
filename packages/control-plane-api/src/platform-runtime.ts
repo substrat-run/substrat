@@ -1,4 +1,15 @@
 /**
+ * A zero-day policy permits removal on the next sweep. A null field means that
+ * age policy is unset. Individual copies can also have their own expiry.
+ */
+export interface PlatformRetention {
+  /** Days an archived scope keeps its data before the sweep erases it. That erase takes no backup. */
+  archivedScopeDays: number | null;
+  /** Days a stored scope backup is kept before the sweep drops it. */
+  scopeBackupDays: number | null;
+}
+
+/**
  * Where this platform's compute and per-tenant stores physically live (#537-adjacent ops
  * ergonomics): the coordinates a staff surface turns into a link into the provider's own
  * console — this scope's serving script, this tenant's database, this tenant's bucket.

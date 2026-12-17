@@ -309,6 +309,8 @@ import {
   studioBuilderAdmission,
   MAIL_IN_PROVIDER,
   studioInstallConfirmation,
+  supportGrantInput,
+  supportReadInput,
 } from '@substrat-run/contracts';
 import {
   actorOf,
@@ -430,6 +432,7 @@ import {
   capCoverage,
   assertDelegatedRead,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -593,6 +596,12 @@ import {
   revokeFindingRule,
   setFindingStatus,
   type FindingAudit,
+  SUPPORT_GRANTS_DDL,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
   type FindingPruneReport,
   assertRowLimit,
   assertRowOffset,
@@ -718,6 +727,8 @@ import {
   collectOffers,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  withPersonalUses,
+  withPersonalUsesOfTargets,
   contractsColumnAfter,
   peopleColumnAfter,
   contractsColumnOf,
@@ -3835,6 +3846,8 @@ export class SqliteScopeHost implements ScopeHost {
       CREATE INDEX IF NOT EXISTS _substrat_issues_seen ON _substrat_issues (last_seen);
       -- #1748: tenant findings and their suppress rules — kernel-owned DDL (findings.ts).
       ${FINDINGS_DDL}
+      -- D-92 Q3: support grants, a tenant's time-bound trace read for one app's developer — kernel-owned DDL (support-grants.ts).
+      ${SUPPORT_GRANTS_DDL}
       -- The durable sweep record (#1232): one row per unit outcome per pass —
       -- a connection swept/skipped/failed, a schedule fired/skipped/failed. What
       -- makes "when was this last swept" answerable after the log line rolls off.
@@ -8577,6 +8590,12 @@ export class SqliteScopeHost implements ScopeHost {
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
           if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
+          // The resolved delegation is also the call's idempotency keyspace: a replay runs no check, so a
+          // recording made while a binding held must be out of reach once it has ended.
+          const keyedDelegation = delegation?.bound ? delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation) : delegation;
+          const callCeiling = delegation?.bound ? delegationCeilingOf(keyedDelegation) : ceiling;
           const subject: CheckSubject =
             authority.kind === 'capability-session'
               ? {
@@ -8601,7 +8620,7 @@ export class SqliteScopeHost implements ScopeHost {
           const checks: CheckTally = { calls: 0 };
           const answers: ProcessAnswerTally = { rows: 0 };
           const ctx = this.operationContext(
-            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, ceiling,
+            rt, subject, undefined, signals, session, operation, minted, undefined, undefined, withheld, checks, verifiedEmail, callCeiling,
             delegation, processPass, answers,
           );
           const clonedInput = structuredClone(input);
@@ -8645,7 +8664,7 @@ export class SqliteScopeHost implements ScopeHost {
             // response it received itself; `idempotency.ts` states what that does
             // and does not promise about authorization.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(subject, idempotencyKey, delegation);
+              const lookup = idempotencyLookupQuery(subject, idempotencyKey, keyedDelegation);
               const prior = (
                 rt.db.prepare(lookup.sql).all(...lookup.params) as IdempotencyRow[]
               )[0];
@@ -8774,7 +8793,7 @@ export class SqliteScopeHost implements ScopeHost {
                 redactSecrets(result, minted),
                 committedVersion ?? null,
                 at,
-                delegation,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               rt.db.prepare(record.sql).run(...record.params);
@@ -8977,7 +8996,7 @@ export class SqliteScopeHost implements ScopeHost {
         const checks: CheckTally = { calls: 0 };
         const ctx = this.operationContext(
           rt, subject, undefined, { platformRequests: 0 }, session, operation, [], at, undefined, undefined, checks,
-          caller.verifiedEmail, delegationCeilingOf(delegation), delegation,
+          caller.verifiedEmail, delegationCeilingOf(delegationThroughBindings(switchSqlOf(rt.db), this.peerDeclarations(), delegation)), delegation,
         );
         const recorder = current;
         if (recorder) this.markRecorded(ctx, recorder, at);
@@ -11043,7 +11062,10 @@ export class SqliteScopeHost implements ScopeHost {
    * an audit write that fails rolls the mutation back, so no verdict, rule or stale resolution
    * stands without its row.
    */
-  private auditedFindings<R>(actor: PlatformActorId, run: (sql: RedactionSql, audit: (row: FindingAudit) => void) => R): R {
+  private auditedFindings<R>(
+    actor: PlatformActorId,
+    run: (sql: RedactionSql, audit: (row: FindingAudit | SupportGrantAudit) => void) => R,
+  ): R {
     return this.directory.transaction(() =>
       run(redactionSqlOf(this.directory), (a) => this.recordAdmin(actor, a.action, a.target, a.before, a.after)),
     )();
@@ -12781,12 +12803,12 @@ export class SqliteScopeHost implements ScopeHost {
       },
       // App contracts step 5: the live contract bindings pointing at a scope, which its provision seats.
       contractBindingsTo: async (actor: PlatformActorId, tenantId: TenantId, targetScopeId: ScopeId) => {
-        const rows = contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId);
+        const rows = withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, targetScopeId));
         this.recordAccess(actor, 'contractBindingsTo', { tenantId, scopeId: targetScopeId }, null, rows.length);
         return rows;
       },
       contractBindingTargets: async (actor: PlatformActorId) => {
-        const rows = contractBindingTargetsIn(switchSqlOf(this.directory));
+        const rows = withPersonalUsesOfTargets(switchSqlOf(this.directory), contractBindingTargetsIn(switchSqlOf(this.directory)));
         this.recordAccess(actor, 'contractBindingTargets', {}, null, rows.length);
         return rows;
       },
@@ -17286,6 +17308,20 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'listFindingRules', { tenantId }, filter, rows.length);
         return rows;
       },
+      // D-92 Q3: support grants, each change and each opened read with its admin row in ONE
+      // transaction (`auditedFindings`), judged against this host's clock.
+      giveSupportGrant: async (actor, tenantId, input) =>
+        this.auditedFindings(actor, (sql, audit) =>
+          giveSupportGrant(sql, tenantId, supportGrantInput.parse(input), actor, this.clock(), audit)),
+      revokeSupportGrant: async (actor, tenantId, grantId) =>
+        this.auditedFindings(actor, (sql, audit) => revokeSupportGrant(sql, tenantId, grantId, actor, this.clock(), audit)),
+      listSupportGrants: async (actor, tenantId, filter) => {
+        const rows = listSupportGrants(redactionSqlOf(this.directory), tenantId, filter?.active ? this.clock() : undefined, filter?.limit);
+        this.recordAccess(actor, 'listSupportGrants', { tenantId }, filter, rows.length);
+        return rows;
+      },
+      openSupportRead: async (actor, input) =>
+        this.auditedFindings(actor, (sql, audit) => openSupportRead(sql, supportReadInput.parse(input), this.clock(), audit)),
       recordModelUsage: async (input: ModelUsageInput): Promise<{ recorded: boolean }> => {
         const l = input.line;
         // INSERT OR IGNORE on the UNIQUE request id: the drain may replay a settled-then-
@@ -19305,7 +19341,7 @@ export class SqliteScopeHost implements ScopeHost {
     const typed = this.scopeTypePlan.declared ? this.modulesOf(scopeId) : null;
     applyContractBindings(switchSqlOf(rt.db), {
       scopeId,
-      bindings: contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId),
+      bindings: withPersonalUses(switchSqlOf(this.directory), contractBindingsToIn(switchSqlOf(this.directory), tenantId, scopeId)),
       peers: typed ? collectPeers(typed) : this.peerDeclarations(),
       offers: typed ? collectOffers(typed) : this.offerDeclarations(),
       at: new Date().toISOString(),

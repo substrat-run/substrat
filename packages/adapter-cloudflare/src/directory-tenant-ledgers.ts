@@ -32,6 +32,7 @@ import {
   SWEEP_RUN_RETENTION_DAYS,
   ulid,
   type FindingAudit,
+  type SupportGrantAudit,
   type FindingChange,
   type FindingObservation,
   type FindingPruneReport,
@@ -222,7 +223,11 @@ export function markupRowsOf(sql: SqlStorage, tenantId: string | null): MarkupSc
  * rolls the mutation back. `audit` is the row the host minted, with its actor and attribution; each row
  * the mutation hands back is written as a copy under its own id.
  */
-export function auditedFindings<R>(store: LedgerStore, audit: LedgerAdminEntry, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
+export function auditedFindings<R>(
+  store: LedgerStore,
+  audit: LedgerAdminEntry,
+  run: (sql: RedactionSql, write: (row: FindingAudit | SupportGrantAudit) => void) => R,
+): R {
   return run(doRedactionSql(store.sql), (a) =>
     store.admin({ ...audit, id: ulid(), action: a.action, tenantId: a.target.tenantId, vertical: a.target.vertical, before: a.before, after: a.after }),
   );

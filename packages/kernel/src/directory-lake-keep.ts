@@ -274,6 +274,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'rule.id', 'rule.tenantId', 'rule.kind', 'rule.operation', 'rule.code', 'rule.expiresAt', 'rule.createdBy', 'rule.createdAt', 'suppressed',
   ),
   revokeFindingRule: both(['id', 'expiresAt'], ['id', 'expiresAt']),
+  // D-92 Q3: support grants and the reads under them. Ids, the app's slug and times; never the reason.
+  giveSupportGrant: after('id', 'tenantId', 'vertical', 'granteeTenantId', 'readsFrom', 'expiresAt', 'grantedBy', 'grantedAt'),
+  revokeSupportGrant: both(['id', 'revokedAt', 'expiresAt'], ['id', 'revokedAt']),
+  readUnderSupportGrant: after('grantId', 'granteeTenantId', 'traceId', 'at'),
   setMarkup: after('id', 'tenantId', 'dimension', 'kind', 'effectiveFrom', 'percent', 'setAt', 'setBy'),
 };
 
@@ -342,6 +346,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listEnvironments: FILTER,
   listFindingRules: FILTER,
   listFindings: FILTER,
+  listSupportGrants: FILTER,
   listHostnames: FILTER,
   listIdentityLinks: FILTER,
   listIdentityMemberships: FILTER,
