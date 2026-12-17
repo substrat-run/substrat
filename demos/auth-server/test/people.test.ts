@@ -330,6 +330,26 @@ describe('erasing a person whose rows are spread across partitions', () => {
     await expect(auth.api.signUpEmail({ body: CY })).resolves.toMatchObject({ user: { email: CY.email } });
   });
 
+  it('finishes an erasure whose claim release failed, when it is run again', async () => {
+    const DEE = { email: 'dee@people.test', password: 'people-pass-4', name: 'Dee' };
+    await auth.api.signUpEmail({ body: DEE });
+    const id = ((await homeOf(DEE.email)).prepare('SELECT id FROM user WHERE email = ?').get(DEE.email) as { id: string }).id;
+    let failures = 1;
+    const flaky = {
+      ...people,
+      release: async (...args: Parameters<typeof people.release>) => {
+        if (args[0] === 'email' && failures-- > 0) throw new Error('a partition was reset');
+        return people.release(...args);
+      },
+    };
+
+    await expect(adminErasePerson(issuer, flaky, id, 'some-administrator')).rejects.toThrow('reset');
+    expect(await adminErasePerson(issuer, flaky, id, 'some-administrator')).toEqual({ erased: id });
+    expect(naming(id)).toEqual([]);
+    expect(findClaim(sqlOver(await homeOf(DEE.email)), 'email', DEE.email)).toBeUndefined();
+    await expect(auth.api.signUpEmail({ body: DEE })).resolves.toMatchObject({ user: { email: DEE.email } });
+  });
+
   it('refuses an id nobody holds, and the last administrator counted across every partition', async () => {
     expect(await adminErasePerson(issuer, people, 'Abcdefghijklmnopqrstuvwxyz012345', 'some-administrator')).toMatchObject({ status: 404 });
     const home = await homeOf(PERSON.email);

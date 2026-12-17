@@ -115,14 +115,15 @@ export function erasePersonRows(sql: SqlExec, userId: string): void {
 
 /**
  * `eraseUser` on an issuer whose people are in partitions: the issuer's own rows in its own store
- * (`issuer`, one transaction), the person's verifications in every partition, then the person's
- * rows where they are, and last the claims those rows held, as the partitioned adapter releases
- * them. Answers whether there was anybody to erase.
+ * (`issuer`, one transaction), the person's verifications in every partition, the claims their
+ * rows hold (released as the partitioned adapter releases them), and last the person's rows
+ * where they are. Answers whether there was anybody to erase.
  *
- * There is no one transaction across the stores. Each step deletes only what is still there, so
- * an erasure that fails partway is finished by running it again, until the person's own rows are
- * gone; a claim left behind after that keeps the address or the sign-in method from being used
- * again, never hands it to anybody.
+ * There is no one transaction across the stores. Each step deletes only what is still there, and
+ * the person's own rows, which a retry finds them by, go last, so an erasure that fails at any
+ * step is finished by running it again. A claim released while the rows still stand hands the
+ * address to nobody: a new person with it would carry the same partition, whose `user.email` is
+ * unique, so they cannot be written until the erased row is gone.
  */
 export async function erasePerson(
   issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T },
@@ -138,10 +139,12 @@ export async function erasePerson(
     owned.flatMap((o) => o.ids),
     owned.flatMap((o) => o.steps),
   );
-  await people.ofUser(userId, 'erasePersonRows', userId);
+  // The claims before the rows: the rows are what a retry finds the person by, and once they
+  // are gone nothing else names the address, the sign-in methods or the SCIM name to release.
   if (subject.email !== null) await people.release('email', subject.email, userId);
   for (const a of subject.accounts) await people.release('provider-account', `${a.provider_id}:${a.account_id}`, userId);
   if (subject.scimUserName !== null) await people.release('scim-user-name', subject.scimUserName, userId);
+  await people.ofUser(userId, 'erasePersonRows', userId);
   return true;
 }
 
