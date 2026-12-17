@@ -99,8 +99,9 @@ them. This record adds the first and reuses the second.
 - The dashboard: `registerDashboardMembership` mounts at scope level behind phase 2b's switch, which is
   off by default. While it is on, each write is also made in the local directory, so switching it off
   decides exactly as before. That pull request is a permission checkpoint.
-- A contract suite both adapters run: an add after a removal is refused, an add and a removal raced in
-  either order end with the removal winning, and a scope-level mount on a projected scope is refused.
+- A contract suite both adapters run: an add requested before a removal and delivered after it is
+  refused; an add requested after the removal lands, at once, with no skew (Q1); and a scope-level
+  mount on a projected scope is refused.
 
 ## Questions for the owner
 
