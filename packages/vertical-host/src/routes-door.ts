@@ -72,33 +72,54 @@ export interface RoutesFacetDispatchDeps<E extends object> {
   readonly facet: (c: Context<{ Bindings: E }>, node: DoorNode) => { fetch(request: Request): Promise<Response> };
 }
 
+/** The control plane's calls: the platform's own, never handed to the app's routes. */
+const PLATFORM_PATH_PREFIX = '/internal/';
+
 /**
  * The app's routes, in the routes facet. Mount it where the generated entry mounts `mountRoutes`:
- * behind the door's own routes, ahead of the declared operations and the catch-alls.
+ * behind the door's own routes, ahead of the declared operations and the catch-alls. A control plane's
+ * call (`/internal/*`) is never handed to it.
  *
- * The facet gets a copy of the request without the platform's headers (the router's assertion carries
- * the secret it is checked with) and with the node in `ROUTES_NODE_HEADER`. An answer marked
- * `ROUTES_UNMATCHED_HEADER` is no route of the app's, and the request goes on with its body unread;
- * any other answer is the route's, without the platform's response headers but the drain kicks.
+ * The facet gets the request without the platform's headers (the router's assertion carries the secret
+ * it is checked with) and with the node in `ROUTES_NODE_HEADER`. Any answer but an unmatched one is the
+ * route's, without the platform's response headers but the drain kicks.
+ *
+ * The body is not copied: it streams once, to the facet. An answer marked `ROUTES_UNMATCHED_HEADER`
+ * hands it back unread as its own body, and the request goes on to the platform's routes carrying it.
+ * A copy kept here would hold every byte a matched route reads until the route answered, so an upload
+ * would sit in this isolate twice (#4740 review). What the platform then reads is what the facet handed
+ * back, so an app can change it; it gains nothing by it, since its routes already act as the caller
+ * through the door, and the control plane's calls never reach it.
  */
 export function routesFacetDispatch<E extends object>(deps: RoutesFacetDispatchDeps<E>): MiddlewareHandler<{ Bindings: E }> {
   return async (c, next) => {
+    if (new URL(c.req.url).pathname.startsWith(PLATFORM_PATH_PREFIX)) return next();
     const node = deps.nodeFor(c.req.raw, c.env);
-    const headers = withoutPlatformHeaders(c.req.raw.headers);
+    const raw = c.req.raw;
+    const headers = withoutPlatformHeaders(raw.headers);
     headers.set(ROUTES_NODE_HEADER, JSON.stringify({ tenantId: node.tenantId, scopeId: node.scopeId }));
-    // A copy, so the body is still the platform's to read if no route of the app's matches.
-    const forwarded = new Request(c.req.raw.clone(), { headers });
+    const hasBody = raw.body !== null;
+    const forwarded = new Request(raw.url, {
+      method: raw.method,
+      headers,
+      body: raw.body,
+      ...(hasBody ? { duplex: 'half' } : {}),
+      redirect: raw.redirect,
+    } as RequestInit);
     const answer = await deps.facet(c, node).fetch(forwarded);
     if (answer.headers.get(ROUTES_UNMATCHED_HEADER) !== null) {
-      letGo(answer.body);
-      letGo(forwarded.body);
+      if (hasBody) {
+        // The body came back unread: the platform's routes read it from here. Its length is the
+        // facet's to keep, so the request is sent on without one.
+        const kept = new Headers(raw.headers);
+        kept.delete('content-length');
+        c.req.raw = new Request(raw.url, { method: raw.method, headers: kept, body: answer.body, duplex: 'half' } as RequestInit);
+      } else {
+        letGo(answer.body);
+      }
       await next();
       return;
     }
-    // The route answered, so nothing reads the platform's copy of the body: let it go. Not awaited: a
-    // branch of a teed body settles its cancel only once the other branch is done too, and a route
-    // that answered without reading its copy never makes it so.
-    letGo(c.req.raw.body);
     return withoutPlatformResponseHeaders(answer);
   };
 }

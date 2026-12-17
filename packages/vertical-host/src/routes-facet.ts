@@ -145,8 +145,8 @@ function problemAnswer(body: Problem, headers: Record<string, string> = {}): Res
 
 /**
  * The routes facet's app: the routes module mounted over `routesThrough`. A request no route matched
- * answers `404` marked `ROUTES_UNMATCHED_HEADER`, so the dispatcher hands it on; a throw answers its
- * problem document, an HTTP refusal with its own status.
+ * answers marked `ROUTES_UNMATCHED_HEADER` with the request's body unread, so the dispatcher hands both
+ * on; a throw answers its problem document, an HTTP refusal with its own status.
  */
 export function routesFacetApp<E extends RoutesFacetEnv>(
   mount: (app: Hono<{ Bindings: E }>, routes: RoutesFacetRoutes<E>) => void,
@@ -154,7 +154,9 @@ export function routesFacetApp<E extends RoutesFacetEnv>(
 ): Hono<{ Bindings: E }> {
   const app = new Hono<{ Bindings: E }>();
   mount(app, routesThrough(options));
-  app.notFound(() => problemAnswer(problemForStatus(404, 'no route of the app matched'), { [ROUTES_UNMATCHED_HEADER]: '1' }));
+  // No route of the app's: the request's body goes back unread, for the platform's routes to read. Not
+  // a refusal, so no problem document: the dispatcher reads the marker and nothing else of it.
+  app.notFound((c) => new Response(c.req.raw.body, { headers: { [ROUTES_UNMATCHED_HEADER]: '1' } }));
   app.onError((err) => (err instanceof HTTPException ? problemAnswer(problemForStatus(err.status, err.message)) : problemAnswer(toProblem(err))));
   return app;
 }

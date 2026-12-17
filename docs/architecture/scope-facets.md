@@ -805,13 +805,16 @@ named and is branded again by the kernel's own constructors, and the tenant is n
 
 The door, its first part, in `@substrat-run/vertical-host`, called by nothing yet:
 
-- `routesFacetDispatch` (`./routes-door`) stands where the generated entry mounts the app's routes. It
-  reads the node from the router's verified assertion, and hands the routes facet a copy of the request
-  with that node in `x-substrat-routes-node` and without the platform's `x-substrat-*` headers, but the
-  request id and the geography: the router's assertion carries the secret it is checked with. A facet
-  answer marked `x-substrat-routes-unmatched` is no route of the app's, and the request goes on to the
-  platform's own routes with its body unread. Any other answer is the route's, and of the platform's
-  response headers it keeps only the two drain kicks `stub(c)` flags.
+- `routesFacetDispatch` (`./routes-door`) stands where the generated entry mounts the app's routes,
+  and never hands it a control plane's call (`/internal/*`). It reads the node from the router's
+  verified assertion, and hands the routes facet the request with that node in `x-substrat-routes-node`
+  and without the platform's `x-substrat-*` headers, but the request id and the geography: the
+  router's assertion carries the secret it is checked with. The body is not copied, so an upload is
+  held once: it streams to the facet, and an answer marked `x-substrat-routes-unmatched` hands it back
+  unread as its own body, which the request carries on to the platform's own routes. An app can change
+  that body and gains nothing by it, since its routes already act as the caller through the door. Any
+  other answer is the route's, and of the platform's response headers it keeps only the two drain kicks
+  `stub(c)` flags.
 - `RoutesDoorCalls` (`./routes-door`) is what the door handle answers. A route sends the request's facts
   (URL, method, headers) and the scope it names, never a tenant. The platform runs its real door on a
   request it makes from them, whose node `pinnedNodeFor` pins to the handle's tenant and the named
@@ -833,7 +836,8 @@ Shown in node (`vertical-host/test/routes-facet.test.ts`): through the dispatche
 routed node and the caller, invokes as the caller on the pinned tenant with the drain kick flagged on
 its answer, reads the settings, and gets a `401` for nobody and the operation's refusal as it was
 raised; another of the platform's response headers is dropped, a request no route matched reaches the
-platform's route with its body, a forged tenant in the routes' facts names nothing, and a request that
+platform's route with its body, a body a route reads is sent once with no copy, a control plane's call
+never reaches the app's routes, a forged tenant in the routes' facts names nothing, and a request that
 did not come through the dispatcher is `503`. In local workerd, the door handle answers RPC from the
 loaded routes for the tenant its props pin, whatever tenant the routes name.
 

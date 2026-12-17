@@ -22,8 +22,9 @@ export const ROUTES_NODE_HEADER = 'x-substrat-routes-node';
 
 /**
  * On a routes facet's answer: no route of the app's matched, so the dispatcher hands the request on
- * to the platform's own routes. An app that sets it on purpose only reaches those routes, which judge
- * the request on their own.
+ * to the platform's own routes, with the answer's body as the request's (the request's own, handed back
+ * unread). An app that sets it on purpose only reaches those routes, which judge the request on their
+ * own, and never the control plane's.
  */
 export const ROUTES_UNMATCHED_HEADER = 'x-substrat-routes-unmatched';
 

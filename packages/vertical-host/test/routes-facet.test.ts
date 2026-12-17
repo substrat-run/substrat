@@ -95,6 +95,7 @@ const routes = routesFacetApp((app, { door: routesDoor, stub, nodeFor }) => {
     return c.json({ out, version });
   });
   app.get('/api/r/settings', async (c) => c.json(await routesDoor.settings(c.env, nodeFor(c.req.raw))));
+  app.get('/internal/r/whoami', (c) => c.json({ reached: 'the app' }));
 });
 
 const platform = new Hono<{ Bindings: object }>();
@@ -174,6 +175,25 @@ describe('an app\'s routes in a routes facet (25d A)', () => {
     const res = await routed('/api/platform/echo', { method: 'POST', body: 'hello' });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ echoed: 'hello' });
+  });
+
+  it('send the body once, uncopied, to a route that reads it', async () => {
+    // A copy kept for the platform would hold every byte the route reads until it answered (#4740 review).
+    const clone = vi.spyOn(Request.prototype, 'clone');
+    try {
+      const res = await routed('/api/r/do', { method: 'POST', body: JSON.stringify({ title: 'x'.repeat(64 * 1024) }) });
+      expect(res.status).toBe(200);
+      expect(clone).not.toHaveBeenCalled();
+    } finally {
+      clone.mockRestore();
+    }
+  });
+
+  it('never hand the control plane\'s calls to the app\'s routes', async () => {
+    const res = await routed('/internal/r/whoami');
+    // The platform's own routes answer it: here, none, so the platform's 404 and not the route's 200.
+    expect(res.status).toBe(404);
+    expect(res.headers.get('x-substrat-routes-unmatched')).toBeNull();
   });
 
   it('pin the tenant on the handle: the routes name a scope, and nothing they send names a tenant', async () => {
