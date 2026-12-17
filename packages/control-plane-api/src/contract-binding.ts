@@ -167,6 +167,83 @@ export function offeredHostsOf(plan: ContractBindingPlan): readonly string[] {
 export interface ContractBindingChoice {
   readonly host?: string;
   readonly uses?: Readonly<Record<string, string>>;
+  /**
+   * The other installs' optional uses this install is to be bound for (`hostUsesBoundBy`), as the
+   * install's review showed them and the admin installed on it. Each is judged again when written.
+   */
+  readonly hostUses?: readonly HostUseRef[];
+}
+
+/** One install's use of one contract. */
+export interface HostUseRef {
+  readonly scopeId: string;
+  readonly contract: string;
+}
+
+/**
+ * An optional use of another install that a new install would be bound for (D-89, owner decision
+ * 2026-12-17): the row is the using install's, and it is written with the new install, once the admin
+ * installed on a review that showed it. `as` and `personalData` are the use's own, so the review says
+ * when the use calls as the person or takes personal data.
+ */
+export interface HostUse extends HostUseRef {
+  /** The using install's app. */
+  readonly app: string;
+  readonly as?: 'person';
+  readonly personalData?: true;
+}
+
+/** An install whose optional uses a new install may be bound for: its declaration, the scope its app was built for (D-94), and its rows. */
+export interface UsingInstall {
+  readonly scopeId: string;
+  readonly app: string;
+  readonly declared: EmittedAppContracts;
+  readonly builtForScope: string | null;
+  readonly rows: readonly HeldBinding[];
+}
+
+/**
+ * The optional uses of `hosts` that `offering`, a new install, would be bound for: a use it offers
+ * with a fitting shape, that no row of the host carries yet, and that it alone of the tenant's live
+ * installs fits (`others`, the offering install left out). Never a use another install fits too: with
+ * more than one candidate the tenant chooses on the peers panel. Nor one of a host already bound to
+ * another install of the offering app, since a host holds one row per app; nor one of an app built for
+ * one scope (D-94), which binds to that scope alone; nor any when the new install is a child scope,
+ * which an app's uses never bind to. A plugin's use is never optional, so a plugin is never a host here.
+ * No binding is ever written backwards from a plugin's own uses: this reads the hosts' declarations.
+ */
+export function hostUsesBoundBy(
+  offering: OfferingInstall,
+  others: readonly OfferingInstall[],
+  hosts: readonly UsingInstall[],
+): HostUse[] {
+  if (offering.child) return [];
+  const found: HostUse[] = [];
+  for (const host of [...hosts].sort((a, b) => a.scopeId.localeCompare(b.scopeId))) {
+    if (host.scopeId === offering.scopeId || host.declared.plugin === true) continue;
+    if (host.builtForScope !== null && host.builtForScope !== offering.scopeId) continue;
+    // A row for the offering app holds its place even once its install is gone: the write never moves a
+    // held row (`keepHeld`), so the peers panel changes it. A row carries a contract only while it works.
+    if (host.rows.some((b) => b.app === offering.app)) continue;
+    const live = host.rows.filter((b) => !b.invalidated);
+    for (const [contract, use] of Object.entries(host.declared.uses ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      const offer = offering.offers[contract];
+      if (use.optional !== true || !offer || useMisfits(use, offer).length > 0) continue;
+      if (live.some((b) => b.contracts?.includes(contract))) continue;
+      const alsoFits = others.some(
+        (i) => i.scopeId !== host.scopeId && i.scopeId !== offering.scopeId && !i.child && i.offers[contract] && useMisfits(use, i.offers[contract]!).length === 0,
+      );
+      if (alsoFits) continue;
+      found.push({
+        scopeId: host.scopeId,
+        app: host.app,
+        contract,
+        ...(use.as === 'person' ? { as: 'person' as const } : {}),
+        ...(use.personalData === true ? { personalData: true as const } : {}),
+      });
+    }
+  }
+  return found;
 }
 
 /**
@@ -197,6 +274,19 @@ export interface ContractBindingAnswer {
     /** Step 5b: where the target's bound markers stand. Absent from a control plane that predates it. */
     readonly seated?: ContractTargetSeat;
   })[];
+  /**
+   * D-89: each of the other installs' optional uses the request named (`ContractBindingChoice.hostUses`).
+   * `bound`: the using install's row now carries it, audited (`operationId`), or did already; `left`:
+   * not written, for its peers panel; `failed`: the directory refused the row (`reason`). Absent when the
+   * request named none, or from a control plane that predates it.
+   */
+  readonly hostUses?: readonly (HostUseRef & {
+    readonly outcome: 'bound' | 'left' | 'failed';
+    readonly operationId?: string;
+    readonly reason?: string;
+  })[];
+  /** Where the install's own markers stand once a host use is bound to it. */
+  readonly hostUsesSeated?: ContractTargetSeat;
 }
 
 /**

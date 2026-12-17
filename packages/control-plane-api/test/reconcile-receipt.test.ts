@@ -411,15 +411,15 @@ describe('the retirements a receipt records as finished (#2185)', () => {
   });
 
   it('reads only a count the deployment actually sent', () => {
-    expect(reconcileOutcomeOf([retires as never], { retirementsLeftOpen: 0 })).toEqual({ retirementsFinished: true });
-    expect(reconcileOutcomeOf([retires as never], { retirementsLeftOpen: 2 })).toEqual({ retirementsFinished: false });
-    expect(reconcileOutcomeOf([retires as never], null)).toEqual({ retirementsFinished: false });
+    expect(reconcileOutcomeOf([retires as never], { retirementsLeftOpen: 0 }, [])).toEqual({ retirementsFinished: true, entitlements: [] });
+    expect(reconcileOutcomeOf([retires as never], { retirementsLeftOpen: 2 }, [])).toEqual({ retirementsFinished: false, entitlements: [] });
+    expect(reconcileOutcomeOf([retires as never], null, [])).toEqual({ retirementsFinished: false, entitlements: [] });
     // A sharing shape's `retired` is never run, so it is nothing to wait for.
-    expect(reconcileOutcomeOf([{ entityType: 'list', permissions: [], retired: ['list:read'] } as never], null)).toEqual({
+    expect(reconcileOutcomeOf([{ entityType: 'list', permissions: [], retired: ['list:read'] } as never], null, [])).toEqual({
       retirementsFinished: true,
-      boundShapes: [],
+      boundShapes: [], entitlements: []
     });
-    expect(reconcileOutcomeOf(undefined, null)).toEqual({ retirementsFinished: true, boundShapes: [] });
+    expect(reconcileOutcomeOf(undefined, null, [])).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
   });
 
   /**
@@ -434,16 +434,16 @@ describe('the retirements a receipt records as finished (#2185)', () => {
       const s = await scopeOn(plain);
       // `other` is a type this version does not hold by a table: not recorded.
       await reconcile(s, { retirementsLeftOpen: 0, boundShapeTypes: ['contact', 'other'] });
-      expect(await bound(s)).toEqual({ versionId: plain, types: ['contact'] });
+      expect(await bound(s)).toEqual({ versionId: plain, types: ['contact'], entitlements: [] });
       await reconcile(s, { retirementsLeftOpen: 0, boundShapeTypes: [] });
-      expect(await bound(s)).toEqual({ versionId: plain, types: [] });
+      expect(await bound(s)).toEqual({ versionId: plain, types: [], entitlements: [] });
     });
 
     it('a restore clears them with the receipt, a failed one included: the data loaded may predate a binding', async () => {
       for (const fails of [false, true]) {
         const s = await scopeOn(plain);
         await reconcile(s, { retirementsLeftOpen: 0, boundShapeTypes: ['contact'] });
-        expect(await bound(s)).toEqual({ versionId: plain, types: ['contact'] });
+        expect(await bound(s)).toEqual({ versionId: plain, types: ['contact'], entitlements: [] });
         const backup = await host.admin.exportScope(staff, T, s);
         restoreFails = fails;
         try {
@@ -473,7 +473,7 @@ describe('the retirements a receipt records as finished (#2185)', () => {
       await host.admin.admitVersion(staff, sharing.id);
       const other = await scopeOn(sharing.id);
       await reconcile(other, { retirementsLeftOpen: 0 });
-      expect(await bound(other)).toEqual({ versionId: sharing.id, types: [] });
+      expect(await bound(other)).toEqual({ versionId: sharing.id, types: [], entitlements: [] });
     });
 
     it('a provision of an already-bound scope asks nothing: recorded only when its version holds no shape by a table', async () => {
@@ -489,14 +489,14 @@ describe('the retirements a receipt records as finished (#2185)', () => {
 
     it('reads the answer through `reconcileOutcomeOf`: the reported types the sent shapes hold by a table, sorted', () => {
       const ticket = { entityType: 'ticket', permissions: ['ticket:read'], bootstrap: true, holder: HOLDER };
-      expect(reconcileOutcomeOf([ticket, keeps] as never, { retirementsLeftOpen: 0, boundShapeTypes: ['ticket', 'contact', 'gone'] })).toEqual({
+      expect(reconcileOutcomeOf([ticket, keeps] as never, { retirementsLeftOpen: 0, boundShapeTypes: ['ticket', 'contact', 'gone'] }, [])).toEqual({
         retirementsFinished: true,
-        boundShapes: ['contact', 'ticket'],
+        boundShapes: ['contact', 'ticket'], entitlements: []
       });
-      expect(reconcileOutcomeOf([keeps] as never, { retirementsLeftOpen: 0 })).toEqual({ retirementsFinished: true });
+      expect(reconcileOutcomeOf([keeps] as never, { retirementsLeftOpen: 0 }, [])).toEqual({ retirementsFinished: true, entitlements: [] });
       // A 'grantee' or 'self' shape is not held by a table: nothing to ask.
       for (const holder of ['grantee', 'self']) {
-        expect(reconcileOutcomeOf([{ ...keeps, holder }] as never, null)).toEqual({ retirementsFinished: true, boundShapes: [] });
+        expect(reconcileOutcomeOf([{ ...keeps, holder }] as never, null, [])).toEqual({ retirementsFinished: true, boundShapes: [], entitlements: [] });
       }
     });
   });
