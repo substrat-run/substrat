@@ -181,6 +181,26 @@ describe('contractBindingTargets — the rows an install writes, from its plan a
     expect(contractBindingPlan({ plugin: true, ...optional() }, [], null).refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
   });
 
+  // An optional use's lone candidate is never what refuses an install: it yields to the admin's pick for a
+  // required use, to a live row the caller holds, and to the install the people come from.
+  it("leaves an optional use's one candidate unbound where it would contradict a required pick or what stands", () => {
+    // The optional use sorts first, so it is the one judged first unless the required uses go before it.
+    const todoOnlyLists = install('s-todo-l', 'todo', { [LISTS]: todoA.offers[LISTS]! });
+    const declared: EmittedAppContracts = { uses: { [PERSON]: { ...use({ id: 'string' }), optional: true }, [LISTS]: use({ id: 'string' }) } };
+    const plan = contractBindingPlan(declared, [todoA, todoOnlyLists], null);
+    const row = (app: string | null, targetScopeId: string, contracts: string[], invalidated = false) => ({ app, targetScopeId, contracts, invalidated });
+    expect(contractBindingTargets(plan, { uses: { [LISTS]: 's-todo-l' } })).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-l', contracts: [LISTS] }] });
+    expect(contractBindingTargets(plan, { uses: { [LISTS]: 's-todo-a' } })).toEqual({ bind: [{ app: 'todo', targetScopeId: 's-todo-a', contracts: [PERSON, LISTS] }] });
+    const alone = contractBindingPlan({ uses: { [LISTS]: { ...use({ id: 'string' }), optional: true } } }, [todoA, crm], null);
+    const crmLists = contractBindingPlan({ uses: { [LISTS]: { ...use({ id: 'string' }), optional: true } } }, [crm], null);
+    expect(contractBindingTargets(crmLists, {}, [row('crm', 's-crm-old', [])])).toEqual({ bind: [] });
+    expect(contractBindingTargets(crmLists, {}, [row('todo', 's-todo-a', [LISTS])])).toEqual({ bind: [] });
+    expect(contractBindingTargets(crmLists, {}, [row('crm', 's-crm-old', [LISTS], true), row('crm', 's-crm', [])])).toEqual({
+      bind: [{ app: 'crm', targetScopeId: 's-crm', contracts: [LISTS] }],
+    });
+    expect(contractBindingTargets(alone, { uses: { [LISTS]: 's-todo-a' } }, [row('crm', 's-crm', [LISTS])])).toMatchObject({ bind: [{ targetScopeId: 's-todo-a' }] });
+  });
+
   it.each([
     ['what the plan refuses', { uses: { [PERSON]: use({ id: 'string' }) } }, [crm], undefined, 'contract_not_offered'],
     ['a plugin with two hosts and no choice', pluginUses, [todoA, todoC], undefined, 'choice_required'],
@@ -243,6 +263,15 @@ describe("oneInstallChoice — the people master and the contract choice, where 
     // Unnamed, the home scope is the host. And a plugin whose people another app answers for may have the store.
     expect(pick()).toEqual({ contracts: {}, peopleMaster: 's-todo-a' });
     expect(pick({ host: 's-store' }, undefined, 'hr')).toEqual({ contracts: { host: 's-store' } });
+  });
+
+  it("leaves an optional use unbound when its one candidate is another install of the people's app", () => {
+    const lists = { [LISTS]: todoA.offers[LISTS]! };
+    const declared: EmittedAppContracts = { uses: { [LISTS]: { ...use({ id: 'string' }), optional: true } } };
+    expect(choose(declared, [install('s-todo-l', 'todo', lists), install('s-todo-x', 'todo', {})], undefined, 's-todo-x')).toEqual({
+      contracts: {},
+      peopleMaster: 's-todo-x',
+    });
   });
 
   it('asks for a use two apps offer, whichever install the people come from', () => {
