@@ -1,3 +1,12 @@
+import {
+  MEMBERSHIP_ROLES_CHANGED,
+  domainEvent,
+  eventId,
+  membershipRolesChangedPayload,
+  principalId,
+} from '@substrat-run/contracts';
+import type { OutcomeEventStamp } from './email-intent.js';
+import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
 import type { SwitchSql } from './system-switch.js';
 
 /**
@@ -111,3 +120,99 @@ export function recordScopeAdmin(sql: SwitchSql, row: ScopeAdminRow): void {
     row.at,
   );
 }
+
+/** Who wrote a person's scope roles, and through which door (K-82 Q2: the trail a directory row carries). */
+export interface ScopeRoleWriter {
+  /** The door, by the host's name for it: `assignScopeRoleBounded`, `unassignRole`, … */
+  door: string;
+  /** Who made the write: a platform actor id, or the person whose door it was. */
+  actor: string;
+  /** The person whose authority bounded it, when that is not `actor` (#977). */
+  onBehalfOf?: unknown;
+  /** The event that caused it, when one did. */
+  causedBy?: string | null;
+}
+
+/**
+ * One write of a person's scope roles at a scope whose roles are its own (K-82), as the door that
+ * made it describes it to `recordScopeMembership`.
+ */
+export interface ScopeMembershipWrite extends ScopeRoleWriter {
+  principal: string;
+  /** The role keys the write gave. */
+  granted: readonly string[];
+  /** The role keys the write took: only those the person held, so a no-op take names none. */
+  revoked: readonly string[];
+  /** A take raises the person's fence, whether or not it took anything. */
+  take: boolean;
+}
+
+/**
+ * A scope-level role tuple, `(principal:<id>, role:<key>, scope:<id>)`, read apart, or null for any
+ * other tuple: a grant, a system principal's role, a role at another node.
+ */
+export function scopeRoleTupleOf(
+  subject: string,
+  relation: string,
+  object: string,
+): { principal: string; roleKey: string; scopeId: string } | null {
+  if (!subject.startsWith('principal:') || !relation.startsWith('role:') || !object.startsWith('scope:')) return null;
+  return { principal: subject.slice('principal:'.length), roleKey: relation.slice('role:'.length), scopeId: object.slice('scope:'.length) };
+}
+
+/**
+ * K-82: the record a door writes, in its own task, beside a write of a person's scope roles at a
+ * scope whose roles are its own. Three things, and the caller's unit is what makes them one:
+ *
+ * - a `membership.roles-changed` event on the person's `membership` entity, its id minted by the
+ *   scope's own floored mint (`stamp.mintEventId`), which is the person's new POSITION;
+ * - on a take, the person's removal fence raised to that position, a take that took nothing
+ *   included, so an add requested before it is refused wherever it is still on its way;
+ * - one admin row per role given or taken (K-82 Q2), carrying the door's actor, `onBehalfOf` and
+ *   `causedBy`. A write that moved nothing writes no row (K-21), but still writes its event.
+ *
+ * Returns the position. The caller has already written the roles, or writes them in the same
+ * unit; nothing here decides whether the write was allowed.
+ */
+export function recordScopeMembership(sql: SwitchSql, stamp: OutcomeEventStamp, write: ScopeMembershipWrite): string {
+  const principal = principalId.parse(write.principal);
+  const granted = [...new Set(write.granted)].sort();
+  const revoked = [...new Set(write.revoked)].sort();
+  const event = domainEvent.parse({
+    id: eventId.parse(stamp.mintEventId(Date.parse(stamp.now))),
+    type: MEMBERSHIP_ROLES_CHANGED,
+    schemaVersion: 1,
+    occurredAt: stamp.now,
+    tenantId: stamp.tenantId,
+    scopeId: stamp.scopeId,
+    actor: KERNEL_ACTOR,
+    entity: { entityType: 'membership', entityId: principal },
+    piiClass: 'none',
+    payload: membershipRolesChangedPayload.parse({ principal, door: write.door, granted, revoked, take: write.take }),
+  });
+  const insert = kernelOutboxInsertSql(event, stamp.version);
+  sql.run(insert.sql, ...insert.params);
+  const position = event.id;
+  if (write.take) raiseScopeMembershipFence(sql, principal, position);
+  const rows: [action: string, roleKey: string][] = [
+    ...granted.map((k): [string, string] => ['role.granted', k]),
+    ...revoked.map((k): [string, string] => ['role.revoked', k]),
+  ];
+  for (const [action, roleKey] of rows) {
+    recordScopeAdmin(sql, {
+      id: `${position}:${action}:${roleKey}`,
+      actor: write.actor,
+      action,
+      principal,
+      roleKey,
+      before: action === 'role.revoked' ? { roleKey } : null,
+      after: action === 'role.granted' ? { roleKey } : null,
+      causedBy: write.causedBy ?? null,
+      onBehalfOf: write.onBehalfOf,
+      position,
+      at: stamp.now,
+    });
+  }
+  return position;
+}
+

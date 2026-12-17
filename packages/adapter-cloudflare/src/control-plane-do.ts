@@ -185,6 +185,9 @@ import {
   VERSION_MIGRATIONS_DDL,
   VERTICAL_SCOPE_STORES_DDL,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
+  type WireDownChannelRecord,
   deploymentWireAuthOf,
   forgetVerticalWireAuth,
   writeDeploymentWireAuth,
@@ -3254,6 +3257,8 @@ export class ControlPlaneDO extends DurableObject {
         this.sql.exec(membershipFencesBackfillSql(new Date().toISOString()));
       });
     }
+    // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
+    this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
@@ -6715,6 +6720,23 @@ export class ControlPlaneDO extends DurableObject {
    */
   recordWireAuth(row: DeploymentWireAuth, audit?: AdminEntryInput): boolean {
     return this.writeAndAudit(() => writeDeploymentWireAuth(this.kernelSql, row), audit);
+  }
+
+  /**
+   * One pass of the fleet walk's `walkWireAuth` row, and the down channel's own record caught up from
+   * it, in one unit (K-70). Its own method: on the code before it, the host's `recordAdmin` wrote the
+   * row alone, and the next construction's catch-up moves the record.
+   */
+  recordWireWalk(audit: AdminEntryInput): void {
+    this.ctx.storage.transactionSync(() => {
+      this.recordAdmin(audit);
+      this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+    });
+  }
+
+  /** The down channel the newest applied walk pass gave, from its own record (K-70). */
+  wireDownChannel(): WireDownChannelRecord | null {
+    return readWireDownChannel(this.kernelSql);
   }
 
   /**
