@@ -123,6 +123,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordSweepRun', ROLLUPS, 'tenant', 'none', 'The cadence guard’s last row in D; history to L.'),
 
   row('recordStaleScopes', REPORTS, 'registry', 'none', 'Computed from the index and Analytics Engine (rfc §8.2).'),
+  row('recordWireWalk', REPORTS, 'registry', 'none',
+    'K-70: a fleet walk pass’s admin row and the down channel’s own record (`_substrat_wire_down_channel`), caught up from it in one unit.'),
 
   row('bindHostnameInDirectory', HOSTNAMES, 'both', 'intent-first', 'Claim and confirm in G, bind in D (rfc §7.3).'),
   row('auditedHostnameUpdate', HOSTNAMES, 'both', 'intent-first', 'A change of scope or surface re-claims in G under the new crossing; issuance state is D’s alone.'),
