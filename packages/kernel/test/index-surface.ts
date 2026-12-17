@@ -863,6 +863,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ensureDirectoryLakeTriggers',
   'entitlementDenial',
   'entitlementDenialLine',
+  'entitlementsOfTenants',
   'entitySeqParams',
   'entityStateMigrations',
   'entityVersionOf',
@@ -1563,6 +1564,7 @@ export const INDEX_VALUE_EXPORTS = [
   'seatWorldWith',
   'seatedContractsOf',
   // #3625 (K-64): a second install refused, in both adapters' directory write.
+  'seatedEntitlementsOf',
   'secondHomeRefusal',
   // #3464: the canary's read-only preflight, behind a staff route on the control plane.
   'secretBoxCanaryPreflight',
