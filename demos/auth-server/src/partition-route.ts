@@ -5,7 +5,7 @@
  * Auth's queries all key on a column a partition can be chosen from".
  *
  * The answer, from every query the issuer's node suites make (`test/partition-census.setup.ts`
- * holds them to it): yes, with three claims.
+ * holds them to it): yes, with four claims.
  *
  *   - A row's own id, its owner's user id, its session's id and a session token are minted by
  *     the partitioned adapter, and each carries its partition's bucket in its first characters
@@ -13,11 +13,13 @@
  *     the adapter is the one place an id is chosen.
  *   - A new user is placed by the hash of their normalized email, and a verification row by the
  *     hash of its identifier.
- *   - Three lookups key on a value nothing can carry a bucket in, and go through a claim, a small
+ *   - Four lookups key on a value nothing can carry a bucket in, and go through a claim, a small
  *     row in the partition the value hashes to that names where the row is: a user by email (after
  *     an email change the user stays where they were created), an account by provider and account
  *     id (a federated sign-in knows nothing else yet), and an OAuth token by its stored value (the
- *     OAuth provider stores tokens hashed, and its hasher is handed the raw random token alone).
+ *     OAuth provider stores tokens hashed, and its hasher is handed the raw random token alone),
+ *     and a verification by the deterministic id `reserveVerificationValue` gives it (its reads
+ *     back by that id are what tell an existing reservation from a failed insert).
  *
  * Two queries have no key, and are not one partition's: the admin plugin's user list and count,
  * which ask every partition, and Better Auth's sweep of every expired verification on each
@@ -57,7 +59,7 @@ export const PERSON_MODELS: ReadonlySet<string> = new Set([
   'oauthConsent',
 ]);
 
-export type Claim = 'email' | 'provider-account' | 'oauth-token';
+export type Claim = 'email' | 'provider-account' | 'oauth-token' | 'reservation';
 
 /**
  * Where a query goes.
@@ -230,6 +232,11 @@ export function routeQuery(query: Query): Route {
       const value = equalityOn(where, lookup.field);
       if (value === undefined) continue;
       if ('claim' in lookup) return { to: 'claim', claim: lookup.claim, value };
+      // Better Auth's `reserveVerificationValue` gives its row a deterministic id carrying no
+      // bucket, and reads it back by that id: the row's `reservation` claim says where it is.
+      if (model === 'verification' && lookup.field === 'id' && carriedBucket(value) === undefined) {
+        return { to: 'claim', claim: 'reservation', value };
+      }
       return { to: 'partition', from: lookup.from, field: lookup.field, value };
     }
   }
