@@ -58,14 +58,22 @@ describe('the contract bindings a reconcile delivers (app contracts step 5b)', (
   });
 
   // D-89, option A: `peer/off-list` declares `reached` personal. A bound use without personal data
-  // gets the answer without it; the binding that names the use's personal data gets it whole.
+  // gets the answer without it, on its own call and a person's through it; the binding that names the use's personal data gets it whole.
   it('answers a bound use without the offer\'s personal fields, unless its binding takes personal data', async () => {
-    const offList = () => hostFor().verticalInvokeLocal(notes, t, s, 'peer/off-list');
+    const offList = async () => {
+      const forOwner = await hostFor().getScope(owner, t, s, { delegation: { actor: 'client-notes', scope: [READ], via: notes } });
+      const [together] = await forOwner.readTogether!([{ id: 'r', operation: 'peer/off-list' }]);
+      return [
+        await hostFor().verticalInvokeLocal(notes, t, s, 'peer/off-list'),
+        await forOwner.invoke('peer/off-list'),
+        together && 'result' in together ? together.result : together,
+      ];
+    };
     const binding = { callerScopeId: notes.scope, vertical: notes.vertical, contracts: [CONTRACT] };
     await provision({ contractBindings: [binding] });
-    expect(await offList()).toEqual({});
+    expect(await offList()).toEqual([{}, {}, {}]);
     await provision({ contractBindings: [{ ...binding, personal: [CONTRACT] }] });
-    expect(await offList()).toEqual({ reached: true });
+    expect(await offList()).toEqual([{ reached: true }, { reached: true }, { reached: true }]);
     await provision({ contractBindings: [] });
   });
 
