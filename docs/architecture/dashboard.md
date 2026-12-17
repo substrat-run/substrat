@@ -140,7 +140,8 @@ of the deployed code merged in at read and written to no directory (`catalogRows
 the pushed apps are the shared plane's, and a read merges the two.
 
 Retiring it is therefore a **live-data move**, not a refactor: existing state has to arrive in
-the shared directory without a window in which a signed-in user resolves to no principal. The
+each team's tenant directory object, through the shared directory, without a window in which a
+signed-in user resolves to no principal. The
 inventory, the open questions that need production reads, and a staged plan with its rollback are
 in [briefs/dashboard-control-plane-retirement.md](../briefs/dashboard-control-plane-retirement.md).
 It is a migration with a human on it, tracked separately from the bundling question this section

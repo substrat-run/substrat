@@ -13,15 +13,20 @@ import { notesManifest } from './manifest.js';
 export const NOTES_CLIENT_ID = 'notes';
 export const TODO_CLIENT_ID = 'todo';
 
-const grantsAt = (host: string, declared: typeof notesManifest.delegations): DevDelegation[] =>
+/**
+ * `other` is the client of the pair's other app. A declaration naming a contract (D-89, row 14) names no
+ * app: hosted, the dashboard delivers it to each install bound for the contract; in the pair the one
+ * install bound for it is the other app's (`bindNotes`), so locally the grant is that client's.
+ */
+const grantsAt = (host: string, declared: typeof notesManifest.delegations, other: string): DevDelegation[] =>
   (declared ?? []).map((d) => ({
     host,
-    actor: d.actor,
+    actor: d.actor ?? other,
     permissions: [...d.permissions],
     ...(d.channels ? { channels: [...d.channels] } : {}),
   }));
 
 export const DELEGATIONS: DevDelegation[] = [
-  ...grantsAt(NOTES_CLIENT_ID, notesManifest.delegations),
-  ...grantsAt(TODO_CLIENT_ID, todoManifest.delegations),
+  ...grantsAt(NOTES_CLIENT_ID, notesManifest.delegations, TODO_CLIENT_ID),
+  ...grantsAt(TODO_CLIENT_ID, todoManifest.delegations, NOTES_CLIENT_ID),
 ];

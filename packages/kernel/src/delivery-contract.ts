@@ -82,17 +82,10 @@ export type DeclaredPayloads = readonly { type: string; schemaVersion: number; p
  * the module never sends, and the contract would carry it as though it did. Received payloads
  * are checked against consumes and are used only when there is no declared sender payload.
  */
-export function declaredPayloadsOf(
-  registrations: readonly {
-    manifest?: { id: string; events: { emits: readonly { type: string; schemaVersion: number }[]; consumes?: readonly { type: string; schemaVersion: number }[] } };
-    operations?: unknown;
-    emittedPayloads?: readonly EmittedPayload[];
-    receivedPayloads?: readonly EmittedPayload[];
-  }[],
-): DeclaredPayloads {
+export function declaredPayloadsOf(registrations: readonly PayloadRegistration[]): DeclaredPayloads {
   const merged = new Map<string, { type: string; schemaVersion: number; seen: Map<string, Record<string, unknown>> }>();
   const received: typeof merged = new Map();
-  const state = (type: string, schemaVersion: number, payload: Record<string, unknown>, target = merged) => {
+  const state = ({ type, schemaVersion, payload }: StatedPayload, target = merged) => {
     const id = messageId(type, schemaVersion);
     const entry = target.get(id) ?? { type, schemaVersion, seen: new Map() };
     const text = JSON.stringify(payload);
@@ -100,29 +93,73 @@ export function declaredPayloadsOf(
     target.set(id, entry);
   };
   for (const r of registrations) {
-    const declaration = operationDeclarationOf(r.operations);
-    if (declaration !== undefined) {
-      for (const e of eventPayloadSchemasOf(declaration)) for (const p of e.payloads) state(e.type, e.schemaVersion, p);
-    }
-    for (const e of r.emittedPayloads ?? []) {
-      const emitted = r.manifest?.events.emits.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion);
-      if (!emitted) {
-        throw new Error(
-          `declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a payload for '${e.type}' v${e.schemaVersion}, ` +
-            'which its manifest does not emit — add it to `events.emits`, or drop the entry from `emittedPayloads`',
-        );
-      }
-      state(e.type, e.schemaVersion, eventPayloadJsonSchemaOf(e.payload));
-    }
-    for (const e of r.receivedPayloads ?? []) {
-      if (!r.manifest?.events.consumes?.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion)) {
-        throw new Error(`declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a received payload for '${e.type}' v${e.schemaVersion} without declaring it in events.consumes`);
-      }
-      state(e.type, e.schemaVersion, eventPayloadJsonSchemaOf(e.payload, 'input'), received);
-    }
+    const stated = modulePayloadsOf(r);
+    for (const p of stated.sent) state(p);
+    for (const p of stated.received) state(p, received);
   }
   for (const [id, entry] of received) if (!merged.has(id)) merged.set(id, entry);
   return [...merged.values()].map((e) => ({ type: e.type, schemaVersion: e.schemaVersion, payloads: [...e.seen.values()] }));
+}
+
+/** A registration, as much of it as {@link declaredPayloadsOf} reads. */
+export interface PayloadRegistration {
+  manifest?: { id: string; events: { emits: readonly { type: string; schemaVersion: number }[]; consumes?: readonly { type: string; schemaVersion: number }[] } };
+  operations?: unknown;
+  emittedPayloads?: readonly EmittedPayload[];
+  receivedPayloads?: readonly EmittedPayload[];
+}
+
+/** One payload a module states for a message, as JSON Schema. */
+export interface StatedPayload {
+  readonly type: string;
+  readonly schemaVersion: number;
+  readonly payload: Record<string, unknown>;
+}
+
+/** What one module states of the messages it sends and receives, as JSON Schema: JSON throughout. */
+export interface ModulePayloads {
+  readonly sent: readonly StatedPayload[];
+  readonly received: readonly StatedPayload[];
+}
+
+/** The payloads a registration made from a declaration states, where it holds no schema to convert (25d A). */
+const STATED = new WeakMap<object, ModulePayloads>();
+
+/** Hand {@link declaredPayloadsOf} what `registration` states, as its declaration carries it (25d A). */
+export function statePayloads(registration: object, payloads: ModulePayloads): void {
+  STATED.set(registration, payloads);
+}
+
+/**
+ * What one registration states of the messages it sends and receives (see {@link declaredPayloadsOf}),
+ * converted from its schemas, or as its declaration carries it.
+ */
+export function modulePayloadsOf(r: PayloadRegistration): ModulePayloads {
+  const stated = STATED.get(r);
+  if (stated !== undefined) return stated;
+  const sent: StatedPayload[] = [];
+  const received: StatedPayload[] = [];
+  const declaration = operationDeclarationOf(r.operations);
+  if (declaration !== undefined) {
+    for (const e of eventPayloadSchemasOf(declaration)) for (const payload of e.payloads) sent.push({ type: e.type, schemaVersion: e.schemaVersion, payload });
+  }
+  for (const e of r.emittedPayloads ?? []) {
+    const emitted = r.manifest?.events.emits.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion);
+    if (!emitted) {
+      throw new Error(
+        `declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a payload for '${e.type}' v${e.schemaVersion}, ` +
+          'which its manifest does not emit — add it to `events.emits`, or drop the entry from `emittedPayloads`',
+      );
+    }
+    sent.push({ type: e.type, schemaVersion: e.schemaVersion, payload: eventPayloadJsonSchemaOf(e.payload) });
+  }
+  for (const e of r.receivedPayloads ?? []) {
+    if (!r.manifest?.events.consumes?.some((m) => m.type === e.type && m.schemaVersion === e.schemaVersion)) {
+      throw new Error(`declaredPayloadsOf: ${r.manifest?.id ?? 'a module'} states a received payload for '${e.type}' v${e.schemaVersion} without declaring it in events.consumes`);
+    }
+    received.push({ type: e.type, schemaVersion: e.schemaVersion, payload: eventPayloadJsonSchemaOf(e.payload, 'input') });
+  }
+  return { sent, received };
 }
 
 const messageId = (type: string, schemaVersion: number) => `${type}.v${schemaVersion}`;

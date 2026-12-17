@@ -3,7 +3,7 @@ id: K-81
 date: 2026-12-12
 layer: kernel
 title: "A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked"
-status: proposed
+status: accepted
 aliases: []
 amends: ["K-77"]
 tracking: ["#3475"]
@@ -11,9 +11,9 @@ tracking: ["#3475"]
 
 # K-81 — A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked
 
-> **Proposed 2026-12-12**, as step 3 of D-90's queued write (a write in another app is queued in the
-> caller's transaction and answers done, accepted or refused). Not ratified: it widens who may start a
-> process, so the owner decides at merge. What is built is in
+> **Proposed 2026-12-12, ratified 2026-12-16**, as step 3 of D-90's queued write (a write in another
+> app is queued in the caller's transaction and answers done, accepted or refused). It widens who may
+> start a process, so the owner decided it. What is built is in
 > [target-architecture.md](../target-architecture.md), and only there.
 
 **K-77 named two starters: a person, and the app itself for a process the system starts.** A call from
@@ -81,9 +81,11 @@ a process may hold, up to 14 days.
 - The drain: a call that started a process stays pending with the run on the intent. Each later pass
   reads the run instead of calling again, and settles the intent when the run ends.
 
-## Questions for the owner
+## Questions the owner answered
 
-| | Question | Recommended answer |
+The owner ratified the record on 2026-12-16, which answers Q1 as recommended, and confirmed Q2 and Q3 as recommended on 2026-12-17.
+
+| | Question | Answer |
 |---|---|---|
 | Q1 | May another app start a process in a scope at all? | Yes, on a queued call only, running as that app and re-checked at every step, as above |
 | Q2 | Who may resolve a step of such a process that needs action? | Nobody, for now. `ctx.jobs.resolve` answers only the person who started a run, so such a run stays parked until its hold lapses (K-77 Q3). Who may resolve one is a follow-up, once a process another app started has needed it |

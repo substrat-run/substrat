@@ -326,6 +326,9 @@ export function delegationCeilingContractSuite(
         { actor: ACTOR },
         { actor: ACTOR, scope: [CEILING_A], via: { vertical: CEILING_PEER } },
         { actor: ACTOR, scope: [CEILING_A], readOnly: false },
+        // D-89 (row 14): keys through a binding come only with a peer call, and in the one shape.
+        { actor: ACTOR, scope: [], bound: [{ contract: '@acme/c@1', keys: [CEILING_A] }] },
+        { actor: ACTOR, scope: [], via: { vertical: CEILING_PEER, scope: ulid() }, bound: [{ contract: '@acme/c@1', keys: CEILING_A }] },
       ]) {
         expect(await codeOf(host.getScope(alice, t, s, { delegation } as never))).toBe('validation_failed');
       }
