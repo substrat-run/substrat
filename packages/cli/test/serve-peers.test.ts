@@ -50,6 +50,23 @@ function world(door: (sent: Sent) => Promise<Response> | Response, verticals: Lo
 }
 
 describe('localPeerRouter', () => {
+  it('marks a person call only from the served plugin’s declared people master', async () => {
+    const host = { ...TODO, calls: ['notes'] };
+    const stranger = { ...host, slug: 'stranger' };
+    const plugin = { ...NOTES, peopleMaster: host.slug };
+    const { sent, call } = world(() => Response.json({ result: null }), [host, stranger, plugin]);
+    const request = { vertical: plugin.slug, operation: 'notes/write' };
+    const person = { ...request, onBehalf: { token: 't' } };
+    await call(host.slug, person);
+    await call(host.slug, request);
+    await call(stranger.slug, person);
+    expect(sent.map((s) => s.body.caller)).toEqual([
+      { vertical: host.slug, scope: node.scopeId, personWrite: { boundHost: true } },
+      { vertical: host.slug, scope: node.scopeId },
+      { vertical: stranger.slug, scope: node.scopeId },
+    ]);
+  });
+
   it("dispatches a declared call to the target's door behind its secret, as the vertical this process serves", async () => {
     const { sent, call } = world(() => Response.json({ result: { principal: 'p1' } }));
     const res = await call('notes', { vertical: 'todo', scopeId: node.scopeId, operation: 'todo/resolve-person', input: { sub: 's' }, onBehalf: { token: 't' } });

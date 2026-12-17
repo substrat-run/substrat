@@ -3,6 +3,7 @@ import type { RedactionSql } from './subject-redaction.js';
 import type { HostAdmin } from './scope-host.js';
 import { assertRowLimit } from './retention.js';
 import { projectDirectoryLakeRow } from './directory-lake-projection.js';
+import { sealAdminArchive } from './directory-lake-archive.js';
 
 /**
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
@@ -154,6 +155,12 @@ export interface DirectoryLakeRow {
    * (`DIRECTORY_LAKE_PROJECTED`), whose free-form columns keep only what their projection names.
    */
   row: string;
+  /**
+   * The source row before its projection, only where the reader asked for it (`{ whole: true }`) and
+   * only for the admin log: what `sealAdminArchive` seals into the lake row's `_archive` (K-70). Never
+   * shipped as it is: the sink ships `row`, and the sweep drops this before the batch leaves.
+   */
+  whole?: string;
 }
 
 /**
@@ -341,8 +348,14 @@ interface OutboxRow {
   at: string; kind: string | null; actor: string | null; captured_at: string; row: string;
 }
 
+/** How a reader of the outbox wants its rows. */
+export interface DirectoryOutboxReadOptions {
+  /** Also hand back each admin row whole (`DirectoryLakeRow.whole`), for the archive (K-70). */
+  whole?: boolean;
+}
+
 /** One outbox (or backfilled) row as the lake gets it: projected, where its data set is (#3481). */
-const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
+const fromOutbox = (r: OutboxRow, options: DirectoryOutboxReadOptions = {}): DirectoryLakeRow => ({
   seq: r.seq,
   dataset: r.dataset as DirectoryLakeDataset,
   rowKey: r.row_key,
@@ -353,16 +366,17 @@ const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
   actor: r.actor,
   capturedAt: r.captured_at,
   row: projectDirectoryLakeRow(r.dataset, r.row),
+  ...(options.whole && r.dataset === 'admin_log' ? { whole: r.row } : {}),
 });
 
 /** The oldest `limit` queued rows, in the order they were written. */
-export function readDirectoryOutbox(sql: RedactionSql, limit: number): DirectoryLakeRow[] {
+export function readDirectoryOutbox(sql: RedactionSql, limit: number, options: DirectoryOutboxReadOptions = {}): DirectoryLakeRow[] {
   assertRowLimit('limit', limit);
   return (sql(
     `SELECT seq, dataset, row_key, tenant_id, scope_id, at, kind, actor, captured_at, row
        FROM _substrat_directory_outbox ORDER BY seq LIMIT ?`,
     [limit],
-  ) as OutboxRow[]).map(fromOutbox);
+  ) as OutboxRow[]).map((r) => fromOutbox(r, options));
 }
 
 /**
@@ -633,6 +647,12 @@ export interface DirectoryLakeSweepOptions {
   nowMs?: number;
   batch?: number;
   batchesPerPass?: number;
+  /**
+   * K-70: ship each admin row with its whole copy sealed under its owner's archive key
+   * (`sealAdminArchive`). Off by default. On, a batch is never shipped without it: a host that cannot
+   * seal (no `sealAdminArchive`, no key in its box) ships nothing and the rows stay queued.
+   */
+  archiveAdminLog?: boolean;
 }
 
 export interface DirectoryLakeSweepReport {
@@ -645,6 +665,8 @@ export interface DirectoryLakeSweepReport {
   refused?: number;
   /** Per data set listed for pruning: rows pruned this pass, or why none were. */
   pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal>>;
+  /** With the archive on: admin rows shipped with their sealed whole copy, and those whose owner's key was shredded. ABSENT when off. */
+  archive?: { archived: number; shredded: number };
 }
 
 /**
@@ -663,9 +685,19 @@ export async function sweepDirectoryLake(
   const batches = options.batchesPerPass ?? DIRECTORY_LAKE_BATCHES_PER_PASS;
   assertRowLimit('batch', batch);
   out.capture = await admin.setDirectoryLakeCapture(actor, options.capture);
+  const archive = options.archiveAdminLog === true;
+  if (archive && !admin.sealAdminArchive) throw new Error('directory lake: the admin archive is on, and this host cannot seal it');
+  if (archive) out.archive = { archived: 0, shredded: 0 };
   for (let i = 0; i < batches; i++) {
-    const pending = await admin.directoryOutbox(actor, batch);
-    if (pending.length === 0) return;
+    const read = await admin.directoryOutbox(actor, batch, archive ? { whole: true } : undefined);
+    if (read.length === 0) return;
+    let pending = read;
+    if (archive) {
+      const sealed = await sealAdminArchive(read, (items) => admin.sealAdminArchive!(actor, items));
+      pending = sealed.rows;
+      out.archive!.archived += sealed.archived;
+      out.archive!.shredded += sealed.shredded;
+    }
     const { ref, refused = [] } = await options.sink.ship(pending);
     // Refused rows are the oldest from here on, so every later batch of this pass meets them again.
     if (refused.length > 0) out.refused = refused.length;

@@ -144,10 +144,14 @@ interface OfferLike {
   permissions: string[];
   /** D-89: the exported event types that are the contract's members, released to a bound install without their read key. */
   events?: string[];
+  /** D-89 (row 14 step 3-3): per serving operation, the output fields withheld from a use without personal data. */
+  personal?: { operation: string; fields: string[] }[];
 }
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
-  actor: string;
+  /** An app, or (D-89, row 14) `contract` instead: whichever install a tenant binds here for it. */
+  actor?: string;
+  contract?: string;
   /** A key list, or `'own'`: the person's own keys (#3360). */
   permissions: string[] | 'own';
   channels?: string[];
@@ -692,7 +696,10 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       `| --- | --- | --- | --- |`,
       ...peers.map(
         (p) =>
-          `| ${code(p.vertical)} | ${code(p.module)} | ${sorted(p.operations).map(code).join(', ') || '— none (receive only) —'} | ${sorted(p.permissions).map(code).join(', ')} |`,
+          // D-89: a name-only entry invokes nothing and holds nothing; it only keeps the app's name here.
+          p.operations.length === 0 && p.permissions.length === 0
+            ? `| ${code(p.vertical)} | ${code(p.module)} | — none (name only) — | nothing |`
+            : `| ${code(p.vertical)} | ${code(p.module)} | ${sorted(p.operations).map(code).join(', ') || '— none (receive only) —'} | ${sorted(p.permissions).map(code).join(', ')} |`,
       ),
       ``,
     );
@@ -716,6 +723,14 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
     .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
   // The column is shown once any offer names an event member, so adding the first one moves the table.
   const receives = offers.some((o) => o.receives.length > 0);
+  // D-89 (row 14 step 3-3): likewise once any offer withholds a person's data, so marking the first
+  // field personal moves the table, and unmarking one (a widening) shows in the diff.
+  const withheld = offers.some((o) => (o.personal ?? []).length > 0);
+  const withheldCell = (o: OfferLike) =>
+    [...(o.personal ?? [])]
+      .sort((a, b) => a.operation.localeCompare(b.operation, 'en'))
+      .map((p) => `${code(p.operation).replaceAll('|', '\\|')}: ${sorted(p.fields).map(code).join(', ')}`)
+      .join('; ') || '— none —';
   if (offers.length) {
     out.push(
       `## ${section}. Offered to bound installs — what an app using a contract may do here`,
@@ -731,14 +746,20 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             `receives them without holding the read key each export names, so each is a read granted here.`,
           ]
         : []),
+      ...(withheld
+        ? [
+            `**Withheld** lists the output fields that are a person's data: a bound install whose use of the`,
+            `contract does not receive personal data is answered without them.`,
+          ]
+        : []),
       ``,
-      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}`,
-      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}`,
+      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}${withheld ? ' Withheld |' : ''}`,
+      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}${withheld ? ' --- |' : ''}`,
       ...offers.map(
         (o) =>
           `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map((op) => code(op).replaceAll('|', '\\|')).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
             receives ? ` ${o.receives.join(', ') || '— none —'} |` : ''
-          }`,
+          }${withheld ? ` ${withheldCell(o)} |` : ''}`,
       ),
       ``,
     );
@@ -799,8 +820,8 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
   // which keys and over which exchange channels. Letting another app act for people lands in this
   // section, in the reviewed diff. Rendered only when one is declared, so no other artifact moves.
   const delegations = modules
-    .flatMap((m) => (m.manifest.delegations ?? []).map((d) => ({ module: m.manifest.id, ...d })))
-    .sort((a, b) => a.actor.localeCompare(b.actor, 'en') || a.module.localeCompare(b.module, 'en'));
+    .flatMap((m) => (m.manifest.delegations ?? []).map((d) => ({ module: m.manifest.id, ...d, named: d.actor ?? d.contract ?? '' })))
+    .sort((a, b) => a.named.localeCompare(b.named, 'en') || a.module.localeCompare(b.module, 'en'));
   if (delegations.length) {
     out.push(
       `## ${section}. Delegations — which apps may act for a person here`,
@@ -819,12 +840,20 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             `refused to it, and the issuer refuses a \`peer\` exchange for it.`,
           ]
         : []),
+      // D-89 (row 14): said only where one is declared, as `own` is.
+      ...(delegations.some((d) => d.contract !== undefined)
+        ? [
+            ``,
+            `A row naming a contract names no app: whichever install a tenant binds here for that`,
+            `contract may act with its keys, on a peer call, and only while that binding stands.`,
+          ]
+        : []),
       ``,
       `| Actor | Declared by | May act with | Channels |`,
       `| --- | --- | --- | --- |`,
       ...delegations.map(
         (d) =>
-          `| ${code(d.actor)} | ${code(d.module)} | ${d.permissions === 'own' ? `the person's own keys (${code('own')})` : sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
+          `| ${d.contract !== undefined ? `an install bound here for ${code(d.contract)}` : code(d.named)} | ${code(d.module)} | ${d.permissions === 'own' ? `the person's own keys (${code('own')})` : sorted(d.permissions).map(code).join(', ')} | ${sorted(d.channels ?? ['mcp']).map(code).join(', ')} |`,
       ),
       ``,
     );

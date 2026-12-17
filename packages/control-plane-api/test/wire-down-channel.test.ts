@@ -154,9 +154,10 @@ describe('what a script’s own bundle must carry for signed-only', () => {
     expect(wireNonceStoreOf([{ name: 'data.txt', content: new TextEncoder().encode(host), contentType: 'text/plain' }])).toBe(false);
   });
 
-  it('an entry, one that verifies the stream marker, and the nonce store; a version 1 entry is not held here', () => {
+  it('an entry that verifies version 2, one that verifies the stream marker, and the nonce store; a version 1 entry is held', () => {
     expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1, nonceStore: 1 })).toEqual([]);
-    expect(wireSignedOnlyHolds({ envelope: 1, streamMarker: 1, nonceStore: 1 })).toEqual([]);
+    // It refuses the signers' version 2 as malformed: the shared credential is all that serves it.
+    expect(wireSignedOnlyHolds({ envelope: 1, streamMarker: 1, nonceStore: 1 })).toEqual([S.versionOne]);
     expect(wireSignedOnlyHolds({ envelope: null })).toEqual([S.envelope, S.streamMarker, S.nonceStore]);
     expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1 })).toEqual([S.nonceStore]);
   });

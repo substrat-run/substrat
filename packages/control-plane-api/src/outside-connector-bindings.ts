@@ -4,10 +4,11 @@
  * platform. The same platform-held bindings and state a vertical-defined connector has
  * (vertical-connectors.md §6.1, §6.2), under the same keys, so every reader of them reads both alike.
  *
- * - **Bind.** A release that declares `bind` normalises the options a landing or a person supplied
- *   (it is the release's own schema that judges them, as a vertical connector's `bind` does); one that
- *   does not takes none. The binding is written only once the connection holds the binding's key on
- *   the scope.
+ * - **Bind.** The options a landing or a person supplied are checked first against the binding options
+ *   the release's manifest declares (`bindingOptions`), before the release is called: an option it does
+ *   not declare, or one outside its declaration, is refused 422 and the release never sees it. A release
+ *   that declares `bind` then judges and normalises them as a second check, as a vertical connector's
+ *   `bind` does. The binding is written only once the connection holds the binding's key on the scope.
  * - **Sweep.** One call per bound scope, carrying that scope's state, under the scope's state lease. The
  *   release has no door into a scope, so what it read comes back as `land`: each entry is invoked by the
  *   platform in that scope, as the connection, through the binding's own operation and no other, in
@@ -22,6 +23,7 @@
  */
 import {
   VERTICAL_CONNECTOR_BINDING_PREFIX,
+  outsideConnectorBindingOptionsSchema,
   scopeId as scopeIdSchema,
   verticalConnectorBinding,
   verticalConnectorBindingKey,
@@ -33,7 +35,7 @@ import {
   type PlatformActorId,
   type VerticalConnectorBinding,
 } from '@substrat-run/contracts';
-import type { ConnectionScopeBinding } from '@substrat-run/control-plane-client';
+import { ControlPlaneError, type ConnectionScopeBinding } from '@substrat-run/control-plane-client';
 import type { ConnectionBinder, ConnectorSweeper, ScopeHost } from '@substrat-run/kernel';
 import { admitOutsideConnectorRelease, callOutsideConnector, type OutsideConnectorReleaseBytes, type OutsideConnectorTransport } from './outside-connectors.js';
 import { SWEEP_LEASE_PREFIX, claimStateLease, releaseStateLease, scopeBindingOf, stateCapAfter, stateOf, storedBindings } from './vertical-connectors.js';
@@ -169,13 +171,22 @@ async function bindScope(deps: OutsideConnectorRunDeps, host: ScopeHost, connect
       `connection ${connection.id} does not hold '${permission}' on scope ${scopeId} — what it read could not land. Grant it first (grantToConnection), then bind.`,
     );
   }
-  let options: Record<string, unknown> = raw;
-  if (await declares(deps, connection, 'bind')) {
+  const { release } = await admitOutsideConnectorRelease({ admin: deps.host.admin, actor: deps.actor, bytes: deps.bytes, provider: connection.provider, digest: digestOf(connection) });
+  const checked = outsideConnectorBindingOptionsSchema(release.manifest.bindingOptions).safeParse(raw);
+  if (!checked.success) {
+    const problems = checked.error.issues.map((i) =>
+      i.code === 'unrecognized_keys' ? `it declares no option ${i.keys.map((k) => `'${k}'`).join(', ')}` : `'${i.path.join('.')}': ${i.message}`,
+    );
+    throw new ControlPlaneError(422, `release ${release.digest} of '${connection.provider}' does not take these binding options: ${problems.join('; ')}`);
+  }
+  let options: Record<string, unknown> = checked.data;
+  if (release.manifest.roles.includes('bind')) {
+    const declared = checked.data;
     const outcome = await callUnderLease(
       deps,
       connection,
       scopeId,
-      () => ({ role: 'bind', provider: connection.provider, connection: callConnectionOf(connection), scopeId, options: raw }),
+      () => ({ role: 'bind', provider: connection.provider, connection: callConnectionOf(connection), scopeId, options: declared }),
       async (answer) => {
         if ((answer.land?.length ?? 0) > 0) throw new Error('the release answered landings to a bind; nothing of it was applied');
       },
@@ -184,8 +195,6 @@ async function bindScope(deps: OutsideConnectorRunDeps, host: ScopeHost, connect
     if (!outcome.ok) throw new Error(`the ${connection.provider} release ${outcome.refused ? 'refused' : 'could not complete'} the binding: ${outcome.error}`);
     // Held to the role's result by `callOutsideConnector`.
     options = (outcome.result as { options: Record<string, unknown> }).options;
-  } else if (Object.keys(raw).length > 0) {
-    throw new Error(`'${connection.provider}' takes no binding options (its release declares no bind); got ${Object.keys(raw).join(', ')}`);
   }
   const binding = verticalConnectorBinding.parse({ scopeId, operation, permission, options, declared: raw, boundAt: deps.now() });
   await host.admin.putConnectorState(connection.id, verticalConnectorBindingKey(scopeId), binding, { tenantId: connection.tenantId });
