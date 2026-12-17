@@ -184,6 +184,9 @@ export const ASK_UNEXPOSED: Readonly<Record<string, string>> = {
   'dashboard/list-team-lake-events': 'each lake read scans the shared lake and is held to owners and admins; not an assistant tool',
   // #3628: an owner's or admin's trace scans the lake for its events, as the lake read does.
   'dashboard/get-trace': 'a trace read scans the shared lake for an owner or admin, as the lake read does; not an assistant tool',
+  // D-92 Q3: a support grant is a person's act, and every read under one is a row in another team's log.
+  'dashboard/list-support-grants': 'support grants are held to owners and admins; not an assistant tool',
+  'dashboard/get-support-trace': "each read under a support grant is recorded in another team's admin log as a person's read; never an assistant tool",
   'dashboard/app-peers': 'app peer disclosure was not an assistant tool before this route moved',
   'dashboard/app-edges': 'app event edges were not an assistant tool before this route moved',
   'dashboard/list-app-environments': 'environment choices are for the app switcher',

@@ -5,7 +5,7 @@ import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { errorCodeOf, platformActorId, principalId, scopeId, tenantId, type VerticalCaller } from '@substrat-run/contracts';
 import { boundMarker, PERSON_CONTRACT_OFFER, seatScopeTuple, ulid } from '@substrat-run/kernel';
-import { PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
+import { heldVersion, PEER_CALLER, PEER_OFFERED_CONTRACT, peerMod } from '@substrat-run/contract-tests';
 import { SqliteScopeHost } from '../src/index.js';
 import { assertLiveCaller } from '../src/vertical-broker.js';
 
@@ -180,6 +180,73 @@ describe("the directory's contract binding seats the target (pure adapter, app c
       const lists = (target: typeof home) =>
         host.getVerticalScope(plugin, t, target).then((v) => v.invoke('peer/list')).then(() => 'admitted', (e: unknown) => errorCodeOf(e));
       expect([await lists(mine), await lists(theirs), await lists(home)]).toEqual(['admitted', 'forbidden', 'forbidden']);
+    } finally {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+// D-89 (row 14 step 3-3, option A): an offered answer's personal fields reach a bound app only where
+// its running use takes personal data, as the directory's binding delivers it to this install.
+describe("an offer's personal fields, to a bound app (pure adapter, D-89)", () => {
+  it('are withheld from a use that takes none, on its own call and a person\'s through it, read alone or together, and reach it once its use does', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-personal-'));
+    const staff = platformActorId.parse(ulid());
+    const t = tenantId.parse(ulid());
+    const CONTRACT = '@acme/board.notes@1';
+    const BOARD = 'acme/board';
+    const NOTES = 'acme/notes';
+    const read = peerMod.manifest.permissions[0]!.key;
+    const host = new SqliteScopeHost({ dir });
+    host.registerModule({
+      ...peerMod,
+      manifest: {
+        ...peerMod.manifest,
+        peers: undefined,
+        offers: [{ contract: CONTRACT, operations: ['peer/off-list'], permissions: [read], personal: [{ operation: 'peer/off-list', fields: ['reached'] }] }],
+      },
+    });
+    const install = async (vertical: string) => {
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical });
+      await host.admin.activateScope(staff, t, s);
+      return s;
+    };
+    try {
+      await host.admin.createTenant(staff, { id: t, slug: 'peer-personal', name: 'Peer personal' });
+      await host.admin.grantEntitlement(staff, t, 'peer');
+      await host.admin.registerVertical(staff, { slug: NOTES, name: 'Notes', source: 'cli' });
+      const alice = principalId.parse(ulid());
+      await host.admin.defineRole(staff, t, { key: 'reader', permissions: [read], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'reader', node: { tenantId: t, scopeId: null } });
+      const board = await install(BOARD);
+      const notes: VerticalCaller = { vertical: NOTES, scope: await install(NOTES) };
+      await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, board, [CONTRACT]);
+      const asked = async () => {
+        const forAlice = await host.getScope(alice, t, board, { delegation: { actor: 'client-notes', scope: [read], via: notes } });
+        const [together] = await forAlice.readTogether!([{ id: 'r', operation: 'peer/off-list' }]);
+        return [
+          await (await host.getVerticalScope(notes, t, board)).invoke('peer/off-list'),
+          await forAlice.invoke('peer/off-list'),
+          together && 'result' in together ? together.result : together,
+        ];
+      };
+      expect(await asked()).toEqual([{}, {}, {}]);
+
+      // Its running version's use takes personal data, and the binding is delivered again.
+      const id = ulid();
+      await host.admin.publishVersion(staff, await heldVersion({
+        id, verticalSlug: NOTES, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null,
+        manifestJson: JSON.stringify({
+          version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01', digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          registry: { permissions: [], roles: [], entityGrants: [], uses: [{ contract: CONTRACT, as: 'app', personalData: true }] },
+        }),
+      }));
+      await host.admin.admitVersion(staff, id);
+      await host.admin.bindScopeVersion(staff, t, notes.scope, id);
+      await host.provisionScope(staff, { tenantId: t, scopeId: board, vertical: BOARD });
+      expect(await asked()).toEqual([{ reached: true }, { reached: true }, { reached: true }]);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
