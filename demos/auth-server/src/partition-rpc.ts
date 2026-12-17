@@ -2,6 +2,8 @@ import type { DBAdapter, DBAdapterInstance } from 'better-auth';
 import type { ClaimedBucket } from './partition-claims.js';
 import type { Partition, PartitionLayout } from './partitioned-adapter.js';
 import { partitionOf, type Claim, type QueryMethod } from './partition-route.js';
+import { partitionedPeople, type People } from './people.js';
+import type { PersonOpName } from './person-ops.js';
 
 /**
  * The partitioned adapter's partitions, as Durable Objects (`AuthPartitionDO`, `src/auth-do.ts`), reached by RPC.
@@ -16,6 +18,8 @@ export interface PartitionRpc {
   claimFind(kind: Claim, value: string): Promise<ClaimedBucket | undefined>;
   claimPut(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<boolean>;
   claimRelease(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void>;
+  /** One of the issuer's own person operations (`src/person-ops.ts`), over this partition's rows. */
+  personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown>;
 }
 
 const METHODS: readonly QueryMethod[] = [
@@ -48,6 +52,14 @@ export function remotePartition(rpc: PartitionRpc): Partition {
       release: (kind, value, bucket) => rpc.claimRelease(kind, value, bucket),
     },
   };
+}
+
+/** `issuer`'s people as the issuer's own code reaches them, in the partitions of `ns`. */
+export function durablePeople(ns: PartitionNamespace, issuer: string, count: number): People {
+  return partitionedPeople(count, (index) => {
+    const rpc = ns.get(ns.idFromName(partitionName(issuer, count, index))) as PartitionRpc;
+    return { run: (op, args) => rpc.personOp(op, args), claims: remotePartition(rpc).claims };
+  });
 }
 
 /** The Durable Object namespace partitions are addressed in. */

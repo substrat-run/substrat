@@ -198,7 +198,7 @@ export interface AuthDeps {
    * (`user-activity.ts`, #3107): when each application last got a token for somebody. A callback
    * for the reason `recordSignIn` is one. Undefined ⇒ nothing is recorded.
    */
-  recordToken?: (userId: string, clientId: string) => void;
+  recordToken?: (userId: string, clientId: string) => void | Promise<void>;
   /** Runtime HTTP transport for the bounded GitHub email diagnostic. Omit to skip that check. */
   fetchSignInDiagnostic?: typeof fetch;
   /**
@@ -1360,7 +1360,7 @@ async function refusedAccountOf(
  */
 async function recordTokenIssued(
   ctx: { body?: unknown; headers?: Headers; context: { returned?: unknown } },
-  recordToken: (userId: string, clientId: string) => void,
+  recordToken: (userId: string, clientId: string) => void | Promise<void>,
 ): Promise<void> {
   const body = ctx.body as { grant_type?: unknown } | undefined;
   if (body?.grant_type === 'client_credentials') return;
@@ -1372,7 +1372,8 @@ async function recordTokenIssued(
   const { id_token: idToken, access_token: accessToken } = answer as { id_token?: unknown; access_token?: unknown };
   // An opaque access token is no JWT; `assertionSubject` reads nothing from it.
   const sub = assertionSubject(idToken) ?? assertionSubject(accessToken);
-  if (sub && sub !== claimed.clientId) recordToken(sub, claimed.clientId);
+  // Never costs the token: a person's store that cannot be reached records nothing.
+  if (sub && sub !== claimed.clientId) await Promise.resolve(recordToken(sub, claimed.clientId)).catch(() => undefined);
 }
 
 export type Auth = ReturnType<typeof betterAuthFor>;
