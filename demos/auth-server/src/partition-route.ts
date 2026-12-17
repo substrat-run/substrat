@@ -65,7 +65,8 @@ export type Claim = 'email' | 'provider-account' | 'oauth-token';
  * - `partition`, `carried`: the value names its bucket itself (an id or token the adapter minted).
  * - `partition`, `hashed`: the bucket is the hash of the normalized value.
  * - `claim`: the claim row in the partition `value` hashes to says where the row is.
- * - `fan-out`: a read asked of every partition, its answers merged.
+ * - `fan-out`: a read asked of every partition, its answers merged. Only the reads `FAN_OUT`
+ *   names are: any other read that names no partition is `unroutable`, as a write is.
  * - `own-sweep`: an expiry sweep each partition runs over its own rows, from its own alarm.
  */
 export type Route =
@@ -106,7 +107,15 @@ export interface Query {
   join?: readonly string[];
 }
 
-const READS: ReadonlySet<QueryMethod> = new Set(['findOne', 'findMany', 'count']);
+/**
+ * The reads that ask every partition, each named: the admin plugin's user list and count, under
+ * whatever filter or search the operator gives it. A read of another model, or a user read the
+ * admin plugin does not make, is no every-partition question: it is `unroutable`, so it fails the
+ * census instead of asking all 256 partitions on each request.
+ */
+const FAN_OUT: Readonly<Record<string, ReadonlySet<QueryMethod>>> = {
+  user: new Set<QueryMethod>(['findMany', 'count']),
+};
 
 /**
  * How each person model is looked up, first match wins. `carried` reads the bucket off the value,
@@ -230,7 +239,7 @@ export function routeQuery(query: Query): Route {
   ) {
     return { to: 'own-sweep' };
   }
-  if (READS.has(method) && method !== 'findOne') return { to: 'fan-out' };
+  if (FAN_OUT[model]?.has(method)) return { to: 'fan-out' };
   return {
     to: 'unroutable',
     reason: `${method} on ${model} by ${where.map((w) => `${w.field}${w.operator ? `:${w.operator}` : ''}`).join(',') || 'nothing'} names no partition`,
