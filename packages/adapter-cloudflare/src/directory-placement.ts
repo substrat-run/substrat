@@ -70,6 +70,13 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   // K-70: each outside connector release's own record, where its approvals were read from: platform-wide, as its admin rows are.
   outside_connector_releases: { to: 'registry', rfc: 'G' },
+  scope_studio_admissions: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'A live scope’s newest studio admission, taken from the admin rows of the tenant holding it and gone with the scope’s row. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
   scope_sign_in_detached: {
     to: 'tenant',
     rfc: 'not covered (#4134, after the RFC)',
@@ -266,12 +273,18 @@ const placedIn = (object: DirectoryObjectKind) => (table: string): boolean => {
   return placement.to === object || placement.to === 'both';
 };
 
-/** The table a directory DDL statement builds: a `CREATE TABLE`'s name, or the table an index is on. */
+/**
+ * The table a directory DDL statement builds: a `CREATE TABLE`'s name, the table an index is on, or the
+ * table a trigger fires on (K-70's `scope_studio_admissions_*`, which fire on `scopes`): a trigger is built
+ * where its table is, and one whose body writes another table needs that table placed beside it.
+ */
 export function tableOfStatement(stmt: string): string {
   const table = /^\s*CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
   if (table) return table[1]!;
   const index = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+\S+\s+ON\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
   if (index) return index[1]!;
+  const trigger = /^\s*CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+\S+\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+(?:DELETE|INSERT|UPDATE(?:\s+OF\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)?)\s+ON\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
+  if (trigger) return trigger[1]!;
   throw new Error(`a directory DDL statement this placement cannot read: ${stmt.slice(0, 120)}`);
 }
 

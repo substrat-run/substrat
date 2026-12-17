@@ -1,0 +1,63 @@
+/**
+ * A scope's studio admission, as a record of its own (D-94, K-70): the newest `admitStudioBuilder` row
+ * naming the scope. A reap reads it (`control-plane-api`'s `reapedWorkspaceOf`) to know whether the
+ * scope has a studio workspace to delete with it. It read the admin log for that, which may keep only a
+ * window (K-70): a scope admitted before the window would then be reaped with its workspace left behind.
+ *
+ * `STUDIO_ADMISSION_CATCH_UP` is the only writer. It takes the newest admission row of every scope the
+ * directory still holds, and replaces a record only with a NEWER one (admin ids are ULIDs in write
+ * order), so it never moves a record back. Both adapters run it after every `admitStudioBuilder` row, in
+ * the unit that writes it (`adminRecordCatchUpsOf`), on every start of the directory, and after a
+ * restore. A record goes when its scope is reaped (its workspace went first) or its row is deleted (the
+ * triggers below), and the join on `scopes` keeps a catch-up from bringing back the record of a scope
+ * that is reaped or gone: the table holds the scopes a reap may still ask about, no more.
+ */
+import type { SwitchSql } from './system-switch.js';
+
+export const SCOPE_STUDIO_ADMISSIONS_DDL = `
+  CREATE TABLE IF NOT EXISTS scope_studio_admissions (
+    scope_id   TEXT PRIMARY KEY,
+    tenant_id  TEXT NOT NULL,
+    admin_id   TEXT NOT NULL,
+    at         TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS scope_studio_admissions_tenant ON scope_studio_admissions (tenant_id);
+  CREATE TRIGGER IF NOT EXISTS scope_studio_admissions_gone AFTER DELETE ON scopes
+  BEGIN
+    DELETE FROM scope_studio_admissions WHERE scope_id = OLD.scope_id;
+  END;
+  CREATE TRIGGER IF NOT EXISTS scope_studio_admissions_reaped AFTER UPDATE OF status ON scopes
+  WHEN NEW.status = 'reaped'
+  BEGIN
+    DELETE FROM scope_studio_admissions WHERE scope_id = NEW.scope_id;
+  END;
+`;
+
+/** The admin action a studio admission is written as. */
+export const STUDIO_ADMISSION_ACTION = 'admitStudioBuilder';
+
+export const STUDIO_ADMISSION_CATCH_UP = `
+  INSERT INTO scope_studio_admissions (scope_id, tenant_id, admin_id, at)
+  SELECT a.scope_id, a.tenant_id, a.id, a.at FROM (
+    SELECT scope_id, tenant_id, id, at, ROW_NUMBER() OVER (PARTITION BY scope_id ORDER BY id DESC) AS n
+      FROM _substrat_admin_log
+     WHERE action = '${STUDIO_ADMISSION_ACTION}' AND scope_id IS NOT NULL AND tenant_id IS NOT NULL
+  ) a
+  JOIN scopes s ON s.scope_id = a.scope_id AND s.tenant_id = a.tenant_id
+   WHERE a.n = 1 AND s.status <> 'reaped'
+  ON CONFLICT (scope_id) DO UPDATE SET admin_id = excluded.admin_id, at = excluded.at
+   WHERE excluded.admin_id > scope_studio_admissions.admin_id
+`;
+
+/** A scope's newest studio admission. */
+export interface StudioAdmissionRecord {
+  /** The `admitStudioBuilder` row it was taken from. */
+  readonly adminId: string;
+  readonly at: string;
+}
+
+/** The scope's record, or null when nobody was let into its studio (or it is not that tenant's). */
+export function readStudioAdmission(db: SwitchSql, tenantId: string, scopeId: string): StudioAdmissionRecord | null {
+  const [r] = db.all('SELECT admin_id, at FROM scope_studio_admissions WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId);
+  return r ? { adminId: String(r['admin_id']), at: String(r['at']) } : null;
+}

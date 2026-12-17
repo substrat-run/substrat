@@ -430,6 +430,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   storeDriverRolloutPending: FILTER,
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
+  studioAdmission: FILTER,
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,

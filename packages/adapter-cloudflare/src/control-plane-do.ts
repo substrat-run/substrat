@@ -105,6 +105,9 @@ import {
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
+  type StudioAdmissionRecord,
   ALL_ADMIN_RECORD_CATCH_UPS,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
@@ -1759,6 +1762,8 @@ const DIRECTORY_DDL = `
   ${OUTSIDE_CONNECTOR_HOLD_DDL}
   -- K-70: each outside connector release's own record, caught up from its admin rows.
   ${OUTSIDE_CONNECTOR_RELEASES_DDL}
+  -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
+  ${SCOPE_STUDIO_ADMISSIONS_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -9787,6 +9792,11 @@ export class ControlPlaneDO extends DurableObject {
     // K-70: a row that is the source of a record of its own catches that record up in the same unit:
     // synchronous statements with no await between them, inside whatever transaction the caller holds.
     for (const stmt of adminRecordCatchUpsOf(entry.action)) this.sql.exec(stmt);
+  }
+
+  /** A scope's newest studio admission, from its own record (K-70). */
+  studioAdmission(tenantId: string, scopeId: string): StudioAdmissionRecord | null {
+    return readStudioAdmission(this.kernelSql, tenantId, scopeId);
   }
 
   /** Outside connector releases' own records, as the filter confines them (K-70). */
