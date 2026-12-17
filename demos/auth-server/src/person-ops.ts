@@ -93,11 +93,32 @@ export function signInMethods(sql: SqlExec, userId: string): { exists: boolean; 
   return { exists, rows: exists ? readSignInMethods(sql, userId) : [] };
 }
 
-/** Delete one of the person's sign-in methods, answering what it was (or nothing, if not theirs). */
-export function removeSignInMethod(sql: SqlExec, userId: string, accountId: string): { provider_id: string; account_id: string } | undefined {
-  return sql
-    .exec('DELETE FROM account WHERE id = ? AND user_id = ? RETURNING provider_id, account_id', accountId, userId)
-    .toArray()[0] as { provider_id: string; account_id: string } | undefined;
+/** Why `removeSignInMethod` removed nothing. */
+export type SignInMethodRefusal = 'no-user' | 'not-theirs' | 'only-way-in';
+
+/**
+ * Delete one of the person's sign-in methods unless it is their last way in, answering what it
+ * was — or why it stayed: the person is nobody, the method is not theirs, or it is the only
+ * usable one (`METHOD_IS_USABLE`; a dead password row can always go).
+ *
+ * The guard and the delete are one synchronous call, so they are atomic where the person is: a
+ * partition object's input gate cannot open between them (K-71). Read on one side of an RPC and
+ * deleted on the other, two unlinks arriving together (the password and Google, say) would each
+ * see the other method still usable, and both delete — the person left with no way in.
+ */
+export function removeSignInMethod(
+  sql: SqlExec,
+  userId: string,
+  accountId: string,
+): { refused: SignInMethodRefusal } | { removed: { provider_id: string; account_id: string } } {
+  const { exists, rows } = signInMethods(sql, userId);
+  if (!exists) return { refused: 'no-user' };
+  const target = rows.find((row) => row.id === accountId);
+  if (!target) return { refused: 'not-theirs' };
+  const othersUsable = rows.some((row) => row.id !== accountId && Boolean(row.usable));
+  if (Boolean(target.usable) && !othersUsable) return { refused: 'only-way-in' };
+  sql.exec('DELETE FROM account WHERE id = ? AND user_id = ?', accountId, userId);
+  return { removed: { provider_id: target.provider_id, account_id: target.account_id } };
 }
 
 /** What a token exchange needs to know of its subject: their address and whether they are banned. */
