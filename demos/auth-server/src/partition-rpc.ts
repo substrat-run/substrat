@@ -4,7 +4,7 @@ import type { Partition, PartitionLayout } from './partitioned-adapter.js';
 import { partitionOf, type Claim, type QueryMethod } from './partition-route.js';
 
 /**
- * The partitioned adapter's partitions, as Durable Objects (`src/partition-do.ts`), reached by RPC.
+ * The partitioned adapter's partitions, as Durable Objects (`AuthPartitionDO`, `src/auth-do.ts`), reached by RPC.
  *
  * A query crosses as Better Auth hands it to an adapter (a model, a `where`, a row, a join): plain
  * values and dates, which RPC carries as they are. Each partition runs it on its own adapter.
