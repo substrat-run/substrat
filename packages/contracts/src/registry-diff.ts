@@ -25,7 +25,8 @@ export interface RegistryLike {
    * #3161: which apps may act for a person here, with which keys, on which channels (absent:
    * `mcp` alone). Optional, as on the registry: a version stored before the field has none.
    */
-  delegations?: ReadonlyArray<{ actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }>;
+  /** `actor` names an app; `contract` (D-89, row 14) names a contract instead, for whichever install is bound for it. */
+  delegations?: ReadonlyArray<{ actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }>;
   /**
    * App contracts §6: the contracts offered to an app a tenant binds for one, with the operations it
    * may call and the keys it holds here. Optional, as on the registry: a version stored before the
@@ -110,6 +111,7 @@ export interface RegistryDiff {
    * another app may do as the people of this one, as a key a role gains widens what its holders may.
    */
   delegationChanges: Array<{
+    /** The app, or for a delegation through a binding (D-89, row 14) the contract, in its `@owner/name@major` spelling. */
     actor: string;
     added: string[];
     removed: string[];
@@ -254,8 +256,8 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
   }
   // #3161: an absent `channels` is `mcp` alone, so writing it out is no change.
   const channelsOf = (d?: { channels?: readonly string[] }) => (d ? [...(d.channels ?? ['mcp'])] : []);
-  const fromDelegations = new Map((from.delegations ?? []).map((d) => [d.actor, d]));
-  const toDelegations = new Map((to.delegations ?? []).map((d) => [d.actor, d]));
+  const fromDelegations = new Map((from.delegations ?? []).map((d) => [d.actor ?? d.contract ?? '', d]));
+  const toDelegations = new Map((to.delegations ?? []).map((d) => [d.actor ?? d.contract ?? '', d]));
   const delegationChanges: RegistryDiff['delegationChanges'] = [];
   // #3360: the person's own keys (`'own'`, contracts' `OWN_KEYS`) are a form, not a key list.
   const isOwn = (d?: { permissions: readonly string[] | 'own' }) => d?.permissions === 'own';
@@ -330,11 +332,13 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
  * keys are a ceiling over what the person holds here, never a grant, and the sentence says so.
  */
 export function delegationNote(c: RegistryDiff['delegationChanges'][number]): string {
-  if (c.isGone) return `${c.actor} may no longer act for a person here`;
+  // D-89 (row 14): a contract names no app, so the sentence names the install a binding makes.
+  const who = c.actor.startsWith('@') ? `an install bound here for ${c.actor}` : c.actor;
+  if (c.isGone) return `${who} may no longer act for a person here`;
   const ceiling = "a ceiling over the person's own keys, never a grant";
   const own = "the person's own keys (every key they hold here)";
-  if (c.isNew && c.ownKeys === 'gained') return `${c.actor} may now act for a person here with ${own} over ${c.addedChannels.join(', ')}`;
-  if (c.isNew) return `${c.actor} may now act for a person here with ${c.added.join(', ')} over ${c.addedChannels.join(', ')} (${ceiling})`;
+  if (c.isNew && c.ownKeys === 'gained') return `${who} may now act for a person here with ${own} over ${c.addedChannels.join(', ')}`;
+  if (c.isNew) return `${who} may now act for a person here with ${c.added.join(', ')} over ${c.addedChannels.join(', ')} (${ceiling})`;
   const parts = [
     ...(c.ownKeys === 'gained' ? [`now with ${own}, in place of ${(c.listed ?? []).join(', ')}`] : []),
     ...(c.ownKeys === 'lost' ? [`no longer with ${own}, only with ${(c.listed ?? []).join(', ')}`] : []),
@@ -345,7 +349,7 @@ export function delegationNote(c: RegistryDiff['delegationChanges'][number]): st
     ...(c.peerCalls === 'lost' ? [`its peer calls are refused, since the person's own keys reach none (\`peer\` stays for the person exchange)`] : []),
     ...(c.peerCalls === 'gained' ? ['its peer calls are admitted again, with the listed keys'] : []),
   ];
-  return `${c.actor} acting for a person here: ${parts.join('; ')} (${ceiling})`;
+  return `${who} acting for a person here: ${parts.join('; ')} (${ceiling})`;
 }
 
 /**

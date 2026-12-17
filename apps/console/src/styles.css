@@ -2,3 +2,16 @@
    typography, spacing, effects — light + dark). */
 @import "@substrat-run/ui/styles.css";
 @import "@substrat-run/ui/wa.css";
+
+.action-toast {
+  position: fixed;
+  right: 24px;
+  bottom: 24px;
+  z-index: 50;
+  max-width: calc(100vw - 48px);
+}
+
+/* Leave space for the 360px toast, the 420px panel, a gap and both margins. */
+@media (min-width: 844px) {
+  .action-toast.beside-run { right: 460px; }
+}

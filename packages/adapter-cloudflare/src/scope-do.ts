@@ -634,6 +634,7 @@ import {
   withheldKeysFor,
   capCoverage,
   delegationCeilingOf,
+  delegationThroughBindings,
   callRolesOf,
   withCallRoles,
   delegationStampOf,
@@ -4609,6 +4610,8 @@ function scopeClass(
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
         admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
       }
+      // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
+      const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), this.peers, delegated));
       const at = watch?.clock ?? instant.parse(new Date().toISOString());
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -4626,7 +4629,7 @@ function scopeClass(
         const ctx = this.operationContext(
           principal, tenantId, scopeId, undefined, undefined, undefined, { platformRequests: 0 }, impersonation,
           operation, undefined, [], at, undefined, undefined, undefined, checks, verifiedEmail,
-          delegationCeilingOf(delegated), delegated, undefined, undefined, current,
+          readCeiling, delegated, undefined, undefined, current,
         );
         ctx.pageContinuation = () => cursors;
         // `at`, not `ctx.now()`: an ordinary trash check reads no time. Only a purge held to its
@@ -5285,7 +5288,7 @@ function scopeClass(
     }> {
       // #3161: the RPC is a boundary of its own, so the ceiling is parsed here too, before anything.
       const delegated = parseScopeDelegation(delegation);
-      const ceiling = delegationCeilingOf(delegated);
+      let ceiling = delegationCeilingOf(delegated);
       await this.ensureMigrations();
       const handler = this.operations.get(operation);
       // `not_found`, not a bare throw (#113): every vertical hand-matched this message
@@ -5394,9 +5397,19 @@ function scopeClass(
         }
         // #3161: a person's call arriving through a peer passes that peer's door too, on the same
         // terms: the pin, then declared and switched on. No allowlist: the ceiling governs.
+        // D-89 (row 14): the delegation as resolved through the bindings is also the call's idempotency
+        // keyspace: a replay runs no check, so a recording made while a binding held must be out of
+        // reach once it has ended.
+        let keyedDelegation = delegated;
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
           admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+          // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
+          // here for their contract, read now, in this call's serialized turn.
+          if (delegated.bound) {
+            keyedDelegation = delegationThroughBindings(this.switchSql(), this.peers, delegated);
+            ceiling = delegationCeilingOf(keyedDelegation);
+          }
         }
         // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
         const withheldPersonal =
@@ -5513,7 +5526,7 @@ function scopeClass(
             // it. Keyed by SUBJECT, so a caller only ever reaches its own
             // responses; `idempotency.ts` states what that does not promise.
             if (idempotencyKey !== undefined && fingerprint !== undefined) {
-              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, delegated);
+              const lookup = idempotencyLookupQuery(idempotencySubjectRef, idempotencyKey, keyedDelegation);
               const prior = this.sql.exec(lookup.sql, ...lookup.params).toArray()[0] as
                 | IdempotencyRow
                 | undefined;
@@ -5605,7 +5618,7 @@ function scopeClass(
                 redactSecrets(result, minted),
                 committedVersion,
                 at,
-                delegated,
+                keyedDelegation,
                 jobsStarted ?? [],
               );
               this.sql.exec(record.sql, ...record.params);

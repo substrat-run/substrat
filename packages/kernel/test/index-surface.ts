@@ -457,6 +457,9 @@ export const INDEX_VALUE_EXPORTS = [
   'STREAM_IDLE_TIMEOUT_MS',
   'STREAM_MAX_DURATION_MS',
   'SUBJECT_ERASURE_CLAIM_SQL',
+  // D-92 Q3: support grants, one store both adapters' directories run.
+  'SUPPORT_GRANTS_DDL',
+  'SUPPORT_GRANT_LIVE_MAX',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
   // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
@@ -598,6 +601,7 @@ export const INDEX_VALUE_EXPORTS = [
   'assertSameAttachmentGate',
   'assertSessionUsable',
   'assertSpineTablesBuilt',
+  'assertSupportGrantWindow',
   // RFC wire-signing §7: a capability-record read's filter, judged before the read (and before the RPC).
   // D-90: an operation declared to wait names a process of its own module.
   'assertWaitsNameProcesses',
@@ -799,6 +803,8 @@ export const INDEX_VALUE_EXPORTS = [
   'delegationCeilingOf',
   // #3176: the record a delegated call leaves on the outbox and the denial log.
   'delegationStampOf',
+  // D-89 (row 14): a person's call through a peer, with the keys delegated through a binding resolved; both adapters apply it.
+  'delegationThroughBindings',
   // #3691: a vertical's AsyncAPI 3 event contract, built at run time for the reference its /api/docs serves (vertical-host).
   'deliveryContractOf',
   // #3639 (D-83): the environment whose broker a scope hands off to, or none: connectionReachIn's rule.
@@ -916,6 +922,7 @@ export const INDEX_VALUE_EXPORTS = [
   'forgetVerticalWireAuth',
   'frozenClock',
   'generateSealingKeyPair',
+  'giveSupportGrant',
   'globalFetch',
   'grantEntityShapeIn',
   'grantEntityShapeOnceIn',
@@ -1064,6 +1071,7 @@ export const INDEX_VALUE_EXPORTS = [
   'listScopeStoreStorageRows',
   'listStaleScopeRows',
   'listStaleScopeTakeRows',
+  'listSupportGrants',
   'listSystemSwitchRecords',
   'listVerticalOwnerRows',
   'listedPromoteRefusal',
@@ -1167,6 +1175,7 @@ export const INDEX_VALUE_EXPORTS = [
   'openCrossingsIn',
   'openEnvironmentSecretRows',
   'openSealed',
+  'openSupportRead',
   'openVerticalOwnerRow',
   // D-93 Q4: a recorded connection opens only for a caller that can answer from the recording.
   'openedRecorded',
@@ -1481,6 +1490,7 @@ export const INDEX_VALUE_EXPORTS = [
   'revokeFindingRule',
   'revokeScopeRoles',
   'revokeStoreDriverReleaseIn',
+  'revokeSupportGrant',
   'rowCountTable',
   'rowSequencesOf',
   'rowlessAttachmentIds',
