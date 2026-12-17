@@ -160,11 +160,15 @@ export interface FacetMoveCopyProgress {
 }
 
 /**
- * How long one wake copies before it pauses at the next page boundary, ms. Well inside the 15
- * minutes a Durable Object alarm may run and the transition claim's lease, so the change batches,
- * the load, the check and the seal still fit in the wake that reads the last page.
+ * How long one wake copies before it pauses at the next page boundary, ms of wall time. What binds is
+ * CPU, not the 15 minutes a Durable Object alarm may run: an app's script is uploaded with no
+ * `limits.cpu_ms`, so its alarm has the default 30 s of CPU, and reading and serialising pages spends
+ * CPU most of the time it runs. A wake killed at that limit never reaches its pause, so nothing would be
+ * saved and every retry would meet its orphaned stage. 20 s of wall time is at most 20 s of CPU, which
+ * leaves the change batches, the load, the check and the seal room in the wake that reads the last
+ * page (a load too large for that room is not built, scope-facets.md §6).
  */
-export const FACET_MOVE_WAKE_BUDGET_MS = 5 * 60_000;
+export const FACET_MOVE_WAKE_BUDGET_MS = 20_000;
 
 /** What a host may set of a move its scope's wake runs (`defineScopeDO`'s `facetMoveWake`). */
 export interface FacetMoveWakeOptions {

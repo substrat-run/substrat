@@ -328,8 +328,9 @@ fence).
 both at `/internal/scope-object-id`, and a scope recorded while its app ran one class is asked again
 once a billed day holds an object of the second that no scope is recorded for.
 
-**A scope too large for one wake.** A wake copies for `FACET_MOVE_WAKE_BUDGET_MS` (five minutes,
-inside the alarm's fifteen and the claim's lease) and then pauses at the next page boundary
+**A scope too large for one wake.** A wake copies for `FACET_MOVE_WAKE_BUDGET_MS` (20 s of wall time:
+what binds is the 30 s of CPU an uploaded app script's alarm has by default, not the alarm's fifteen
+minutes, and a wake killed at that limit would never reach its pause) and then pauses at the next page boundary
 (`FacetMovePaused`): the registration keeps the copy id, the stage id, the cursor and the target's
 marker, the source keeps its capture open and the facet its stage, and the alarm is armed at once. The
 next wake continues from the cursor under a fresh claim, whose token the load and the seal carry. A
