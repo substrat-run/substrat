@@ -139,6 +139,10 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
     { what: 'an entry that is not a module', path: 'docbox', body: upload({ entry: 'missing.js' }), status: 422 },
     { what: 'a module the platform adds, which the digest leaves out', path: 'docbox', body: upload({}, [{ name: PLATFORM_ENTRY_MODULE, contentBase64: b64('x') }]), status: 422 },
     { what: 'no manifest', path: 'docbox', body: { modules: [{ name: 'index.js', contentBase64: b64(SOURCE) }] }, status: 422 },
+    { what: 'a binding option named for a key every binding carries', path: 'docbox', body: upload({ bindingOptions: [{ name: 'scopeId', type: 'string' }] }), status: 422 },
+    { what: 'a binding option declared twice', path: 'docbox', body: upload({ bindingOptions: [{ name: 'folder', type: 'string' }, { name: 'folder', type: 'boolean' }] }), status: 422 },
+    { what: 'a binding option whose least is above its most', path: 'docbox', body: upload({ bindingOptions: [{ name: 'depth', type: 'integer', min: 5, max: 1 }] }), status: 422 },
+    { what: 'a binding option of a shape the platform does not check', path: 'docbox', body: upload({ bindingOptions: [{ name: 'folder', type: 'string', pattern: '^/' }] }), status: 422 },
   ])('refuses an upload of $what', async ({ path, body, status }) => {
     const res = await call('PUT', `/connectors/outside/${path}/releases`, body);
     expect(res.status, await res.clone().text()).toBe(status);
@@ -291,6 +295,20 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
       { what: 'nothing: a role added, a host added, the grants in another order', over: { roles: ['sweep', 'probe', 'bind'], outbound: ['eu.docbox.example'] }, says: null },
     ])('reads a changed $what', ({ over, says }) => {
       expect(outsideConnectorMoveProblems(manifest() as never, manifest(over) as never)).toEqual(says === null ? [] : [says]);
+    });
+
+    // What a binding was checked against: a move may not let a stored binding's options read as wrong.
+    const folder = { name: 'folder', type: 'string', required: true, label: 'Folder' };
+    const depth = { name: 'depth', type: 'integer', min: 1, max: 5 };
+    it.each([
+      { what: 'an option it no longer takes', to: [folder], says: "the binding option 'depth', which it no longer takes" },
+      { what: "an option's range", to: [folder, { ...depth, max: 3 }], says: expect.stringMatching(/^the binding option 'depth' \(.*"max":5.* → .*"max":3.*\)$/) },
+      { what: 'an optional option made required', to: [folder, { ...depth, required: true }], says: expect.stringMatching(/^the binding option 'depth' /) },
+      { what: 'a new required option', to: [folder, depth, { name: 'region', type: 'string', required: true }], says: "a binding option it now requires ('region')" },
+      { what: 'nothing: a label, an order, a new optional option', to: [{ ...depth }, { ...folder, label: 'Mapp', description: 'Where files come from' }, { name: 'note', type: 'string' }], says: null },
+    ])('reads a changed binding declaration: $what', ({ to, says }) => {
+      const from = manifest({ bindingOptions: [folder, depth] });
+      expect(outsideConnectorMoveProblems(from as never, manifest({ bindingOptions: to }) as never)).toEqual(says === null ? [] : [says]);
     });
   });
 

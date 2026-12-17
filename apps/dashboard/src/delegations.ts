@@ -1,6 +1,7 @@
 import {
   DELEGATIONS_CONFIG_PREFIX,
   delegationGrants,
+  MAX_DELEGATED_PERMISSIONS,
   OWN_KEYS,
   scopeId as scopeIdSchema,
   type DelegationGrant,
@@ -68,6 +69,8 @@ import { PLACES_RECONCILE_EVERY_MS, PlacesReconcileGate } from './places.js';
 /** A declared actor that is not a grant, and why. */
 export type DelegationSkip =
   | { actor: string; reason: 'not-installed' }
+  /** D-89 (row 14): a delegation through a contract (`actor` is the contract) that no live install is bound here for. */
+  | { actor: string; reason: 'not-bound' }
   | { actor: string; reason: 'ambiguous'; scopeIds: string[] }
   | { actor: string; reason: 'other-issuer'; scopeId: string }
   | { actor: string; reason: 'duplicate'; scopeId: string };
@@ -84,39 +87,82 @@ export function delegationGrantsFor(input: {
   apps: readonly DashboardAppRow[];
   tenantSlug: string | null;
   issuerOfApp: ReadonlyMap<string, string | null>;
+  /**
+   * D-89 (row 14): the installs bound to this host for contracts, as the directory records them
+   * (`contractBindingsTo`). A delegation naming a contract is a grant to each live one bound for it.
+   */
+  boundTo?: readonly { callerScopeId: string; contracts: readonly string[] }[];
 }): { grants: DelegationGrant[]; skipped: DelegationSkip[] } {
   const live = input.apps.filter((a) => a.status === 'active');
   const grants: DelegationGrant[] = [];
   const skipped: DelegationSkip[] = [];
-  for (const d of input.declared) {
-    const matches = live.filter((a) => samePeerVertical(a.vertical_slug, d.actor, input.tenantSlug));
-    const exact = matches.filter((a) => a.vertical_slug === d.actor);
-    const chosen = exact.length > 0 ? exact : matches;
-    if (chosen.length === 0) {
-      skipped.push({ actor: d.actor, reason: 'not-installed' });
-      continue;
-    }
-    if (chosen.length > 1) {
-      skipped.push({ actor: d.actor, reason: 'ambiguous', scopeIds: chosen.map((a) => a.app_scope_id).sort() });
-      continue;
-    }
-    const actor = chosen[0]!.app_scope_id;
-    if ((input.issuerOfApp.get(actor) ?? null) !== input.hostIssuerScopeId) {
-      skipped.push({ actor: d.actor, reason: 'other-issuer', scopeId: actor });
-      continue;
-    }
-    // Two spellings of one vertical (`todo`, `acme/todo`) reach one app; the issuer refuses a
-    // set naming an actor twice, so the first declaration stands.
-    if (grants.some((g) => g.actor === actor)) {
-      skipped.push({ actor: d.actor, reason: 'duplicate', scopeId: actor });
-      continue;
-    }
+  const grant = (d: ManifestDelegation, actor: string) =>
     grants.push({
       actor: scopeIdSchema.parse(actor),
       // #3360: the person's own keys are delivered as the form they are, never spread into a list.
       permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     });
+  // One install bound for two contracts the host delegates through gets one grant holding both
+  // entries' keys, as two modules naming one actor give one registry row (`delegationRowsOf` in
+  // contracts' `deploy.ts`): each entry consents to its own keys. Only on the same channels and in
+  // the same form, for the reason the registry refuses the rest: a grant carries one channel set
+  // for all its keys, and `own` beside a list would hand the actor keys only the list consented to.
+  const sameChannels = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+    JSON.stringify([...(a ?? ['mcp'])].sort()) === JSON.stringify([...(b ?? ['mcp'])].sort());
+  const merged = (g: DelegationGrant, d: ManifestDelegation): DelegationGrant | null => {
+    if (!sameChannels(g.channels, d.channels)) return null;
+    if (g.permissions === OWN_KEYS || d.permissions === OWN_KEYS) return g.permissions === d.permissions ? g : null;
+    const keys = [...new Set([...g.permissions, ...d.permissions])];
+    return keys.length > MAX_DELEGATED_PERMISSIONS ? null : { ...g, permissions: keys as DelegationGrant['permissions'] };
+  };
+  for (const d of input.declared) {
+    if (d.contract !== undefined) {
+      // The installs a tenant bound here for the contract: the host names no app, the binding does.
+      const bound = (input.boundTo ?? [])
+        .filter((b) => b.contracts.includes(d.contract!))
+        .map((b) => b.callerScopeId)
+        .filter((id) => live.some((a) => a.app_scope_id === id))
+        .sort();
+      if (bound.length === 0) skipped.push({ actor: d.contract, reason: 'not-bound' });
+      for (const actor of bound) {
+        if ((input.issuerOfApp.get(actor) ?? null) !== input.hostIssuerScopeId) {
+          skipped.push({ actor: d.contract, reason: 'other-issuer', scopeId: actor });
+        } else if (grants.some((g) => g.actor === actor)) {
+          const at = grants.findIndex((g) => g.actor === actor);
+          const both = merged(grants[at]!, d);
+          if (both) grants[at] = both;
+          else skipped.push({ actor: d.contract, reason: 'duplicate', scopeId: actor });
+        } else {
+          grant(d, actor);
+        }
+      }
+      continue;
+    }
+    const named = d.actor!;
+    const matches = live.filter((a) => samePeerVertical(a.vertical_slug, named, input.tenantSlug));
+    const exact = matches.filter((a) => a.vertical_slug === named);
+    const chosen = exact.length > 0 ? exact : matches;
+    if (chosen.length === 0) {
+      skipped.push({ actor: named, reason: 'not-installed' });
+      continue;
+    }
+    if (chosen.length > 1) {
+      skipped.push({ actor: named, reason: 'ambiguous', scopeIds: chosen.map((a) => a.app_scope_id).sort() });
+      continue;
+    }
+    const actor = chosen[0]!.app_scope_id;
+    if ((input.issuerOfApp.get(actor) ?? null) !== input.hostIssuerScopeId) {
+      skipped.push({ actor: named, reason: 'other-issuer', scopeId: actor });
+      continue;
+    }
+    // Two spellings of one vertical (`todo`, `acme/todo`) reach one app; the issuer refuses a
+    // set naming an actor twice, so the first declaration stands.
+    if (grants.some((g) => g.actor === actor)) {
+      skipped.push({ actor: named, reason: 'duplicate', scopeId: actor });
+      continue;
+    }
+    grant(d, actor);
   }
   return { grants, skipped };
 }
@@ -230,6 +276,8 @@ export async function reconcileDelegations(deps: {
   /** The issuer the app's stored `substrat:auth` names, or null for none. */
   issuerOf: (appScopeId: string) => Promise<string | null>;
   declaredOf: (app: DashboardAppRow) => Promise<ManifestDelegation[] | null>;
+  /** D-89 (row 14): the installs bound to a host for contracts. Asked only of a host that delegates through one. */
+  boundTo?: (hostScopeId: ScopeId) => Promise<readonly { callerScopeId: string; contracts: readonly string[] }[]>;
   /** The tenant's directory slug, so a pinned `<slug>/<vertical>` install answers its bare name. */
   tenantSlug: string | null;
   controlPlane: Pick<TenantNarrowedControlPlane, 'listHostnames' | 'configureInstance'>;
@@ -272,8 +320,18 @@ export async function reconcileDelegations(deps: {
         return outcome;
       }
       if (declared === null) return outcome;
+      let boundTo: readonly { callerScopeId: string; contracts: readonly string[] }[] = [];
+      if (issuerScopeId && deps.boundTo && declared.some((d) => d.contract !== undefined)) {
+        try {
+          boundTo = await deps.boundTo(hostScopeId);
+        } catch (e) {
+          // Delivering without the bindings would revoke the grants they made: deliver nothing this pass.
+          outcome.readFailed = reasonOf(e);
+          return outcome;
+        }
+      }
       const computed = issuerScopeId
-        ? delegationGrantsFor({ declared, hostIssuerScopeId: issuerScopeId, apps: deps.apps, tenantSlug: deps.tenantSlug, issuerOfApp })
+        ? delegationGrantsFor({ declared, hostIssuerScopeId: issuerScopeId, apps: deps.apps, tenantSlug: deps.tenantSlug, issuerOfApp, boundTo })
         : { grants: [], skipped: [] };
       outcome.grants = computed.grants;
       outcome.skipped = computed.skipped;

@@ -5,6 +5,7 @@ import {
   moduleManifest,
   SIGN_IN_PROVIDER_SETTING,
   signInSetupOf,
+  usesInstallerSetup,
   type AppInstallAnswer,
   type AppInstallChoiceNeeded,
   type AppInstallRequest,
@@ -146,6 +147,9 @@ export async function personInstallFor(
     throw new PersonInstallRefused('conflict', `Cannot read the settings declared by the prod version of '${app.slug}'.`);
   }
   const spec = declarations.envSpec ?? [];
+  if (usesInstallerSetup(app.slug, app.provides, spec)) {
+    throw new PersonInstallRefused('conflict', 'Please install this issuer from the dashboard, which confirms its administrator.');
+  }
   const config = Object.fromEntries(Object.entries(request.config ?? {}).filter(([, v]) => v.trim() !== ''));
   const undeclared = Object.keys(request.config ?? {}).filter((k) => !spec.some((s) => s.key === k));
   if (undeclared.length > 0) {

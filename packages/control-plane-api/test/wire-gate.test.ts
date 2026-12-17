@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { problemForStatus, PROBLEM_CONTENT_TYPE } from '@substrat-run/contracts';
+import {
+  PEER_CALL_QUEUED,
+  PEER_CALL_QUEUED_HEADER,
+  PEER_CALL_QUEUED_QUERY,
+  principalId,
+  problemForStatus,
+  PROBLEM_CONTENT_TYPE,
+} from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { assertPlatformCall } from '@substrat-run/contracts/wire-auth';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
@@ -21,6 +28,7 @@ import {
   WIRE_STATE_VAR,
   WIRE_STREAM_CALLS,
   wireEndpoint,
+  wirePersonActor,
   wireRequestBinding,
   wireVerifiedCallerOf,
   type WireEnvelopeInput,
@@ -28,7 +36,7 @@ import {
   type WireSigningKey,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
-import { readRoutedNode, withInvocationLog } from '@substrat-run/vertical-host';
+import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import {
   WIRE_CLAIM_TIMEOUT_MS,
   WIRE_FAULT_BODY,
@@ -1357,6 +1365,91 @@ describe('both envelope versions (K-66)', () => {
     await g.fetch(invoke(forged, true), envOf('dual'));
     expect(g.seen).toHaveLength(2);
     for (const seen of g.seen) expect(wireVerifiedCallerOf(seen)).toBeNull();
+  });
+
+  it.each([
+    ['signed-only', 1], ['signed-only', 2], ['dual', 2],
+  ] as const)('%s wire v%s delivers the signed peer write facts to the door without a legacy credential', async (state, v) => {
+    const principal = principalId.parse(OTHER_SCOPE);
+    const delegatedPeer = vi.fn(async () => ({ admitted: true as const, principal, actor: 'todo-client', scope: ['notes:write'] }));
+    const invokeOperation = vi.fn(async () => 'written');
+    const app = new Hono<{ Bindings: Env }>();
+    mountPlatformSurface(app, {
+      platformSecret: (env) => env['CALL_SECRET'],
+      hostFor: () => ({ getScope: async () => ({ invoke: invokeOperation }) }) as unknown as VerticalScopeHost,
+      roles: [],
+      ownerRoleKey: 'owner',
+      delegatedPeer,
+    });
+    const g = gated(stored, { worker: app, seen: [] });
+    const env = envOf(state);
+    const caller = { vertical: 'acme/notes', scope: CALLER_SCOPE };
+    const token = 'delegated-token';
+    const personWrite = { boundHost: true, oneOwner: true };
+    const call = { caller: { ...caller, personWrite }, tenantId: TENANT, scopeId: SCOPE, operation: 'notes/write', onBehalf: { token } };
+    const peerBody = JSON.stringify(call);
+    const headers = await sign(router, {
+      v, iss: 'router', kind: 'call', aud: AUD, method: 'POST', body: peerBody, url: INVOKE,
+      vertical: VERTICAL, tenantId: TENANT, scopeId: SCOPE,
+      ...(v === 2 ? { callerApp: caller.vertical, callerScope: caller.scope, actor: await wirePersonActor(token) } : {}),
+    });
+    const response = await g.fetch(new Request(INVOKE, { method: 'POST', headers, body: peerBody }), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ result: 'written' });
+    expect(delegatedPeer).toHaveBeenCalledWith(env, { tenantId: TENANT, scopeId: SCOPE }, caller, token, personWrite);
+    expect(invokeOperation).toHaveBeenCalledTimes(1);
+  });
+});
+
+/**
+ * #4732: the platform's queued mark rides the target its call envelope signs, so a signed-only entry,
+ * which strips every inbound `x-substrat-*` header, hands it on as proven. Only a platform-issued call
+ * whose signed target carries the mark exactly once gets it; a header alone grants nothing.
+ */
+describe('a queued call’s mark, bound in the target the envelope signs (#4732)', () => {
+  const INVOKE = 'https://vertical/internal/vertical-invoke';
+  const MARKED = `${INVOKE}?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`;
+  const body = '{"operation":"x"}';
+  const stored = { nonceCache: () => ({ claim: () => true }) };
+  const ids = { tenantId: TENANT, scopeId: SCOPE };
+  const spoofed = { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED };
+  const call = (url: string, headers: Record<string, string>) => new Request(url, { method: 'POST', headers, body });
+
+  it('signed-only: a platform call signed with the mark is handed on marked, on its envelope alone', async () => {
+    const g = gated(stored);
+    const res = await g.fetch(call(MARKED, await callEnvelope(MARKED, body, ids)), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.wire()).toEqual([expect.objectContaining({ outcome: 'signed-accepted' })]);
+    expect(g.seen[0]!.headers.get(PEER_CALL_QUEUED_HEADER)).toBe(PEER_CALL_QUEUED);
+  });
+
+  it.each([
+    ['signed without the mark, the header sent beside it', INVOKE, INVOKE, spoofed],
+    ['the mark twice', `${MARKED}&${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`, undefined, {}],
+    ['another value', `${INVOKE}?${PEER_CALL_QUEUED_QUERY}=yes`, undefined, spoofed],
+  ] as const)('signed-only, %s: served, and nothing marks it', async (_name, url, signedFor, extra) => {
+    const g = gated(stored);
+    const res = await g.fetch(call(url, { ...(await callEnvelope(signedFor ?? url, body, ids)), ...extra }), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.seen[0]!.headers.has(PEER_CALL_QUEUED_HEADER)).toBe(false);
+  });
+
+  it('the mark added after signing is a different target, refused before the vertical sees it', async () => {
+    const g = gated(stored);
+    const res = await g.fetch(call(MARKED, await callEnvelope(INVOKE, body, ids)), envOf('signed-only'));
+    expect(res.status).toBe(401);
+    expect(g.seen).toHaveLength(0);
+  });
+
+  it('a call the router signs with the mark is served unmarked: the mark is the platform’s alone', async () => {
+    const g = gated(stored);
+    const envelope = await sign(router, {
+      v: 2, iss: 'router', kind: 'call', aud: AUD, method: 'POST', body, url: MARKED, vertical: VERTICAL, ...ids,
+      callerApp: 'acme/notes', callerScope: '01JZ0000000000000000SCP003', actor: 'app',
+    });
+    const res = await g.fetch(call(MARKED, { ...envelope, ...spoofed }), envOf('signed-only'));
+    expect(res.status).toBe(200);
+    expect(g.seen[0]!.headers.has(PEER_CALL_QUEUED_HEADER)).toBe(false);
   });
 });
 

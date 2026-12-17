@@ -157,6 +157,15 @@ export interface EntryConfig {
    * object that already holds a scope is the supervisor's forward fence's to refuse, on every call.
    */
   readonly supervisor?: EntrySupervisor;
+  /**
+   * The app's declarations (25d A, scope-facets.md §9): what the provision module states, as data, made by
+   * the kernel's `appDeclarationsOf` with the kernel the vertical pins. Given exactly when every scope runs
+   * as a facet and so do the routes (`supervisor` without `newScopesOnly`, with `routesFacet`): no scope
+   * class over the modules runs in the script then, so the entry imports no provision module, and builds
+   * `MODULES`, `ROLES`, `permissions`, `envSpec` and `SERVICE_ROLES` from these with `declaredApp`. Its host
+   * registers every module and runs no handler: a call reaching one refuses, naming the facet.
+   */
+  readonly declarations?: unknown;
 }
 
 /** What a supervised entry needs beyond the object form (#3466). */
@@ -240,7 +249,7 @@ const RESERVED = new Set([
   'registerRoutesDoor', 'routesFacetHooksFrom', 'routesScopeTarget', 'RoutesDoorCalls', 'pinnedNodeFor',
   'routesDoorHooks', 'routesFacetDispatch', 'bridgedDoorOptions', 'RoutesFacetEnv', 'RoutesFacetRoutes',
   'routedNodeFor', 'RoutesEnv', 'RoutesLiveDoor', 'RoutesDoorHandle', 'ROUTES_HOOKS', 'LOCAL_ROUTES',
-  'dispatchRoutes',
+  'dispatchRoutes', 'declaredApp', 'DECLARED_APP',
 ]);
 
 const SLUG = /^[a-z][a-z0-9-]*$/;
@@ -310,6 +319,16 @@ export function renderEntry(config: EntryConfig): string {
   // 25d A: the routes facet is loaded through the supervisor's loader, and holds the app's routes.
   const routesFacet = supervisor?.routesFacet === true;
   if (routesFacet && config.routes === undefined) fail('supervisor: routesFacet runs the app\'s routes in their facet, and it declares no routes');
+  // 25d A (§9): with every scope and the routes in their facets, the script holds the modules as data.
+  const declared = routesFacet && !supervisor!.newScopesOnly;
+  if (declared && config.declarations === undefined) {
+    fail('declarations: every scope and the routes run in their facets, so the entry holds the modules as their declarations (appDeclarationsOf); pass them');
+  }
+  if (!declared && config.declarations !== undefined) {
+    fail('declarations: only an entry whose scopes all run as facets (supervisor without newScopesOnly) and whose routes run in theirs (routesFacet) holds the modules as data');
+  }
+  // `rolesFromMaster` is code: a dependent's people are not data yet.
+  if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
 
   const seen = new Set<string>();
@@ -375,7 +394,7 @@ export function renderEntry(config: EntryConfig): string {
   }
   line('  type ScopeSweeperDo,');
   line("} from '@substrat-run/adapter-cloudflare';");
-  line("import type { ScopeStub } from '@substrat-run/kernel';");
+  line(`import ${declared ? '{ declaredApp, type ScopeStub }' : 'type { ScopeStub }'} from '@substrat-run/kernel';`);
   line("import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';");
   line('import {');
   line('  invocationLog,');
@@ -391,9 +410,11 @@ export function renderEntry(config: EntryConfig): string {
   line(
     `import { IdentityDO, workerDoor${config.door !== undefined ? ', type WorkerDoorDeps' : ''} } from '@substrat-run/vertical-host/worker-door';`,
   );
-  line(
-    `import { MODULES, ROLES, ${config.services !== undefined ? 'SERVICE_ROLES, ' : ''}${people !== undefined ? 'rolesFromMaster, ' : ''}${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`,
-  );
+  if (!declared) {
+    line(
+      `import { MODULES, ROLES, ${config.services !== undefined ? 'SERVICE_ROLES, ' : ''}${people !== undefined ? 'rolesFromMaster, ' : ''}${config.envSpec ? 'envSpec, ' : ''}permissions } from ${lit(config.provision)};`,
+    );
+  }
   for (const imp of config.operations) line(`import { ${imp.names.join(', ')} } from ${lit(imp.from)};`);
   if (config.document !== undefined) line(`import { API_DOCUMENT } from ${lit(config.document)};`);
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
@@ -408,6 +429,21 @@ export function renderEntry(config: EntryConfig): string {
   if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
+  if (declared) {
+    line('/**');
+    line(` * The app as its declarations state it (25d A, scope-facets.md §9), made from ${config.provision.replace(/\.js$/, '')} by the`);
+    line(' * kernel it pins (`appDeclarationsOf`). Every scope and the routes run in their facets, so this script');
+    line(' * registers each module with its host and runs none of their code: a handler, a consumer or a hook');
+    line(' * reached here refuses, naming the facet.');
+    line(' */');
+    line(`const DECLARED_APP = declaredApp(${JSON.stringify(config.declarations, null, 2)});`);
+    line('const MODULES = DECLARED_APP.modules;');
+    line('const permissions = DECLARED_APP.permissions;');
+    line('const ROLES = permissions.roles;');
+    if (config.envSpec) line('const envSpec = DECLARED_APP.envSpec;');
+    if (config.services !== undefined) line('const SERVICE_ROLES = DECLARED_APP.serviceRoles ?? [];');
+    line();
+  }
   const objectScopeClass = () => {
     line('/** The scope class: the kernel, the published modules and this app, on one database per scope. */');
     if (people?.profile !== undefined) {
