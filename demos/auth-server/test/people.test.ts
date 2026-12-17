@@ -155,7 +155,7 @@ describe("a partitioned issuer's own person rows", () => {
     expect(found?.exists).toBe(true);
     expect(found?.rows.map((r) => [r.provider_id, r.usable])).toEqual(expect.arrayContaining([['credential', 1], ['github', 1]]));
     const githubRow = found!.rows.find((r) => r.provider_id === 'github')!;
-    expect(await people.ofUser(id, 'removeSignInMethod', id, githubRow.id)).toEqual({ provider_id: 'github', account_id: '42' });
+    expect(await people.ofUser(id, 'removeSignInMethod', id, githubRow.id)).toEqual({ removed: { provider_id: 'github', account_id: '42' } });
     await people.release('provider-account', 'github:42', id);
     expect(findClaim(sqlOver(claimHome), 'provider-account', 'github:42')).toBeUndefined();
     expect(await people.ofUser('Abcdefghijklmnopqrstuvwxyz012345', 'signInMethods', 'Abcdefghijklmnopqrstuvwxyz012345')).toBeUndefined();
