@@ -266,6 +266,16 @@ export const SCHEMA_STATEMENTS: string[] = [
   // The primary key serves the login's own read (`WHERE sub = ?`); this serves an app's
   // whole-set repair and the drop of an app's entries.
   `CREATE INDEX IF NOT EXISTS place_member_app_idx ON place_member (app_scope_id)`,
+  // A partitioned issuer's drop of an app's entries (K-71): its people's `place_member` rows are
+  // in every partition, so the write removing or re-registering the app cannot drop them in its
+  // own transaction. It queues the app here instead, in that transaction, and the row is deleted
+  // only once every partition has dropped them: a drop that fails after the commit is finished by
+  // the next write or the alarm. `token` is the queuing's own, so a drop queued again while one
+  // is under way is not deleted with it. Always empty on an issuer that is one object.
+  `CREATE TABLE IF NOT EXISTS place_member_drop (
+    app_scope_id TEXT PRIMARY KEY NOT NULL,
+    queued_at INTEGER NOT NULL,
+    token TEXT NOT NULL) WITHOUT ROWID`,
   // DELEGATION (#1824, `src/delegations.ts`): which host app lets which actor app act for its
   // users, and with which of the host's permissions (a JSON array of permission keys). Token
   // exchange (`src/token-exchange.ts`) re-reads it on every exchange, which is what makes a
