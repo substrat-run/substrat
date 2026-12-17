@@ -3947,7 +3947,8 @@ export interface HostAdmin {
    * rows (identities + identity pools, membership tuples, roles, entitlements,
    * orgs) and flip the `tenants` row to `reaped`, KEEPING that row as a tombstone
    * (burned slug + audit history) and `_substrat_admin_log` whole (the compliance
-   * witness — never swept). Irreversible: the PII is gone, so `reaped` never
+   * witness — never swept). It also destroys the tenant's admin archive key and keeps its
+   * tombstone (K-70: the archive lives as long as the tenant). Irreversible: the PII is gone, so `reaped` never
    * returns to `active`, and only a `deleting` tenant may be reaped (an illegal
    * source status fails closed).
    *
@@ -5955,8 +5956,8 @@ export interface HostAdmin {
   /**
    * K-70: destroy one owner's archive key (`tenant:<id>` or `platform`) and keep its tombstone, so every
    * sealed whole admin row of that owner in the lake is unreadable for good, and no later row is sealed
-   * readable. Audited (`shredAdminArchive`). Nothing calls it on its own: when an owner's archive is
-   * shredded is a person's decision.
+   * readable. Audited (`shredAdminArchive`). A tenant's key also goes with its `reapTenant`, in the reap's
+   * own transaction (the owner, 2026-12-17: the archive lives as long as the tenant).
    */
   shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 

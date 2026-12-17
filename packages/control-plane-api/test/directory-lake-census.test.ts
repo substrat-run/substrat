@@ -48,6 +48,10 @@ describe('the directory lake census (K-70, #3481)', () => {
     expect(result).toMatchObject({ dataset: 'access_log', checked: 3, missing: [{ rowKey: KEYS[1], at: OLD }], next: 7, done: true });
     expect(result.verdict.cut).toBe(cut);
     expect(reads).toEqual([{ method: 'lakeDirectory', tenantId: null, scopeId: null, params: { dataset: 'access_log', until: cut, after: 0, limit: 200 }, resultCount: 2 }]);
+
+    // A data set pruned to a window of its own (the admin log's, K-70) is counted at that window.
+    await censusDirectoryLake({ admin, actor, lake, nowMs: NOW, windows: { admin_log: 90 } }, { dataset: 'admin_log', after: 0, limit: 10 });
+    expect(asked[1]).toEqual(['admin_log', '2026-09-10T12:00:00.000Z', 0, 10]);
   });
 
   it('asks for a key of several columns as the lake holds it, and names the one it does not hold', async () => {
