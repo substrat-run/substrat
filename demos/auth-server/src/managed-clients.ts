@@ -219,6 +219,14 @@ export async function ensureManagedClient(
 }
 
 /**
+ * The client `removeManagedClient` would remove, read the same way (and refused the same way, for
+ * a scope paired with another tenant), so a caller can act on it first.
+ */
+export function managedClientTarget(sql: SqlExec, input: ManagedClientRemove): string | null {
+  return recordedClient(sql, input.appScopeId, input.appTenantId);
+}
+
+/**
  * Remove a managed app's client, its place under the managed tenant's own key, and the
  * platform's redirect record for its scope. Synchronous from first read to last write; the caller
  * supplies the transaction. The place and the record go even when no client is recorded, which
@@ -227,7 +235,7 @@ export async function ensureManagedClient(
  */
 export function removeManagedClient(sql: SqlExec, input: ManagedClientRemove, nowMs: number, drop?: DropMembers): RemovedManagedClient {
   // First, so a call pairing the scope with another tenant is refused before anything is written.
-  const clientId = recordedClient(sql, input.appScopeId, input.appTenantId);
+  const clientId = managedClientTarget(sql, input);
   const place = sql
     .exec('SELECT 1 AS hit FROM place_app WHERE app_scope_id = ? AND tenant_id = ?', input.appScopeId, input.appTenantId)
     .toArray();
@@ -320,12 +328,17 @@ export async function ensureStudioClient(
   }
 }
 
+/** The client `removeStudioClient` would remove, read the same way, so a caller can act on it first. */
+export function studioClientTarget(sql: SqlExec, input: StudioClientRemove): string | null {
+  return recordedStudioClient(sql, input.appTenantId);
+}
+
 /**
  * Remove the studio's client for one tenant (D-94), with its tokens and consents. Synchronous; the
  * caller supplies the transaction. Repeating it changes nothing.
  */
 export function removeStudioClient(sql: SqlExec, input: StudioClientRemove): RemovedStudioClient {
-  const clientId = recordedStudioClient(sql, input.appTenantId);
+  const clientId = studioClientTarget(sql, input);
   if (clientId) deleteClient(sql, clientId);
   return { removed: clientId };
 }
