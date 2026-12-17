@@ -11,11 +11,14 @@ export function contractChoiceOwed(choices: ContractChoices | null | undefined):
   return choices.plugin ? choices.hosts.length > 1 : choices.uses.some((u) => u.candidates.length > 1);
 }
 
-/** Whether every choice owed has been made, so the install will not be refused for a missing one. */
+/**
+ * Whether every choice owed has been made, so the install will not be refused for a missing one. An
+ * optional use (D-89) owes none: left unchosen, the install leaves it unbound for the peers panel.
+ */
 export function contractChoiceComplete(choices: ContractChoices | null | undefined, value: ContractChoice): boolean {
   if (!contractChoiceOwed(choices)) return true;
   if (choices.plugin) return !!value.host;
-  return choices.uses.every((u) => u.candidates.length <= 1 || !!value.uses?.[u.contract]);
+  return choices.uses.every((u) => u.optional || u.candidates.length <= 1 || !!value.uses?.[u.contract]);
 }
 
 /** What the install posts: only the choices made, and none when none was owed. */
@@ -96,7 +99,7 @@ export function ContractPicker({
         .map((u) => (
           <Select
             key={u.contract}
-            label={u.contract}
+            label={u.optional ? `${u.contract} (optional: left unbound if none is chosen)` : u.contract}
             options={optionsOf(u.candidates)}
             value={value.uses?.[u.contract] ?? ''}
             onChange={(e) => onChange({ uses: { ...value.uses, [u.contract]: e.target.value } })}
