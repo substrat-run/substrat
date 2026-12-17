@@ -148,6 +148,7 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   // Each object ships its own logs to the lake (K-70): copying the directory's queue would ship twice.
   _substrat_directory_outbox: { notMirrored: 'each object keeps and ships its own lake outbox (K-70)' },
   _substrat_directory_capture: { notMirrored: 'each object switches its own lake capture (K-70)' },
+  _substrat_directory_archive: { notMirrored: 'each object records where its own admin archive began (K-70)' },
   _substrat_admin_archive_keys: { notMirrored: 'each object mints the archive keys of the admin rows it seals and ships (K-70)' },
   // K-67: a hold lasts a minute and is taken in the object the delivery's record is written in.
   scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written (K-67)' },

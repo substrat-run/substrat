@@ -168,7 +168,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),
-  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'setDirectoryLakeCapture'].map((m) =>
+  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'advanceDirectoryLakeArchiveBackfill', 'setDirectoryLakeCapture'].map((m) =>
     row(m, 'writeAndAudit → each object’s outbox (#3403)', 'both', 'none', 'K-70 shipping: every object ships its own outbox, so it runs in whichever holds it.')),
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),
