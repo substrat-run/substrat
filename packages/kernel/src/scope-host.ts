@@ -8,6 +8,7 @@ import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
+import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -3170,11 +3171,18 @@ export interface HostAdmin {
    * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
    * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
    * (`approveOutsideConnectorRelease`) or that approval's revoke (`revokeOutsideConnectorRelease`).
-   * The row is the record: the control plane reads a release's live approval back from the newest of
-   * these rows naming it (`control-plane-api`'s `outside-connectors.ts`), so it writes only the row.
+   * The release's own record ({@link outsideConnectorReleases}) is caught up from the row in the unit
+   * that writes it (K-70), and the control plane reads a release's state there, never from the admin log.
    * Absent ⇒ the control plane keeps no outside connector releases.
    */
   recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
+  /**
+   * Outside connector releases' own records (`OutsideConnectorReleaseRecord`): each one's newest upload
+   * row and newest approval or revoke row, newest decision first, as the filter confines them (K-70).
+   * What the control plane reads a live approval, a provider's current release and the catalog's
+   * providers from, so none of them lapses with the admin log's window. Access-logged (K-24).
+   */
+  outsideConnectorReleases?(actor: PlatformActorId, filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   /**
    * A normal revoke of an outside connector release (RFC §3): the same row
    * {@link recordOutsideConnectorRelease} writes, written only while no live connection of that provider

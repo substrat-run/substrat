@@ -17,6 +17,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEXES_SQL',
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
+  // K-70: the records an admin row is the source of, caught up in the unit that writes it; both adapters run them.
+  'ALL_ADMIN_RECORD_CATCH_UPS',
   'APP_DECLARATIONS_FORMAT',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
   'APP_ENVIRONMENTS_DDL',
@@ -322,6 +324,9 @@ export const INDEX_VALUE_EXPORTS = [
   'OUTSIDE_CONNECTOR_DELIVERY_HOLD_MS',
   'OUTSIDE_CONNECTOR_HOLD_DDL',
   'OUTSIDE_CONNECTOR_HOLD_SWEEP',
+  // K-70: an outside connector release's own record, which the control plane reads its state from.
+  'OUTSIDE_CONNECTOR_RELEASES_DDL',
+  'OUTSIDE_CONNECTOR_RELEASE_READ_MAX',
   // #2995: a child's link, held in its own object beside its type.
   'OWNED_REAP_HORIZON_MS',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
@@ -540,6 +545,8 @@ export const INDEX_VALUE_EXPORTS = [
   'addUpdatedStampPlans',
   'adminArchiveKeyRecords',
   'adminArchiveOwnerOf',
+  // K-70: the catch-ups an admin row is followed by, in its unit.
+  'adminRecordCatchUpsOf',
   'admissionBackoffMs',
   'admissionMissOutcome',
   // D-89 (row 14 step 2): what a delivered batch runs as; both adapters' import doors.
@@ -1334,6 +1341,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycle',
   'readLifecycleFlow',
   'readOperationSeries',
+  'readOutsideConnectorReleases',
   'readPendingPlatformRequest',
   'readPendingPlatformRequestPage',
   // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.

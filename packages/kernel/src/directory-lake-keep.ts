@@ -393,6 +393,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
+  // K-70: a release is named by the digest of its bytes, which is no one's data.
+  outsideConnectorReleases: [...FILTER, 'digest', 'decided'],
   peerBinding: FILTER,
   peerBindings: FILTER,
   peerGrantsStatus: FILTER,

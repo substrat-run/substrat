@@ -5,6 +5,7 @@ import { isSearchIndexTable } from './search-index.js';
 import { SWITCH_KINDS, dumpCarriesSwitches, switchesBackfillSqlOf } from './system-switch-record.js';
 import { dumpCarriesMembershipFences, membershipFencesBackfillSql } from './membership-fence.js';
 import { WIRE_DOWN_CHANNEL_CATCH_UP_SQL } from './deployment-wire-auth.js';
+import { ALL_ADMIN_RECORD_CATCH_UPS } from './outside-connector-release-record.js';
 import { mapLegacyStoreDriverDump } from './store-driver-releases.js';
 import {
   VERTICAL_OWNERS_BACKFILL,
@@ -319,4 +320,6 @@ export function loadDirectoryDump(
   // K-70: the down channel's own record, caught up from the dump's admin log (a dump from before the
   // record carries none; one that carries it is never moved back).
   host.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+  // K-70: every record an admin row is the source of (`adminRecordCatchUpsOf`), the same way.
+  for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) host.exec(stmt);
 }
