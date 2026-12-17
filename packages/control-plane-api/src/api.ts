@@ -240,7 +240,7 @@ import { appContractsOfManifestJson, upstreamHandleIn, upstreamReferenceOf, with
 import { mailInAddressAct, mailInStanding, type MailInAddress, type MailInAddressAct, type MailInStanding } from '@substrat-run/contracts';
 import { ENGINE_ENTITLEMENT_KEYS, usesInstallerSetup, bareSlug, declarableEntitlementKey, entitlementNamespaceRefusal, grantableEntitlements } from '@substrat-run/contracts';
 import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, MailSender, OpsFailureInput, ProvisionScopeInput, RoleState, ScopeHost } from '@substrat-run/kernel';
-import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
@@ -887,6 +887,12 @@ export interface ControlPlaneApiOptions {
    * set. Needs `lakeQuery`; without it, `off`.
    */
   directoryLakeReads?: DirectoryLakeReadsSetting;
+  /**
+   * K-70: the data sets the pass prunes to a window of their own, in days: the admin log's, once its
+   * prune is allowed (`prunableDirectoryDatasets`). The history reads and the census cut there too.
+   * The worker passes exactly what it gives the pass; absent, every data set keeps the default window.
+   */
+  directoryLakeWindows?: DirectoryLakeWindows;
   /**
    * #2450 step 2: where a preview's copy runs when it outlasts the request that started it (a
    * Durable Object per job in the hosted control plane). Without it, or without
@@ -2697,11 +2703,16 @@ export async function platformUsageInputsOf(
 export type AllowanceReadOptions = Pick<ControlPlaneApiOptions, 'modelMarginPercent' | 'reviewUsage' | 'lakeQuery' | 'directoryLakeReads'>;
 
 /** K-70: what a history read across the directory's window takes from the API's options. */
-const directoryHistoryDepsOf = (options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads'>, admin: HostAdmin, actor: PlatformActorId) => ({
+const directoryHistoryDepsOf = (
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads' | 'directoryLakeWindows'>,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+) => ({
   admin,
   actor,
   lake: options.lakeQuery,
   mode: options.directoryLakeReads ?? 'off',
+  ...(options.directoryLakeWindows ? { windows: options.directoryLakeWindows } : {}),
   nowMs: Date.now(),
   report: (line: Record<string, unknown>) => console.warn('directory-lake', JSON.stringify(line)),
 });
@@ -13458,7 +13469,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const parsed = directoryLakeCensusQuery.safeParse(c.req.query());
     if (!parsed.success) return refuse(c, 'validation_failed', parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; '));
     try {
-      return c.json(await censusDirectoryLake({ admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now() }, parsed.data));
+      return c.json(await censusDirectoryLake({
+        admin: c.var.admin, actor: c.get('actor'), lake: options.lakeQuery, nowMs: Date.now(),
+        ...(options.directoryLakeWindows ? { windows: options.directoryLakeWindows } : {}),
+      }, parsed.data));
     } catch (err) {
       if (!(err instanceof DirectoryLakeCensusRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
