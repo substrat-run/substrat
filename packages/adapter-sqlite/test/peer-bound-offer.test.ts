@@ -190,7 +190,7 @@ describe("the directory's contract binding seats the target (pure adapter, app c
 // D-89 (row 14 step 3-3, option A): an offered answer's personal fields reach a bound app only where
 // its running use takes personal data, as the directory's binding delivers it to this install.
 describe("an offer's personal fields, to a bound app (pure adapter, D-89)", () => {
-  it('are withheld from a use that takes none, on its own call and a person\'s through it, and reach it once its use does', async () => {
+  it('are withheld from a use that takes none, on its own call and a person\'s through it, read alone or together, and reach it once its use does', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'substrat-peer-personal-'));
     const staff = platformActorId.parse(ulid());
     const t = tenantId.parse(ulid());
@@ -223,11 +223,16 @@ describe("an offer's personal fields, to a bound app (pure adapter, D-89)", () =
       const board = await install(BOARD);
       const notes: VerticalCaller = { vertical: NOTES, scope: await install(NOTES) };
       await host.admin.setPeerBinding(staff, t, notes.scope, BOARD, board, [CONTRACT]);
-      const asked = async () => [
-        await (await host.getVerticalScope(notes, t, board)).invoke('peer/off-list'),
-        await (await host.getScope(alice, t, board, { delegation: { actor: 'client-notes', scope: [read], via: notes } })).invoke('peer/off-list'),
-      ];
-      expect(await asked()).toEqual([{}, {}]);
+      const asked = async () => {
+        const forAlice = await host.getScope(alice, t, board, { delegation: { actor: 'client-notes', scope: [read], via: notes } });
+        const [together] = await forAlice.readTogether!([{ id: 'r', operation: 'peer/off-list' }]);
+        return [
+          await (await host.getVerticalScope(notes, t, board)).invoke('peer/off-list'),
+          await forAlice.invoke('peer/off-list'),
+          together && 'result' in together ? together.result : together,
+        ];
+      };
+      expect(await asked()).toEqual([{}, {}, {}]);
 
       // Its running version's use takes personal data, and the binding is delivered again.
       const id = ulid();
@@ -241,7 +246,7 @@ describe("an offer's personal fields, to a bound app (pure adapter, D-89)", () =
       await host.admin.admitVersion(staff, id);
       await host.admin.bindScopeVersion(staff, t, notes.scope, id);
       await host.provisionScope(staff, { tenantId: t, scopeId: board, vertical: BOARD });
-      expect(await asked()).toEqual([{ reached: true }, { reached: true }]);
+      expect(await asked()).toEqual([{ reached: true }, { reached: true }, { reached: true }]);
     } finally {
       await host.close();
       rmSync(dir, { recursive: true, force: true });
