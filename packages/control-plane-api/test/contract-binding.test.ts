@@ -321,7 +321,7 @@ describe('hostUsesBoundBy — the optional uses a new install would be bound for
     ['binds it where the row carrying the contract has stopped', notes, [], todo({ rows: [row('crm', { contracts: [LISTS], invalidated: true })] }), bound],
     ['leaves a use another install fits too for the peers panel', notes, [crm], todo(), []],
     ['leaves a use a row carries already', notes, [], todo({ rows: [row('crm', { contracts: [LISTS] })] }), []],
-    ['leaves a host bound to another install of the offering app', notes, [], todo({ rows: [row('notes')] }), []],
+    ['leaves a host bound to another install of the offering app, gone or not', notes, [], todo({ rows: [row('notes', { invalidated: true })] }), []],
     ['leaves a required use', notes, [], todo({ declared: { uses: { [LISTS]: use({ id: 'string' }) } } }), []],
     ['leaves a use the new install does not fit', install('s-notes', 'notes', { [LISTS]: offer({ name: 'string' }) }), [], todo(), []],
     ['leaves an app built for one scope (D-94)', notes, [], todo({ builtForScope: 's-elsewhere' }), []],

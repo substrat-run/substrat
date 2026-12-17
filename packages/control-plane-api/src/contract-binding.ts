@@ -222,8 +222,10 @@ export function hostUsesBoundBy(
   for (const host of [...hosts].sort((a, b) => a.scopeId.localeCompare(b.scopeId))) {
     if (host.scopeId === offering.scopeId || host.declared.plugin === true) continue;
     if (host.builtForScope !== null && host.builtForScope !== offering.scopeId) continue;
+    // A row for the offering app holds its place even once its install is gone: the write never moves a
+    // held row (`keepHeld`), so the peers panel changes it. A row carries a contract only while it works.
+    if (host.rows.some((b) => b.app === offering.app)) continue;
     const live = host.rows.filter((b) => !b.invalidated);
-    if (live.some((b) => b.app === offering.app)) continue;
     for (const [contract, use] of Object.entries(host.declared.uses ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
       const offer = offering.offers[contract];
       if (use.optional !== true || !offer || useMisfits(use, offer).length > 0) continue;
