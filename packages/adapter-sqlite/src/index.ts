@@ -545,6 +545,7 @@ import {
   readDirectoryOutbox,
   ADMIN_ARCHIVE_KEYS_DDL,
   adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
   isAdminArchiveOwner,
   setDirectoryLakeCapture,
   type DirectoryLakeCaptureResult,
@@ -15777,6 +15778,9 @@ export class SqliteScopeHost implements ScopeHost {
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
+          // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
+          // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
+          adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
           return this.directory
             .prepare(`UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?`)
             .run(tenantId).changes > 0;
