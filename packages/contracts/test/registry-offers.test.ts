@@ -5,7 +5,7 @@
  * before, so its digest does not move.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPermissionRegistry, pushedOfferProblems, pushedPermissionRegistry, type DeployModuleDeclaration, type PermissionsInput } from '../src/deploy.js';
+import { buildPermissionRegistry, pushedOfferProblems, pushedPermissionRegistry, type DeployModuleDeclaration, type PermissionRegistryOffer, type PermissionsInput } from '../src/deploy.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
 type Offer = { contract: string; operations: string[]; permissions: string[]; events?: string[] };
@@ -98,7 +98,7 @@ describe('the promote diff itemises an offer', () => {
 describe('pushedOfferProblems holds registry.offers to the module declarations (D-89 row 14 step 3-2)', () => {
   const offer = { contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'] };
   const modules = (offers?: Offer[]) => [{ id: '@fixture/lists', permissions: [], ...(offers ? { offers } : {}) }] as unknown as DeployModuleDeclaration[];
-  const row = { ...offer, declaredBy: ['@fixture/lists'] };
+  const row = { ...offer, declaredBy: ['@fixture/lists'] } as unknown as PermissionRegistryOffer;
 
   it('names a row no module declares, one that disagrees, and a declared offer the registry lacks', () => {
     expect(pushedOfferProblems(modules([offer]), { offers: [row] })).toEqual([]);
