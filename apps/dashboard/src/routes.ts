@@ -353,7 +353,12 @@ const findingRuleIn = z
 
 /** An install's contract choice, as the control plane's contract-bindings route takes it. */
 const contractChoice = z
-  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .object({
+    host: z.string().min(1).optional(),
+    uses: z.record(z.string(), z.string().min(1)).optional(),
+    /** D-89: the other installs' optional uses the form showed (`contractChoices.hostUses`), which the install binds. */
+    hostUses: z.array(z.object({ scopeId: z.string().min(1), contract: z.string().min(1) }).strict()).max(50).optional(),
+  })
   .strict();
 
 /** What the install form posts. */
@@ -404,6 +409,13 @@ export const contractChoices = z.object({
   hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
   uses: z.array(z.object({ contract: z.string(), optional: z.boolean().optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
   refusal: z.string().nullable(),
+  /**
+   * D-89 (owner decision 2026-12-17): the other installs' optional uses this install would be bound for,
+   * the one install that fits each. Shown with how each calls (`as`, `personalData`); the install binds them.
+   */
+  hostUses: z.array(
+    z.object({ scopeId: z.string(), name: z.string(), contract: z.string(), as: z.string().optional(), personalData: z.boolean().optional() }),
+  ),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
