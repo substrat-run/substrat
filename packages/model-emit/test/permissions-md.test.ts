@@ -107,6 +107,18 @@ describe('renderPermissionsMd', () => {
     expect(md).toContain('| `@acme/desk.ticket@1` | `desk` | `desk/open` | `ticket:write` |');
     // D-89 (row 14 step 3-2): keys in an offer are also a person-use install's reach, said only then.
     expect(md).toContain('acts **as the person** may also read here');
+    // D-89 (row 14 step 3-3): the Withheld column appears once an offer withholds a person's data.
+    const withholding = renderPermissionsMd({
+      pkg: 'acme-desk',
+      entry: 'src/provision.ts',
+      permissions: {
+        modules: [{ ...modules[0]!, manifest: { ...modules[0]!.manifest, offers: [{ contract: '@acme/desk.ticket@1', operations: ['desk/open'], permissions: ['ticket:write'], personal: [{ operation: 'desk/open', fields: ['phone', 'email'] }] }] } }],
+        roles,
+        entityGrants,
+      },
+    });
+    expect(md).not.toContain('Withheld');
+    expect(withholding).toContain('| `@acme/desk.ticket@1` | `desk` | `desk/open` | `ticket:write` | `desk/open`: `email`, `phone` |');
     const render = (offer: { operations: string[]; permissions: string[] }) => () =>
       renderPermissionsMd({ pkg: 'acme-desk', entry: 'src/provision.ts', permissions: { modules: offering(offer), roles, entityGrants } });
     expect(render({ operations: ['desk/open'], permissions: ['ticket:delete'] })).toThrow(/offer `@acme\/desk\.ticket@1` → `ticket:delete`/);

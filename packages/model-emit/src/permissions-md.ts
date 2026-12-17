@@ -144,6 +144,8 @@ interface OfferLike {
   permissions: string[];
   /** D-89: the exported event types that are the contract's members, released to a bound install without their read key. */
   events?: string[];
+  /** D-89 (row 14 step 3-3): per serving operation, the output fields withheld from a use without personal data. */
+  personal?: { operation: string; fields: string[] }[];
 }
 /** #3161: an app that may act for a person here, with which keys, on which exchange channels. */
 interface DelegationLike {
@@ -721,6 +723,14 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
     .sort((a, b) => a.contract.localeCompare(b.contract, 'en') || a.module.localeCompare(b.module, 'en'));
   // The column is shown once any offer names an event member, so adding the first one moves the table.
   const receives = offers.some((o) => o.receives.length > 0);
+  // D-89 (row 14 step 3-3): likewise once any offer withholds a person's data, so marking the first
+  // field personal moves the table, and unmarking one (a widening) shows in the diff.
+  const withheld = offers.some((o) => (o.personal ?? []).length > 0);
+  const withheldCell = (o: OfferLike) =>
+    [...(o.personal ?? [])]
+      .sort((a, b) => a.operation.localeCompare(b.operation, 'en'))
+      .map((p) => `${code(p.operation).replaceAll('|', '\\|')}: ${sorted(p.fields).map(code).join(', ')}`)
+      .join('; ') || '— none —';
   if (offers.length) {
     out.push(
       `## ${section}. Offered to bound installs — what an app using a contract may do here`,
@@ -745,14 +755,20 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
             `receives them without holding the read key each export names, so each is a read granted here.`,
           ]
         : []),
+      ...(withheld
+        ? [
+            `**Withheld** lists the output fields that are a person's data: a bound install whose use of the`,
+            `contract does not receive personal data is answered without them.`,
+          ]
+        : []),
       ``,
-      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}`,
-      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}`,
+      `| Contract | Declared by | May invoke | Holds |${receives ? ' Receives |' : ''}${withheld ? ' Withheld |' : ''}`,
+      `| --- | --- | --- | --- |${receives ? ' --- |' : ''}${withheld ? ' --- |' : ''}`,
       ...offers.map(
         (o) =>
           `| ${code(o.contract)} | ${code(o.module)} | ${sorted(o.operations).map((op) => code(op).replaceAll('|', '\\|')).join(', ') || '— none —'} | ${sorted(o.permissions).map(code).join(', ') || '— none —'} |${
             receives ? ` ${o.receives.join(', ') || '— none —'} |` : ''
-          }`,
+          }${withheld ? ` ${withheldCell(o)} |` : ''}`,
       ),
       ``,
     );
