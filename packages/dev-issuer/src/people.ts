@@ -69,7 +69,7 @@ export interface DevPeopleOptions {
    * the token's `scope` says; with no such entry, `delegated` refuses every token. As the hosted
    * door's `people.delegations`.
    */
-  delegations?: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
+  delegations?: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
   /** A SQLite database of the dev server's own: `new Database(join(dataDir, 'people.sqlite'))`. */
   db: DevSqliteDatabase;
   /** Usually the `SqliteScopeHost` the dev server runs on. */

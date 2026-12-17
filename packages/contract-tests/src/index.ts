@@ -152,6 +152,7 @@ export { sizeReadsContractSuite } from './size-reads-suite.js';
 export { wireNonceContractSuite } from './wire-nonce-suite.js';
 export { introspectionReadsContractSuite, introspectionReadsOf, introspectionReadCalls, type IntrospectionReads } from './introspection-reads-suite.js';
 export { findingsContractSuite } from './findings-suite.js';
+export { supportGrantContractSuite, supportGrantExpirySuite, type SupportGrantClockFixture } from './support-grant-suite.js';
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
 export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';

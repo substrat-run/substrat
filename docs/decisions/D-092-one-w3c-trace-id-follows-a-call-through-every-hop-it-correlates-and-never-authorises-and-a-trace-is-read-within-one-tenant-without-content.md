@@ -22,7 +22,9 @@ tracking: ["#3368", "#3628", "#3472"]
 > lasts at most 7 days, 24 hours by default, and reaches back at most 7 days, 24 hours by default. What is
 > read under it is narrowed to that app's hops, with other apps' hops omitted, and includes the lake's event
 > envelopes. In v1 it is found through a link carrying the grant id. Giving it, revoking it and every read
-> under it are admin-log rows in the granting tenant. Not built.
+> under it are admin-log rows in the granting tenant. The grant's store is built
+> ([#4763](https://github.com/substrat-run/substrat/pull/4763)); the routes, the permission and the screens are
+> not.
 >
 > **Owner's answer, 2026-12-17, on who in that team reads it.** Only an owner, an admin or a developer
 > reads what the grant opens, and a member does not. The dashboard has no `developer` role today: its
