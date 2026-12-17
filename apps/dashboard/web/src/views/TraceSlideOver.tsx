@@ -33,6 +33,8 @@ export function TraceSlideOver({
   atMs,
   onClose,
   teamApps = [],
+  load,
+  note,
 }: {
   teamId: string;
   traceId: string;
@@ -41,9 +43,18 @@ export function TraceSlideOver({
   onClose: () => void;
   /** The team's app scopes: a hop in one of them opens as a request. */
   teamApps?: readonly string[];
+  /**
+   * D-92 Q3: where the trace is read from instead of the team's own trace route — a support read
+   * of another team's trace, under the grant that team gave. Read when the trace or time changes.
+   */
+  load?: () => Promise<TraceView>;
+  /** A line under the header saying whose trace this is and what of it is shown. */
+  note?: ReactNode;
 }) {
   const [s, setS] = useState<State>({ state: 'loading' });
   const panel = useRef<HTMLDivElement>(null);
+  const loader = useRef(load);
+  loader.current = load;
   useEffect(() => {
     let live = true;
     setS({ state: 'loading' });
@@ -51,8 +62,7 @@ export function TraceSlideOver({
       setS({ state: 'ready', view: mockTrace(traceId, atMs) });
       return;
     }
-    api
-      .trace(teamId, traceId, atMs)
+    (loader.current ? loader.current() : api.trace(teamId, traceId, atMs))
       .then((view) => live && setS({ state: 'ready', view }))
       .catch((e) => live && setS({ state: 'error', message: errorText(e) }));
     return () => {
@@ -101,6 +111,7 @@ export function TraceSlideOver({
         </div>
 
         <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 20 }}>
+          {note && <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{note}</div>}
           {s.state === 'loading' && <Quiet>Following the trace…</Quiet>}
           {s.state === 'error' && <Quiet tone="danger">The trace could not be read ({s.message}).</Quiet>}
           {view && layout && coverage && (
