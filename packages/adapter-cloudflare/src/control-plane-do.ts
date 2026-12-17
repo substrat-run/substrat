@@ -13,6 +13,7 @@ import {
   ISSUE_RETENTION_DAYS,
   telemetryRetentionStatements,
   FINDINGS_DDL,
+  SUPPORT_GRANTS_DDL,
   SCOPE_STORAGE_DDL,
   retireScopeStorage,
   storageRetentionHorizon,
@@ -104,6 +105,11 @@ import {
   assertFindingPage,
   assertFindingRuleExpiry,
   createFindingRule,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
   FINDING_RETENTION_DAYS,
   pruneFindings,
   listFindingRules,
@@ -660,7 +666,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
 import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
-import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
+import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
 /**
@@ -1861,6 +1867,8 @@ const DIRECTORY_DDL = `
   CREATE INDEX IF NOT EXISTS _substrat_issues_seen ON _substrat_issues (last_seen);
   -- #1748: tenant findings and their suppress rules - kernel-owned DDL (findings.ts).
   ${FINDINGS_DDL}
+  -- D-92 Q3: support grants - kernel-owned DDL (support-grants.ts).
+  ${SUPPORT_GRANTS_DDL}
   -- The durable sweep record (#1232): one row per unit outcome per pass - a
   -- connection swept/skipped/failed, a schedule fired/skipped/failed. What makes
   -- "when was this last swept" answerable after the log line rolls off. Pruned on
@@ -2169,6 +2177,9 @@ export const REPLIED_METHODS = [
   'linkIdentity',
   // #1748: refuses an expiry outside its bounds with validation_failed.
   'createFindingRule',
+  // D-92 Q3: refuses a window out of bounds or an app with no other developer (validation_failed),
+  // an app the tenant has no scope of (not_found), and one live grant too many (conflict).
+  'giveSupportGrant',
   // #2286: refuses a scope-store binding moved to another driver with conflict, and an unreadable manifest with unavailable.
   'insertVersion',
   'verticalScopeStores',
@@ -10268,7 +10279,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #1748: a findings mutation and the audit rows it hands back, in ONE unit (`auditedFindings`). */
-  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
+  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit | SupportGrantAudit) => void) => R): R {
     return this.ctx.storage.transactionSync(() => auditedFindings(this.ledgerStore(), entryOf(audit), run));
   }
 
@@ -10321,6 +10332,29 @@ export class ControlPlaneDO extends DurableObject {
       return this.ledgerFirst<FindingRuleChange | null>(tenantId, { kind: 'endFindingRule', ruleId, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
     }
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
+  }
+
+  /**
+   * D-92 Q3: a tenant's support grant for one app's developer, audited in the same unit. Kept in this
+   * directory for a tenant cut over too: no ledger family carries it yet (`directory-placement.ts`).
+   */
+  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry {
+    return this.audited(audit, (sql, write) => giveSupportGrant(sql, tenantId, input, grantedBy, at, write));
+  }
+
+  /** D-92 Q3: end one of a tenant's support grants now, audited in the same unit. */
+  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry | undefined {
+    return this.audited(audit, (sql, write) => revokeSupportGrant(sql, tenantId, grantId, revokedBy, at, write));
+  }
+
+  /** D-92 Q3: a tenant's support grants, newest first. */
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): SupportGrantEntry[] {
+    return listSupportGrants(doRedactionSql(this.sql), tenantId, activeAt, limit);
+  }
+
+  /** D-92 Q3: judge one read under a support grant, and write its admin row in the same unit on a yes. */
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntryInput): SupportReadOpening {
+    return this.audited(audit, (sql, write) => openSupportRead(sql, input, now, write));
   }
 
   /** #1748: a tenant's suppress rules. */
