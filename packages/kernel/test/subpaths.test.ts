@@ -78,7 +78,7 @@ function strayImports(
 }
 
 describe('zero-import subpaths (#1998)', () => {
-  it('the kernel has the two the platform entry reaches, contracts the fifteen', () => {
+  it('the kernel has the two the platform entry reaches, contracts the sixteen', () => {
     expect(KERNEL.map(([path]) => path).sort()).toEqual(['./invocation-line', './ulid']);
     // And the exemption names a subpath that exists, so it cannot outlive what it exempts.
     const all = subpathsOf(join(import.meta.dirname, '..')).map(([path]) => path);
@@ -104,6 +104,8 @@ describe('zero-import subpaths (#1998)', () => {
       './wire-auth',
       './wire-headers',
       './wire-signing',
+      // The table the control plane reads bundles with, which must be in none of them (the root's list is not derived from it).
+      './wire-up-calls',
     ]);
     const allContracts = subpathsOf(join(import.meta.dirname, '../../contracts')).map(([path]) => path);
     expect([...CONTRACTS_NOT_IN_ENTRY].filter((path) => !allContracts.includes(path))).toEqual([]);

@@ -146,11 +146,21 @@ describe('the flip admitted by a walk', () => {
 describe('what a script’s own bundle must carry for signed-only', () => {
   const kind = 'application/javascript+module';
   const mod = (name: string, text: string) => ({ name, content: new TextEncoder().encode(text), contentType: kind });
-  const host = "class Host { claimWireNonceLocal() {} }; const ddl = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+  const claim = 'class Host { async claimWireNonceLocal(_tenant, scopeId, nonce, until) { return true; } }';
+  const ddl = "const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
+  const registers = "globalThis[Symbol.for('substrat.scope-sweep-host')] = () => new Host();";
+  const host = [claim, ddl, registers].join('\n');
 
-  it('the nonce store is read from the vertical’s own modules, both marks, never from the platform’s entry', () => {
+  it('the nonce store is read from the vertical’s own modules, all three marks, never from the platform’s entry', () => {
     expect(wireNonceStoreOf([mod('worker.js', host)])).toBe(true);
-    expect(wireNonceStoreOf([mod('worker.js', 'class Host { claimWireNonceLocal() {} }')])).toBe(false);
+    // Wrangler may split a bundle: the marks need not share a module.
+    expect(wireNonceStoreOf([mod('worker.js', registers), mod('chunk.js', `${claim}\n${ddl}`)])).toBe(true);
+    for (const missing of [claim, ddl, registers]) expect(wireNonceStoreOf([mod('worker.js', host.replace(missing, ''))]), missing).toBe(false);
+    // What every bundle that imports contracts and kernel carries: the method’s name in a comment, the table’s in a list.
+    const named = "/** Kept by `claimWireNonceLocal` on the scope host. */ const NAMES = ['_substrat_wire_nonces'];";
+    expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}`)])).toBe(false);
+    expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}\n${claim}`)])).toBe(false);
+    expect(wireNonceStoreOf([mod('worker.js', `${registers}\nhost.claimWireNonceLocal(tenant, scope, nonce, until);\n${ddl}`)])).toBe(false);
     expect(wireNonceStoreOf([mod(PLATFORM_ENTRY_MODULE, host), mod('worker.js', 'export default {}')])).toBe(false);
     expect(wireNonceStoreOf([{ name: 'data.txt', content: new TextEncoder().encode(host), contentType: 'text/plain' }])).toBe(false);
   });

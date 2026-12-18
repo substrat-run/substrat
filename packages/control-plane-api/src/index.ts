@@ -499,6 +499,8 @@ export {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';
+// What the uploader reads out of a bundle's text: exported for a vertical's own suite to hold its real bundle to.
+export { wireNonceStoreOf, wireUpCallsOf } from './wire-upload.js';
 export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,

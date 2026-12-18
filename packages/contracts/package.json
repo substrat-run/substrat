@@ -61,6 +61,10 @@
       "types": "./dist/wire-auth.d.ts",
       "default": "./dist/wire-auth.js"
     },
+    "./wire-up-calls": {
+      "types": "./dist/wire-up-calls.d.ts",
+      "default": "./dist/wire-up-calls.js"
+    },
     "./wire-signing": {
       "types": "./dist/wire-signing.d.ts",
       "default": "./dist/wire-signing.js"

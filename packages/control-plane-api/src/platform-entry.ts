@@ -99,7 +99,7 @@ const FACET_MODULES: ReadonlySet<string> = new Set([PLATFORM_SCOPE_FACET_MODULE,
  * supervised scope's or broker's facet (#3466), which the script holds as text, by name too, since a
  * copy read back from the archive with no type would otherwise pass for script.
  */
-function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
+export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
   const decoder = new TextDecoder();
   for (const m of bundle.modules) {
     if (!PLATFORM_MODULES.has(m.name) && !FACET_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
@@ -142,7 +142,7 @@ export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | '
  * when it can find it, only without `--allow-unswept-schedules`, and only from a CLI that has the
  * check — so the push route is where it holds for every push.
  */
-function registersSweepHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
+export function registersScopeHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SWEEP_HOST_KEY)) return true;
   return false;
 }
@@ -171,7 +171,7 @@ function registersSweepHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
  * platform entry would not wrap (`platformEntrySkipReason`) cannot carry the sweeper the entry
  * re-exports, and recording "supplied" for it would be a lie every later upload repeats — and
  * neither can a bundle that registers no scope host for that sweeper to run
- * (`registersSweepHost`, #1646).
+ * (`registersScopeHost`, #1646).
  */
 export function platformSweeperDecision(
   /** The push's manifest, or the part of it the decision reads: only whether it declares schedules. */
@@ -227,7 +227,7 @@ export function platformSweeperDecision(
         `Update @substrat-run/kernel and @substrat-run/vertical-host, or export your own sweeper`,
     );
   }
-  if (!registersSweepHost(bundle)) {
+  if (!registersScopeHost(bundle)) {
     return refuse(
       `the platform supplies a sweeper that runs the scope host your mountPlatformSurface registers, and this ` +
         `bundle registers none — its @substrat-run/vertical-host predates that registration, or the worker never ` +

@@ -35,7 +35,7 @@ import { heldManifest } from './held-manifest.js';
 type Binding = { type: string; name: string; [k: string]: unknown };
 
 /** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one. */
-const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+const KEEPS_NONCES = "export default {}; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
 
 describe('a store attach keeps the doors an upload gave a script', () => {
   let dir: string;

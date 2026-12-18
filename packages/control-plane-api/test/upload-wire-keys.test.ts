@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId, WIRE_UP_CALLS } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, PLATFORM_PASSES_MODULE, platformActorId, SOCIAL_RELAY_SELF_PATH, tenantId } from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import {
   WIRE_AUDIENCE_VAR,
@@ -205,7 +206,7 @@ describe('the uploader gives the deployments the rollout names their lists, audi
   it('a push answers with a warning for a bundle older than the settings ask: its drain on the shared credential under the drain door, and no nonce store where the wire is live', async () => {
     const tenant = await tenantOf('wire-old-bundle');
     const older = "export default {}; fetch('/internal/drain-scope')";
-    const current = `export default {}; env.SUBSTRAT_SCOPE_PROMPTS.fetch('/internal/drain-scope'); claimWireNonceLocal; '${WIRE_NONCE_TABLE_NAMES[0]}'`;
+    const current = `export default {}; env.SUBSTRAT_SCOPE_PROMPTS.fetch('/internal/drain-scope'); const host = { claimWireNonceLocal() {} }; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; 'CREATE TABLE ${WIRE_NONCE_TABLE_NAMES[0]} (nonce TEXT)'`;
     const warningsOf = async (settings: WireUploadSettings | null, source: string) => ((await push(appWith(settings), tenant, source)) as { warnings?: string[] }).warnings;
     expect(await warningsOf({ ...fleet(), scopePrompts: true }, older)).toEqual([WIRE_UPLOAD_WARNINGS.drainPrompt, WIRE_UPLOAD_WARNINGS.nonceStore]);
     expect(await warningsOf({ ...fleet(), scopePrompts: true }, current)).toBeUndefined();

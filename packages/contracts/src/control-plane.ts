@@ -2916,56 +2916,22 @@ export type BuilderSandboxObjects = z.infer<typeof builderSandboxObjects>;
 export const WALK_HOLD_BINDINGS_MAX = 64;
 
 /**
- * The up-calls a deployed bundle can make to a platform worker with the shared credential (RFC
- * wire-signing §7 and §9, step 6; the inventory on #3374), by family, each with the route paths that
- * name it. The uploader reads them out of the modules it uploads, the platform's own included
- * (`wireUpCallsOf` in control-plane-api), and records the families it found on the capability record,
- * so the readiness report can name every version that still holds the withdrawal of the credential
- * (step 7) back.
- *
- * A path matches only whole, so `/internal/connections/bind` is not found inside `…/bindings`.
- * A path is a string literal every build keeps, which is why it is the thing read: a minifier
- * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
- * that it does, which is the side a gate should err on. A path not found proves only that no module
- * writes it whole: one a vertical assembled from pieces at run time is not seen, and the caller is
- * expected to write the path whole, as every caller the platform ships does. Each step 6 removal that moves a family off
- * the credential while keeping its path says here how a bundle built after it is told apart from one
- * built before; until then a bundle naming the path is counted as making the call.
+ * The families of up-call a deployed bundle can make to a platform worker with the shared credential
+ * (RFC wire-signing §7 and §9, step 6; the inventory on #3374). Names only: the route paths that tell
+ * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. The list is
+ * written out, not derived from that table: the uploader reads a bundle's text for those paths, this
+ * root is in every vertical's bundle, and deriving it would keep the table in all of them.
  */
-export const WIRE_UP_CALLS = {
-  /**
-   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
-   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
-   * and a script uploaded with the door asks over it, so such a module is not counted.
-   */
-  'drain-prompt': ['/internal/drain-scope'],
-  /** B1, B2: the outbound mail relay. */
-  'email-relay': ['/internal/email/send'],
-  /** C1, C2: the consent URL, and a connect link's mint and revoke. */
-  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
-  /** D1: the connection writes. */
-  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
-  /**
-   * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves. An older vertical-host sends the
-   * credential when its caller passes it, and a current one never does. The text cannot show which a
-   * bundle holds, so one naming any of these is counted, which over-counts a rebuilt bundle.
-   * The counters, which see what arrives, are what can tell them apart.
-   */
-  'synchronous-read': [
-    '/internal/connections/bindings',
-    '/internal/connections/sync',
-    '/internal/connections/checkout',
-    '/internal/connections/connect-links/list',
-  ],
-  /** E: the scope's inbound mail address. */
-  'mail-in': ['/internal/mail-in/address'],
-  /** F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). */
-  'social-relay-self': ['/internal/social-relay/self'],
-} as const satisfies Record<string, readonly string[]>;
-
-export type WireUpCall = keyof typeof WIRE_UP_CALLS;
-export const WIRE_UP_CALL_FAMILIES = Object.keys(WIRE_UP_CALLS) as [WireUpCall, ...WireUpCall[]];
+export const WIRE_UP_CALL_FAMILIES = [
+  'drain-prompt',
+  'email-relay',
+  'consent',
+  'connection-relay',
+  'synchronous-read',
+  'mail-in',
+  'social-relay-self',
+] as const;
+export type WireUpCall = (typeof WIRE_UP_CALL_FAMILIES)[number];
 
 /**
  * The capability record (RFC wire-signing §7, Q8): what the uploader gave one deployment, written
