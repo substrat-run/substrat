@@ -32,13 +32,18 @@ export const DASHBOARD_CP_ACTOR = platformActorId.parse('01JZ000000000000000000D
  * it too), the executor effects an accepted invite or a removal in the scope itself, and after each
  * write sends the rollback copy to the team's tenant node, so a switch back finds every person
  * where the scope had them.
+ *
+ * Otherwise the executor works at the tenant node and, with `takeScopeSeats`, a removal also takes
+ * every role the person holds at the dashboard scope's node: the seats the one-time conversion
+ * writes there before the switch goes on. It takes them in the executor, inline or when the retry
+ * carries a pending removal out, each within the remover's bound, so no seat outlives a removal.
  */
 export function registerDashboardMembership(host: ScopeHost, opts: { ownRoles?: boolean } = {}): void {
   registerMembershipExecutor(
     host,
     opts.ownRoles === true
       ? { actor: DASHBOARD_CP_ACTOR, level: 'scope', copy: true }
-      : { actor: DASHBOARD_CP_ACTOR, level: 'tenant' },
+      : { actor: DASHBOARD_CP_ACTOR, level: 'tenant', takeScopeSeats: true },
   );
 }
 

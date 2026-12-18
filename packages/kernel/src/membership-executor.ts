@@ -162,6 +162,19 @@ export interface MembershipExecutorOptions {
    * `membershipCopiesOwed` empty means the directory decides as the scope last decided.
    */
   copy?: boolean;
+  /**
+   * At level `'tenant'` only: a removal also takes every role the person holds at the scope node
+   * of the scope the request was emitted in. A host that seated a person's tenant role in a scope
+   * as well (K-82's one-time conversion, ahead of a scope-level mount) opts in, so a removal that
+   * takes the tenant role cannot leave that seat behind, whether it is carried out inline or later
+   * by the retry. Each such role is held to the remover's bound before the directory unit, as the
+   * tenant role is, and a removal whose remover does not cover one of them is refused whole. The
+   * seats are taken after the unit has taken the tenant role, each attributed to the remover and
+   * correlated to the request; a failure there leaves the delivery to the retry, which finds the
+   * tenant role gone and takes them then. Refused at level `'scope'`, whose removal takes every
+   * scope role already.
+   */
+  takeScopeSeats?: boolean;
   retry?: ExecutorRetryPolicy;
 }
 
@@ -182,6 +195,9 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
   }
   if (options.copy && level !== 'scope') {
     throw new Error("copy is K-82's rollback copy of a scope's own roles, so it mounts at level 'scope' only");
+  }
+  if (options.takeScopeSeats && level !== 'tenant') {
+    throw new Error("takeScopeSeats mounts at level 'tenant' only: a scope-level removal takes every scope role already (K-82)");
   }
   if (level === 'scope') {
     // K-82: two writers of one role is the hazard K-22 rejected, so only a host whose scopes hold
@@ -247,9 +263,25 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
       const decided = await authorizeRemove(event, scope);
       if ('refused' in decided) return decided.refused;
       const { request, remover } = decided;
+      const node = { tenantId: event.tenantId, scopeId: event.scopeId };
+      // The seats a host opted to take with the tenant role, each held to the remover's bound
+      // before anything is written: a remover who could not take one removes nobody.
+      // Read in a task of the scope the request was emitted in: the inline run is that scope's own
+      // tail, so a read that opened it again from the host would wait on itself.
+      let seats: readonly string[] = [];
+      if (options.takeScopeSeats) {
+        if (!scope.scopeMembershipOf) return refuseDelivery("this host cannot read a scope's roles for takeScopeSeats: it predates K-82");
+        seats = (await scope.scopeMembershipOf(request.principal)).roles;
+      }
+      for (const roleKey of seats) {
+        if (roleKey === request.roleKey) continue;
+        const bound = await bounded(scope, remover, roleKey, 'remover');
+        if (bound) return bound.refused;
+      }
+      const attributed = adminFor(removeId, admin, remover, event);
       // One directory unit: the remover's bound asked again, the revoke, its audit row if it
       // took anything, and the fence — raised even with nothing held, so a pending add sees it.
-      const applied = await adminFor(removeId, admin, remover, event).applyMembership(options.actor, {
+      const applied = await attributed.applyMembership(options.actor, {
         op: 'remove',
         tenantId: event.tenantId,
         principal: request.principal,
@@ -257,7 +289,11 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
         boundedBy: remover,
         ...orgOf(request),
       });
-      return applied.applied ? undefined : refusalOf(applied, request, 'remover', remover);
+      if (!applied.applied) return refusalOf(applied, request, 'remover', remover);
+      for (const roleKey of seats) {
+        await attributed.unassignRole(options.actor, { principalId: request.principal, roleKey, node });
+      }
+      return undefined;
     },
     options.retry,
   );

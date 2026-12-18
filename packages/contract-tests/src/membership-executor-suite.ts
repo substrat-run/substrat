@@ -51,9 +51,10 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
    * change of authority would race into. `failNextAdds` fails that many adds' units outright:
    * the transient failure the retry backstop absorbs.
    */
-  const world = (opts: { hold?: () => Promise<void>; orgs?: 'join'; legacy?: Legacy } = {}) => {
+  const world = (opts: { hold?: () => Promise<void>; orgs?: 'join'; legacy?: Legacy; takeScopeSeats?: boolean } = {}) => {
     const w = {
       failNextAdds: 0,
+      failNextRemoves: 0,
       fixture: undefined as unknown as ScopeHostFixture,
       host: undefined as unknown as ScopeHost,
       t: tenantId.parse(ulid()),
@@ -68,7 +69,12 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       w.host = w.fixture.host;
       w.host.registerModule(membershipFixtureMod);
       // `baseDelayMs: 0` so the backstop case can retry inside a test.
-      registerMembershipExecutor(intercepting(w.host, w, opts.hold, opts.legacy), { actor: staff, retry: { baseDelayMs: 0 }, orgs: opts.orgs });
+      registerMembershipExecutor(intercepting(w.host, w, opts.hold, opts.legacy), {
+        actor: staff,
+        retry: { baseDelayMs: 0 },
+        orgs: opts.orgs,
+        takeScopeSeats: opts.takeScopeSeats,
+      });
       const { host, t } = w;
       await host.admin.createTenant(staff, { id: t, slug: `invitefix-${t.slice(-10).toLowerCase()}`, name: 'Invitefix' });
       await host.admin.grantEntitlement(staff, t, 'invitefix');
@@ -127,13 +133,14 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
 
   /**
    * `host`, except that, through the `admin` an executor is handed and every attributed view of
-   * it, an add's `applyMembership` fails while `w.failNextAdds` counts down, and every unit, an
-   * add's or a removal's, otherwise waits for `hold` before it runs. `legacy` shapes it as an
+   * it, an add's `applyMembership` fails while `w.failNextAdds` counts down, a removal's while
+   * `w.failNextRemoves` does, and every unit, an add's or a removal's, otherwise waits for `hold`
+   * before it runs. `legacy` shapes it as an
    * older host.
    */
   const intercepting = (
     host: ScopeHost,
-    w: { failNextAdds: number },
+    w: { failNextAdds: number; failNextRemoves: number },
     hold?: () => Promise<void>,
     legacy?: Legacy,
   ): ScopeHost => {
@@ -144,6 +151,10 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
             ? async (...args: Parameters<HostAdmin['applyMembership']>) => {
                 if (args[1].op === 'add' && w.failNextAdds > 0) {
                   w.failNextAdds -= 1;
+                  throw new Error('directory unavailable');
+                }
+                if (args[1].op === 'remove' && w.failNextRemoves > 0) {
+                  w.failNextRemoves -= 1;
                   throw new Error('directory unavailable');
                 }
                 await hold?.();
@@ -552,6 +563,64 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       expect(await memberOf(w, joe)).toBe(0);
       expect(await holds(w, joe, INVITEFIX_A)).toBe(true);
       expect(await holds(w, joe, INVITEFIX_B)).toBe(false);
+    });
+  });
+
+  describe(`membership executor (K-82), a removal that also takes the person's scope seats: ${adapterName}`, () => {
+    const w = world({ takeScopeSeats: true });
+    /** `joe` joins at `member`, and holds `seat` at the scope node of `s` too: what K-82's conversion writes. */
+    const seated = async (seat: string, s: ScopeId = w.s) => {
+      const joe = principalId.parse(ulid());
+      await asJoiner(w, joe, 'invitefix/accept', await send(w, w.alice, 'member'));
+      await w.host.admin.assignRole(staff, { principalId: joe, roleKey: seat, node: { tenantId: w.t, scopeId: s } });
+      return joe;
+    };
+    const seats = async (who: PrincipalId, s: ScopeId = w.s) =>
+      (await w.host.listScopeRoleHolders(w.t, s, who)).map((h) => h.roleKey);
+
+    it('the mount is refused at level scope, whose removal takes every scope role already', () => {
+      expect(() => registerMembershipExecutor(w.host, { actor: staff, level: 'scope', takeScopeSeats: true, id: 'membership-seats' })).toThrow(
+        /takeScopeSeats mounts at level 'tenant' only/,
+      );
+    });
+
+    it('an inline removal takes the seat in the scope it was asked in, attributed to the remover, and no other scope\'s', async () => {
+      const joe = await seated('member');
+      await w.host.admin.assignRole(staff, { principalId: joe, roleKey: 'member', node: { tenantId: w.t, scopeId: w.s2 } });
+      const outcomes = await removeAs(w, w.alice, joe, 'member');
+      expect(outcomes.map((o) => o.outcome)).toEqual(['delivered']);
+      expect(await seats(joe)).toEqual([]);
+      expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
+      const rows = await causedBy(w, outcomes[0]!.eventId);
+      // The tenant role and the seat in `s`, each row naming the node it took from; never `s2`.
+      const nodes = new Set(rows.map((r) => (r.before as { node: { scopeId: string | null } }).node.scopeId));
+      expect([...nodes].sort()).toEqual([w.s, null].sort());
+      expect(new Set(rows.map((r) => r.action))).toEqual(new Set(['unassignRole']));
+      for (const row of rows) expect(row.onBehalfOf).toMatchObject({ principal: w.alice });
+      expect(await seats(joe, w.s2)).toEqual(['member']);
+    });
+
+    it('a removal left pending takes the seat when the retry carries it out', async () => {
+      const joe = await seated('member');
+      w.failNextRemoves = 1;
+      const inline = await removeAs(w, w.alice, joe, 'member');
+      expect(inline.map((o) => o.outcome)).toEqual(['retrying']);
+      expect(await seats(joe)).toEqual(['member']);
+
+      await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
+      expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
+      expect(await seats(joe)).toEqual([]);
+      expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
+    });
+
+    it('a seat beyond the remover refuses the removal whole: the tenant role and the seat both stay', async () => {
+      const joe = await seated('lead');
+      const outcomes = await removeAs(w, w.bob, joe, 'member');
+      expect(outcomes.map((o) => o.outcome)).toEqual(['refused']);
+      expect(outcomes[0]!.error).toMatch(/remover .* no longer holds invitefix:b/);
+      expect(await seats(joe)).toEqual(['lead']);
+      expect(await holds(w, joe, INVITEFIX_B)).toBe(true);
+      expect(await causedBy(w, outcomes[0]!.eventId)).toEqual([]);
     });
   });
 

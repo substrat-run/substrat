@@ -6242,24 +6242,18 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
   const verdict = effectVerdict(outcomes, 'remove', principal);
   if (verdict.kind === 'refused') throw new HTTPException(409, { message: `the removal was refused: ${verdict.reason}` });
-  // Only a removal the executor carried out: a refused one moved no role and the take must not
-  // either, and a pending one has not been judged against the remover's bound yet.
-  if (verdict.kind === 'done') await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
+  // The person's dashboard-scope seats go with the removal inside the executor (`takeScopeSeats`),
+  // inline or when the retry carries a pending one out, so nothing is taken here.
   return { removed: true, pending: verdict.kind !== 'done' };
 }
 
 /**
- * K-82 step 3: take every role `principal` holds at the team's dashboard scope. The one-time
- * conversion seats each person's role there before `DASHBOARD_SCOPE_MEMBERSHIP` goes on, and a
- * scope-node role confers in the scope whatever the switch says. With the switch off, a removal
- * goes through the tenant-level executor, which takes the tenant-node role only, so without this a
- * converted seat would outlive the removal and come back with a re-invite. With the switch on, the
- * scope-level executor has already taken them, and this finds none. Leaving takes them the same way.
- * Both run it after the login is severed: a take that fails then leaves a seat no login reaches,
- * which the next removal's caller cannot retry but no person can use either. A removal runs it only
- * once the executor has carried the removal out, so it never takes a role the remover's bound did
- * not cover. A removal left pending therefore keeps its scope seat, with no login reaching it, even
- * after the retry carries it out: closing that needs the take inside the executor (open, K-82).
+ * K-82 step 3: take every role `principal` holds at the team's dashboard scope, when they leave.
+ * The one-time conversion seats each person's role there before `DASHBOARD_SCOPE_MEMBERSHIP` goes
+ * on, and a scope-node role confers in the scope whatever the switch says. A removal takes those
+ * seats in the membership executor (`takeScopeSeats`); leaving asks no executor, so it takes them
+ * here, bounded by the leaver's own membership. It runs after the login is severed: a take that
+ * fails then leaves a seat no login reaches, which no person can use.
  */
 async function takeDashboardScopeRoles(host: ScopeHost, tenant: TenantId, scope: ScopeId, principal: PrincipalId): Promise<void> {
   for (const { roleKey } of await host.listScopeRoleHolders(tenant, scope, principal)) {
