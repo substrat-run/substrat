@@ -622,6 +622,7 @@ import {
   type WireWalkPass,
 } from './wire-walk.js';
 import { unboundConnectorVersions, unboundCredentialRefusal } from './credential-binding-reads.js';
+import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from './wire-faults.js';
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
@@ -22332,9 +22333,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           .object({ issuer: z.enum(['router', 'platform']), kid: z.string().min(1).max(256), since: z.unknown().optional() })
           .strict()
           .optional(),
+        faults: z
+          .object({ hours: z.number().int().min(1).max(WIRE_FAULT_WINDOW_HOURS_MAX).optional(), until: z.unknown().optional() })
+          .strict()
+          .optional(),
       })
       .strict()
       .parse(await readCappedJson(c.req.raw, WIRE_WALK_REQUEST_MAX_BYTES));
+    const faultReader = options.observability?.wireFaults?.bind(options.observability);
+    // The faults over a window of the caller's: one query, and none of the report's own.
+    if (body.faults) {
+      if (body.cursor !== undefined || body.limit !== undefined || body.keyDrop) throw new ControlPlaneError(422, 'faults is asked for on its own: it answers no page of the report');
+      const window = wireFaultWindowOf(body.faults, new Date());
+      if ('refused' in window) throw new ControlPlaneError(422, window.refused);
+      return c.json({ faults: await readWireFaults(faultReader, window.until, window.hours) });
+    }
     const cursor = body.cursor === undefined ? null : parseWireWalkCursor(body.cursor);
     if (body.cursor !== undefined && cursor === null) throw new ControlPlaneError(422, 'the cursor is not one a page answered');
     let keyDrop: { issuer: 'router' | 'platform'; kid: string; since: string } | undefined;
@@ -22345,23 +22358,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const counts = await readWireCounts(wireCountsOf(options), new Date(), hours);
-    return c.json(
-      await wireReadinessReport(
-        {
-          admin: c.var.admin,
-          actor,
-          settings: options.wireUpload,
-          downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }),
-          counts,
-          // #3373: the page's scripts, compared with the router's dispatches to them.
-          traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
-          // K-58 step 7 (W3): the up-calls that arrived on the shared credential for the page's scripts.
-          upCalls: (refs) => readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
-        },
-        { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
-      ),
+    const now = new Date();
+    const counts = await readWireCounts(wireCountsOf(options), now, hours);
+    const report = await wireReadinessReport(
+      {
+        admin: c.var.admin,
+        actor,
+        settings: options.wireUpload,
+        downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }),
+        counts,
+        // #3373: the page's scripts, compared with the router's dispatches to them.
+        traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
+        // K-58 step 7 (W3): the up-calls that arrived on the shared credential for the page's scripts.
+        upCalls: (refs) => readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
+      },
+      { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
     );
+    // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, now, Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    return c.json({ ...report, ...(faults ? { faults } : {}) });
   });
 
   return app;

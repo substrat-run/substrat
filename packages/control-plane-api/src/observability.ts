@@ -718,6 +718,11 @@ export interface ObservabilityReader {
    */
   wireCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-down-channel.js').WireCounts>;
   /**
+   * RFC wire-signing §8: the `wire` lines whose outcome is a fault, by script and kind, per time bucket,
+   * in one query (`wire-faults.ts`). Optional: without it the faults read as unread, never as none.
+   */
+  wireFaults?: import('./wire-faults.js').WireFaultReader;
+  /**
    * K-58, #3373: for the scripts named, over a window, the requests the router dispatched to each
    * (its `request` lines naming the `deploymentRef`) and the `wire` lines each one's entry wrote, so
    * the readiness report can name a version whose entry wrote nothing where the router routed
