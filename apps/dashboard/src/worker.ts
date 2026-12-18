@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -6228,6 +6228,7 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
   })) as { principal: string; roleKey: string } | null;
   if (!removed) return { removed: false, pending: false };
   const principal = principalId.parse(removed.principal);
+  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
   // Sever their login from the team, so it also disappears from their own switcher.
   await host.admin.unlinkIdentity(STAFF, node.tenantId, principal);
   // And the shared plane's mirrored link, so their CLI push loses the
@@ -6245,6 +6246,20 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
 }
 
 /**
+ * K-82 step 3: take every role `principal` holds at the team's dashboard scope. The one-time
+ * conversion seats each person's role there before `DASHBOARD_SCOPE_MEMBERSHIP` goes on, and a
+ * scope-node role confers in the scope whatever the switch says. With the switch off, a removal
+ * goes through the tenant-level executor, which takes the tenant-node role only, so without this a
+ * converted seat would outlive the removal and come back with a re-invite. With the switch on, the
+ * scope-level executor has already taken them, and this finds none. Leaving takes them the same way.
+ */
+async function takeDashboardScopeRoles(host: ScopeHost, tenant: TenantId, scope: ScopeId, principal: PrincipalId): Promise<void> {
+  for (const { roleKey } of await host.listScopeRoleHolders(tenant, scope, principal)) {
+    await host.admin.unassignRole(STAFF, { principalId: principal, roleKey, node: { tenantId: tenant, scopeId: scope } });
+  }
+}
+
+/**
  * Leave the team — the caller detaches themselves: mark their roster row revoked, then
  * sever their identity link so the team leaves their switcher and they can no longer
  * resolve into it. If the selected-team cookie names this team it is cleared, so the next
@@ -6255,6 +6270,7 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
 async function leaveTeamIn(ctx: TeamContext): Promise<{ left: true }> {
   const { c, host, node } = ctx;
   await (await teamScope(ctx)).invoke('dashboard/leave-self', {});
+  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, node.principal);
   await host.admin.unlinkIdentity(STAFF, node.tenantId, node.principal);
   // Sever the shared plane's mirrored link too (best-effort, and logged when it fails — #1343).
   await unmirrorIdentityLink({

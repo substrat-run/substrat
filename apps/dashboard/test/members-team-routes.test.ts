@@ -503,6 +503,32 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
     });
   });
 
+  describe('a role the conversion seated at the dashboard scope (K-82 step 3)', () => {
+    it('goes with a removal and with a leave, so a re-invite at a lesser role does not bring it back', async () => {
+      const t = await team('sub-owner');
+      await join_(t, 'sub-rae', 'admin');
+      await join_(t, 'sub-sam', 'admin');
+      const principalOf = async (sub: string) => (await host.admin.resolveIdentity(t.tenant, PROVIDER, sub))!.principal;
+      const [rae, sam] = [await principalOf('sub-rae'), await principalOf('sub-sam')];
+      // What the one-time conversion writes, with the switch off: each role at the scope node too.
+      for (const who of [rae, sam]) {
+        await host.admin.assignRole(staff, { principalId: who, roleKey: 'admin', node: { tenantId: t.tenant, scopeId: t.dashScope } });
+      }
+      const seats = async (who: typeof rae) => (await host.listScopeRoleHolders(t.tenant, t.dashScope, who)).map((h) => h.roleKey);
+
+      const row = (await rowOf(t, 'sub-rae@team.test'))!;
+      expect((await req('DELETE', inTeam(t, `/members/${row.id}`))).status).toBe(200);
+      expect(await seats(rae)).toEqual([]);
+      expect((await req('POST', inTeam(t, '/leave'), { sub: 'sub-sam' })).status).toBe(200);
+      expect(await seats(sam)).toEqual([]);
+
+      // Re-invited as a viewer: a viewer, not the admin the stale seat held.
+      await join_(t, 'sub-rae', 'viewer');
+      expect(await seats(rae)).toEqual([]);
+      expect((await req('POST', inTeam(t, '/members/invites'), { sub: 'sub-rae', body: { email: 'x@team.test', roleKey: 'member' } })).status).toBe(403);
+    });
+  });
+
   describe('leaving', () => {
     it('a member leaves: 200, off the roster, unlinked, and sb_team cleared', async () => {
       const t = await team('sub-owner');
