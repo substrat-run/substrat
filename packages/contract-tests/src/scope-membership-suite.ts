@@ -173,6 +173,37 @@ export function scopeMembershipContractSuite(
     });
   });
 
+  describe(`a person's latest record outlives the outbox prune (K-82): ${adapterName}`, () => {
+    const { w, recorded } = world(true);
+    beforeAll(async () => {
+      w.host.registerModule(membershipFixtureMod);
+      await w.host.admin.grantEntitlement(staff, w.t, 'invitefix');
+    });
+
+    it('still refuses the conditional seat once the removal was drained, two newer rows exist and the prune ran', async () => {
+      const { host, t, s, alice } = w;
+      const [gus, hal] = [principalId.parse(ulid()), principalId.parse(ulid())];
+      const node = { tenantId: t, scopeId: s };
+      const seat = () => host.admin.seatScopeRoleUnlessRemoved!(staff, { principalId: gus, roleKey: 'tech', node });
+      await host.admin.assignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      await host.admin.unassignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      const [given, taken] = (await recorded(gus)).ids;
+      // Newer than the take: another kind of event about him, and somebody else's role record.
+      await (await host.getScope(alice, t, s)).invoke('invitefix/remove', { principal: gus, orgId: orgId.parse(ulid()), roleKey: 'tech' });
+      await host.admin.assignRole(staff, { principalId: hal, roleKey: 'tech', node });
+
+      expect(await host.admin.markEventsDrained(staff, t, s, [given!, taken!])).toBe(2);
+      const stamp = (await host.admin.auditLog(staff, { tenantId: t })).find((r) => r.action === 'drainEvents' && r.scopeId === s)!;
+      const drainedBefore = new Date(Date.parse((stamp.after as { drainedAt: string }).drainedAt) + 1).toISOString();
+      while (Date.now() <= Date.parse(drainedBefore)) await new Promise((r) => setTimeout(r, 1)); // a future horizon is refused
+      // The grant the take superseded goes, so the prune did run over both; the take stays.
+      expect(await host.admin.pruneDrainedEvents!(staff, t, s, { drainedBefore, limit: 100 })).toBe(1);
+      expect((await recorded(gus)).ids).toEqual([taken]);
+      expect(await seat()).toEqual({ seated: false, removedAt: taken });
+      expect(await host.listScopeRoleHolders(t, s, gus)).toEqual([]);
+    });
+  });
+
   describe(`a scope whose roles are its own reads no tenant-node role (K-82): ${adapterName}`, () => {
     const { w } = world(true);
     const holds = async (who: PrincipalId, permission = PERM_USE) =>
