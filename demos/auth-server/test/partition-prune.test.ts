@@ -45,9 +45,9 @@ describe('a partition prunes what it holds', () => {
   });
 
   it("deletes a token's claim once it is past the grace, and never an email's", () => {
-    putClaim(sql, 'oauth-token', 'hash-gone', 3, NOW - GRACE - 1);
-    putClaim(sql, 'oauth-token', 'hash-live', 3, LATER);
-    putClaim(sql, 'email', 'ada@example.com', 3);
+    putClaim(sql, 'oauth-token', 'hash-gone', 3, null, NOW - GRACE - 1);
+    putClaim(sql, 'oauth-token', 'hash-live', 3, null, LATER);
+    putClaim(sql, 'email', 'ada@example.com', 3, 'ada');
 
     expect(pruneExpiredClaims(sql, NOW - GRACE, 1, 5)).toEqual({ deleted: 1, more: false });
     expect(findClaim(sql, 'oauth-token', 'hash-gone')).toBeUndefined();
