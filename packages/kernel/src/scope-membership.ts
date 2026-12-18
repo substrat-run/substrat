@@ -5,7 +5,9 @@ import {
   membershipRolesChangedPayload,
   principalId,
 } from '@substrat-run/contracts';
+import type { Coverage, PermissionKey, PrincipalId } from '@substrat-run/contracts';
 import type { OutcomeEventStamp } from './email-intent.js';
+import { applyScopeRoleChange, revokeScopeRoles, scopeRoleHolders, type Atomically, type RoleBound } from './scope-role-admin.js';
 import { KERNEL_ACTOR, kernelOutboxInsertSql } from './kernel-outbox.js';
 import type { SwitchSql } from './system-switch.js';
 
@@ -188,7 +190,14 @@ export function recordScopeMembership(sql: SwitchSql, stamp: OutcomeEventStamp, 
     actor: KERNEL_ACTOR,
     entity: { entityType: 'membership', entityId: principal },
     piiClass: 'none',
-    payload: membershipRolesChangedPayload.parse({ principal, door: write.door, granted, revoked, take: write.take }),
+    payload: membershipRolesChangedPayload.parse({
+      principal,
+      door: write.door,
+      granted,
+      revoked,
+      take: write.take,
+      ...(write.causedBy ? { causedBy: write.causedBy } : {}),
+    }),
   });
   const insert = kernelOutboxInsertSql(event, stamp.version);
   sql.run(insert.sql, ...insert.params);
@@ -216,3 +225,104 @@ export function recordScopeMembership(sql: SwitchSql, stamp: OutcomeEventStamp, 
   return position;
 }
 
+/**
+ * K-82: what a scope-level membership executor asks a scope whose roles are its own to effect, in
+ * one task of that scope.
+ */
+export interface ScopeMembershipChange {
+  op: 'add' | 'remove';
+  principal: PrincipalId;
+  /** An add's role. A removal names the role it was asked for, and takes every scope role held. */
+  roleKey: string;
+  /** Whose authority bounds it: the inviter, or the remover (K-21, at the scope node). */
+  boundedBy: PrincipalId;
+  /**
+   * The request event's id. An add is refused when the person's fence stands later than it, and a
+   * request already recorded is not effected again.
+   */
+  request: string;
+  /** The executor's journal id, which the record names as the door. */
+  door: string;
+  /** The platform identity that executed it, for the admin row. */
+  actor: string;
+  /** The person whose authority bounded it (#977). */
+  onBehalfOf?: unknown;
+}
+
+/** What one scope-level membership unit did. Every refusal wrote nothing. */
+export type ScopeMembershipResult =
+  | { applied: true; position: string }
+  | { applied: false; fencedAt: string }
+  | { applied: false; missing: PermissionKey[] }
+  | { applied: false; unknownRole: string }
+  | { applied: false; reserved: string }
+  | { applied: false; notOwn: true };
+
+/** The adapter's half of one unit: its handle, its mint, its bound and its transaction. */
+export interface ScopeMembershipIo {
+  sql: SwitchSql;
+  stamp: OutcomeEventStamp;
+  /** The bound of `change.boundedBy` at this scope, per role; null for a role the tenant does not define. */
+  bound: RoleBound;
+  /** Why a person's door may not confer `roleKey` here (#2430, #2993), or null. */
+  refusal: (roleKey: string) => Promise<string | null>;
+  atomically: Atomically;
+}
+
+/**
+ * K-82: one scope-level add or removal, for an adapter to run as ONE task of the scope, so nothing
+ * lands between its reads and its writes.
+ *
+ * - A request already recorded here (a retry whose first attempt committed and whose journal row
+ *   did not) answers the position it recorded and writes nothing, so a retried removal raises the
+ *   same fence it raised the first time.
+ * - An add is refused when the role is not a person's to confer, when the person's fence stands
+ *   at a later position than the request, or when the inviter's bound does not cover the role.
+ *   A person already holding the role live is left as they are. Otherwise the role is given and
+ *   recorded in one transaction.
+ * - A removal is refused when the remover's bound does not cover the role it names, or any role it
+ *   would take (`revokeScopeRoles`'s rule). Otherwise every scope role held is taken and the take
+ *   recorded, raising the fence, in one transaction; a removal that found nothing held still does.
+ */
+export async function applyScopeMembershipIn(io: ScopeMembershipIo, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+  const { sql, stamp } = io;
+  const recorded = recordedFor(sql, change.principal, change.request);
+  if (recorded) return { applied: true, position: recorded };
+  const write = { door: change.door, actor: change.actor, onBehalfOf: change.onBehalfOf, causedBy: change.request, principal: change.principal };
+  if (change.op === 'add') {
+    const reserved = await io.refusal(change.roleKey);
+    if (reserved) return { applied: false, reserved };
+    const fence = scopeMembershipFence(sql, change.principal);
+    if (fencedOut(fence, change.request)) return { applied: false, fencedAt: fence! };
+    const bound = await io.bound(change.roleKey);
+    if (!bound) return { applied: false, unknownRole: change.roleKey };
+    if (!bound.covered) return { applied: false, missing: [...bound.missing] };
+    const held = scopeRoleHolders(sql, stamp.scopeId, stamp.now, change.principal).some((h) => h.roleKey === change.roleKey);
+    const position = io.atomically(() => {
+      if (!held) applyScopeRoleChange(sql, stamp.scopeId, change.principal, { revoke: [], grant: change.roleKey }, stamp.now);
+      return recordScopeMembership(sql, stamp, { ...write, granted: held ? [] : [change.roleKey], revoked: [], take: false });
+    });
+    return { applied: true, position };
+  }
+  const named = await io.bound(change.roleKey);
+  if (named && !named.covered) return { applied: false, missing: [...named.missing] };
+  let position = '';
+  const taken: { coverage: Coverage } = await revokeScopeRoles(sql, stamp.scopeId, change.principal, stamp.now, io.bound, io.atomically, (moved) => {
+    position = recordScopeMembership(sql, stamp, { ...write, granted: [], revoked: moved.revoked, take: true });
+  });
+  if (!taken.coverage.covered) return { applied: false, missing: [...taken.coverage.missing] };
+  return { applied: true, position };
+}
+
+/** The position this scope recorded for `request` on `principal`'s membership, or null. */
+function recordedFor(sql: SwitchSql, principal: string, request: string): string | null {
+  const row = sql.all(
+    `SELECT id FROM _substrat_outbox
+      WHERE entity_type = 'membership' AND entity_id = ? AND type = ? AND json_extract(payload, '$.causedBy') = ?
+      ORDER BY id LIMIT 1`,
+    principal,
+    MEMBERSHIP_ROLES_CHANGED,
+    request,
+  )[0];
+  return row ? String(row.id) : null;
+}

@@ -1039,6 +1039,7 @@ export {
   SCOPE_ADMIN_LOG_TABLE,
   SCOPE_MEMBERSHIP_DDL,
   SCOPE_MEMBERSHIP_FENCES_TABLE,
+  applyScopeMembershipIn,
   fencedOut,
   raiseScopeMembershipFence,
   recordScopeAdmin,
@@ -1046,7 +1047,14 @@ export {
   scopeMembershipFence,
   scopeRoleTupleOf,
 } from './scope-membership.js';
-export type { ScopeAdminRow, ScopeMembershipWrite, ScopeRoleWriter } from './scope-membership.js';
+export type {
+  ScopeAdminRow,
+  ScopeMembershipChange,
+  ScopeMembershipIo,
+  ScopeMembershipResult,
+  ScopeMembershipWrite,
+  ScopeRoleWriter,
+} from './scope-membership.js';
 export {
   SYSTEM_SWITCH_OFF_QUERY,
   SWITCH_FENCES_DDL,
@@ -2052,6 +2060,18 @@ export {
   type MemberRemoveRequestedPayload,
   type MembershipExecutorOptions,
 } from './membership-executor.js';
+// K-82: the rollback copy of a scope's own roles into its tenant's directory.
+export {
+  copyIsLater,
+  MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPIES_TABLE,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  membershipCopyPlan,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  tenantRoleKeyOf,
+  type MembershipCopy,
+  type MembershipCopyResult,
+} from './membership-copy.js';
 export {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,

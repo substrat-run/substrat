@@ -118,7 +118,7 @@ describe('a scope that effects membership itself (K-82)', () => {
       [
         [give, { door: 'assignScopeRoleBounded', granted: ['member'], revoked: [], take: false }],
         [noop, { door: 'unassignRole', granted: [], revoked: [], take: true }],
-        [take, { door: 'revokeScopeRolesBounded', granted: [], revoked: ['member'], take: true }],
+        [take, { door: 'revokeScopeRolesBounded', granted: [], revoked: ['member'], take: true, causedBy: give }],
       ].map(([id, payload]) => ({
         id,
         type: MEMBERSHIP_ROLES_CHANGED,

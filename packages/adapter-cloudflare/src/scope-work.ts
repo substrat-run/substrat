@@ -101,7 +101,7 @@ export const SCOPE_WORK_ORIGINS = {
     'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld', 'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor',
     'revokeTuple', 'revokeTupleAndAuditIntent', 'setPermissionSource', 'applyProjection', 'applyProjectionReply',
     'applyJudgedProjectionReply', 'canAssignFor', 'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor',
-    'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',
+    'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',
     'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere', 'reservationHere', 'reservedAmong',
     'hasSystemGrant', 'writeSystemGrant', 'writeSystemGrantAndAuditIntent', 'systemGrantsStatus', 'systemDoorState',
     'switchPeer', 'peerDoorState', 'peerCovers', 'peerGrantsStatus', 'principalHoldings', 'listConnectionGrants', 'exchangeCapability',

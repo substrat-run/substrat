@@ -72,6 +72,8 @@ export interface ErasureSubject {
   sessions: string[];
   /** The sign-in methods, by provider: each holds a claim on a partitioned issuer. */
   accounts: { provider_id: string; account_id: string }[];
+  /** The `userName` a SCIM master provisioned them under, which holds a claim too. */
+  scimUserName: string | null;
 }
 
 /** The person, as the store holding them has them; `undefined` when it holds nobody by that id. */
@@ -82,7 +84,8 @@ export function erasureSubject(sql: SqlExec, userId: string): ErasureSubject | u
   const accounts = sql
     .exec('SELECT provider_id, account_id FROM account WHERE user_id = ?', userId)
     .toArray() as unknown as ErasureSubject['accounts'];
-  return { email: typeof row.email === 'string' ? row.email : null, sessions, accounts };
+  const scim = sql.exec('SELECT user_name FROM scim_user WHERE user_id = ?', userId).toArray()[0] as { user_name: string } | undefined;
+  return { email: typeof row.email === 'string' ? row.email : null, sessions, accounts, scimUserName: scim?.user_name ?? null };
 }
 
 /** The issuer's own rows that name the person: mail asked for them, clients they registered, the sign-in log. */
@@ -90,7 +93,6 @@ export function eraseIssuerRowsOf(sql: SqlExec, userId: string, email: string | 
   if (email !== null) erasePlatformRequestsTo(sql, email);
   sql.exec('UPDATE oauth_client SET user_id = NULL WHERE user_id = ?', userId);
   sql.exec('UPDATE sign_in_attempt SET user_id = NULL WHERE user_id = ?', userId);
-  sql.exec('DELETE FROM scim_user WHERE user_id = ?', userId);
 }
 
 /** The person's own rows, in the store holding them. */
@@ -105,7 +107,7 @@ export function erasePersonRows(sql: SqlExec, userId: string): void {
     sql.exec(`DELETE FROM ${table} WHERE user_id = ?`, userId);
   }
   sql.exec('DELETE FROM place_member WHERE sub = ?', userId);
-  for (const table of ['user_activity', 'user_client_activity']) {
+  for (const table of ['user_activity', 'user_client_activity', 'scim_user']) {
     sql.exec(`DELETE FROM ${table} WHERE user_id = ?`, userId);
   }
   sql.exec('DELETE FROM user WHERE id = ?', userId);
@@ -128,21 +130,26 @@ export async function erasePerson(
   people: People,
   userId: string,
 ): Promise<boolean> {
-  const subject = await people.ofUser(userId, 'erasureSubject', userId);
-  if (!subject) return false;
-  issuer.transaction(() => eraseIssuerRowsOf(issuer.sql, userId, subject.email));
-  const owned = await people.everywhere('verificationsOf', userId, subject.sessions);
-  await people.everywhere(
-    'eraseVerifications',
-    owned.flatMap((o) => o.ids),
-    owned.flatMap((o) => o.steps),
-  );
-  // The claims before the rows: the rows are what a retry finds the person by, and once they
-  // are gone nothing else names the address or the sign-in methods to release.
-  if (subject.email !== null) await people.release('email', subject.email, userId);
-  for (const a of subject.accounts) await people.release('provider-account', `${a.provider_id}:${a.account_id}`, userId);
-  await people.ofUser(userId, 'erasePersonRows', userId);
-  return true;
+  // The person's lock (`People.exclusive`), as a SCIM change holds it: a change between reading what
+  // to release and deleting the rows would leave a claim it took owned by nobody that exists.
+  return people.exclusive(userId, async () => {
+    const subject = await people.ofUser(userId, 'erasureSubject', userId);
+    if (!subject) return false;
+    issuer.transaction(() => eraseIssuerRowsOf(issuer.sql, userId, subject.email));
+    const owned = await people.everywhere('verificationsOf', userId, subject.sessions);
+    await people.everywhere(
+      'eraseVerifications',
+      owned.flatMap((o) => o.ids),
+      owned.flatMap((o) => o.steps),
+    );
+    // The claims before the rows: the rows are what a retry finds the person by, and once they
+    // are gone nothing else names the address, the sign-in methods or the SCIM name to release.
+    if (subject.email !== null) await people.release('email', subject.email, userId);
+    for (const a of subject.accounts) await people.release('provider-account', `${a.provider_id}:${a.account_id}`, userId);
+    if (subject.scimUserName !== null) await people.release('scim-user-name', subject.scimUserName, userId);
+    await people.ofUser(userId, 'erasePersonRows', userId);
+    return true;
+  });
 }
 
 export type AdminErasure = { erased: string } | { refused: string; status: 404 | 409 };
