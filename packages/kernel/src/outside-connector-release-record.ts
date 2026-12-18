@@ -66,24 +66,8 @@ const DECISION_CATCH_UP = `
    WHERE outside_connector_releases.decision_admin_id IS NULL OR excluded.decision_admin_id > outside_connector_releases.decision_admin_id
 `;
 
-/**
- * K-70: the records an admin row is the source of, by the row's action: the statements an adapter runs
- * after writing a row of that action, in the same unit, so the record never trails its row. Every one is
- * idempotent and moves its record only forward, which is what lets an adapter also run them all on
- * every start and after a restore ({@link ALL_ADMIN_RECORD_CATCH_UPS}).
- */
-const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
-  [UPLOAD]: [UPLOAD_CATCH_UP],
-  [APPROVE]: [DECISION_CATCH_UP],
-  [REVOKE]: [DECISION_CATCH_UP],
-};
-
-/** The catch-ups a row of `action` is followed by, in its unit; none for an action no record follows. */
-export const adminRecordCatchUpsOf = (action: string): readonly string[] =>
-  Object.hasOwn(ADMIN_RECORD_CATCH_UPS, action) ? ADMIN_RECORD_CATCH_UPS[action]! : [];
-
-/** Every statement {@link adminRecordCatchUpsOf} answers, once each: what a start and a restore run. */
-export const ALL_ADMIN_RECORD_CATCH_UPS: readonly string[] = [...new Set(Object.values(ADMIN_RECORD_CATCH_UPS).flat())];
+/** Each half's catch-up, by the admin action whose rows it reads (`admin-record-catch-ups.ts` runs them). */
+export const OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS = { [UPLOAD]: UPLOAD_CATCH_UP, [APPROVE]: DECISION_CATCH_UP, [REVOKE]: DECISION_CATCH_UP } as const;
 
 /** One release's record. */
 export interface OutsideConnectorReleaseRecord {

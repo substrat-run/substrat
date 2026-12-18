@@ -430,6 +430,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2447: the role keys a scope seats anyone but a system principal in — a role set is judged against it.
   'SCOPE_SEATED_ROLES_SQL',
   'SCOPE_STORAGE_DDL',
+  // K-70: a scope's studio admission, a record both adapters' directories carry.
+  'SCOPE_STUDIO_ADMISSIONS_DDL',
   'SCOPE_TYPE_META_KEY',
   // #3316: the binding names the uploader (control-plane-api) injects and the scope host
   // (adapter-cloudflare) reads to count its rows by origin; neither may import the other.
@@ -1371,6 +1373,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readScopeHistory',
   'readScopeTimeline',
   'readStoreDump',
+  'readStudioAdmission',
   'readSubjectPage',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
