@@ -8,7 +8,7 @@ import { isTenantRoleTuple, type ScopeSeatResult } from '@substrat-run/kernel';
  * a person holds at the TENANT node confers nothing there (K-82's read rule). Each person's role
  * therefore has to be in the scope before the switch goes on, or they lose the team. This walk
  * puts it there: for each tenant-node role a person holds, the same role at the scope node, unless
- * the scope already holds it. It never removes anything. The tenant-node row stays where it is, as
+ * the scope already holds it. It removes nothing but a seat whose tenant role is gone (below). The tenant-node row stays where it is, as
  * the rollback copy K-82 keeps in step from then on, so turning the switch off again leaves every
  * person where they were.
  *
@@ -21,10 +21,14 @@ import { isTenantRoleTuple, type ScopeSeatResult } from '@substrat-run/kernel';
  * seat itself decides that (`HostAdmin.seatScopeRoleUnlessRemoved`), in the scope's own unit, so a
  * removal that commits between the pass's read and its seat is not undone; the read before it only
  * lets a dry run report the same person. With the switch off a removal records no such take, so
- * after a team's seats the pass reads the tenant node again and takes back each seat whose role
- * has gone since: a removal that took the tenant role between the pass's read and its seat. The
- * removal's executor reads the scope again after its own unit, so whichever of the two runs second
- * sees the other's write. `dryRun` writes nothing and answers the same table, so the before and after can be read
+ * after a team's seats, or after the one that failed, the pass reads the tenant node again and takes
+ * back each seat it asked for whose role has gone since: a removal that took the tenant role between
+ * the pass's read and its seat. The removal's executor reads the scope again after its own unit, so
+ * whichever of the two runs second sees the other's write. A pass that stops before it has taken a
+ * seat back leaves the team in `failed`, and the next one finds that seat: with the switch off the
+ * directory decides, and a role the scope holds whose tenant-node row is a tombstone is one a
+ * removal took, so every switch-off pass takes it back. A role the scope holds that the tenant node
+ * never did is listed and left. `dryRun` writes nothing and answers the same table, so the before and after can be read
  * before anything moves. Role definitions, entitlements and every other tenant tuple (a grant of
  * one key, an org membership) are listed and left as they are.
  */
@@ -70,7 +74,7 @@ export interface ScopeMembershipConvertDeps {
    * took their roles, judged in the scope's own unit with the write.
    */
   seat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<ScopeSeatResult>;
-  /** Take back a seat this pass wrote at the scope node (see `convertTeam`'s re-read). */
+  /** Take back a seat at the scope node whose tenant role a removal took (see `convertTeam`'s re-read). */
   unseat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<void>;
 }
 
@@ -80,12 +84,12 @@ export interface ConvertedRole {
   readonly roleKey: string;
   /**
    * Held at the tenant node. The walk removes nothing there, so before and after alike, except for
-   * a role a removal took while the pass ran, whose seat the pass took back.
+   * a role a removal took while the pass ran, whose seat the pass takes back.
    */
   readonly tenantNode: boolean;
   readonly scopeBefore: boolean;
   readonly scopeAfter: boolean;
-  /** Why a tenant-node role was not seated, when it was not. */
+  /** Why a role is not in the scope after the walk, when it is not. */
   readonly skipped?: string;
 }
 
@@ -123,6 +127,9 @@ export interface ScopeMembershipConvertAnswer {
 const live = (t: ConvertTuple, now: string): boolean => t.revoked_at === null && (t.expires_at === null || t.expires_at > now);
 
 const key = (principal: string, roleKey: string): string => `${principal}\u0000${roleKey}`;
+const unkey = (k: string): [string, string] => k.split('\u0000') as [string, string];
+const tupleKey = (t: ConvertTuple): string => key(t.subject.slice('principal:'.length), t.relation.slice('role:'.length));
+const reason = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** One page of the walk. Teams are converted one at a time: each is a write into a scope. */
 export async function convertScopeMembership(
@@ -148,7 +155,7 @@ export async function convertScopeMembership(
       }
       converted.push(await convertTeam(deps, team.id, scopeId, opts.dryRun));
     } catch (err) {
-      failed.push({ teamId: team.id, detail: err instanceof Error ? err.message : String(err) });
+      failed.push({ teamId: team.id, detail: reason(err) });
     }
   }
   return {
@@ -168,57 +175,92 @@ async function convertTeam(deps: ScopeMembershipConvertDeps, teamId: string, sco
   const held = new Set((await deps.scopeRoles(teamId, scopeId)).map((h) => key(h.principal, h.roleKey)));
   const roles: ConvertedRole[] = [];
   const named = new Set<string>();
-  /** Where in `roles` each seat this pass wrote is, so a seat taken back can say so. */
-  const wrote: number[] = [];
+  /** Every seat this pass asked for, noted before it asks: one that committed may still answer an error. */
+  const asked = new Set<string>();
   let seated = 0;
-  for (const t of tuples.filter(isTenantRoleTuple).sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation))) {
-    const principal = t.subject.slice('principal:'.length);
-    const roleKey = t.relation.slice('role:'.length);
-    const k = key(principal, roleKey);
-    if (named.has(k)) continue;
-    named.add(k);
-    const scopeBefore = held.has(k);
-    if (scopeBefore) {
-      roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
-      continue;
-    }
-    // A scope seat carries no expiry, so seating an expiring role would outlive it.
-    if (t.expires_at !== null) {
-      roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `expires at ${t.expires_at}; a scope seat would not` });
-      continue;
-    }
-    // The scope's own word stands: a removal there is not undone from a copy that has not caught up.
-    const taken = await deps.takenAt(teamId, scopeId, principal);
-    if (taken !== null) {
-      roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${taken}); invite again to restore` });
-      continue;
-    }
-    if (!dryRun) {
-      const result = await deps.seat(teamId, scopeId, principal, roleKey);
-      if (!result.seated) {
-        roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${result.removedAt}); invite again to restore` });
+  const seatAll = async (): Promise<void> => {
+    for (const t of tuples.filter(isTenantRoleTuple).sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation))) {
+      const principal = t.subject.slice('principal:'.length);
+      const roleKey = t.relation.slice('role:'.length);
+      const k = key(principal, roleKey);
+      if (named.has(k)) continue;
+      named.add(k);
+      const scopeBefore = held.has(k);
+      if (scopeBefore) {
+        roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
         continue;
       }
-      wrote.push(roles.length);
+      // A scope seat carries no expiry, so seating an expiring role would outlive it.
+      if (t.expires_at !== null) {
+        roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `expires at ${t.expires_at}; a scope seat would not` });
+        continue;
+      }
+      // The scope's own word stands: a removal there is not undone from a copy that has not caught up.
+      const taken = await deps.takenAt(teamId, scopeId, principal);
+      if (taken !== null) {
+        roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${taken}); invite again to restore` });
+        continue;
+      }
+      if (!dryRun) {
+        asked.add(k);
+        const result = await deps.seat(teamId, scopeId, principal, roleKey);
+        if (!result.seated) {
+          asked.delete(k);
+          roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${result.removedAt}); invite again to restore` });
+          continue;
+        }
+      }
+      seated++;
+      roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
     }
-    seated++;
-    roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
+  };
+  /**
+   * With the switch off, read the tenant node again and take back each seat a removal has overtaken:
+   * one this pass asked for whose role is no longer live there, and one the scope already held whose
+   * row there is a tombstone (an earlier pass's, left when it stopped). Each is tried, whatever the
+   * others answer; those that could not be taken are named, and the team is run again.
+   */
+  const takeBack = async (): Promise<ReadonlySet<string>> => {
+    const taken = new Set<string>();
+    if (deps.switchOn || (asked.size === 0 && held.size === 0)) return taken;
+    const after = (await deps.tenantTuples(teamId)).filter(isTenantRoleTuple);
+    const at = deps.now();
+    const still = new Set(after.filter((t) => live(t, at)).map(tupleKey));
+    const removed = new Set(after.filter((t) => t.revoked_at !== null).map(tupleKey));
+    const left: string[] = [];
+    for (const k of [...[...asked].filter((x) => !still.has(x)), ...[...held].filter((x) => removed.has(x))]) {
+      const [principal, roleKey] = unkey(k);
+      try {
+        if (!dryRun) await deps.unseat(teamId, scopeId, principal, roleKey);
+        taken.add(k);
+      } catch (err) {
+        left.push(`${principal}/${roleKey}: ${reason(err)}`);
+      }
+    }
+    if (left.length > 0) throw new Error(`removed at the tenant node and still seated at the scope; run this team again (${left.join('; ')})`);
+    return taken;
+  };
+  try {
+    await seatAll();
+  } catch (err) {
+    // The seats before this one stand, so they are still held to the tenant node's word.
+    const alsoLeft = await takeBack().then(() => null, reason);
+    throw alsoLeft === null ? err : new Error(`${reason(err)}; ${alsoLeft}`);
   }
-  if (wrote.length > 0 && !deps.switchOn) {
-    // Read again after the seats: a role removed at the tenant node since the read above.
-    const still = new Set((await deps.tenantTuples(teamId)).filter((t) => live(t, deps.now()) && isTenantRoleTuple(t)).map((t) => key(t.subject.slice('principal:'.length), t.relation.slice('role:'.length))));
-    for (const i of wrote) {
-      const { principal, roleKey } = roles[i]!;
-      if (still.has(key(principal, roleKey))) continue;
-      await deps.unseat(teamId, scopeId, principal, roleKey);
-      seated--;
-      roles[i] = { principal, roleKey, tenantNode: false, scopeBefore: false, scopeAfter: false, skipped: 'removed while this pass ran; its seat was taken back' };
-    }
+  const taken = await takeBack();
+  for (const [i, role] of roles.entries()) {
+    const k = key(role.principal, role.roleKey);
+    if (!taken.has(k)) continue;
+    if (asked.has(k)) seated--;
+    roles[i] = { ...role, tenantNode: false, scopeAfter: false, skipped: 'removed while this pass ran; its seat was taken back' };
   }
   for (const k of held) {
     if (named.has(k)) continue;
-    const [principal, roleKey] = k.split('\u0000') as [string, string];
-    roles.push({ principal, roleKey, tenantNode: false, scopeBefore: true, scopeAfter: true });
+    const [principal, roleKey] = unkey(k);
+    roles.push({
+      principal, roleKey, tenantNode: false, scopeBefore: true, scopeAfter: !taken.has(k),
+      ...(taken.has(k) ? { skipped: 'removed at the tenant node; its seat is taken back' } : {}),
+    });
   }
   return {
     teamId,

@@ -7543,7 +7543,8 @@ app.post('/api/internal/projection-reconcile', async (c) => {
  * dashboard scope (`scope-membership-convert.ts`), the one-time conversion that must run before
  * `DASHBOARD_SCOPE_MEMBERSHIP` goes on, and once more after it as the catch-up for an invite
  * accepted in between. A person the scope has since removed is reported, not reseated. The owner runs it; nothing calls it on its own. Idempotent,
- * and it removes nothing: the tenant-node rows stay, as K-82's rollback copy. `?dryRun=1` writes
+ * and it takes nothing from the tenant node: those rows stay, as K-82's rollback copy. With the
+ * switch off it takes back a scope seat whose tenant role a removal has taken. `?dryRun=1` writes
  * nothing and answers the same before-and-after table. `?limit` (1–50) and `?cursor` page it like
  * the reconcile walk. Gated on a credential of its own: unset or wrong, it answers 404.
  */

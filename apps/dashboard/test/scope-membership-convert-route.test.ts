@@ -18,7 +18,9 @@ import { convertScopeMembership, type ScopeMembershipConvertDeps } from '../src/
 const shared = vi.hoisted(() => ({
   host: null as unknown,
   /** Run once, just before the conversion's conditional seat: what commits between its read and its write. */
-  beforeSeat: undefined as (() => Promise<void>) | undefined,
+  beforeSeat: undefined as ((principal: string) => Promise<void>) | undefined,
+  /** How many of the conversion's own takes at a scope node fail before one goes through. */
+  failUnseats: 0,
 }));
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
@@ -37,11 +39,18 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
             return new Proxy(admin, {
               get(a, k) {
                 const f = Reflect.get(a, k) as unknown;
-                if (k !== 'seatScopeRoleUnlessRemoved' || typeof f !== 'function') return f;
+                if ((k !== 'seatScopeRoleUnlessRemoved' && k !== 'unassignRole') || typeof f !== 'function') return f;
                 return async (...args: unknown[]) => {
-                  const hook = shared.beforeSeat;
-                  shared.beforeSeat = undefined;
-                  await hook?.();
+                  if (k === 'unassignRole') {
+                    if (shared.failUnseats > 0) {
+                      shared.failUnseats -= 1;
+                      throw new Error('scope unavailable');
+                    }
+                  } else {
+                    const hook = shared.beforeSeat;
+                    shared.beforeSeat = undefined;
+                    await hook?.((args[1] as { principalId: string }).principalId);
+                  }
                   return (f as (...a: unknown[]) => unknown).apply(a, args);
                 };
               },
@@ -80,6 +89,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   shared.beforeSeat = undefined;
+  shared.failUnseats = 0;
   await host.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -243,6 +253,56 @@ describe('POST /api/internal/scope-membership-convert (#1343 step 3)', () => {
     expect((await host.listScopeRoleHolders(id, scope)).map((h) => h.principal)).not.toContain(late);
   });
 
+  /**
+   * Two members where the pass is overtaken and then stops: a removal takes the first one's tenant
+   * role just before their seat, and the second one's seat throws.
+   */
+  async function overtakenThenFailing() {
+    const { id, scope } = await team();
+    const [first, second] = [principalId.parse(ulid()), principalId.parse(ulid())].sort() as [PrincipalId, PrincipalId];
+    const at = { tenantId: id, scopeId: null };
+    for (const p of [first, second]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'member', node: at });
+    const onSeat = async (principal: string): Promise<void> => {
+      if (principal === second) throw new Error('scope unavailable');
+      if (principal === first) await host.admin.unassignRole(staff, { principalId: first, roleKey: 'member', node: at });
+      shared.beforeSeat = onSeat;
+    };
+    shared.beforeSeat = onSeat;
+    const holders = async () => (await host.listScopeRoleHolders(id, scope)).map((h) => h.principal);
+    return { id, first, second, holders };
+  }
+  type Run = { teams: { roles: unknown[]; seated: number }[]; failed: { teamId: string; detail: string }[] };
+
+  it('takes back a removed person’s seat though a later seat of the team fails', async () => {
+    const { id, first, holders } = await overtakenThenFailing();
+    const run = (await (await convert(ENV)).json()) as Run;
+    expect(run).toMatchObject({ teams: [], failed: [{ teamId: id, detail: 'scope unavailable' }] });
+    expect(await holders()).not.toContain(first);
+  });
+
+  it('names a seat it could not take back, and the retry of the failed team takes it', async () => {
+    const { id, first, second, holders } = await overtakenThenFailing();
+    shared.failUnseats = 1;
+    const run = (await (await convert(ENV)).json()) as Run;
+    expect(run.failed).toEqual([{ teamId: id, detail: expect.stringContaining(`${first}/member: scope unavailable`) }]);
+    expect(await holders()).toContain(first);
+
+    const leftover = {
+      principal: first, roleKey: 'member', tenantNode: false, scopeBefore: true, scopeAfter: false,
+      skipped: 'removed at the tenant node; its seat is taken back',
+    };
+    const dry = (await (await convert(ENV, '?dryRun=1')).json()) as Run;
+    expect(dry.teams[0]!.roles).toContainEqual(leftover);
+    expect(await holders()).toContain(first);
+
+    const retry = (await (await convert(ENV)).json()) as Run;
+    expect(retry.failed).toEqual([]);
+    expect(retry.teams[0]!.roles).toContainEqual(leftover);
+    expect(retry.teams[0]!.seated).toBe(1); // the second member's alone
+    const after = await holders();
+    expect([after.includes(first), after.includes(second)]).toEqual([false, true]);
+  });
+
   it('seats the owner in the scope at provisioning where the scope’s roles are its own', async () => {
     await host.close();
     host = open(true);
@@ -301,6 +361,27 @@ describe('convertScopeMembership', () => {
       ],
       seated: 1,
     });
+  });
+
+  it('with the switch off, takes back a seat that committed though its answer was lost, and leaves a role the tenant node never held', async () => {
+    let revoked: string | null = null;
+    const unseated: string[] = [];
+    const answer = await convertScopeMembership(
+      {
+        ...deps([], async () => {
+          revoked = '2026-12-17T12:00:00.000Z'; // the removal, with the seat committed behind it
+          throw new Error('reply lost');
+        }),
+        switchOn: false,
+        teams: async () => [{ id: 't1', status: 'active' }],
+        tenantTuples: async () => [{ subject: 'principal:p1', relation: 'role:member', object: 'tenant:t1', expires_at: null, revoked_at: revoked }],
+        unseat: async (_t, _s, p, r) => void unseated.push(`${p}/${r}`),
+      },
+      { limit: 2 },
+      { dryRun: false },
+    );
+    expect(answer.failed).toEqual([{ teamId: 't1', detail: 'reply lost' }]);
+    expect(unseated).toEqual(['p1/member']);
   });
 
   it('names a team whose seat failed, and goes on to the next', async () => {
