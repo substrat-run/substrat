@@ -13,8 +13,12 @@ import {
   PASS_RECEIPT_ACTION,
   PASS_RECEIPT_PRIORS_CATCH_UP,
   PASS_RECEIPT_PRIORS_TRIM,
+  PASS_RECEIPT_PRIOR_NEWEST,
+  PASS_RECEIPT_RELINK,
+  PASS_RECEIPT_RELINK_NEWEST,
   RECONCILE_MARKS_CATCH_UP,
   RECONCILE_MARK_ACTIONS,
+  RECONCILE_MARK_NEWEST,
 } from './pass-receipt-record.js';
 import {
   STORE_DRIVER_ATTESTATION_ACTION,
@@ -23,7 +27,12 @@ import {
   STORE_DRIVER_ROLLOUT_ACTIONS,
 } from './store-driver-deploy-record.js';
 import { STUDIO_ADMISSION_ACTION, STUDIO_ADMISSION_CATCH_UP, STUDIO_ADMISSION_CATCH_UP_NEWEST } from './studio-admission-record.js';
-import { WIRE_WALK_ACTION, WIRE_WALK_PASSES_CATCH_UP, WIRE_WALK_PASSES_TRIM } from './wire-walk-passes-record.js';
+import {
+  WIRE_WALK_ACTION,
+  WIRE_WALK_PASSES_CATCH_UP,
+  WIRE_WALK_PASSES_CATCH_UP_NEWEST,
+  WIRE_WALK_PASSES_TRIM,
+} from './wire-walk-passes-record.js';
 
 const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(Object.entries(OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS).map(([action, stmt]) => [action, [stmt]])),
@@ -31,10 +40,11 @@ const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
   [STORE_DRIVER_ATTESTATION_ACTION]: [STORE_DRIVER_ATTESTATION_CATCH_UP],
   ...Object.fromEntries(STORE_DRIVER_ROLLOUT_ACTIONS.map((action) => [action, [STORE_DRIVER_GOOD_ROLLOUT_CATCH_UP]])),
   // In this order: the trim reads what the catch-up added.
-  [WIRE_WALK_ACTION]: [WIRE_WALK_PASSES_CATCH_UP, WIRE_WALK_PASSES_TRIM],
-  // A receipt's prior is taken before its scope's mark moves to the receipt itself; a switch row moves the mark only.
-  ...Object.fromEntries(RECONCILE_MARK_ACTIONS.map((action) => [action, [RECONCILE_MARKS_CATCH_UP]])),
-  [PASS_RECEIPT_ACTION]: [PASS_RECEIPT_PRIORS_CATCH_UP, RECONCILE_MARKS_CATCH_UP, PASS_RECEIPT_PRIORS_TRIM],
+  [WIRE_WALK_ACTION]: [WIRE_WALK_PASSES_CATCH_UP_NEWEST, WIRE_WALK_PASSES_TRIM],
+  // A receipt's prior is taken before its scope's mark moves to the receipt itself; a switch row relinks
+  // the receipt it comes before, if one is recorded already, and moves the mark.
+  ...Object.fromEntries(RECONCILE_MARK_ACTIONS.map((action) => [action, [PASS_RECEIPT_RELINK_NEWEST, RECONCILE_MARK_NEWEST]])),
+  [PASS_RECEIPT_ACTION]: [PASS_RECEIPT_PRIOR_NEWEST, PASS_RECEIPT_RELINK_NEWEST, RECONCILE_MARK_NEWEST, PASS_RECEIPT_PRIORS_TRIM],
 };
 
 /**
@@ -43,6 +53,10 @@ const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
  */
 const WHOLE_CATCH_UP_OF: ReadonlyMap<string, string> = new Map([
   [STUDIO_ADMISSION_CATCH_UP_NEWEST, STUDIO_ADMISSION_CATCH_UP],
+  [WIRE_WALK_PASSES_CATCH_UP_NEWEST, WIRE_WALK_PASSES_CATCH_UP],
+  [PASS_RECEIPT_PRIOR_NEWEST, PASS_RECEIPT_PRIORS_CATCH_UP],
+  [PASS_RECEIPT_RELINK_NEWEST, PASS_RECEIPT_RELINK],
+  [RECONCILE_MARK_NEWEST, RECONCILE_MARKS_CATCH_UP],
 ]);
 
 /** The catch-ups a row of `action` is followed by, in its unit; none for an action no record follows. */

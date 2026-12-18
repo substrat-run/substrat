@@ -16,11 +16,24 @@
  * read, so it no longer takes room the walk's passes need, and an unreadable row older than the walk's
  * start no longer makes the walk unknown.
  *
- * The two catch-ups below are the only writers, run in this order. The first adds the rows newer than
- * the newest the record holds (admin ids are ULIDs in write order), so a row the second dropped never
- * comes back; the second drops what is older than the newest stopping row. Both adapters run them after
- * every `walkWireAuth` row in the unit that writes it (`adminRecordCatchUpsOf`), on every start of the
- * directory, and after a restore.
+ * The statements below are the only writers. After every `walkWireAuth` row, in the unit that writes
+ * it (`adminRecordCatchUpsOf`), an adapter adds the row just written, which is the log's newest by
+ * rowid ({@link WIRE_WALK_PASSES_CATCH_UP_NEWEST}), and then drops what is older than the newest
+ * stopping row ({@link WIRE_WALK_PASSES_TRIM}). On every start of the directory and after a restore it
+ * runs {@link WIRE_WALK_PASSES_CATCH_UP} in place of the first: every kept row whose id is not older
+ * than the record's newest stopping row, then the same trim.
+ *
+ * Neither selects by "newer than the newest id the record holds". An admin id is a ULID from the
+ * clock of whatever wrote it, and on the hosted adapter a row can reach this log after rows with newer
+ * ids: an audit a cut-over tenant object owes the log is replayed later with the id it was written
+ * with, and an isolate's clock can lag another's. Such a row is no less a pass, and one that stops the
+ * walk changes what `wireConfirmation` answers. So the record follows the order rows were written in
+ * (rowid) to find the row it is owed, and the order they are judged in (id) for everything else. A
+ * row older than the newest stopping row is never read, which is why the whole catch-up starts there,
+ * and why a row the trim dropped never comes back.
+ *
+ * Seeding the admin id mint from the log's newest id would not do it instead: the replay above
+ * recognises an owed audit by its id, so the row cannot be given a new one.
  */
 import type { SwitchSql } from './system-switch.js';
 
@@ -36,26 +49,39 @@ export const WIRE_WALK_PASSES_DDL = `
 export const WIRE_WALK_ACTION = 'walkWireAuth';
 
 /** Not a dry run: `apply` is anything but `false`, and a row that is not JSON is kept, to read as unreadable. */
-const KEPT = `CASE WHEN json_valid(after) THEN json_type(after, '$.apply') IS NOT 'false' ELSE 1 END`;
+const kept = (after: string) => `CASE WHEN json_valid(${after}) THEN json_type(${after}, '$.apply') IS NOT 'false' ELSE 1 END`;
 
 /** A row at which `wireConfirmation`, reading newest first, always stops. */
-const STOPS = `CASE WHEN json_valid(after) THEN
-    json_type(after, '$.apply') IS NOT 'true' OR json_type(after, '$.confirm') IS NOT 'true'
-    OR json_type(after, '$.from') IS NOT 'text' OR json_type(after, '$.startedAt') IS NOT 'text'
-    OR json_type(after, '$.refused') IS NOT NULL OR json_type(after, '$.error') IS NOT NULL
+const stops = (after: string) => `CASE WHEN json_valid(${after}) THEN
+    json_type(${after}, '$.apply') IS NOT 'true' OR json_type(${after}, '$.confirm') IS NOT 'true'
+    OR json_type(${after}, '$.from') IS NOT 'text' OR json_type(${after}, '$.startedAt') IS NOT 'text'
+    OR json_type(${after}, '$.refused') IS NOT NULL OR json_type(${after}, '$.error') IS NOT NULL
   ELSE 1 END`;
 
+/** The record's newest stopping row; nothing older is ever read. */
+const NEWEST_STOP = `COALESCE((SELECT MAX(p.admin_id) FROM wire_walk_passes p WHERE ${stops('p.after')}), '')`;
+
+/** A start's and a restore's catch-up: every kept walk row from the record's newest stopping row on. */
 export const WIRE_WALK_PASSES_CATCH_UP = `
   INSERT INTO wire_walk_passes (admin_id, after, at)
-  SELECT id, after, at FROM _substrat_admin_log
-   WHERE action = '${WIRE_WALK_ACTION}' AND ${KEPT}
-     AND id > COALESCE((SELECT MAX(admin_id) FROM wire_walk_passes), '')
+  SELECT a.id, a.after, a.at FROM _substrat_admin_log a
+   WHERE a.action = '${WIRE_WALK_ACTION}' AND ${kept('a.after')}
+     AND a.id >= ${NEWEST_STOP}
+  ON CONFLICT (admin_id) DO NOTHING
+`;
+
+/** The in-unit catch-up: the row just written, the log's newest by rowid, if it is a kept walk row. */
+export const WIRE_WALK_PASSES_CATCH_UP_NEWEST = `
+  INSERT INTO wire_walk_passes (admin_id, after, at)
+  SELECT a.id, a.after, a.at FROM _substrat_admin_log a
+   WHERE a.rowid = (SELECT MAX(rowid) FROM _substrat_admin_log)
+     AND a.action = '${WIRE_WALK_ACTION}' AND ${kept('a.after')}
   ON CONFLICT (admin_id) DO NOTHING
 `;
 
 export const WIRE_WALK_PASSES_TRIM = `
   DELETE FROM wire_walk_passes
-   WHERE admin_id < (SELECT MAX(admin_id) FROM wire_walk_passes WHERE ${STOPS})
+   WHERE admin_id < (SELECT MAX(admin_id) FROM wire_walk_passes WHERE ${stops('after')})
 `;
 
 /** One walk row the record keeps. */

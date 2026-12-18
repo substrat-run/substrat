@@ -16,12 +16,26 @@
  *   row the log still holds is dropped from it, so the record lasts as long as the log's window, and no
  *   longer.
  *
- * The catch-ups are the only writers, run in this order: the priors before the marks (so a receipt's
- * prior is never itself), then the trim. Each takes only rows newer than its record's newest (admin ids
- * are ULIDs in write order), so it moves forward only and costs one row per write. Both adapters run
- * them after every row of their actions in the unit that writes it (`adminRecordCatchUpsOf`), on every
- * start of the directory, and after a restore. A scope's mark stays after the scope is gone, like the
- * scope's own row; it names a version and a phase, no one's data.
+ * The statements below are the only writers. After every row of their actions, in the unit that writes
+ * it (`adminRecordCatchUpsOf`), an adapter takes the row just written, the log's newest by rowid: a
+ * receipt's prior ({@link PASS_RECEIPT_PRIOR_NEWEST}), then the receipt after it on its scope that it
+ * now comes before ({@link PASS_RECEIPT_RELINK_NEWEST}), then the scope's mark
+ * ({@link RECONCILE_MARK_NEWEST}), then the trim; each touches one scope's rows, through an index. On
+ * every start of the directory and after a restore it runs the whole counterpart of each instead
+ * ({@link PASS_RECEIPT_PRIORS_CATCH_UP}, {@link PASS_RECEIPT_RELINK}, {@link RECONCILE_MARKS_CATCH_UP}),
+ * which reads every receipt and mark row the log holds. All of them move a record only forward, by id.
+ *
+ * None selects by "newer than the newest id the record holds". "Before" is by id, as the log read it,
+ * but an admin id is a ULID from the clock of whatever wrote it, and on the hosted adapter a row can
+ * reach this log after rows with newer ids: an audit a cut-over tenant object owes the log, a kill
+ * switch's row among them, is replayed later with the id it was written with. Such a row is skipped by
+ * no statement here: it moves its own scope's mark if it is the newest there, becomes the prior of the
+ * receipt it comes just before if that one is recorded already, and takes its own prior if it is a
+ * receipt. Seeding the admin id mint from the log's newest id would not do it instead: the replay
+ * recognises an owed audit by its id, so the row cannot be given a new one.
+ *
+ * A scope's mark stays after the scope is gone, like the scope's own row; it names a version and a
+ * phase, no one's data.
  */
 import { SWITCH_ACTIONS } from './system-switch-record.js';
 import type { SwitchSql } from './system-switch.js';
@@ -45,6 +59,7 @@ export const PASS_RECEIPT_RECORDS_DDL = `
     prior_version_id  TEXT,
     prior_phase       TEXT
   );
+  CREATE INDEX IF NOT EXISTS pass_receipt_priors_scope ON pass_receipt_priors (scope_id, tenant_id, receipt_admin_id);
 `;
 
 /** The admin action a provision receipt is written as. */
@@ -55,7 +70,11 @@ export const RECONCILE_MARK_ACTIONS = [PASS_RECEIPT_ACTION, ...SWITCH_ACTIONS] a
 const MARKS = RECONCILE_MARK_ACTIONS.map((a) => `'${a}'`).join(', ');
 const text = (path: string, row = '') => `CASE json_type(${row}after, '${path}') WHEN 'text' THEN json_extract(${row}after, '${path}') END`;
 
-export const PASS_RECEIPT_PRIORS_CATCH_UP = `
+/** The log's newest row by rowid: the row the unit just wrote. */
+const NEWEST_ROW = `(SELECT MAX(rowid) FROM _substrat_admin_log)`;
+
+/** Receipts' priors, for the receipts `which` selects from the log as `x` that the record lacks. */
+const priorsOf = (which: string) => `
   INSERT INTO pass_receipt_priors (receipt_admin_id, tenant_id, scope_id, prior_admin_id, prior_action, prior_version_id, prior_phase)
   SELECT r.id, r.tenant_id, r.scope_id,
          CASE WHEN m.scope_id IS NOT NULL THEN m.admin_id ELSE p.id END,
@@ -68,8 +87,8 @@ export const PASS_RECEIPT_PRIORS_CATCH_UP = `
                WHERE l.scope_id = x.scope_id AND l.tenant_id = x.tenant_id AND l.id < x.id AND l.action IN (${MARKS})
                ORDER BY l.id DESC LIMIT 1) AS logged
         FROM _substrat_admin_log x
-       WHERE x.action = '${PASS_RECEIPT_ACTION}' AND x.tenant_id IS NOT NULL AND x.scope_id IS NOT NULL
-         AND x.id > COALESCE((SELECT MAX(receipt_admin_id) FROM pass_receipt_priors), '')
+       WHERE ${which} AND x.action = '${PASS_RECEIPT_ACTION}' AND x.tenant_id IS NOT NULL AND x.scope_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM pass_receipt_priors k WHERE k.receipt_admin_id = x.id)
     ) r
     LEFT JOIN scope_reconcile_marks m
       ON m.scope_id = r.scope_id AND m.tenant_id = r.tenant_id AND m.admin_id < r.id AND (r.logged IS NULL OR m.admin_id > r.logged)
@@ -78,20 +97,63 @@ export const PASS_RECEIPT_PRIORS_CATCH_UP = `
   ON CONFLICT (receipt_admin_id) DO NOTHING
 `;
 
-export const RECONCILE_MARKS_CATCH_UP = `
+/** A start's and a restore's: the prior of every receipt the log holds that the record lacks. */
+export const PASS_RECEIPT_PRIORS_CATCH_UP = priorsOf('true');
+
+/** In the unit: the prior of the row just written, when it is a receipt. */
+export const PASS_RECEIPT_PRIOR_NEWEST = priorsOf(`x.rowid = ${NEWEST_ROW}`);
+
+/**
+ * In the unit: the receipt the row just written comes before on its scope, by id, takes it as its prior
+ * when its own is older. Only a row that reached the log after a receipt with a newer id finds one: the
+ * receipt after it has its own receipt or a newer row as its prior.
+ */
+export const PASS_RECEIPT_RELINK_NEWEST = `
+  UPDATE pass_receipt_priors
+     SET (prior_admin_id, prior_action, prior_version_id, prior_phase) =
+         (SELECT n.id, n.action, ${text('$.versionId', 'n.')}, ${text('$.phase', 'n.')} FROM _substrat_admin_log n WHERE n.rowid = ${NEWEST_ROW})
+   WHERE (scope_id, tenant_id) = (SELECT n.scope_id, n.tenant_id FROM _substrat_admin_log n WHERE n.rowid = ${NEWEST_ROW} AND n.action IN (${MARKS}))
+     AND receipt_admin_id > (SELECT n.id FROM _substrat_admin_log n WHERE n.rowid = ${NEWEST_ROW})
+     AND COALESCE(prior_admin_id, '') < (SELECT n.id FROM _substrat_admin_log n WHERE n.rowid = ${NEWEST_ROW})
+`;
+
+/**
+ * A start's and a restore's: every recorded receipt whose newest receipt or switch row before it in the
+ * log is newer than the prior it holds takes that row instead.
+ */
+export const PASS_RECEIPT_RELINK = `
+  UPDATE pass_receipt_priors
+     SET (prior_admin_id, prior_action, prior_version_id, prior_phase) =
+         (SELECT l.id, l.action, ${text('$.versionId', 'l.')}, ${text('$.phase', 'l.')} FROM _substrat_admin_log l
+           WHERE l.scope_id = pass_receipt_priors.scope_id AND l.tenant_id = pass_receipt_priors.tenant_id
+             AND l.id < pass_receipt_priors.receipt_admin_id AND l.action IN (${MARKS})
+           ORDER BY l.id DESC LIMIT 1)
+   WHERE COALESCE(prior_admin_id, '') < (SELECT l.id FROM _substrat_admin_log l
+           WHERE l.scope_id = pass_receipt_priors.scope_id AND l.tenant_id = pass_receipt_priors.tenant_id
+             AND l.id < pass_receipt_priors.receipt_admin_id AND l.action IN (${MARKS})
+           ORDER BY l.id DESC LIMIT 1)
+`;
+
+/** Each scope's mark, from the receipt and switch rows `which` selects from the log, when newer by id. */
+const marksOf = (which: string) => `
   INSERT INTO scope_reconcile_marks (scope_id, tenant_id, admin_id, action, version_id, phase)
   SELECT scope_id, tenant_id, id, action, version_id, phase FROM (
     SELECT scope_id, tenant_id, id, action, ${text('$.versionId')} AS version_id, ${text('$.phase')} AS phase,
            ROW_NUMBER() OVER (PARTITION BY scope_id ORDER BY id DESC) AS n
       FROM _substrat_admin_log
-     WHERE action IN (${MARKS}) AND tenant_id IS NOT NULL AND scope_id IS NOT NULL
-       AND id > COALESCE((SELECT MAX(admin_id) FROM scope_reconcile_marks), '')
+     WHERE ${which} AND action IN (${MARKS}) AND tenant_id IS NOT NULL AND scope_id IS NOT NULL
   )
    WHERE n = 1
   ON CONFLICT (scope_id) DO UPDATE SET tenant_id = excluded.tenant_id, admin_id = excluded.admin_id, action = excluded.action,
     version_id = excluded.version_id, phase = excluded.phase
    WHERE excluded.admin_id > scope_reconcile_marks.admin_id
 `;
+
+/** A start's and a restore's: every scope's newest receipt or switch row the log holds. */
+export const RECONCILE_MARKS_CATCH_UP = marksOf('true');
+
+/** In the unit: the row just written, as its scope's mark when it is newer by id. */
+export const RECONCILE_MARK_NEWEST = marksOf(`rowid = ${NEWEST_ROW}`);
 
 export const PASS_RECEIPT_PRIORS_TRIM = `
   DELETE FROM pass_receipt_priors WHERE receipt_admin_id < (SELECT MIN(id) FROM _substrat_admin_log)
