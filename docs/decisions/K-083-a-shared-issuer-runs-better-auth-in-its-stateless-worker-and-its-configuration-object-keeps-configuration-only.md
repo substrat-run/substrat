@@ -15,6 +15,10 @@ tracking: []
 > issuer keeps its people in partitions. Of the five choices it leads to, the owner decided rate
 > limiting the same day (Q9); the other four are still the owner's, below. What is built is in
 > [target-architecture.md](../target-architecture.md), and only there.
+>
+> **Owner's note, 2026-12-18.** The partitioning this record builds on is paused
+> ([K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md), the note
+> of the same day). Q7, Q8, Q10 and Q11 need no answer until that work resumes.
 
 **Better Auth leaves the issuer's Durable Object and runs in the issuer's stateless worker.**
 [K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) splits a
