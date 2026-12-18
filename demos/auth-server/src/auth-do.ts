@@ -93,6 +93,7 @@ import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './
 import { exchangeToken } from './token-exchange.js';
 import { backfillActivity } from './user-activity.js';
 import { forgetThenRemove, localPeople, type People } from './people.js';
+import { PersonLocks } from './person-locks.js';
 import {
   auth0TokenForm,
   ensureManagementResource,
@@ -393,8 +394,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * is one object.
    */
   private people(): People {
-    return localPeople(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn));
+    return localPeople(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn), this.#personLocks);
   }
+
+  /** Its people's locks, while they are in this object (`src/person-locks.ts`). */
+  readonly #personLocks = new PersonLocks();
 
   /**
    * How a write removing an app drops its entries (`places.ts`): in the same transaction when the
@@ -1309,6 +1313,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         machineScopes,
         issuer: issuer(),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
+        people: this.people(),
       }).fetch(request);
     }
     // The install's page template and this request's variables (#3350, `page-template-data.ts`).
@@ -1436,6 +1441,8 @@ const PARTITION_NO_MAIL = {
 
 export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   #adapter: DBAdapter | undefined;
+  /** Its people's locks (`src/person-locks.ts`): a person's writes, one at a time. */
+  readonly #locks = new PersonLocks();
   /** When the alarm is set for, as last read or set here: `undefined` until read. */
   #alarmAt: number | null | undefined;
 
@@ -1531,5 +1538,13 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   async personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown> {
     // One transaction, so an operation writing several rows lands entirely or not at all.
     return this.ctx.storage.transactionSync(() => runPersonOp(this.ctx.storage.sql, op, args));
+  }
+
+  async lockAcquire(personId: string): Promise<string> {
+    return this.#locks.acquire(personId);
+  }
+
+  async lockRelease(personId: string, token: string): Promise<void> {
+    return this.#locks.release(personId, token);
   }
 }

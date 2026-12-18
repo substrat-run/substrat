@@ -12,6 +12,8 @@ import { normalizedKey, type Claim } from './partition-route.js';
  * - `email` is unique: claiming an address another person holds is refused, which is what keeps
  *   an address unique across partitions after an email change has left a person in the partition
  *   their first address chose. It holds until released.
+ * - `scim-user-name` is unique in the same way: the `userName` a SCIM master provisioned a person
+ *   under, which `scim_user.user_name UNIQUE` holds only within one partition.
  * - A BankID's `provider-account` claim (`bankid:<personal number>`) is unique in the same way: a
  *   personal number belongs to one person, and `account (provider_id, account_id) UNIQUE` holds
  *   only within one partition, so two people placed in different partitions could otherwise both
@@ -44,7 +46,7 @@ export function claimKey(kind: Claim, value: string): string {
 
 /** Whether a claim is refused while another owner holds it; the others are pointers, written over. */
 function isUnique(kind: Claim, value: string): boolean {
-  return kind === 'email' || (kind === 'provider-account' && value.startsWith('bankid:'));
+  return kind === 'email' || kind === 'scim-user-name' || (kind === 'provider-account' && value.startsWith('bankid:'));
 }
 
 /** Where `value` is, or `undefined` when nothing claims it. */
