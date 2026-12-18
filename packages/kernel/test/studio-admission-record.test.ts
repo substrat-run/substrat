@@ -78,12 +78,23 @@ describe('the studio admission record (K-70)', () => {
     const plan = (db.prepare(`EXPLAIN QUERY PLAN ${inUnit}`).all() as { detail: string }[]).map((r) => r.detail);
     // Every step is a keyed lookup: no scan of the admin log, of a subquery over it, or of the scopes.
     expect(plan.filter((d) => /^SCAN\b/.test(d))).toEqual([]);
-    expect(plan.join('\n')).toMatch(/_substrat_admin_log_action/);
+    expect(plan.join('\n')).toMatch(/INTEGER PRIMARY KEY \(rowid=\?\)/);
     // And it still records exactly the scope just admitted.
     scope('s99');
     admit('01JD99', 's99');
     expect(read('s99')?.adminId).toBe('01JD99');
     expect(read('s39')?.adminId).toBe('01JD39');
+  });
+
+  it('records the row just written even when its id sorts below an older admission (a clock behind after a restart)', () => {
+    const { scope, admit, read } = fresh();
+    scope('sa');
+    scope('sb');
+    admit('01JE50', 'sa');
+    // Minted after a restart whose clock reads behind: a lower id than sa's, written later.
+    admit('01JE10', 'sb');
+    expect(read('sb')).toEqual({ adminId: '01JE10', at: '2026-12-10T00:00:00.000Z' });
+    expect(read('sa')?.adminId).toBe('01JE50');
   });
 
   it('catches up from rows written while nothing kept the record, and only for a scope the directory holds', () => {
