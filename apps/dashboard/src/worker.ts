@@ -6228,8 +6228,8 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
   })) as { principal: string; roleKey: string } | null;
   if (!removed) return { removed: false, pending: false };
   const principal = principalId.parse(removed.principal);
-  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
-  // Sever their login from the team, so it also disappears from their own switcher.
+  // Sever their login from the team, so it also disappears from their own switcher. First, so a
+  // failure below can leave at most a seat no login reaches: a retried DELETE finds no member.
   await host.admin.unlinkIdentity(STAFF, node.tenantId, principal);
   // And the shared plane's mirrored link, so their CLI push loses the
   // workspace too (best-effort, and logged when it fails — #1343).
@@ -6240,6 +6240,7 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
     log: (line) => console.error(JSON.stringify(line)),
   });
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
+  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
   const verdict = effectVerdict(outcomes, 'remove', principal);
   if (verdict.kind === 'refused') throw new HTTPException(409, { message: `the removal was refused: ${verdict.reason}` });
   return { removed: true, pending: verdict.kind !== 'done' };
@@ -6252,6 +6253,8 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
  * goes through the tenant-level executor, which takes the tenant-node role only, so without this a
  * converted seat would outlive the removal and come back with a re-invite. With the switch on, the
  * scope-level executor has already taken them, and this finds none. Leaving takes them the same way.
+ * Both run it after the login is severed: a take that fails then leaves a seat no login reaches,
+ * which the next removal's caller cannot retry but no person can use either.
  */
 async function takeDashboardScopeRoles(host: ScopeHost, tenant: TenantId, scope: ScopeId, principal: PrincipalId): Promise<void> {
   for (const { roleKey } of await host.listScopeRoleHolders(tenant, scope, principal)) {
@@ -6270,7 +6273,7 @@ async function takeDashboardScopeRoles(host: ScopeHost, tenant: TenantId, scope:
 async function leaveTeamIn(ctx: TeamContext): Promise<{ left: true }> {
   const { c, host, node } = ctx;
   await (await teamScope(ctx)).invoke('dashboard/leave-self', {});
-  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, node.principal);
+  // The login first, as a removal does, so a failed take below leaves no way back into the team.
   await host.admin.unlinkIdentity(STAFF, node.tenantId, node.principal);
   // Sever the shared plane's mirrored link too (best-effort, and logged when it fails — #1343).
   await unmirrorIdentityLink({
@@ -6280,6 +6283,7 @@ async function leaveTeamIn(ctx: TeamContext): Promise<{ left: true }> {
     log: (line) => console.error(JSON.stringify(line)),
   });
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
+  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, node.principal);
   if (getCookie(c, TEAM_COOKIE) === node.tenantId) deleteCookie(c, TEAM_COOKIE, { path: '/' });
   return { left: true };
 }

@@ -24,6 +24,8 @@ const shared = vi.hoisted(() => ({
   sessions: new Map<string, { id: string; email: string; name: string; emailVerified: boolean }>(),
   /** The tenant of every scope the worker opened, in order. */
   scopesOpened: [] as string[],
+  /** Fail the dashboard-scope role read a removal or a leave takes the seats with. */
+  failScopeTake: false,
 }));
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
@@ -45,6 +47,9 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
               shared.scopesOpened.push(a[1]);
               return (t as SqliteScopeHost).getScope(...a);
             };
+          }
+          if (key === 'listScopeRoleHolders' && shared.failScopeTake) {
+            return async () => { throw new Error('scope unavailable'); };
           }
           const v = Reflect.get(t, key) as unknown;
           return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
@@ -116,6 +121,7 @@ beforeEach(async () => {
   shared.host = host;
   shared.sessions.clear();
   shared.scopesOpened.length = 0;
+  shared.failScopeTake = false;
   for (const m of MODULES) host.registerModule(m);
   removeMode = 'apply';
   registerDashboardMembership(removeSeam(host));
@@ -526,6 +532,19 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       await join_(t, 'sub-rae', 'viewer');
       expect(await seats(rae)).toEqual([]);
       expect((await req('POST', inTeam(t, '/members/invites'), { sub: 'sub-rae', body: { email: 'x@team.test', roleKey: 'member' } })).status).toBe(403);
+    });
+
+    it('a take that fails still leaves the person unlinked, after a removal and after a leave', async () => {
+      const t = await team('sub-owner');
+      await join_(t, 'sub-rae', 'member');
+      await join_(t, 'sub-sam', 'member');
+      shared.failScopeTake = true;
+      const row = (await rowOf(t, 'sub-rae@team.test'))!;
+      // The take is what failed, after the unlink: the error handler answers it as a 400.
+      expect(await (await req('DELETE', inTeam(t, `/members/${row.id}`))).json()).toMatchObject({ status: 400, detail: 'scope unavailable' });
+      expect(await (await req('POST', inTeam(t, '/leave'), { sub: 'sub-sam' })).json()).toMatchObject({ status: 400, detail: 'scope unavailable' });
+      expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-rae')).toBeUndefined();
+      expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-sam')).toBeUndefined();
     });
   });
 
