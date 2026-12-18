@@ -504,6 +504,8 @@ import {
   type ExecutorOutcome,
   type MembershipChange,
   type MembershipChangeResult,
+  type MembershipCopy,
+  type MembershipCopyResult,
   type ScopeMembershipChange,
   type ScopeMembershipResult,
   type ScopeRoleWriter,
@@ -1420,6 +1422,8 @@ export interface ControlPlaneStub {
   listOrgs(tenantId: string): Promise<OrgRow[]>;
   /** #1184: a bounded, fenced tenant-role add, as one DO unit. */
   applyMembership(change: MembershipChange, row: AdminEntry, orgRow?: AdminEntry, reserved?: readonly string[]): Promise<MembershipChangeResult>;
+  /** K-82: the rollback copy of a scope's own roles into the tenant's, as one DO unit. */
+  copyScopeMembership(copy: MembershipCopy, row: AdminEntry, reserved?: readonly string[]): Promise<MembershipCopyResult>;
   /**
    * #1184: a tenant-level removal — the K-21 tombstone, the removal fence and (only if it
    * changed anything) the audit row — as one DO unit. Returns whether anything changed.
@@ -11854,6 +11858,19 @@ export class CloudflareScopeHost implements ScopeHost {
         );
         // The tenant-level tuple, or its tombstone, reaches the projections.
         if (result.applied && (op === 'add' || result.changed)) await this.fanOut(tenantId);
+        return result;
+      },
+      copyScopeMembership: async (actor, copy) => {
+        // The row is minted here, where attribution and `causedBy` live; the ControlPlaneDO fills
+        // its `before`/`after` and writes it in the unit, only when a role moved (K-82).
+        const result = await this.cp.copyScopeMembership(
+          copy,
+          this.adminEntry(actor, 'copyScopeMembership', { tenantId: copy.tenantId, scopeId: null }, null, null),
+          // #2430: the copy seats a person's role, so the unit refuses one carrying a reserved key.
+          [...this.reservedKeys],
+        );
+        // The tenant-level tuples it moved reach the projections.
+        if (result.applied && (result.granted.length > 0 || result.revoked.length > 0)) await this.fanOut(copy.tenantId);
         return result;
       },
       removeMember: async (actor, tenantId, principal, orgId) => {

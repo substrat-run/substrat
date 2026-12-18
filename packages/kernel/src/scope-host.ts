@@ -1,3 +1,4 @@
+import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
 import type { ScopeMembershipChange, ScopeMembershipResult } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
@@ -2627,6 +2628,17 @@ export interface HostAdmin {
    * since a removal of someone whose add is still on its way must still win.
    */
   applyMembership(actor: PlatformActorId, change: MembershipChange): Promise<MembershipChangeResult>;
+  /**
+   * K-82's rollback copy, as ONE directory unit: `copy.principal`'s roles at the tenant node set to
+   * exactly `copy.roles`, the scope's decision, when `copy.position` is later than the position the
+   * directory holds for that person and scope; otherwise nothing changes and the answer names the
+   * position held. It asks no bound and applies no removal fence, and a role it takes is tombstoned
+   * (K-21) without one: the scope decided, and its fence is its own. A role this tenant does not
+   * define, or one carrying a key reserved to a system principal (#2430), is refused and nothing is
+   * written. One `copyScopeMembership` admin row is written when a role moved. The table is
+   * `_substrat_membership_copies` (`membership-copy.ts`).
+   */
+  copyScopeMembership(actor: PlatformActorId, copy: MembershipCopy): Promise<MembershipCopyResult>;
   /**
    * Revoke a membership (K-21). **Tombstones, never deletes**: the tuple keeps its
    * row, gains a `revokedAt`, and the permission walk skips it. Deletion would

@@ -2043,6 +2043,18 @@ export {
   type MemberRemoveRequestedPayload,
   type MembershipExecutorOptions,
 } from './membership-executor.js';
+// K-82: the rollback copy of a scope's own roles into its tenant's directory.
+export {
+  copyIsLater,
+  MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPIES_TABLE,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  membershipCopyPlan,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  tenantRoleKeyOf,
+  type MembershipCopy,
+  type MembershipCopyResult,
+} from './membership-copy.js';
 export {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
