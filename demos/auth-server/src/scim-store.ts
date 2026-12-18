@@ -77,8 +77,9 @@ export interface ScimStore {
   /** The console's erasure (`user-erasure.ts`). */
   erase(id: string): Promise<void>;
   /**
-   * Run `fn` as the only write of person `id` (`People.exclusive`): a change or an erasure, from
-   * its first read to its last release, so two of them cannot interleave.
+   * Run `fn` as the only write of person `id` (`People.exclusive`): a change, from its first read to
+   * its last release, so it cannot interleave with another change or an erasure (`erasePerson`
+   * holds the same lock). Not re-entrant: `erase` takes it itself, so it is never called inside.
    */
   exclusive<T>(id: string, fn: () => Promise<T>): Promise<T>;
 }

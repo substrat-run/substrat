@@ -640,6 +640,56 @@ describe('SCIM on a partitioned issuer', () => {
     expect(await claimOf('scim-user-name', 'lia-x')).toBeUndefined();
   });
 
+  /**
+   * The review's two interleavings, each run against a write that slips in once the first has read
+   * the person (`slipIn`): it waits for that write, or a moment if the write is waiting for it.
+   */
+  describe("a person's write and another of theirs", () => {
+    const rename = (userName: string) => ({ schemas: [PATCH], Operations: [{ op: 'replace', path: 'userName', value: userName }] });
+    const slipIn = (after: string, write: () => Promise<{ status: number }>) => {
+      let slipped: Promise<{ status: number }> | undefined;
+      const over: People = {
+        ...people,
+        ofUser: (async (userId: string, op: string, ...args: never[]) => {
+          const real = () => (people.ofUser as (...a: unknown[]) => Promise<unknown>)(userId, op, ...args);
+          if (op !== after || slipped) return real();
+          // `erasureSubject` is the read an erasure releases from; `scimApply` is where a change writes what it judged.
+          const out = op === 'erasureSubject' ? await real() : undefined;
+          slipped = write();
+          await Promise.race([slipped, new Promise((r) => setTimeout(r, 50))]);
+          return op === 'erasureSubject' ? out : real();
+        }) as People['ofUser'],
+      };
+      return { over, slipped: () => slipped! };
+    };
+
+    it('runs a change judged before a rename after it, so the row keeps the name its claim holds', async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'mo', emails: [{ value: 'mo@people.test' }] } });
+      const id = created.body.id as string;
+      const { over, slipped } = slipIn('scimApply', () => patchWith(people, id, rename('mo-y')));
+
+      const named = { schemas: [PATCH], Operations: [{ op: 'replace', path: 'name.givenName', value: 'Mo' }] };
+      expect((await patchWith(over, id, named)).status).toBe(200);
+      expect((await slipped()).status).toBe(200);
+      expect(((await people.ofUser(id, 'scimPerson', id)) as { user_name: string }).user_name).toBe('mo-y');
+      expect(await claimOf('scim-user-name', 'mo-y')).toBe(carriedBucket(id));
+      expect(await claimOf('scim-user-name', 'mo')).toBeUndefined();
+    });
+
+    it('runs a change after an erasure that read the person first, so it takes no claim for nobody', async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'nia', emails: [{ value: 'nia@people.test' }] } });
+      const id = created.body.id as string;
+      const moved = { schemas: [PATCH], Operations: [{ op: 'replace', path: 'emails', value: [{ value: 'nia-x@people.test' }] }] };
+      const { over, slipped } = slipIn('erasureSubject', () => patchWith(people, id, moved));
+      const issuer = { sql: sqlOver(configDb), transaction: <T,>(fn: () => T) => configDb.transaction(fn)() };
+
+      expect(await adminErasePerson(issuer, over, id, 'some-administrator')).toEqual({ erased: id });
+      expect((await slipped()).status).toBe(404);
+      expect(await claimOf('email', 'nia-x@people.test')).toBeUndefined();
+      expect(await claimOf('email', 'nia@people.test')).toBeUndefined();
+    });
+  });
+
   it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {
     const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'gus', emails: [{ value: 'gus@people.test' }] } });
     expect(created.status).toBe(201);

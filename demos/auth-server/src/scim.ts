@@ -551,8 +551,9 @@ async function createOp(ctx: OpContext, body: unknown): Promise<OpResult> {
 
 /**
  * A change of one person, from the read it is judged against to the claims it gives back, as the
- * only write of that person (`ScimStore.exclusive`): another change judged from the same read could
- * otherwise set back a value this one replaces, and leave it in the row with no claim.
+ * only write of that person (`ScimStore.exclusive`, which an erasure holds too): another change or
+ * an erasure running between its read and its apply could otherwise leave a value in the row that
+ * no claim holds, or a claim owned by a person who no longer exists.
  */
 async function patchOp(ctx: OpContext, id: string, body: unknown): Promise<OpResult> {
   return ctx.store.exclusive(id, async () => {
@@ -564,12 +565,13 @@ async function patchOp(ctx: OpContext, id: string, body: unknown): Promise<OpRes
   });
 }
 
-/** The console's erasure (`user-erasure.ts`): one list of what identifies a person, for every door. */
+/**
+ * The console's erasure (`user-erasure.ts`): one list of what identifies a person, for every door.
+ * It holds the person's lock itself, for the admin API's door as for this one.
+ */
 async function deleteOp(ctx: OpContext, id: string): Promise<OpResult> {
-  return ctx.store.exclusive(id, async () => {
-    await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
-    return { status: 204, id };
-  });
+  await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
+  return { status: 204, id };
 }
 
 /* ---- filters ---- */
