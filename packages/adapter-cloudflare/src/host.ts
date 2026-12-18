@@ -508,6 +508,9 @@ import {
   type MembershipCopyResult,
   type ScopeMembershipChange,
   type ScopeMembershipResult,
+  type ScopeMembershipState,
+  type ExecutorOwed,
+  EXECUTOR_OWED_LIMIT,
   type ScopeRoleWriter,
   type ExecutorScope,
   type ExecutorRetryPolicy,
@@ -1953,6 +1956,7 @@ interface ScopeStubRpc {
   ): Promise<number>;
   executorAttempts(eventId: string, deliveryId: string): Promise<number>;
   executorDeadLetters(): Promise<ExecutorDeadLetter[]>;
+  executorOwed(deliveryId: string, eventType: string, limit: number): Promise<ExecutorOwed[]>;
   pendingPlatformRequests(): Promise<PlatformRequestRawRow[]>;
   pendingPlatformRequestPage(after: string | null): Promise<PendingPlatformRequestRawPage>;
   pendingPlatformRequestById(id: string): Promise<PlatformRequestRawRow | null>;
@@ -2262,6 +2266,7 @@ interface ScopeStubRpc {
   ): Promise<{ coverage: Coverage; revoked: string[] }>;
   /** K-82: a scope-level membership executor's add or removal, as one task of the scope. */
   applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
+  scopeMembershipStateFor(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<ScopeMembershipState>;
   /** Every module this scope holds or has held system authority for, and where each
    *  stands (#1674) — the kernel's `systemGrantsStatus`, run in the scope's own storage. */
   systemGrantsStatus(): Promise<SystemGrantsEntry[]>;
@@ -4517,6 +4522,8 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       // K-82: the scope's own task; the scope answers `notOwn` when its class does not declare it.
       applyScopeMembership: (change) => stub.applyScopeMembershipFor(tenantId, scopeId, change),
+      // K-82's rollback copy: the roles and the position, read in one task of the scope.
+      scopeMembershipOf: (principal) => stub.scopeMembershipStateFor(tenantId, scopeId, principal),
     };
   }
 
@@ -5066,6 +5073,14 @@ export class CloudflareScopeHost implements ScopeHost {
       await this.causedByView(event.id).connectorContext(tenantId, scopeId, options?.timeoutMs ?? 30_000, event.id),
       event,
     );
+  }
+
+  async executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit = EXECUTOR_OWED_LIMIT): Promise<ExecutorOwed[]> {
+    const executor = this.executors.get(executorId);
+    if (!executor) throw new Error(`no executor '${executorId}' is registered on this host`);
+    await this.validateScopeAccess(tenantId, scopeId, 'executorOwed');
+    await this.migrateAndRecord(tenantId, scopeId);
+    return this.scopeStub(scopeId).executorOwed(`executor:${executorId}`, executor.eventType, limit);
   }
 
   async executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]> {

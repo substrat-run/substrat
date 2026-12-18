@@ -203,6 +203,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  'EXECUTOR_OWED_LIMIT',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
@@ -1150,6 +1151,8 @@ export const INDEX_VALUE_EXPORTS = [
   'memberAddedAudit',
   // #3367: the executor's parse of a removal, which a vertical states as the event's payload (`emittedPayloads`).
   'memberRemoveRequestedPayload',
+  'membershipCopiesOwed',
+  'membershipCopyExecutorId',
   'membershipCopyPlan',
   'membershipEntity',
   'membershipFencesBackfillSql',
@@ -1570,6 +1573,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   'scopeMembershipFence',
+  'scopeMembershipStateIn',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',
