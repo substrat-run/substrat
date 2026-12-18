@@ -92,6 +92,7 @@ export {
 } from './attachment-bytes.js';
 export {
   backoffAt,
+  EXECUTOR_OWED_LIMIT,
   globalFetch,
   fetchLikeOf,
   resolveRetryPolicy,
@@ -100,6 +101,7 @@ export {
   type ConnectorRequestInit,
   type ConnectorResponse,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
   type ExecutorRetryPolicy,
   type FetchLike,
   type ScopedConnectorConnection,
@@ -1045,6 +1047,7 @@ export {
   recordScopeAdmin,
   recordScopeMembership,
   scopeMembershipFence,
+  scopeMembershipStateIn,
   scopeRoleTupleOf,
 } from './scope-membership.js';
 export type {
@@ -1052,6 +1055,7 @@ export type {
   ScopeMembershipChange,
   ScopeMembershipIo,
   ScopeMembershipResult,
+  ScopeMembershipState,
   ScopeMembershipWrite,
   ScopeRoleWriter,
 } from './scope-membership.js';
@@ -2041,6 +2045,8 @@ export {
   MEMBERSHIP_EXECUTOR_ID,
   MEMBERSHIP_REMOVAL_SKEW_MS,
   membershipEntity,
+  membershipCopiesOwed,
+  membershipCopyExecutorId,
   membershipRemoveExecutorId,
   memberRemoveRequestedPayload,
   registerMembershipExecutor,
