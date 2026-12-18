@@ -129,6 +129,14 @@ With the switch off, a removal takes the person's dashboard-scope seats in the m
 
 Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
+The switch-off step, in order:
+
+1. With the switch on, read `GET /api/internal/scope-membership-owed` over every page (`?limit`, `?cursor`, on the conversion's credential). It changes no role and names each write whose copy has not landed: `waiting` and `retrying` clear on their own as the sweeper passes (every two minutes), `gave-up` does not. Go on only when `owed` and `failed` are empty over every page. A team in `inactive` was not read. No route retries a copy in `gave-up` yet, so one there holds the switch on.
+2. Switch off, and read the same route again. The copies are mounted only while the switch is on, so one for a write that committed between the first read and the deploy is never delivered with it off. If any is named, switch on again, let it land, and start over.
+3. Where scope-local permissions are on, run `POST /api/internal/projection-reconcile` over every page, so each scope reads the tenant roles the copies left rather than an older projection.
+
+The scope's own seats stay after switching off, and still confer. An invite accepted while it is off seats its person at the tenant node only, so switching on again starts from the conversion, as the first time.
+
 ### Phase 2c — the GitHub connection moves into the dashboard scope
 
 Code: behind a switch, off by default, the team's GitHub connection is copied from the local directory into the dashboard scope, still sealed under the dashboard's own key, so nothing is opened or resealed; with the switch on, the callback stores a new connection there and repository reads open it there. A scope's store has no connection tables today (connections are directory rows in both adapters), so where in the scope it is kept is designed in this phase's pull request, which is a migration checkpoint. Off, the local directory holds it as today.

@@ -31,7 +31,7 @@ import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, 
 import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
-import { globalFetch, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
+import { globalFetch, membershipCopiesOwed, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { emailRefusalMessage, emailRefusalOf, identifyEmail, mountOidcRoutes, signVisitorIdentity, verifySession, SESSION_COOKIE, type EmailIdentityEnv, type OidcEnv, type SessionUser } from '@substrat-run/oidc-rp';
@@ -97,6 +97,7 @@ import {
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
 import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
+import { membershipCopiesOwedPage } from './scope-membership-owed.js';
 import { directoryFor } from './directory-shadow.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
@@ -251,7 +252,8 @@ interface Env extends OidcEnv, EmailIdentityEnv {
   DASHBOARD_SCOPE_MEMBERSHIP?: string;
   /**
    * The credential `POST /api/internal/scope-membership-convert` asks for (#1343 step 3), its own:
-   * that route writes a role into every team's scope. Unset ⇒ the route answers 404.
+   * that route writes a role into every team's scope. `scope-membership-take` and the switch-off
+   * check, `scope-membership-owed`, ask for it too. Unset ⇒ each of them answers 404.
    */
   SCOPE_MEMBERSHIP_CONVERT_TOKEN?: string;
   /**
@@ -800,8 +802,12 @@ function secretBoxFor(env: Env): SecretBox | undefined {
  * says (#1343 phase 3). The platform-initiated paths take it, the sweeper's pass and the serving
  * notices: they admit every team scope on each pass, so shadowing them would make up most of the
  * shadow's traffic against the shared directory and say nothing about who a login is.
+ *
+ * `ownRoles` overrides the switch for the host alone, never for the scope objects. Only the read of
+ * the membership copies still owed passes it: that read needs the copy mounted with the switch off too.
  */
-function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } = {}): CloudflareScopeHost {
+function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local'; ownRoles?: true } = {}): CloudflareScopeHost {
+  const ownRoles = opts.ownRoles ?? scopeMembershipOn(env);
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
     // #1343 phase 3: the binding itself unless `DASHBOARD_DIRECTORY=shadow` (directory-shadow.ts),
@@ -816,10 +822,10 @@ function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } =
     // K-68: a login's teams read from the directory are published for the next resolve.
     publishLoginTeams: publishedTeamsOn(env),
     permissions,
-    ownRoles: scopeMembershipOn(env),
+    ownRoles,
   });
   for (const m of MODULES) host.registerModule(m);
-  if (opts.membership) registerDashboardMembership(host, { ownRoles: scopeMembershipOn(env) });
+  if (opts.membership) registerDashboardMembership(host, { ownRoles });
   return host;
 }
 
@@ -7640,6 +7646,36 @@ app.post('/api/internal/scope-membership-take', async (c) => {
   if (!seat.success) throw new HTTPException(400, { message: 'name one seat: { teamId, principal, roleKey }' });
   const answer = await takeUnmatchedSeat(scopeMembershipConvertDeps(c.env), seat.data);
   console.log(JSON.stringify({ event: 'dashboard.scope-membership-take', taken: answer.taken }));
+  return c.json(answer);
+});
+
+/**
+ * K-82's switch-off check (`scope-membership-owed.ts`): the membership writes whose rollback copy has
+ * not landed in the dashboard's own directory, a page of teams at a time. It changes no role, and
+ * answers with the switch on or off. On the conversion's credential: unset or wrong, it answers 404.
+ */
+app.get('/api/internal/scope-membership-owed', async (c) => {
+  if (!(await inventoryCallerAllowed(c.env.SCOPE_MEMBERSHIP_CONVERT_TOKEN, c.req.header('authorization')))) {
+    throw new HTTPException(404, { message: 'not found' });
+  }
+  const host = hostFor(c.env, { membership: true, directory: 'local', ownRoles: true });
+  const answer = await membershipCopiesOwedPage(
+    {
+      switchOn: scopeMembershipOn(c.env),
+      teams: (page) => host.admin.listTenants(STAFF, page),
+      dashboardScope: async (teamId) =>
+        (await host.admin.listScopes(STAFF, { tenantId: tenantId.parse(teamId), vertical: VERTICAL }))[0]?.id ?? null,
+      owed: (teamId, scope) => membershipCopiesOwed(host, tenantId.parse(teamId), scopeId.parse(scope)),
+    },
+    inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
+  );
+  console.log(JSON.stringify({
+    event: 'dashboard.scope-membership-owed',
+    switchOn: answer.switchOn,
+    checked: answer.checked,
+    owed: answer.owed.length,
+    failed: answer.failed.length,
+  }));
   return c.json(answer);
 });
 
