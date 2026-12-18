@@ -204,6 +204,7 @@ import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
   gateAllowanceCache,
+  wireCountsCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   assertNoUnreachableScopeCopies,
@@ -3940,6 +3941,13 @@ const VERSION_IMPORTS = new Map<string, ManifestImports>();
  * through; the card is read on every change.
  */
 const BILLING_GATE_CACHE = gateAllowanceCache();
+
+/**
+ * The wire walk's and the readiness report's window counts, kept by this isolate for
+ * `WIRE_COUNTS_TTL_MS` so a flip's passes do not each read the window from the log store. Settled counts
+ * only, never a read in flight and no I/O object, so it is safe across requests; a failed read is not kept.
+ */
+const WIRE_COUNTS_CACHE = wireCountsCache();
 
 /**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
@@ -8237,6 +8245,7 @@ export default {
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
         observability: observabilityFor(env),
+        wireCountsCache: WIRE_COUNTS_CACHE,
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),

@@ -608,7 +608,7 @@ import {
 } from './migration-extract.js';
 import { importSpellingWarning } from './import-spellings.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
-import { readWireCounts, wireCutoverWindowOf, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
+import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
 import { deploymentCredentialDigest, mintDeploymentCredential } from '@substrat-run/contracts/wire-auth';
 import type { WireSettingsApi } from './wire-settings.js';
@@ -966,6 +966,13 @@ export interface ControlPlaneApiOptions {
    * unset, no upload gives anything, and each still records that it gave nothing.
    */
   wireUpload?: WireUploadSettings;
+  /**
+   * Where the wire walk and the readiness report keep the window's wire counts for
+   * `WIRE_COUNTS_TTL_MS`, so a flip's passes do not each read the whole window from the log store. The
+   * plane builds its API per request, so the worker holds one per isolate (`wireCountsCache()`) and
+   * hands it in. Absent ⇒ every pass reads the counts. A read that failed is never kept.
+   */
+  wireCountsCache?: WireCountsCache;
   /**
    * RFC wire-signing follow-on 4: the namespace's script-settings endpoint, through which the fleet
    * walk (`POST /wire-auth/walk`) brings a deployed script's four `SUBSTRAT_WIRE_*` settings to what
@@ -22201,9 +22208,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // own lines as the pass reaches it.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
     const counts =
-      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await readWireCounts(wireCountsOf(options), new Date(), hours) : undefined;
+      wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
-    const windowOf = wireScriptWindow(c.var.admin, actor, new Date(), hours);
+    const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
       asked: flip.asked,
       admitted: flip.admitted,
@@ -22222,7 +22229,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           actor,
           settings: options.wireUpload,
           downChannel: flip.verdict,
-          ...(counts
+          ...(counts && windowOf
             ? { scriptHolds: async (script) => [...wireScriptCutoverHolds(counts, script, hours), ...(await windowOf(script))] }
             : {}),
           api,
@@ -22358,8 +22365,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // Follow-on 7: the cutover counts, read once for this page, judged by the report and the flip's gate alike.
     const { hours } = wireCutoverWindowOf(options.wireUpload?.cutoverWindowHours);
-    const now = new Date();
-    const counts = await readWireCounts(wireCountsOf(options), now, hours);
+    const counts = await fleetWireCounts(options, hours);
     const report = await wireReadinessReport(
       {
         admin: c.var.admin,
@@ -22368,14 +22374,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         downChannel: await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, counts }),
         counts,
         // #3373: the page's scripts, compared with the router's dispatches to them.
-        traffic: (refs) => readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
+        traffic: (refs) =>
+          cachedWireCounts(options, ['traffic', hours, refs], () =>
+            readWireDeploymentCounts(options.observability?.wireDeploymentCounts?.bind(options.observability), refs, new Date(), hours),
+          ),
         // K-58 step 7 (W3): the up-calls that arrived on the shared credential for the page's scripts.
-        upCalls: (refs) => readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
+        upCalls: (refs) =>
+          cachedWireCounts(options, ['upCalls', hours, refs], () =>
+            readWireUpCallCounts(options.observability?.wireUpCallCounts?.bind(options.observability), refs, new Date(), hours),
+          ),
       },
       { cursor, from: body.cursor ?? null, limit: body.limit ?? WIRE_READINESS_LIMIT_DEFAULT, ...(keyDrop ? { keyDrop } : {}) },
     );
     // The faults behind `counts`, fleet-wide, so on the first page only: one query more, and none when the log store would not answer for the counts.
-    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, now, Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
+    // Up to where the counts end, which is minutes ago when they are kept ones (`wireCountsCache`), so both speak of one window.
+    const faults = cursor !== null ? undefined : 'unread' in counts ? { unread: counts.unread } : await readWireFaults(faultReader, new Date(counts.until), Math.min(hours, WIRE_FAULT_WINDOW_HOURS_MAX));
     return c.json({ ...report, ...(faults ? { faults } : {}) });
   });
 
@@ -22399,6 +22412,20 @@ const WIRE_WALK_REQUEST_MAX_BYTES = 64 * 1024;
 /** The observability reader's `wire` counts (RFC wire-signing §8, follow-on 7), when it has them. */
 function wireCountsOf(options: { readonly observability?: ObservabilityReader }): WireCountsReader | undefined {
   return options.observability?.wireCounts?.bind(options.observability);
+}
+
+/** A wire count read through the isolate's cache when the worker handed one in, or read afresh. */
+function cachedWireCounts<T extends object>(
+  options: { readonly wireCountsCache?: WireCountsCache },
+  key: readonly unknown[],
+  load: () => Promise<T | { readonly unread: string }>,
+): Promise<T | { readonly unread: string }> {
+  return options.wireCountsCache ? options.wireCountsCache.read(key, load) : load();
+}
+
+/** The fleet's wire counts over the last `hours`, which the walk and the readiness report judge alike. */
+function fleetWireCounts(options: { readonly observability?: ObservabilityReader; readonly wireCountsCache?: WireCountsCache }, hours: number) {
+  return cachedWireCounts(options, ['fleet', hours], () => readWireCounts(wireCountsOf(options), new Date(), hours));
 }
 
 /**

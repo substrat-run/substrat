@@ -216,6 +216,7 @@ export {
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
+export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   pauseManagedSignIn,

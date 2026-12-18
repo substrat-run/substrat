@@ -258,6 +258,50 @@ export async function readWireCounts(
   return { since: at(since), until: at(until), rows: read.flatMap((c) => c.rows), sampled: read.some((c) => c.sampled), complete: read.every((c) => c.complete) };
 }
 
+/**
+ * How long an isolate keeps a window's wire counts: five minutes. A wire walk's pages and the readiness
+ * report each read the whole window, an hour per query, and a fleet flip is several of them within
+ * minutes, which is what the log store answered busy to. Within the TTL they are judged on the same
+ * counts; each answer already names the window it judged (`since`, `until`).
+ */
+export const WIRE_COUNTS_TTL_MS = 300_000;
+/** The most windows an isolate keeps: one fleet read per window length, and a page's per-script reads. */
+export const WIRE_COUNTS_CACHE_MAX = 32;
+
+export interface WireCountsCache {
+  /** The counts under `key`, read by `load` when absent or older than the TTL. A read that failed (`unread`) is never kept. */
+  read<T extends object>(key: readonly unknown[], load: () => Promise<T | { readonly unread: string }>): Promise<T | { readonly unread: string }>;
+}
+
+/**
+ * The wire counts an isolate keeps for `WIRE_COUNTS_TTL_MS`. The plane builds its API per request, so the
+ * worker holds one per isolate and hands it in. Settled counts only, never a read in flight and no I/O
+ * object, so it is safe across requests.
+ */
+export function wireCountsCache({
+  ttlMs = WIRE_COUNTS_TTL_MS,
+  max = WIRE_COUNTS_CACHE_MAX,
+  now = Date.now,
+}: { ttlMs?: number; max?: number; now?: () => number } = {}): WireCountsCache {
+  const held = new Map<string, { at: number; value: object }>();
+  return {
+    async read<T extends object>(key: readonly unknown[], load: () => Promise<T | { readonly unread: string }>) {
+      const k = JSON.stringify(key);
+      // Stamped when the read began, so the TTL counts from the window's own end.
+      const at = now();
+      const hit = held.get(k);
+      if (hit && at - hit.at < ttlMs) return hit.value as T;
+      const value = await load();
+      // A failed read leaves what another request kept meanwhile.
+      if ('unread' in value) return value;
+      held.delete(k);
+      held.set(k, { at, value });
+      while (held.size > max) held.delete(held.keys().next().value!);
+      return value;
+    },
+  };
+}
+
 /** Why the window says too little about one script: fixed sentences. */
 export const WIRE_SCRIPT_WINDOW_HOLDS = {
   noVersion: 'the version it runs is not known, so how long it has run is not either',
@@ -277,15 +321,19 @@ export const WIRE_SCRIPT_WINDOW_HOLDS = {
  * directory writes with the serving record in one transaction: a row in the window that put this version
  * on this script says it is young, and none says it was there before the window began. Each tenant's rows,
  * and the platform's, are read once for the whole pass.
+ *
+ * The window is the one `counts` were read over, not the one that ends now: kept counts (`wireCountsCache`)
+ * began up to the TTL earlier, and a version served in between has not run for all of it. Counts that
+ * could not be read hold every script already, so there the window ends now.
  */
 export function wireScriptWindow(
   admin: HostAdmin,
   actor: PlatformActorId,
-  now: Date,
+  counts: Pick<WireCounts, 'since'> | { readonly unread: string },
   hours: number,
 ): (script: Pick<InventoryScript, 'vertical' | 'deploymentRef' | 'versionId' | 'kind' | 'tenantId'>) => Promise<string[]> {
   const H = WIRE_SCRIPT_WINDOW_HOLDS;
-  const began = now.getTime() - hours * 3_600_000;
+  const began = 'since' in counts ? Date.parse(counts.since) : Date.now() - hours * 3_600_000;
   const key = (ref: unknown, versionId: unknown) => JSON.stringify([ref, versionId]);
   const reads = new Map<TenantId | null, Promise<Set<string>>>();
   const servedSince = (tenantId: TenantId | null): Promise<Set<string>> => {
