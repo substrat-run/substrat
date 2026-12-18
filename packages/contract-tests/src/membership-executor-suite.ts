@@ -58,6 +58,8 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       failNextRemoves: 0,
       failNextSeatTakes: 0,
       staleSeatReads: 0,
+      failAfterRemoves: 0,
+      staleCovers: 0,
       fixture: undefined as unknown as ScopeHostFixture,
       host: undefined as unknown as ScopeHost,
       t: tenantId.parse(ulid()),
@@ -141,12 +143,15 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
    * before it runs. An `unassignRole` at a scope node fails while `w.failNextSeatTakes` counts down.
    * While `w.staleSeatReads` counts down, the executor's read of a person's scope
    * roles answers none: a read taken before a seat landed, which a call that cannot interleave
-   * with the scope's own (every SQLite scope) can only stage this way. `legacy` shapes it as an
+   * with the scope's own (every SQLite scope) can only stage this way. While `w.failAfterRemoves`
+   * counts down, a removal's unit applies and then throws, as one whose projection into the tenant's
+   * scopes failed does; while `w.staleCovers` counts down, the executor's scope answers that a person
+   * covers a role, as a projection still holding a role the directory took does. `legacy` shapes it as an
    * older host.
    */
   const intercepting = (
     host: ScopeHost,
-    w: { failNextAdds: number; failNextRemoves: number; failNextSeatTakes: number; staleSeatReads: number },
+    w: { failNextAdds: number; failNextRemoves: number; failNextSeatTakes: number; staleSeatReads: number; failAfterRemoves: number; staleCovers: number },
     hold?: () => Promise<void>,
     legacy?: Legacy,
   ): ScopeHost => {
@@ -160,6 +165,11 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
                 w.staleSeatReads -= 1;
                 return { ...state, roles: [] };
               }
+            : key === 'covers' && w.staleCovers > 0
+              ? async () => {
+                  w.staleCovers -= 1;
+                  return { covered: true, missing: [] };
+                }
             : Reflect.get(t, key),
       });
     const held = (admin: HostAdmin): HostAdmin =>
@@ -176,7 +186,12 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
                   throw new Error('directory unavailable');
                 }
                 await hold?.();
-                return t.applyMembership(...args);
+                const applied = await t.applyMembership(...args);
+                if (args[1].op === 'remove' && w.failAfterRemoves > 0) {
+                  w.failAfterRemoves -= 1;
+                  throw new Error('projection unavailable');
+                }
+                return applied;
               }
             : key === 'unassignRole'
               ? async (...args: Parameters<HostAdmin['unassignRole']>) => {
@@ -665,6 +680,37 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
       expect(await seats(joe)).toEqual([]);
       expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
+    });
+
+    it('the retry finishes a seat the remover no longer covers, though they still cover the role removed', async () => {
+      const joe = await seated('lead');
+      const carol = principalId.parse(ulid());
+      await w.host.admin.assignRole(staff, { principalId: carol, roleKey: 'lead', node: tenantNode(w) });
+      w.failNextSeatTakes = 1;
+      expect((await removeAs(w, carol, joe, 'member')).map((o) => o.outcome)).toEqual(['retrying']);
+      expect(await seats(joe)).toEqual(['lead']);
+      // From `lead` to `member`: the retry's own bound passes, the bound on the `lead` seat does not.
+      await w.host.admin.assignRole(staff, { principalId: carol, roleKey: 'member', node: tenantNode(w) });
+      await w.host.admin.unassignRole(staff, { principalId: carol, roleKey: 'lead', node: tenantNode(w) });
+
+      await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
+      expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
+      expect(await seats(joe)).toEqual([]);
+    });
+
+    it('the retry finishes the take when the scope still covers the remover and only the unit refuses', async () => {
+      // Joe removes himself. The unit commits and the projection after it fails, so on the retry the
+      // scope still shows him holding the role the directory has already taken.
+      const joe = await seated('member');
+      w.failAfterRemoves = 1;
+      expect((await removeAs(w, joe, joe, 'member')).map((o) => o.outcome)).toEqual(['retrying']);
+      expect(await seats(joe)).toEqual(['member']);
+      w.staleCovers = 1;
+
+      await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
+      expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
+      expect(w.staleCovers).toBe(0);
+      expect(await seats(joe)).toEqual([]);
     });
 
     it('a seat beyond the remover refuses the removal whole: the tenant role and the seat both stay', async () => {
