@@ -548,6 +548,53 @@ describe('the fleet walk', () => {
     expect(JSON.stringify(audited)).not.toContain(shared.PLATFORM_SECRET);
   });
 
+  it('the version script re-upload where the withdrawal names the app: each script is given values of its own again, as its push would be, a script holding its own included', async () => {
+    workerSource = KEEPS_NONCES;
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+      scopePrompts: { service: 'substrat-control-plane' },
+    });
+    const v = await vertical(appWith(fleet(), { deployVertical }), await tenantOf('reupload-own'));
+    const [, servedOwn, version] = v.scripts as [string, string, string];
+    // The served version's own script holds values of its own (its push's, under the withdrawal).
+    const held = (await recordsOf(v.slug))[servedOwn]!;
+    const perDeployment = { routerDigest: await deploymentCredentialDigest('own-router'), platformDigest: await deploymentCredentialDigest('own-platform') };
+    await host.admin.recordWireAuth!(person, { ...held, record: { ...held.record, perDeployment }, recordedAt: new Date().toISOString() });
+    // A settings write took the door's props off the other.
+    scripts.set(version, scripts.get(version)!.map((b) => (b.name === SCOPE_PROMPTS_BINDING ? Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'props')) : b) as ScriptBinding));
+    const app = appWith(fleet(), { deployVertical, wireCredentialWithdraw: 'fleet' });
+    const reupload = async (body: object, plane = app) => {
+      const res = await plane.request(`/verticals/${encodeURIComponent(v.slug)}/version-scripts/reupload`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return (await res.json()) as { scripts: { deploymentRef: string; action: string; ownValues?: true }[] };
+    };
+    expect((await reupload({})).scripts.map((s) => [s.deploymentRef, s.action, s.ownValues])).toEqual([
+      [servedOwn, 'would-reupload', true],
+      [version, 'would-reupload', true],
+    ]);
+    // Where the script could not hold new values (no key lists while the rollout is off), it is not given the shared ones.
+    const bindingsBefore = structuredClone(scripts.get(servedOwn));
+    const unheld = await reupload({ apply: true, scripts: [servedOwn] }, appWith(off(), { deployVertical, wireCredentialWithdraw: 'fleet' }));
+    expect(unheld.scripts).toEqual([expect.objectContaining({ deploymentRef: servedOwn, action: 'failed', reason: expect.stringContaining('cannot hold values of its own') })]);
+    expect(scripts.get(servedOwn)).toEqual(bindingsBefore);
+    expect((await recordsOf(v.slug))[servedOwn]!.record.perDeployment).toEqual(perDeployment);
+    const applied = await reupload({ apply: true });
+    expect(applied.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied)).toEqual([[servedOwn, 'reuploaded'], [version, 'reuploaded']]);
+    const records = await recordsOf(v.slug);
+    expect(records[servedOwn]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    expect(records[servedOwn]!.record.perDeployment).not.toEqual(perDeployment);
+    expect(records[version]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    for (const script of [servedOwn, version]) {
+      expect((scripts.get(script) ?? []).find((b) => b.name === SCOPE_PROMPTS_BINDING)).toMatchObject({ props: { app: v.slug } });
+      const values = (scripts.get(script) ?? []).filter((b) => b.type === 'secret_text').map((b) => b['text']);
+      expect(values).not.toContain(shared.ROUTER_SECRET);
+      expect(values).not.toContain(shared.PLATFORM_SECRET);
+    }
+  });
+
   it('WIRE_CREDENTIAL_WITHDRAW: every script of an app it names, its version’s own included, holds values of its own; any other or a refused setting keeps the shared ones (K-58 step 7, W6; row 11 step 1)', async () => {
     workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };

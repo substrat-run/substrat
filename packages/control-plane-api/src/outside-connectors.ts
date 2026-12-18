@@ -8,11 +8,13 @@
  * `outside-connectors/<provider>/<digest>`, and every read of them hashes them again; bytes that are
  * not the ones named are refused, never served.
  *
- * The admin log is the record, as it is for a version's admission (#3612): an upload, an approval and
- * a revoke are each one row naming the provider and the digest, and a release's live approval is the
- * newest approval or revoke row naming it, read on every ask with nothing cached. A log that cannot
- * be read refuses (503) and never reads as approved. Only a person's staff sign-in writes either
- * (the routes in `api.ts`), and the approval records the isolation review beside the reason.
+ * An upload, an approval and a revoke are each one admin row naming the provider and the digest, and
+ * the release's own record (`HostAdmin.outsideConnectorReleases`, K-70) is caught up from each in the
+ * unit that writes it: its newest upload row and its newest approval or revoke row. A release's live
+ * approval is that newest decision when it is an approval, read on every ask with nothing cached, and
+ * never from the admin log, which may keep only a window. A record that cannot be read refuses (503)
+ * and never reads as approved. Only a person's staff sign-in writes either (the routes in `api.ts`),
+ * and the approval records the isolation review beside the reason.
  *
  * `admitOutsideConnectorRelease` is the check a selection or an invocation makes before it uses a
  * release, and `callOutsideConnector` is the invocation: one call of the connector worker protocol
@@ -44,7 +46,6 @@ import {
   type ConnectorCallResponse,
   type OutsideConnectorCallRequest,
   type OutsideConnectorRole,
-  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
   outsideConnectorProvider,
@@ -58,11 +59,10 @@ import {
   type PlatformActorId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { ulid, type HostAdmin, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
 import type { OutsideConnectorReleaseOf } from './connection-relay.js';
 import { PLATFORM_MODULES } from './platform-entry.js';
-import { newestAdminRow } from './store-releases.js';
 
 /** Where a release's bytes are kept. The store-driver release bucket's interface satisfies it. */
 export interface OutsideConnectorReleaseBytes {
@@ -76,7 +76,10 @@ export const outsideConnectorReleaseKey = (provider: string, digest: string): st
 /** The JSON/base64 envelope around at most the release cap of module bytes. */
 export const OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES = Math.ceil((OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES * 4) / 3) + 1024 * 1024;
 
-/** How many approval and revoke rows a live-approval read walks, newest first, before it stops. */
+/**
+ * How many release records a provider's read takes, newest decision first: the current release is the
+ * newest admitted one among them, and the catalog lists the providers they name.
+ */
 export const OUTSIDE_CONNECTOR_APPROVAL_SCAN = 500;
 
 /** The `reason` on a refusal of a release no live approval names. */
@@ -178,14 +181,42 @@ const audit = (admin: HostAdmin): NonNullable<HostAdmin['recordOutsideConnectorR
   return admin.recordOutsideConnectorRelease.bind(admin);
 };
 
+/** Release records, from their own record (K-70). One that cannot be read refuses (503), never reads as none. */
+async function releaseRecords(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  filter: OutsideConnectorReleaseFilter,
+  unreadable: string,
+): Promise<OutsideConnectorReleaseRecord[]> {
+  if (!admin.outsideConnectorReleases) throw new ControlPlaneError(501, 'this control plane keeps no outside connector releases');
+  try {
+    return await admin.outsideConnectorReleases(actor, filter);
+  } catch {
+    throw new ControlPlaneError(503, unreadable);
+  }
+}
+
+/** A release's live approval, read off its record: its newest decision, when that is an approval. */
+function approvalOf(record: OutsideConnectorReleaseRecord | undefined): OutsideConnectorApproval | undefined {
+  const decision = record?.decision;
+  if (!decision || decision.entry.action !== 'approve') return undefined;
+  const approved = decision.entry;
+  return {
+    approvalId: approved.approvalId,
+    approvedBy: decision.actor,
+    approvedAt: decision.at,
+    isolationReview: approved.isolationReview,
+    unmet: OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.filter((c) => approved.isolationReview?.[c]?.met !== true),
+  };
+}
+
 /**
  * Store an uploaded release (RFC §2): inert until a person approves its digest. The provider in the
  * path must be the manifest's, and must not be one a compiled connector registers (409). The bytes
  * go first, then one upload row. Whether an upload is a repeat is decided by its ROW, not its bytes:
  * a retry after the row's write failed finds the bytes and still writes the row, so a release never
- * has bytes and no record of who uploaded it. An upload row naming the digest makes it a repeat,
- * which writes nothing; one older than the scan reads as none and writes a second row, which is
- * harmless. A log that cannot be read refuses (503).
+ * has bytes and no record of who uploaded it. A release whose record holds an upload is a repeat,
+ * which writes nothing. A record that cannot be read refuses (503).
  */
 export async function storeOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -206,17 +237,13 @@ export async function storeOutsideConnectorRelease(input: {
   const digest = await bundleDigestOf([...decoded.modules]);
   const key = outsideConnectorReleaseKey(input.provider, digest);
   const release: OutsideConnectorRelease = { ...decoded, provider: input.provider, digest };
-  const recorded = await newestAdminRow<true>({
-    admin: input.admin,
-    actor: input.actor,
-    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.upload,
-    max: OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: `the uploads of outside connector '${input.provider}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as { provider?: unknown; digest?: unknown } | null;
-      return after?.provider === input.provider && after.digest === digest ? true : undefined;
-    },
-  });
+  const [found] = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, digest, limit: 1 },
+    `the uploads of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  const recorded = found?.upload != null;
   if (!(await input.bytes.get(key))) {
     await input.bytes.put(
       key,
@@ -258,48 +285,32 @@ export async function readOutsideConnectorRelease(input: {
 
 /**
  * The live approval of `(provider, digest)`: the newest approval or revoke row naming it, when that
- * row is an approval. Read on every ask, newest first, at most {@link OUTSIDE_CONNECTOR_APPROVAL_SCAN}
- * rows; an approval older than that reads as none, which refuses rather than admits. A log that
- * cannot be read is 503.
+ * row is an approval, read off the release's own record on every ask (K-70), so an approval stays
+ * live however long ago it was written. A record that cannot be read is 503.
  */
 export async function liveOutsideConnectorApproval(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   provider: string;
   digest: string;
+  /** Unused since K-70: one release's record is one row, with no log to scan. */
   scan?: number;
 }): Promise<OutsideConnectorApproval | undefined> {
-  type Found = { approval: OutsideConnectorApproval | null };
-  const found = await newestAdminRow<Found>({
-    admin: input.admin,
-    actor: input.actor,
-    action: [OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke],
-    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as Partial<OutsideConnectorReleaseAudit> | null;
-      if (after?.provider !== input.provider || after.digest !== input.digest) return undefined;
-      if (entry.action === OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke) return { approval: null };
-      const approved = after as OutsideConnectorReleaseAuditApproval;
-      return {
-        approval: {
-          approvalId: approved.approvalId,
-          approvedBy: entry.actor,
-          approvedAt: entry.at,
-          isolationReview: approved.isolationReview,
-          unmet: OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.filter((c) => approved.isolationReview?.[c]?.met !== true),
-        },
-      };
-    },
-  });
-  return found?.approval ?? undefined;
+  const [record] = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, digest: input.digest, limit: 1 },
+    `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  return approvalOf(record);
 }
 
 /**
  * The release a new connection of `provider` runs (RFC §3, Q2): its newest live approval that records
  * no isolation condition unmet, admitted on this read. Approving is the staff action that sets it, so a
  * newer approval becomes the default for new connections and an existing connection stays where it is
- * until it is moved. Undefined when no such approval is among the newest rows read.
+ * until it is moved. Undefined when no such approval is among the newest records read
+ * ({@link OUTSIDE_CONNECTOR_APPROVAL_SCAN}).
  */
 export async function currentOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -308,23 +319,14 @@ export async function currentOutsideConnectorRelease(input: {
   provider: string;
   scan?: number;
 }): Promise<{ release: OutsideConnectorRelease; approval: OutsideConnectorApproval } | undefined> {
-  // The newest row naming a digest is its state: an approval is live, a revoke is not.
-  const seen = new Set<string>();
-  const digest = await newestAdminRow<string>({
-    admin: input.admin,
-    actor: input.actor,
-    action: [OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke],
-    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as Partial<OutsideConnectorReleaseAudit> | null;
-      if (after?.provider !== input.provider || typeof after.digest !== 'string' || seen.has(after.digest)) return undefined;
-      seen.add(after.digest);
-      if (entry.action !== OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve) return undefined;
-      const review = (after as OutsideConnectorReleaseAuditApproval).isolationReview;
-      return OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.every((c) => review?.[c]?.met === true) ? after.digest : undefined;
-    },
-  });
+  // A record's newest decision is its state: an approval is live, a revoke is not.
+  const records = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, decided: true, limit: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN },
+    `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  const digest = records.find((r) => approvalOf(r)?.unmet.length === 0)?.digest;
   return digest === undefined ? undefined : admitOutsideConnectorRelease({ ...input, digest });
 }
 
@@ -361,24 +363,18 @@ export function outsideConnectorReleaseOf(input: {
 }
 
 /**
- * The providers an approval names among the newest rows read, newest first: the outside connectors
- * the catalog may list. Each is then read through {@link outsideConnectorCatalogEntry}, which leaves out
+ * The providers an approval names among the newest release records read, newest decision first: the
+ * outside connectors the catalog may list. Each is then read through {@link outsideConnectorCatalogEntry}, which leaves out
  * one with no admitted release.
  */
 export async function outsideConnectorProviders(input: { admin: HostAdmin; actor: PlatformActorId; scan?: number }): Promise<string[]> {
-  const providers: string[] = [];
-  await newestAdminRow<never>({
-    admin: input.admin,
-    actor: input.actor,
-    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve,
-    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: 'the approvals of outside connectors could not be read; try again shortly',
-    match: (entry) => {
-      const provider = (entry.after as Partial<OutsideConnectorReleaseAudit> | null)?.provider;
-      if (typeof provider === 'string' && !providers.includes(provider)) providers.push(provider);
-      return undefined;
-    },
-  });
+  const records = await releaseRecords(
+    input.admin,
+    input.actor,
+    { decided: true, limit: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN },
+    'the approvals of outside connectors could not be read; try again shortly',
+  );
+  const providers = [...new Set(records.map((r) => r.provider))];
   return providers;
 }
 
