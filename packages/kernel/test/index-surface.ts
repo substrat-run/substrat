@@ -698,6 +698,7 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the same for a routed connector delivery, which leaves the module reserve free.
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
+  'byCheckedNode',
   'bytesStream',
   // K-69 (#3540): when a fixed cadence is next due, and how early the alarm may run it; the Durable Object host times by them.
   'cadenceDueAt',
@@ -1787,6 +1788,7 @@ export const INDEX_VALUE_EXPORTS = [
   'withheldOpsFailure',
   'withheldStaffFailure',
   'withoutPersonal',
+  'withoutTenantRoles',
   // #3471 (A5): a scope's witness reads; both adapters' scopes.
   // #2365: a platform review upload witnesses the complete compressed source digest.
   'witnessedStream',
