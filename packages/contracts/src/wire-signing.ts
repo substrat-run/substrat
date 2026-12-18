@@ -1276,6 +1276,15 @@ export type WireOutcome = (typeof WIRE_OUTCOMES)[number];
 export const WIRE_FAULTS = ['keys', 'no-nonce-store', 'nonce-store', 'verifier', 'unscoped'] as const;
 export type WireFault = (typeof WIRE_FAULTS)[number];
 
+/**
+ * The names of a thrown error that a fault's line repeats: the language's and the platform's own. A name
+ * is the thrower's text, and the thrower may be the vertical's code, so any other is written `other`.
+ * Append only.
+ */
+export const WIRE_FAULT_ERROR_NAMES = ['Error', 'TypeError', 'RangeError', 'AbortError', 'TimeoutError', 'DataCloneError'] as const;
+/** What a `nonce-store` or `verifier` fault was: the entry's own time limit, or what was thrown, by name. */
+export type WireFaultCause = (typeof WIRE_FAULT_ERROR_NAMES)[number] | 'timeout' | 'other';
+
 /** The legacy credential beside the envelope: present and valid, present and not, or not sent. */
 export type WireLegacyCredential = 'valid' | 'invalid' | 'absent';
 
@@ -1310,7 +1319,16 @@ export interface WireVerificationLine {
    * watched; null when no envelope was verified. Absent from a line an entry wrote before version 2.
    */
   readonly envelope?: WireEnvelopeVersion | null;
+  /** Beside a `nonce-store` or `verifier` fault: what was thrown, by name alone. Absent otherwise, and from an older entry. */
+  readonly cause?: WireFaultCause;
+  /** Beside `cause`: the three flags Cloudflare sets on an error from a call to an object, each true only when it is exactly `true` there. */
+  readonly remote?: boolean;
+  readonly retryable?: boolean;
+  readonly overloaded?: boolean;
 }
+
+/** What a fault's line says of what was thrown: its name and Cloudflare's flags, never a message or a stack. */
+export type WireFaultThrown = Required<Pick<WireVerificationLine, 'cause' | 'remote' | 'retryable' | 'overloaded'>>;
 
 /*
  * The signers (RFC §5, §9 step 2): the router signs a route and its own calls, the control plane
