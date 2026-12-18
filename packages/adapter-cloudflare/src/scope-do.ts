@@ -149,6 +149,8 @@ import {
   topUpEntityGrantShapes,
   applyScopeMembershipIn,
   scopeMembershipStateIn,
+  withoutTenantRoles,
+  byCheckedNode,
   EXECUTOR_OWED_LIMIT,
   type ExecutorOwed,
   applyScopeRoleChange,
@@ -2890,16 +2892,22 @@ function scopeClass(
       )[0]?.id;
       if (highestIntent) this.mintIntentId.seedFrom(highestIntent);
 
-      const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = this.checkerOver(controlPlane);
+      this.checker = this.checkerOver();
     }
 
-    /** The checker over one reader: the object's own, or a recorded read's, whose reader marks the directory (#4361 row 6). */
-    private checkerOver(controlPlane: ControlPlaneReader): PermissionChecker {
+    /**
+     * The checker over the object's own reader, or a recorded read's, whose reader marks the directory
+     * (#4361 row 6). K-82: two evaluators, picked by the node a check asks at. Inside the scope a
+     * person's tenant-node role confers nothing when the scope's roles are its own; at the tenant
+     * node that role is the node's own, so it answers there.
+     */
+    private checkerOver(outside?: (what: string) => void): PermissionChecker {
+      const over = (tenantRoles: 'own-roles' | 'keep') =>
+        createDoTupleChecker({ scopeSql: this.sql, controlPlane: this.controlPlaneReader(outside, tenantRoles) });
       return boundToPeerDeclarations(
-        createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
+        byCheckedNode(over('own-roles'), over('keep')),
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
         (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
@@ -14533,7 +14541,7 @@ function scopeClass(
       // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
       const carried = delegation?.roles;
       // #4361 row 6: a recorded read's checker reads the directory through a reader that marks it.
-      const ownChecker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
+      const ownChecker = recorder ? this.checkerOver(outside) : this.checker;
       const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
         ? withCallRoles(ownChecker, { principal, scopeId }, () =>
             callRolesOf(carried, (key) => this.controlPlaneReader(outside).getRole(tenantId, key)))
@@ -15167,6 +15175,12 @@ function scopeClass(
     private controlPlaneReader(
       /** #4361 row 6: told just before a value is read from the directory, and may stop the read there. */
       outside?: (what: string) => void,
+      /**
+       * K-82: `'own-roles'` (the default) drops a person's tenant-node roles when this scope's roles
+       * are its own, for a check inside the scope; `'keep'` reads them as they are, for a check at
+       * the tenant node, where they are that node's own.
+       */
+      tenantRoles: 'own-roles' | 'keep' = 'own-roles',
     ): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
         const call = this.permissionSource() === 'local' ? null : this.directoryCall();
@@ -15199,7 +15213,13 @@ function scopeClass(
         };
       };
       return {
-        tenantTuples: (tenantId, subject, relationPrefix) => pick().tenantTuples(tenantId, subject, relationPrefix),
+        // K-82: at a scope whose roles are its own, a person's tenant-node role confers nothing.
+        tenantTuples: (tenantId, subject, relationPrefix) => {
+          const rows = pick().tenantTuples(tenantId, subject, relationPrefix);
+          if (tenantRoles === 'keep' || !this.ownsRoles()) return rows;
+          // A directory RPC answers a workerd RPC promise, which is not an `instanceof Promise`.
+          return Array.isArray(rows) ? withoutTenantRoles(rows) : Promise.resolve(rows).then(withoutTenantRoles);
+        },
         getRole: (tenantId, key) => pick().getRole(tenantId, key),
         listEntitlements: (tenantId) => pick().listEntitlements(tenantId),
       };

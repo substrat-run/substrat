@@ -800,7 +800,7 @@ import {
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
 import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
-import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
+import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
@@ -1384,8 +1384,10 @@ export interface ControlPlaneStub {
   wireDownChannel(): Promise<WireDownChannelRecord | null>;
   outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   studioAdmission(tenantId: string, scopeId: string): Promise<StudioAdmissionRecord | null>;
+  passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
   storeDriverAttestation(driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
   storeDriverGoodRollout(driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
+  wireWalkPasses(limit: number): Promise<WireWalkPassRecord[]>;
   listWireAuth(filter: DeploymentWireAuthFilter): Promise<DeploymentWireAuth[]>;
   setScopeServingRef(scopeId: string, servingRef: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, audit?: AdminEntry): Promise<boolean>;
   setScopeExpiresAt(scopeId: string, expiresAt: string | null, audit: AdminEntry): Promise<boolean>;
@@ -1613,6 +1615,8 @@ export interface ControlPlaneStub {
   ): Promise<void>;
   listSystemSwitches(filter?: SystemSwitchRecordFilter): Promise<SystemSwitchRecordRow[]>;
   switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): Promise<[string, 'on' | 'off'][]>;
+  /** K-70: who switched each subject off on the scope, why and when, for those the record holds OFF. */
+  switchedOffByOf(kind: SwitchKind, tenantId: string, scopeId: string): Promise<[string, { actor: string; reason: string; at: string }][]>;
   /** #2045: each record row's position and fence together — what a move to the record reads, never the two apart. */
   switchRecordStatesOf(
     kind: SwitchKind,
@@ -3829,6 +3833,7 @@ function nullControlPlane(): ControlPlaneStub {
     restoreSwitchRecord: noop,
     listSystemSwitches: async () => [],
     switchRecordsOf: async () => [],
+    switchedOffByOf: async () => [],
     switchRecordStatesOf: async () => [],
     switchesOwedOf: async () => [],
     clearSwitchOwed: noop,
@@ -9980,39 +9985,20 @@ export class CloudflareScopeHost implements ScopeHost {
     };
 
     /**
-     * The status read's admin-log join (#1674): the `intent` row of the `revokeFromSystem`
-     * still in force for each OFF module — actor, reason, when. Paired to its `applied` row
-     * by `operationId`, so a refused or failed attempt is never read as the explanation
-     * (`switchSystemSchedules`'s `held` check means one can only occur on a module this
-     * scope has never switched off before, so it can never be what a currently-off module
-     * is explained by — this is belt-and-braces, not a case that is expected to fire).
+     * The status read's explanation (#1674): who switched each OFF subject off, why, and when, from
+     * the switch's own record (`switchedOffByOf`, K-70), never from the admin log, which may keep only
+     * a window. The record holds the newest call's actor, reason and time, and is undone for a call
+     * that held nothing or threw, so a refused or failed attempt is never read as one.
      */
     const lastSwitchedOffBy = async (
       tenantId: TenantId,
       scopeId: ScopeId,
-      /** The revoking action, and the payload field naming its subject (#1706). */
-      action: 'revokeFromSystem' | 'revokeFromPeer',
-      key: 'moduleId' | 'vertical',
+      kind: SwitchKind,
       subjects: Set<string>,
     ): Promise<Map<string, { actor: PlatformActorId; reason: string; at: Instant }>> => {
-      const moduleIds = subjects;
-      // `order: 'desc'` is load-bearing: the loop below takes the FIRST intent it sees per
-      // module as the latest one, and `auditLog`'s own default is 'asc' (oldest first).
-      const rows = await this.cp.auditLog({ tenantId, scopeId, action: [action], order: 'desc' });
-      const appliedOps = new Set<string>();
-      for (const row of rows) {
-        const payload = row.after as { phase?: string; operationId?: string } | null;
-        if (payload?.phase === 'applied' && payload.operationId) appliedOps.add(payload.operationId);
-      }
       const result = new Map<string, { actor: PlatformActorId; reason: string; at: Instant }>();
-      for (const row of rows) {
-        if (result.size === moduleIds.size) break;
-        const payload = row.after as Record<string, unknown> | null;
-        const subject = payload?.[key];
-        if (!payload || payload.phase !== 'intent' || !payload.operationId || typeof subject !== 'string') continue;
-        if (!moduleIds.has(subject) || result.has(subject)) continue;
-        if (!appliedOps.has(String(payload.operationId)) || typeof payload.reason !== 'string') continue;
-        result.set(subject, { actor: row.actor, reason: payload.reason, at: row.at });
+      for (const [subject, by] of await this.cp.switchedOffByOf(kind, tenantId, scopeId)) {
+        if (subjects.has(subject)) result.set(subject, { actor: by.actor as PlatformActorId, reason: by.reason, at: by.at as Instant });
       }
       return result;
     };
@@ -10023,7 +10009,7 @@ export class CloudflareScopeHost implements ScopeHost {
       scopeId: ScopeId,
       moduleIds: Set<string>,
     ): Promise<Map<string, { actor: PlatformActorId; reason: string; at: Instant }>> =>
-      lastSwitchedOffBy(tenantId, scopeId, 'revokeFromSystem', 'moduleId', moduleIds);
+      lastSwitchedOffBy(tenantId, scopeId, 'system', moduleIds);
 
     /**
      * The status read (#1674): every module this scope holds or has held system authority
@@ -10263,7 +10249,7 @@ export class CloudflareScopeHost implements ScopeHost {
       const offPeers = new Set(states.filter((p) => p.calls === 'off').map((p) => p.vertical as string));
       const explanations =
         offPeers.size > 0
-          ? await lastSwitchedOffBy(tenantId, scopeId, 'revokeFromPeer', 'vertical', offPeers)
+          ? await lastSwitchedOffBy(tenantId, scopeId, 'peer', offPeers)
           : new Map<string, { actor: PlatformActorId; reason: string; at: Instant }>();
       const result = states.map((p) => ({
         vertical: p.vertical,
@@ -11689,9 +11675,19 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
         return record;
       },
+      wireWalkPasses: async (actor, limit) => {
+        const rows = await this.cp.wireWalkPasses(limit);
+        await this.recordAccess(actor, 'wireWalkPasses', { tenantId: null }, { limit }, rows.length);
+        return rows;
+      },
       studioAdmission: async (actor, tenantId, scopeId) => {
         const record = await this.cp.studioAdmission(tenantId, scopeId);
         await this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
+        return record;
+      },
+      passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
+        const record = await this.cp.passReceiptPrior(tenantId, scopeId, receiptAdminId);
+        await this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
         return record;
       },
       confirmStudioInstall: async (actor, input) => {

@@ -352,3 +352,14 @@ export function scopeMembershipStateIn(sql: SwitchSql, scopeId: string, now: str
   )[0];
   return { roles, position: row ? String(row.id) : null };
 }
+
+/**
+ * K-82: at a scope whose roles are its own, a person's roles there are the scope's alone, so a role
+ * they hold at the TENANT node confers nothing in it: "a person with a link and no role in the scope
+ * holds nothing in it". Without this, a tenant-level role projected into the scope would resolve
+ * against the scope's own role of the same key and confer it. Every other tenant tuple (a grant, an
+ * org membership, a system or connection grant) is kept. A reader's tenant-tuple answer, filtered.
+ */
+export function withoutTenantRoles<T extends readonly { subject: string; relation: string; object: string }[]>(rows: T): T {
+  return rows.filter((t) => !(t.subject.startsWith('principal:') && t.relation.startsWith('role:') && t.object.startsWith('tenant:'))) as unknown as T;
+}

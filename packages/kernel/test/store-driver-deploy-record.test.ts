@@ -5,6 +5,8 @@ import {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
   adminRecordCatchUpsOf,
   readStoreDriverAttestation,
   readStoreDriverGoodRollout,
@@ -26,6 +28,8 @@ describe('the store driver deploy records (K-70)', () => {
     db.exec(`CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL)`);
     // Every record a start's catch-up reaches, as an adapter's directory holds them.
     db.exec(STORE_DRIVER_DEPLOY_RECORDS_DDL);
+    db.exec(WIRE_WALK_PASSES_DDL);
+    db.exec(PASS_RECEIPT_RECORDS_DDL);
     db.exec(OUTSIDE_CONNECTOR_RELEASES_DDL);
     db.exec(SCOPE_STUDIO_ADMISSIONS_DDL);
     const sql: SwitchSql = {

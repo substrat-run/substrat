@@ -5,6 +5,8 @@ import {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
   type SwitchSql,
@@ -27,6 +29,8 @@ describe('the outside connector release record (K-70)', () => {
     db.exec(`CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL)`);
     db.exec(SCOPE_STUDIO_ADMISSIONS_DDL);
     db.exec(STORE_DRIVER_DEPLOY_RECORDS_DDL);
+    db.exec(WIRE_WALK_PASSES_DDL);
+    db.exec(PASS_RECEIPT_RECORDS_DDL);
     const sql: SwitchSql = {
       all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],
       run: (q, ...p) => void db.prepare(q).run(...p),
@@ -91,7 +95,7 @@ describe('the outside connector release record (K-70)', () => {
     for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) db.exec(stmt);
     expect(one('docbox', 'd1')).toMatchObject({ upload: { adminId: '01JB03' }, decision: { adminId: '01JB02', entry: { action: 'approve' } } });
     // An action no record follows has no catch-up, including a name the prototype holds.
-    expect(adminRecordCatchUpsOf('walkWireAuth')).toEqual([]);
+    expect(adminRecordCatchUpsOf('grant')).toEqual([]);
     expect(adminRecordCatchUpsOf('constructor')).toEqual([]);
   });
 

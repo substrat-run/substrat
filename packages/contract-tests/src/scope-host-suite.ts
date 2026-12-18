@@ -9035,7 +9035,7 @@ export function scopeHostContractSuite(
         };
 
         it('records the finished version beside the receipt, and a receipt written without it clears it', async () => {
-          const { v, routed } = await retiringFleet();
+          const { v, routed, pinned } = await retiringFleet();
           const record = async () => {
             const r = await host.admin.getScopeRecord(staff, t1, routed);
             return { provisioned: r?.provisionedVersionId, finished: r?.retirementsFinishedVersionId ?? null };
@@ -9052,6 +9052,12 @@ export function scopeHostContractSuite(
           // A cleared receipt (a rewind) clears it too.
           await host.admin.markScopeProvisioned(staff, t1, routed, null, FINISHED);
           expect(await record()).toEqual({ provisioned: null, finished: null });
+          // Each receipt keeps the row before it on its install in its own record (K-70), read for that install only.
+          const [rewound, before] = await host.admin.auditLog(staff, { action: 'markScopeProvisioned', scopeId: routed, order: 'desc', limit: 2 });
+          expect(await host.admin.passReceiptPrior!(staff, t1, routed, rewound!.id)).toEqual({
+            prior: { adminId: before!.id, action: 'markScopeProvisioned', versionId: v.retired, phase: null },
+          });
+          expect(await host.admin.passReceiptPrior!(staff, t1, pinned, rewound!.id)).toBeNull();
         });
 
         it('(a) a reconcile that left a retirement open blocks the drop at every door, naming the install; finished, the drop passes', async () => {
@@ -12773,6 +12779,20 @@ export function scopeHostContractSuite(
         expect((await host.admin.wireDownChannel!(staff))?.adminId).toBe(admitted!.id);
         await host.admin.recordWireWalk!(staff, pass(true));
         expect((await host.admin.wireDownChannel!(staff))?.downChannel).toBeNull();
+      });
+
+      it('keeps the passes of the newest walk in their own record, from its start, without its dry runs (K-70)', async () => {
+        const pass = (apply: boolean, from: string | null, next: string | null) => ({
+          apply, confirm: true, startedAt: '2026-12-17T10:00:00.000Z', from, next, walked: 0, updated: [], held: [], released: [], skipped: [], failed: [],
+        });
+        await host.admin.recordWireWalk!(staff, pass(true, null, 'acme/crm|'));
+        await host.admin.recordWireWalk!(staff, pass(false, 'acme/crm|', null));
+        await host.admin.recordWireWalk!(staff, pass(true, 'acme/crm|', null));
+        const rows = await host.admin.auditLog(staff, { action: 'walkWireAuth', order: 'desc', limit: 3 });
+        expect(await host.admin.wireWalkPasses!(staff, 10)).toEqual([
+          { adminId: rows[0]!.id, after: rows[0]!.after, at: rows[0]!.at },
+          { adminId: rows[2]!.id, after: rows[2]!.after, at: rows[2]!.at },
+        ]);
       });
 
       it('restores the owners and the records together, from one dump', async () => {

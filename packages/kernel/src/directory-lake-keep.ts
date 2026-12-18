@@ -437,6 +437,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
   studioAdmission: FILTER,
+  // K-70: a receipt's admin id names a row of the admin log, no one's data.
+  passReceiptPrior: [...FILTER, 'receiptAdminId'],
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,
@@ -450,4 +452,5 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   verticalScopeStores: FILTER,
   verticalServing: FILTER,
   wireDownChannel: FILTER,
+  wireWalkPasses: FILTER,
 };

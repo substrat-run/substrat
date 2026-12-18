@@ -110,9 +110,15 @@ import {
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
   readStudioAdmission,
   type StudioAdmissionRecord,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
   readStoreDriverAttestation,
   readStoreDriverGoodRollout,
   type StoreDriverAttestationRecord,
@@ -194,6 +200,7 @@ import {
   scopesSwitchedOffFor,
   switchRecordStatesOf,
   switchRecordsOf,
+  switchedOffByOf,
   switchesBackfillSqlOf,
   switchesDdlOf,
   switchesTableExists,
@@ -1774,8 +1781,12 @@ const DIRECTORY_DDL = `
   ${OUTSIDE_CONNECTOR_RELEASES_DDL}
   -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
   ${SCOPE_STUDIO_ADMISSIONS_DDL}
+  -- K-70: the row before each provision receipt, and each scope's newest receipt or switch.
+  ${PASS_RECEIPT_RECORDS_DDL}
   -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
   ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+  -- K-70: the fleet walk's passes the last confirming walk is judged from.
+  ${WIRE_WALK_PASSES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -9297,6 +9308,16 @@ export class ControlPlaneDO extends DurableObject {
     return [...switchRecordsOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
+  /** K-70: who switched each subject of one kind off on one scope, why and when, from the record — the status read's explanation. */
+  switchedOffByOf(
+    kind: SwitchKind,
+    tenantId: string,
+    scopeId: string,
+  ): [string, { actor: string; reason: string; at: string }][] | Promise<[string, { actor: string; reason: string; at: string }][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'switchedOffBy', switchKind: kind, scopeId });
+    return [...switchedOffByOf(this.kernelSql, kind, tenantId, scopeId)];
+  }
+
   /** #2045: each record row's position and fence, by subject, read together — `switchRecordStatesOf`. */
   switchRecordStatesOf(
     kind: SwitchKind, tenantId: string, scopeId: string,
@@ -9849,9 +9870,19 @@ export class ControlPlaneDO extends DurableObject {
     return readStoreDriverGoodRollout(this.kernelSql, driver, seq);
   }
 
+  /** The fleet walk's kept passes, newest first, from their own record (K-70). */
+  wireWalkPasses(limit: number): WireWalkPassRecord[] {
+    return readWireWalkPasses(this.kernelSql, limit);
+  }
+
   /** A scope's newest studio admission, from its own record (K-70). */
   studioAdmission(tenantId: string, scopeId: string): StudioAdmissionRecord | null {
     return readStudioAdmission(this.kernelSql, tenantId, scopeId);
+  }
+
+  /** The row before a provision receipt on its install, from its own record (K-70). */
+  passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): PassReceiptPriorRecord | null {
+    return readPassReceiptPrior(this.kernelSql, tenantId, scopeId, receiptAdminId);
   }
 
   /** Outside connector releases' own records, as the filter confines them (K-70). */

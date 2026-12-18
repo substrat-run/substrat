@@ -10,8 +10,10 @@ import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
+import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
+import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
@@ -3169,6 +3171,14 @@ export interface HostAdmin {
    */
   studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
+   * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
+   * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
+   * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
+   * admin log, which may keep only a window: what the parity reading judges a pass receipt's kind from.
+   * Access-logged (K-24).
+   */
+  passReceiptPrior?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
+  /**
    * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
    * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.
    * The caller installs nothing whose row was not written. Optional: a host without it installs nothing.
@@ -3207,6 +3217,13 @@ export interface HostAdmin {
    * its own record, never from the admin log, which may keep only a window (K-70). Access-logged (K-24).
    */
   wireDownChannel?(actor: PlatformActorId): Promise<WireDownChannelRecord | null>;
+  /**
+   * K-70: the fleet walk's rows that the last confirming walk is judged from (`WireWalkPassRecord`),
+   * newest first, at most `limit` (1 to `WIRE_WALK_PASSES_READ_MAX`, else a `RangeError`). Read from
+   * their own record, which keeps every pass that is not a dry run since the newest row the judgement
+   * stops at, never from the admin log, which may keep only a window. Access-logged (K-24).
+   */
+  wireWalkPasses?(actor: PlatformActorId, limit: number): Promise<WireWalkPassRecord[]>;
   /**
    * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
    * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
