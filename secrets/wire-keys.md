@@ -253,6 +253,14 @@ the report echoes it back. Each page lists its scripts and four lists of blocker
 page, from the start of the fleet, lists a blocker for it. Every reason is a fixed sentence, naming at
 most a setting or a vertical, never a key, a key id or a tenant.
 
+- **The faults (`faults`).** The first page says which script and version wrote the `fault` lines in
+  `counts`, over the same window and at most a day: each row's kind, its time buckets, and what the
+  entry did with the call (`answer`): `handed-on` to the app, or `503` before the app ran. Advisory: no
+  gate reads it. It is one query, so read its marks first: `sampled` means every number is an estimate,
+  `complete: false` that some may be missing, and `unread` that nothing was read, which is never none.
+  Ask for a window alone, `-d '{"faults": {"hours": 1, "until": "<ISO 8601 instant>"}}'`, and that one
+  query is all it costs. A shorter window is counted exactly more often than a long one, and the same
+  clock a day earlier shows whether a number is new. The rows name scripts: do not paste them in public.
 - **Unknown blocks.** A script with no record, one the walk holds, and one it could not verify are
   `unknown`, and block every gate. Release or push them again, then walk and confirm.
 - **Confirmed.** A record is trusted as current only when it was written after the last applied
