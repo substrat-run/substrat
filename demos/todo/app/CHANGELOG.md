@@ -1,5 +1,13 @@
 # @substrat-run/demo-todo-app
 
+## 0.1.87
+
+### Patch Changes
+
+- Updated dependencies [db4701d]
+  - @substrat-run/ui@0.5.1
+  - @substrat-run/elements@0.11.28
+
 ## 0.1.86
 
 ### Patch Changes

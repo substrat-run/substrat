@@ -89,6 +89,9 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
     'D-83 (#3530): every write of an environment, with its admin row. It reads the app’s scopes, which are the same tenant’s; the two ' +
     'versions a serve is judged between are G’s, read before the object is asked.'),
   row('applyMembership', TENANT, 'tenant'),
+  row('copyScopeMembership', TENANT, 'tenant', 'none',
+    'K-82, after the rfc: the rollback copy of a scope’s own roles into the tenant’s roles, with the position it applied. ' +
+    'Refused for a cut-over tenant until a family carries `_substrat_membership_copies` (see its placement).'),
   row('revokeAndFence', TENANT, 'tenant'),
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
   row('audited', TENANT, 'tenant', 'none', 'Findings. Callers: `AUDITED_CALLERS`.'),
@@ -120,6 +123,8 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordSweepRun', ROLLUPS, 'tenant', 'none', 'The cadence guard’s last row in D; history to L.'),
 
   row('recordStaleScopes', REPORTS, 'registry', 'none', 'Computed from the index and Analytics Engine (rfc §8.2).'),
+  row('recordWireWalk', REPORTS, 'registry', 'none',
+    'K-70: a fleet walk pass’s admin row and the down channel’s own record (`_substrat_wire_down_channel`), caught up from it in one unit.'),
 
   row('bindHostnameInDirectory', HOSTNAMES, 'both', 'intent-first', 'Claim and confirm in G, bind in D (rfc §7.3).'),
   row('auditedHostnameUpdate', HOSTNAMES, 'both', 'intent-first', 'A change of scope or surface re-claims in G under the new crossing; issuance state is D’s alone.'),
@@ -168,7 +173,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),
-  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'setDirectoryLakeCapture'].map((m) =>
+  ...['ackDirectoryOutbox', 'advanceDirectoryLakeBackfill', 'advanceDirectoryLakeArchiveBackfill', 'setDirectoryLakeCapture'].map((m) =>
     row(m, 'writeAndAudit → each object’s outbox (#3403)', 'both', 'none', 'K-70 shipping: every object ships its own outbox, so it runs in whichever holds it.')),
   row('pruneDirectoryLakeWindow', 'writeAndAudit → each object’s window (#3406)', 'both', 'none',
     'K-70: the prune to the window runs in each object over the data sets it holds, once the lake holds them.'),

@@ -439,6 +439,30 @@ describe('the readiness report', () => {
     expect((await report(app)).first.confirmation).toMatchObject({ status: 'confirmed' });
   });
 
+  it('keeps the last confirming walk once the admin log no longer holds its rows, and reads unknown on a host with no record of it (K-70)', async () => {
+    const app = appWith(fleet());
+    await vertical(app, 'ready-pruned');
+    await confirmWalk(app);
+    const confirmed = (await report(app)).first.confirmation;
+    expect(confirmed).toMatchObject({ status: 'confirmed' });
+    // The window prunes the walk's rows; its own record keeps what the judgement reads.
+    const directory = new Database(join(dir, '_directory.sqlite'));
+    const pruned = directory.prepare(`DELETE FROM _substrat_admin_log WHERE action = 'walkWireAuth'`).run();
+    directory.close();
+    expect(pruned.changes).toBeGreaterThan(0);
+    expect((await report(app)).first.confirmation).toEqual(confirmed);
+    // A host without the record: unknown, never confirmed.
+    const admin = { ...host.admin, wireWalkPasses: undefined };
+    const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });
+    const without = createControlPlaneApi({
+      host: bare,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
+      wireUpload: fleet(),
+    });
+    expect((await report(without)).first.confirmation).toEqual({ status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' });
+  });
+
   it('a key drop: the key still listed, still trusted, the key in use missing, a confirming walk from before; then clean once walked and confirmed', async () => {
     const before = fleet([keys.router[0]!, keys.router[1]!]);
     const v = await vertical(appWith(before), 'ready-drop');
@@ -734,13 +758,18 @@ describe('the readiness report', () => {
         complete: true,
       }),
       wireDeploymentCounts: async ({ since, until }: { since: string; until: string }) => (read.traffic++, { since, until, rows: [], sampled: false, complete: true }),
+      wireFaults: async () => ({ points: [], sampled: false, complete: true }),
     } as unknown as ObservabilityReader;
     const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => at }));
     await vertical(app, 'flip-cached');
     read.fleet = read.traffic = 0;
     const pass = async () => {
       expect((await post(app, '/wire-auth/walk', { limit: 50 })).status).toBe(200);
-      expect((await post(app, '/wire-auth/readiness', { limit: 50 })).status).toBe(200);
+      const res = await post(app, '/wire-auth/readiness', { limit: 50 });
+      expect(res.status).toBe(200);
+      // The faults are read up to where the counts end, kept counts included: one window, not two.
+      const { counts, faults } = (await res.json()) as { counts: { since: string; until: string }; faults: { since: string; until: string } };
+      expect([faults.since, faults.until]).toEqual([counts.since, counts.until]);
     };
     await pass();
     // The window's two hours, read once; the page's scripts, once.

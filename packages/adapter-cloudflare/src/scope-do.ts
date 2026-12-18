@@ -147,7 +147,21 @@ import {
   grantEntityShapeOnceIn,
   grantEntityShapeUnheldIn,
   topUpEntityGrantShapes,
+  applyScopeMembershipIn,
+  scopeMembershipStateIn,
+  withoutTenantRoles,
+  scopeMembershipTakenIn,
+  byCheckedNode,
+  EXECUTOR_OWED_LIMIT,
+  type ExecutorOwed,
   applyScopeRoleChange,
+  recordScopeMembership,
+  scopeRoleTupleOf,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
+  type ScopeMembershipState,
+  type ScopeMembershipWrite,
+  type ScopeRoleWriter,
   changeScopeRole,
   revokeScopeRoles,
   scopeRoleHolders,
@@ -485,6 +499,8 @@ import {
   stampReleased,
   type ImportHandler,
   applyContractBindings,
+  personalWithheldFrom,
+  withoutPersonal,
   boundOfferedKeys,
   PERSON_CONTRACT_OFFER,
   boundToPeerDeclarations,
@@ -514,6 +530,7 @@ import {
   COPY_ORIGIN_DDL,
   ENTITY_STATE_MOVES_DDL,
   SWITCH_FENCES_DDL,
+  SCOPE_MEMBERSHIP_DDL,
   TABLE_OWNERS_DDL,
   assertMigrationLeavesLedgerAlone,
   recordOwnershipSteps,
@@ -1306,6 +1323,7 @@ const KERNEL_DDL = `
     pending TEXT NOT NULL
   );
   ${SWITCH_FENCES_DDL}
+  ${SCOPE_MEMBERSHIP_DDL}
   ${TABLE_OWNERS_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_tuples (
     subject TEXT NOT NULL,
@@ -2361,12 +2379,20 @@ export function defineScopeDO<E = ScopeDoEnv>(
    * Track B (row 27 step 4): `facetMoveWake` is how much of a registered move one wake copies
    * before it pauses at the next page boundary (`budgetMs`, default `FACET_MOVE_WAKE_BUDGET_MS`),
    * and the page size (`maxBytes`, the exporter's default). Only a test gives either.
+   *
+   * K-82: `ownRoles` declares this scope's roles its own, so it effects membership in its own
+   * store. At such a scope every door that gives or takes a person's scope role records, in its own
+   * task, a `membership.roles-changed` event on the person's `membership` entity and a row in the
+   * scope's admin log, and a take raises the person's removal fence to that event's id. A function
+   * of the object's env, read at each write, so a switch in env can turn it on and off. Absent, or
+   * answering false, nothing is recorded, exactly as before.
    */
   options: {
     permissions?: DeclaredPermissions;
     rpc?: 'listed';
     personProfiles?: ScopePersonProfiles<E>;
     facetMoveWake?: FacetMoveWakeOptions;
+    ownRoles?: boolean | ((env: E) => boolean);
   } = {},
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   if (options.rpc !== undefined && options.rpc !== 'listed') throw new Error(`defineScopeDO: unknown rpc '${String(options.rpc)}'`);
@@ -2378,10 +2404,30 @@ export function defineScopeDO<E = ScopeDoEnv>(
       ...(options.permissions === undefined ? {} : { permissions: options.permissions }),
       ...(read === undefined ? {} : { personProfiles: (env: ScopeDoEnv, at: PersonProfileAt) => read(env as unknown as E, at) }),
       ...(options.facetMoveWake === undefined ? {} : { facetMoveWake: options.facetMoveWake }),
+      ...(options.ownRoles === undefined ? {} : { ownRoles: ownRolesOf(options.ownRoles) }),
     },
     'object',
   );
   return options.rpc === 'listed' ? listedScopeObject(Scope) : Scope;
+}
+
+/**
+ * K-82: the writer a tuple RPC records when its caller named none: the RPC as the door, and an actor
+ * saying nobody was named, rather than a guess.
+ */
+function unattributedWriter(door: string): ScopeRoleWriter {
+  return { door, actor: 'unattributed' };
+}
+
+/**
+ * K-82: who writes a person's scope role through a tuple RPC, and the tenant they write it for. The
+ * tenant is the door's, since a scope provisioned through the directory holds no receipt naming it.
+ */
+export type TupleRoleWriter = ScopeRoleWriter & { tenantId?: string };
+
+/** K-82: `defineScopeDO`'s `ownRoles`, as the class reads it: a function of the object's env. */
+function ownRolesOf<E>(declared: boolean | ((env: E) => boolean)): (env: ScopeDoEnv) => boolean {
+  return typeof declared === 'function' ? (env) => declared(env as unknown as E) === true : () => declared;
 }
 
 /**
@@ -2415,7 +2461,13 @@ function scopeClass(
   modules: ModuleRegistration[],
   bareOps: Record<string, OperationHandler<never, unknown>>,
   // A facet is given no `personProfiles`: its env is empty, so nothing it holds reaches the copy.
-  options: { permissions?: DeclaredPermissions; personProfiles?: ScopePersonProfiles; facetMoveWake?: FacetMoveWakeOptions },
+  options: {
+    permissions?: DeclaredPermissions;
+    personProfiles?: ScopePersonProfiles;
+    facetMoveWake?: FacetMoveWakeOptions;
+    /** K-82: whether this scope's roles are its own, read from the object's env at each write. */
+    ownRoles?: (env: ScopeDoEnv) => boolean;
+  },
   runtime: ScopeRuntime,
 ): new (ctx: DurableObjectState, env: ScopeDoEnv) => DurableObject<ScopeDoEnv> {
   const facetMoveWake = { budgetMs: FACET_MOVE_WAKE_BUDGET_MS, ...options.facetMoveWake };
@@ -2841,16 +2893,22 @@ function scopeClass(
       )[0]?.id;
       if (highestIntent) this.mintIntentId.seedFrom(highestIntent);
 
-      const controlPlane = this.controlPlaneReader();
       // #2263: a peer holds only what this code's declaration names, whatever the tuples say. The
       // union is this class's code-time module set, so a promote (new code) is a new union.
-      this.checker = this.checkerOver(controlPlane);
+      this.checker = this.checkerOver();
     }
 
-    /** The checker over one reader: the object's own, or a recorded read's, whose reader marks the directory (#4361 row 6). */
-    private checkerOver(controlPlane: ControlPlaneReader): PermissionChecker {
+    /**
+     * The checker over the object's own reader, or a recorded read's, whose reader marks the directory
+     * (#4361 row 6). K-82: two evaluators, picked by the node a check asks at. Inside the scope a
+     * person's tenant-node role confers nothing when the scope's roles are its own; at the tenant
+     * node that role is the node's own, so it answers there.
+     */
+    private checkerOver(outside?: (what: string) => void): PermissionChecker {
+      const over = (tenantRoles: 'own-roles' | 'keep') =>
+        createDoTupleChecker({ scopeSql: this.sql, controlPlane: this.controlPlaneReader(outside, tenantRoles) });
       return boundToPeerDeclarations(
-        createDoTupleChecker({ scopeSql: this.sql, controlPlane }),
+        byCheckedNode(over('own-roles'), over('keep')),
         () => this.peers,
         // App contracts step 5: a bound install holds the keys its live markers open here.
         (caller) => boundOfferedKeys(this.switchSql(), this.offers, caller),
@@ -3560,6 +3618,44 @@ function scopeClass(
       );
     }
 
+    /** K-82: whether this scope's roles are its own (`defineScopeDO`'s `ownRoles`), read now. */
+    private ownsRoles(): boolean {
+      return options.ownRoles?.(this.env) === true;
+    }
+
+    /**
+     * K-82: run `write` as one unit when this scope's roles are its own, so the role, its event, its
+     * admin row and the fence commit together or not at all; as it always ran otherwise.
+     */
+    private inRoleUnit<T>(write: () => T): T {
+      return this.ownsRoles() ? this.revision.transactionSync(write) : write();
+    }
+
+    /**
+     * K-82: at a scope whose roles are its own, the record a write of one person's scope roles
+     * leaves, in the caller's task (`recordScopeMembership`): the event, the admin rows and, on a
+     * take, the fence. Nothing at any other scope. `tenantId` is the door's, or else the receipt's;
+     * a scope naming neither refuses, since an event names its tenant.
+     */
+    private recordMembershipHere(tenantId: string | null, scopeId: string, write: ScopeMembershipWrite): void {
+      if (!this.ownsRoles()) return;
+      const tenant = tenantId ?? this.provisionedFor();
+      if (!tenant) {
+        throw substratError('conflict', `scope ${scopeId} declares its roles its own and names no tenant: provision it before writing a role in it`);
+      }
+      recordScopeMembership(
+        this.switchSql(),
+        {
+          tenantId: tenant as TenantId,
+          scopeId: scopeId as ScopeId,
+          now: new Date().toISOString(),
+          mintEventId: (ms) => this.mintEventId(ms),
+          version: this.env.SUBSTRAT_VERSION_ID ?? null,
+        },
+        write,
+      );
+    }
+
     /** #1738: the tenant this scope's `provisioned_for` receipt names, or null; read without migrating. */
     private provisionedFor(): string | null {
       return this.hasTable('_substrat_meta') ? this.metaValue(PROVISIONED_FOR_KEY) : null;
@@ -4155,16 +4251,55 @@ function scopeClass(
       relation: string,
       object: string,
       expiresAt: string | null,
+      /** K-82: who wrote it, for the record a scope role leaves at a scope whose roles are its own. */
+      writer?: TupleRoleWriter,
     ): Promise<DoReply<null>> {
-      return replyOf(() => this.queue.enqueue(() => {
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
         writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt });
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (role) {
+          this.recordMembershipHere(writer?.tenantId ?? null, role.scopeId, {
+            ...(writer ?? unattributedWriter('writeTuple')),
+            principal: role.principal,
+            granted: [role.roleKey],
+            revoked: [],
+            take: false,
+          });
+        }
         return null;
-      }));
+      })));
+    }
+
+    /**
+     * K-82: `writeTuple` of one person's scope role, made only when their latest membership record
+     * here is not a take (`scopeMembershipTakenIn`), judged in the same unit as the write. Answers
+     * that record's id, having written nothing, when it is (`HostAdmin.seatScopeRoleUnlessRemoved`).
+     */
+    async writeRoleTupleUnlessRemoved(
+      subject: string, relation: string, object: string, writer: TupleRoleWriter,
+    ): Promise<DoReply<string | null>> {
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (!role) throw substratError('validation_failed', 'writeRoleTupleUnlessRemoved writes one person\'s role at this scope');
+        const taken = scopeMembershipTakenIn(this.switchSql(), principalId.parse(role.principal));
+        if (taken) return taken;
+        writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt: null });
+        this.recordMembershipHere(writer.tenantId ?? null, role.scopeId, {
+          ...writer,
+          principal: role.principal,
+          granted: [role.roleKey],
+          revoked: [],
+          take: false,
+        });
+        return null;
+      })));
     }
 
     /** An older ScopeDO refuses this new RPC before the audited coordinator changes a tuple. */
-    async writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null): Promise<DoReply<null>> {
-      return this.writeTuple(subject, relation, object, expiresAt);
+    async writeTupleAndAuditIntent(
+      subject: string, relation: string, object: string, expiresAt: string | null, writer?: TupleRoleWriter,
+    ): Promise<DoReply<null>> {
+      return this.writeTuple(subject, relation, object, expiresAt, writer);
     }
 
     /**
@@ -4435,8 +4570,15 @@ function scopeClass(
 
     /** Tombstone a scope tuple (K-21) — the row stays, the walk skips it. Returns
      *  whether anything changed so a repeat revoke is a silent no-op. */
-    async revokeTuple(subject: string, relation: string, object: string, at: string): Promise<boolean> {
-      return this.queue.enqueue(() => {
+    async revokeTuple(
+      subject: string,
+      relation: string,
+      object: string,
+      at: string,
+      /** K-82: who took it, for the record a scope role leaves at a scope whose roles are its own. */
+      writer?: TupleRoleWriter,
+    ): Promise<boolean> {
+      return this.queue.enqueue(() => this.inRoleUnit(() => {
         const before = this.sql
           .exec(
             `SELECT 1 FROM _substrat_tuples
@@ -4446,21 +4588,34 @@ function scopeClass(
             object,
           )
           .toArray();
-        if (before.length === 0) return false;
-        this.sql.exec(
-          `UPDATE _substrat_tuples SET revoked_at = ?
-           WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
-          at,
-          subject,
-          relation,
-          object,
-        );
-        return true;
-      });
+        const changed = before.length > 0;
+        if (changed) {
+          this.sql.exec(
+            `UPDATE _substrat_tuples SET revoked_at = ?
+             WHERE subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+            at,
+            subject,
+            relation,
+            object,
+          );
+        }
+        // K-82: a take is recorded, and raises the fence, whether or not anything was held.
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (role) {
+          this.recordMembershipHere(writer?.tenantId ?? null, role.scopeId, {
+            ...(writer ?? unattributedWriter('revokeTuple')),
+            principal: role.principal,
+            granted: [],
+            revoked: changed ? [role.roleKey] : [],
+            take: true,
+          });
+        }
+        return changed;
+      }));
     }
 
-    async revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string): Promise<boolean> {
-      return this.revokeTuple(subject, relation, object, at);
+    async revokeTupleAndAuditIntent(subject: string, relation: string, object: string, at: string, writer?: TupleRoleWriter): Promise<boolean> {
+      return this.revokeTuple(subject, relation, object, at, writer);
     }
 
     /** The scope-local entitlement gate (#304): what `invoke` and `readTogether` ask before an operation runs. */
@@ -4653,7 +4808,11 @@ function scopeClass(
         }
         const result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
         noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
-        return result;
+        // D-89 (row 14 step 3-3): a person's read through a bound app whose use takes no personal data.
+        const withheld = delegated?.via !== undefined
+          ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+          : null;
+        return withheld ? withoutPersonal(result, withheld) : result;
       };
       const rows = new Map<string, number>();
       let rowsNow: () => number = () => 0;
@@ -5405,6 +5564,13 @@ function scopeClass(
             ceiling = delegationCeilingOf(keyedDelegation);
           }
         }
+        // D-89 (row 14 step 3-3): the personal fields a bound app whose use takes none is answered without.
+        const withheldPersonal =
+          verticalCaller !== undefined
+            ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, verticalCaller, operation, { via: false })
+            : delegated?.via !== undefined
+              ? personalWithheldFrom(this.switchSql(), this.peers, this.offers, delegated.via, operation, { via: true })
+              : null;
         // #1672: the secrets this call mints — withheld from its idempotency recording, and
         // what the tripwire on its writes looks for.
         const minted: string[] = [];
@@ -5574,6 +5740,8 @@ function scopeClass(
             // Process holds: the pure adapter's watch on a write that announces nothing (`process.ts`).
             const heldWatch = watchHeldTarget(doSpineSql(this.sql), target, operation, parsed, ctx.now(), processPass, answers);
             result = await (handler as OperationHandler<unknown, unknown>)(ctx, parsed);
+            // Before it is recorded, so a replay to the same caller is the same answer.
+            if (withheldPersonal !== null) result = withoutPersonal(result, withheldPersonal);
             // #2387: the pure adapter's record, through the same kernel function.
             noteUncheckedCompletion(ctx, operation, checks, this.operationCheckHeld.has(operation));
             stamps?.assertHeld(ctx, operation);
@@ -8861,6 +9029,8 @@ function scopeClass(
       caller: PrincipalId,
       assignee: PrincipalId,
       roleKey: string,
+      /** K-82: who writes, with the calling view's attribution; absent, the door and the caller alone. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | null | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -8868,7 +9038,12 @@ function scopeClass(
         if (refused) return { refused };
         const bound = await this.assignmentBound({ kind: 'principal', id: caller }, tenantId, scopeId, roleKey);
         if (bound?.covered) {
-          applyScopeRoleChange(this.switchSql(), scopeId, assignee, { revoke: [], grant: roleKey }, new Date().toISOString());
+          this.inRoleUnit(() => {
+            applyScopeRoleChange(this.switchSql(), scopeId, assignee, { revoke: [], grant: roleKey }, new Date().toISOString());
+            this.recordMembershipHere(tenantId, scopeId, {
+              ...(writer ?? { door: 'assignScopeRoleBounded', actor: caller }), principal: assignee, granted: [roleKey], revoked: [], take: false,
+            });
+          });
         }
         return bound;
       });
@@ -8886,6 +9061,8 @@ function scopeClass(
      */
     async changeScopeRoleBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId, from: string, to: string,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<Coverage | 'not-held' | 'unknown-to' | { refused: string }> {
       await this.ensureMigrations();
       return this.queue.enqueue(async () => {
@@ -8895,6 +9072,10 @@ function scopeClass(
         return changeScopeRole(
           this.switchSql(), scopeId, principal, from, to, new Date().toISOString(), this.roleBound(caller, tenantId, scopeId),
           (run) => this.revision.transactionSync(run),
+          // K-82: the role it takes raises the fence, in the same transaction as the move.
+          (change) => this.recordMembershipHere(tenantId, scopeId, {
+            ...(writer ?? { door: 'changeScopeRoleBounded', actor: caller }), principal, granted: change.granted, revoked: change.revoked, take: change.revoked.length > 0,
+          }),
         );
       });
     }
@@ -9034,14 +9215,58 @@ function scopeClass(
     /** The kernel's `revokeScopeRoles` in one serialized scope task (#1150). */
     async revokeScopeRolesBoundedFor(
       tenantId: TenantId, scopeId: ScopeId, caller: PrincipalId, principal: PrincipalId,
+      /** K-82: as `assignScopeRoleBoundedFor`'s. */
+      writer?: ScopeRoleWriter,
     ): Promise<{ coverage: Coverage; revoked: string[] }> {
       await this.ensureMigrations();
       return this.queue.enqueue(() =>
         revokeScopeRoles(
           this.switchSql(), scopeId, principal, new Date().toISOString(), this.roleBound(caller, tenantId, scopeId),
           (run) => this.revision.transactionSync(run),
+          // K-82: recorded, and the fence raised, even when the person held nothing here.
+          (change) => this.recordMembershipHere(tenantId, scopeId, {
+            ...(writer ?? { door: 'revokeScopeRolesBounded', actor: caller }), principal, granted: [], revoked: change.revoked, take: true,
+          }),
         ),
       );
+    }
+
+    /**
+     * K-82: a scope-level membership executor's add or removal, as ONE task of this scope
+     * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. A scope whose roles
+     * are not its own answers `notOwn` and writes nothing, whatever the coordinator believed.
+     */
+    async applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async (): Promise<ScopeMembershipResult> => {
+        if (!this.ownsRoles()) return { applied: false, notOwn: true };
+        return applyScopeMembershipIn(
+          {
+            sql: this.switchSql(),
+            stamp: {
+              tenantId,
+              scopeId,
+              now: new Date().toISOString(),
+              mintEventId: (ms) => this.mintEventId(ms),
+              version: this.env.SUBSTRAT_VERSION_ID ?? null,
+            },
+            bound: this.roleBound(principalId.parse(change.boundedBy), tenantId, scopeId),
+            // The person's door's own refusal: a reserved key, or a role of another scope type.
+            refusal: (roleKey) => this.reservedRoleRefusalFor(tenantId, roleKey, 'person'),
+            atomically: (run) => this.revision.transactionSync(run),
+          },
+          change,
+        );
+      });
+    }
+
+    /**
+     * K-82's rollback copy reads a person's scope roles here and their position together, in one task
+     * of this scope (`scopeMembershipStateIn`), so the copy names the state as of its position.
+     */
+    async scopeMembershipStateFor(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<ScopeMembershipState> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async () => scopeMembershipStateIn(this.switchSql(), scopeId, new Date().toISOString(), principalId.parse(principal)));
     }
 
     /** The caller's bound per role at the scope; `null` for a role the tenant does not define. */
@@ -11448,6 +11673,26 @@ function scopeClass(
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).
       await this.wakeForPlatformIntent('sweep-runs');
       return id;
+    }
+
+    /**
+     * K-82's switch-off read: the events of `eventType` emitted here that `deliveryId` has not
+     * delivered, oldest first, at most `limit`: no journal row yet, retrying, or terminal with an error.
+     */
+    executorOwed(deliveryId: string, eventType: string, limit: number): ExecutorOwed[] {
+      const rows = this.sql
+        .exec(
+          `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+           LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+           WHERE o.type = ? AND ${emittedHere('o.')}
+             AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+           ORDER BY o.id LIMIT ?`,
+          deliveryId,
+          eventType,
+          Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT)),
+        )
+        .toArray() as unknown as { id: string; attempts: number | null; error: string | null; next_attempt_at: string | null }[];
+      return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
     }
 
     /** Executor deliveries that exhausted their attempts. */
@@ -14322,7 +14567,7 @@ function scopeClass(
       // D-96 (#3436): the roles a person holds for this one call, read from this scope's definitions.
       const carried = delegation?.roles;
       // #4361 row 6: a recorded read's checker reads the directory through a reader that marks it.
-      const ownChecker = recorder ? this.checkerOver(this.controlPlaneReader(outside)) : this.checker;
+      const ownChecker = recorder ? this.checkerOver(outside) : this.checker;
       const checker = carried !== undefined && carried.length > 0 && subject.kind === 'principal' && !systemActor
         ? withCallRoles(ownChecker, { principal, scopeId }, () =>
             callRolesOf(carried, (key) => this.controlPlaneReader(outside).getRole(tenantId, key)))
@@ -14956,6 +15201,12 @@ function scopeClass(
     private controlPlaneReader(
       /** #4361 row 6: told just before a value is read from the directory, and may stop the read there. */
       outside?: (what: string) => void,
+      /**
+       * K-82: `'own-roles'` (the default) drops a person's tenant-node roles when this scope's roles
+       * are its own, for a check inside the scope; `'keep'` reads them as they are, for a check at
+       * the tenant node, where they are that node's own.
+       */
+      tenantRoles: 'own-roles' | 'keep' = 'own-roles',
     ): ControlPlaneReader {
       const pick = (): ControlPlaneReader => {
         const call = this.permissionSource() === 'local' ? null : this.directoryCall();
@@ -14988,7 +15239,13 @@ function scopeClass(
         };
       };
       return {
-        tenantTuples: (tenantId, subject, relationPrefix) => pick().tenantTuples(tenantId, subject, relationPrefix),
+        // K-82: at a scope whose roles are its own, a person's tenant-node role confers nothing.
+        tenantTuples: (tenantId, subject, relationPrefix) => {
+          const rows = pick().tenantTuples(tenantId, subject, relationPrefix);
+          if (tenantRoles === 'keep' || !this.ownsRoles()) return rows;
+          // A directory RPC answers a workerd RPC promise, which is not an `instanceof Promise`.
+          return Array.isArray(rows) ? withoutTenantRoles(rows) : Promise.resolve(rows).then(withoutTenantRoles);
+        },
         getRole: (tenantId, key) => pick().getRole(tenantId, key),
         listEntitlements: (tenantId) => pick().listEntitlements(tenantId),
       };

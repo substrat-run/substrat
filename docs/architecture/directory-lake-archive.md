@@ -1,0 +1,199 @@
+---
+status: building
+layer: plan
+description: The admin log's whole archive in the lake, sealed per owner; how a directory proves the archive holds every admin row; and the runbook for switching it on, which is a person's step.
+---
+
+# The admin log's whole archive in the lake
+
+> **Target architecture — this document describes one part of the target.** Whether each part of the
+> directory's move to the lake is decided, and how much of it is built, is in
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale).
+
+The directory ships its admin log to the lake (K-70,
+[the record](../decisions/K-070-data-that-grows-with-tenants-times-time-leaves-the-sqlite-objects-each-object-keeps-a-bounded-recent-window.md)).
+What leaves is a projection: an admin row's `before` and `after` keep only the fields each action names,
+because the rest can carry names, external ids and typed text that no erasure reaches once it is in a
+lake file (#3481). So the lake's copy is not the record, and the owner decided on 2026-12-08 that the
+directory keeps every admin row until the lake holds a whole archive of it.
+
+This is that archive, the proof it is whole, and the window that may follow it. The archive deletes
+nothing from the directory. The window does, behind switches that are off in every environment, and
+its length is the owner's choice.
+
+## What the archive is
+
+With the control plane's `DIRECTORY_LAKE_ADMIN_ARCHIVE=on`, each admin row the pass ships carries,
+beside its projection, the whole source row sealed under its owner's archive key (`_archive`,
+`packages/kernel/src/directory-lake-archive.ts`):
+
+- **One key per owner.** A tenant's rows (`tenant:<id>`) under its own key, the rows that name no
+  tenant under the platform's. The keys live in the directory (`_substrat_admin_archive_keys`), wrapped
+  by the host's `SecretBox`, the same box the per-subject erasure keys use (#37).
+- **Shredded per owner.** `HostAdmin.shredAdminArchive` destroys one owner's key and keeps a tombstone,
+  audited in both logs: every archived row of that owner, in every lake file that holds it, is
+  unreadable for good, and no later row is sealed readable.
+- **As long as the tenant.** The owner decided on 2026-12-17 that a tenant's archive lives as long as
+  the tenant. `reapTenant`, the irreversible last step of a tenant's deletion, destroys the tenant's
+  key in the same transaction and keeps the tombstone. The platform's key is shredded by no path.
+- **Never shipped half.** A batch the host cannot seal ships nothing and stays queued.
+
+## How the directory knows the archive is whole
+
+Turning the archive on seals what the pass ships from then on. The rows the directory held before went
+to the lake as projections, so the archive has a record of its own, beside the capture's
+(`_substrat_directory_archive`), and a walk of its own:
+
+| | The capture's backfill | The archive's backfill |
+|---|---|---|
+| Walks | the rows written before the data set's capture began | the admin rows written before the archive began |
+| Ships | each row's projection | each row's projection, and the whole row sealed under its owner's key |
+| Mark | `_substrat_directory_capture` | `_substrat_directory_archive` |
+| Receipt | one `backfillDirectoryLake` admin row a page | one `backfillAdminArchive` admin row a page |
+
+The archive's record follows the switches, in the same transaction as the capture's
+(`setDirectoryLakeCapture`):
+
+- It exists only while the archive is on **and** the admin log captures. With either off, the rows
+  written meanwhile reach the lake without their sealed copy, or not at all, so the record is dropped.
+- Switched on again, it starts again: `backfillUntil` is the admin log's last row at that moment, and
+  the walk begins at row 0.
+- A reconcile that does not mention the archive leaves its record as it is.
+
+The admin log's prune verdict (`directoryLakePruneVerdict`, read by the prune itself and by the census)
+then refuses `not-archived` until the archive's walk has reached its end (`archivedAt`). The data sets
+other than the admin log are untouched.
+
+**What the directory cannot see.** The census asks the lake whether it holds each key a prune would
+delete. It does not yet ask whether the version the lake holds carries `_archive`. A lake that
+committed the projection of a row and not its sealed version would pass. That check is on the target
+row's Missing list.
+
+## Runbook: switching the archive on
+
+**This is a person's step, in each environment, and has not been run anywhere.** It copies admin rows,
+sealed, into the lake. It deletes nothing from the directory, and every step can be stopped and
+resumed. Run it in TEST first and read the result before PROD.
+
+**Every command names its environment.** The script's defaults are PROD's, so a command written
+without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
+
+| Environment | `<env>` |
+|---|---|
+| TEST | `--file secrets/platform.test.env --cp https://console-test.substrat.net` |
+| PROD | `--file secrets/platform.prod.env --cp https://console.substrat.net` |
+
+1. **Preconditions.** The control plane binds the directory lake stream, and `admin_log` captures (it
+   is in the capture default). Its own capture backfill has finished:
+   `node scripts/directory-lake-backfill.mjs <env> --dataset admin_log` prints `(backfilled at …)` on
+   the `admin_log` line. `(not backfilled)` or `(not capturing)` means stop here. The census says the
+   same: `GET /api/directory-lake/census?dataset=admin_log` answers a non-null `verdict.backfilledAt`.
+2. **Switch it on.** Set `DIRECTORY_LAKE_ADMIN_ARCHIVE=on` on the control plane through a reviewed
+   change and deploy. The next pass records the archive (a `setDirectoryLakeCapture` admin row with
+   `archive: enabled`) and ships every admin row from then on with its sealed copy.
+   - If the pass logs a refusal to seal, the host's `SecretBox` has no key: the admin rows stay queued,
+     nothing ships. Switch it off again and fix the box first.
+3. **Dry run of the walk.** `node scripts/directory-lake-backfill.mjs <env> --archive`. It reports how
+   many admin rows the walk would ship and the span of their times. A `409` saying the archive is off
+   means step 2's pass has not run yet.
+4. **The walk.** `node scripts/directory-lake-backfill.mjs <env> --archive --apply`. It resumes where
+   the directory says the last page ended, so an interrupted run is finished by running it again. Each
+   page leaves a `backfillAdminArchive` admin row, naming the archive record it was read against. A
+   page read before the archive went off and on again is refused rather than recorded against the new
+   record, whose walk starts over.
+5. **Check.** `GET /api/directory-lake/census?dataset=admin_log` (staff). Its `verdict.archivedAt` is set
+   and `verdict.refused` is no longer `not-archived`.
+6. **Open one row.** Before relying on the archive, open one sealed row from the lake with the
+   directory's key and compare it with the directory's own row. There is no staff read for that yet; it
+   is on the Missing list, and until it exists this check is done by hand.
+
+**To stop.** Set the switch back to `off` (or unset it). The next pass drops the archive record; rows
+already in the lake keep their sealed copies, which only the directory's keys open. Switching it on
+again starts a new walk from row 0.
+
+**Not part of this runbook.** A tenant's archive is shredded by its reap, and by nothing else; there is
+no staff route to `shredAdminArchive` yet.
+
+## The admin log's window
+
+Once the archive is whole, the directory may keep only a window of the admin log, the rest being in
+the lake: its projection for every reader, and its whole row sealed for whoever holds the key. The owner
+decided on 2026-12-17: the window is required configuration, unset keeps every row, and it is **35 days**
+once a person switches it on. `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset in every environment, and with
+it unset nothing of the admin log is pruned, whatever else is switched on.
+
+The prune takes the admin log only when every one of these holds, and the pass logs the first that
+does not (`prunableDirectoryDatasets`):
+
+1. `DIRECTORY_LAKE_PRUNE` names `admin_log`. `all` does not count: the switch is set after the census.
+2. `DIRECTORY_LAKE_ADMIN_ARCHIVE=on`.
+3. `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is a whole number of days, at least 35 (the window every other
+   data set keeps) and at most 3650. There is no default.
+4. `DIRECTORY_LAKE_READS` is `on` for `admin_log`, so a staff read of its history turns to the lake for
+   the rows the prune takes. Without a window the admin log's reads stay `compare` under `on`, as
+   before.
+5. **No decision reads the admin log as its own record** (`ADMIN_LOG_RECORD_READERS`). **This one does
+   not hold yet**, so today the admin log is refused here whatever the switches say. One decision asks
+   for the newest row of an action, or walks every row, with no `since` the window would keep, and does
+   not read through the lake:
+
+   | Reader | What it decides from the admin log |
+   |---|---|
+   | `backfillScopeScriptCopies` | each scope's provisioning, binding and serving rows, from which its copies are placed |
+
+   A reader leaves the list when what it decides from has a record of its own that no window prunes,
+   written in the same unit as its admin row. Seven have left it:
+
+   - whether a fleet walk admitted the signed-only down channel, read from `_substrat_wire_down_channel`;
+   - an outside connector release's upload and live approval, from `outside_connector_releases`;
+   - whether a reaped scope was ever let into the studio, from `scope_studio_admissions`, whose record
+     goes with the scope's row;
+   - a store driver's deploy attestations and good rollouts, from `store_driver_attestations` and
+     `store_driver_good_rollouts`;
+   - the passes of the last confirming fleet walk, from `wire_walk_passes`, which keeps only the passes
+     since the newest one the judgement stops at;
+   - the row before each provision receipt, from `pass_receipt_priors`, taken when the receipt is
+     written from each scope's newest receipt or switch (`scope_reconcile_marks`) and kept as long as the
+     log keeps the receipt;
+   - who switched a module's system or peer authority off, why and when, in the scope's status read
+     (`lastSwitchedOffBy`), from the system and peer switch records, which already held the actor, the
+     reason and the time, so this one needed no migration.
+
+   Each record but the switch records is caught up from its admin rows in the unit that writes each row
+   (the kernel's `adminRecordCatchUpsOf` names the actions a record follows), on every start of the
+   directory and after a restore.
+
+Then the kernel's verdict decides, row by row, as for every data set. It deletes nothing unless the
+admin log captures, its capture backfill and the **archive's** backfill have both ended (`not-archived`
+otherwise), and none of its rows older than the cut is still queued. The cut is
+`DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` before now. The history reads and the census's default cut use the
+same window, because the worker hands the pass and the API the same windows.
+
+What a read of a pruned admin row returns is its **projection**: `before` and `after` without the
+fields #3481 drops. The whole row is in the sealed archive, and no staff read opens it yet.
+
+## Runbook: the window
+
+**A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
+They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
+and only after the archive runbook above has ended there.
+
+1. **The list of readers is empty.** Until `ADMIN_LOG_RECORD_READERS` is, the pass logs
+   `not pruning admin_log: decisions still read it as their own record` and the steps below change
+   nothing. Do not start them.
+2. **The length is 35 days** (the owner, 2026-12-17). A different length is the owner's decision again.
+3. **Census, with that length.** `GET /api/directory-lake/census?dataset=admin_log&before=<now − days>`,
+   walked from `after=0` until `done`. Every page must have `missing: []`, and `verdict.refused` must be
+   null. Missing keys mean the lake does not hold rows the prune would delete: stop and find out why.
+4. **Check one sealed row by hand** (the archive runbook's step 6), for a row older than the cut.
+5. **Switch the reads.** `DIRECTORY_LAKE_READS` with `admin_log:on` (in the list form, beside whatever
+   it already names). Deploy and read `GET /admin-log` across the cut: older rows come from the lake.
+6. **Switch the window.** Set `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS=<days>`, and add `admin_log` by name to
+   `DIRECTORY_LAKE_PRUNE`, in one reviewed change. Deploy. The next pass logs either a refusal or
+   `pruned.admin_log` with a count. Each pass deletes at most a pass's batches, oldest first, each with a
+   `pruneDirectoryLake` admin row.
+7. **Watch** the first passes' `pruned.admin_log`, and the console's admin log, for a day.
+
+**To stop.** Unset `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, or take `admin_log` off `DIRECTORY_LAKE_PRUNE`.
+The next pass prunes nothing more of it. Rows already pruned are not brought back: they are in the
+lake, as their projection and, sealed, whole.

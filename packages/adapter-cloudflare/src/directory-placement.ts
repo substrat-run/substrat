@@ -68,6 +68,32 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
       'The release stamped on each outside connector delivery still owed, read by a revoke across every tenant by (provider, digest), ' +
       'as it reads the connections that select a release. Deleted when the delivery settles. Assumed: G, and never mirrored.',
   },
+  // K-70: each outside connector release's own record, where its approvals were read from: platform-wide, as its admin rows are.
+  outside_connector_releases: { to: 'registry', rfc: 'G' },
+  // K-70: a store driver's attestations and good rollouts, platform-wide as the drivers are.
+  store_driver_attestations: { to: 'registry', rfc: 'G' },
+  store_driver_good_rollouts: { to: 'registry', rfc: 'G' },
+  scope_studio_admissions: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'A live scope’s newest studio admission, taken from the admin rows of the tenant holding it and gone with the scope’s row. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
+  scope_reconcile_marks: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'A scope’s newest provision receipt or kill-switch row, taken from the admin rows of the tenant holding it. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
+  pass_receipt_priors: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'The row before each provision receipt the admin log still holds, taken when the receipt is written. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
   scope_sign_in_detached: {
     to: 'tenant',
     rfc: 'not covered (#4134, after the RFC)',
@@ -160,6 +186,10 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   vertical_scope_store_versions: { to: 'registry', rfc: 'G' },
   vertical_scope_store_indexed: { to: 'registry', rfc: 'G' },
   vertical_wire_auth: { to: 'registry', rfc: 'G' },
+  // K-70: the down channel the newest applied fleet walk gave, the fleet's one record (as the walk is).
+  _substrat_wire_down_channel: { to: 'registry', rfc: 'G' },
+  // K-70: the fleet walk's passes, platform-wide as the walk is.
+  wire_walk_passes: { to: 'registry', rfc: 'G' },
   _substrat_connect_links: { to: 'tenant', rfc: 'D' },
   _substrat_impersonations: { to: 'tenant', rfc: 'D' },
   _substrat_system_switches: { to: 'tenant', rfc: 'D' },
@@ -171,6 +201,14 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     ambiguous: 'An erasure owed to a dependent scope of the erased person’s tenant: both scopes are that tenant’s, so D.',
   },
   _substrat_membership_fences: { to: 'tenant', rfc: 'D' },
+  _substrat_membership_copies: {
+    to: 'tenant',
+    rfc: 'not in the rfc (K-82, after it)',
+    ambiguous:
+      'The position of a person’s rollback copy from a scope whose roles are its own, per tenant, scope and person: D, beside ' +
+      'the tenant’s roles it sets. No cut-over family carries it yet, so a cut-over tenant’s copy is refused rather than kept ' +
+      'in two places.',
+  },
   _substrat_findings: { to: 'tenant', rfc: 'D' },
   _substrat_finding_rules: { to: 'tenant', rfc: 'D' },
   _substrat_support_grants: {
@@ -241,6 +279,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: '(not named; #3403’s per-data-set capture switch)',
     ambiguous: 'Added by #3403. Goes with the outbox it switches: assumed one switch per object, set per object.',
   },
+  _substrat_directory_archive: {
+    to: 'both',
+    rfc: '(not named; K-70’s record of where the admin archive began)',
+    ambiguous: 'Added by K-70’s admin archive. Goes with the capture switch it is dropped with: one record per object.',
+  },
   _substrat_admin_archive_keys: {
     to: 'both',
     rfc: '(not named; K-70’s admin archive, one key per owner)',
@@ -257,12 +300,18 @@ const placedIn = (object: DirectoryObjectKind) => (table: string): boolean => {
   return placement.to === object || placement.to === 'both';
 };
 
-/** The table a directory DDL statement builds: a `CREATE TABLE`'s name, or the table an index is on. */
+/**
+ * The table a directory DDL statement builds: a `CREATE TABLE`'s name, the table an index is on, or the
+ * table a trigger fires on (K-70's `scope_studio_admissions_*`, which fire on `scopes`): a trigger is built
+ * where its table is, and one whose body writes another table needs that table placed beside it.
+ */
 export function tableOfStatement(stmt: string): string {
   const table = /^\s*CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
   if (table) return table[1]!;
   const index = /^\s*CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+\S+\s+ON\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
   if (index) return index[1]!;
+  const trigger = /^\s*CREATE\s+TRIGGER\s+IF\s+NOT\s+EXISTS\s+\S+\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+(?:DELETE|INSERT|UPDATE(?:\s+OF\s+[A-Za-z_][A-Za-z0-9_]*(?:\s*,\s*[A-Za-z_][A-Za-z0-9_]*)*)?)\s+ON\s+"?([A-Za-z_][A-Za-z0-9_]*)"?/i.exec(stmt);
+  if (trigger) return trigger[1]!;
   throw new Error(`a directory DDL statement this placement cannot read: ${stmt.slice(0, 120)}`);
 }
 

@@ -6,6 +6,11 @@ import { ADMIN_ARCHIVE_KEYS_DDL, adminArchiveKeyRecords, type DirectoryLakeArchi
 import {
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
+  advanceDirectoryLakeArchiveBackfill,
+  advanceDirectoryLakeBackfill,
+  directoryLakePruneVerdict,
+  pruneDirectoryLakeWindow,
+  readDirectoryLakeBackfill,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   sweepDirectoryLake,
@@ -45,11 +50,12 @@ function directory() {
   const box = webCryptoSecretBox('wrap-1', crypto.getRandomValues(new Uint8Array(32)));
   const keys = () => createSubjectKeys(box, adminArchiveKeyRecords(sql));
   const admin = {
-    setDirectoryLakeCapture: async (_a, ds) => setDirectoryLakeCapture(sql, ds, NOW),
+    setDirectoryLakeCapture: async (_a, ds, options) => setDirectoryLakeCapture(sql, ds, NOW, options),
     directoryOutbox: async (_a, limit, options) => readDirectoryOutbox(sql, limit, options),
     ackDirectoryOutbox: async (_a, upTo, _ref, keep) => ackDirectoryOutbox(sql, upTo, keep),
     sealAdminArchive: async (_a, items) => keys().sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext }))),
     shredAdminArchive: async (_a, owner) => adminArchiveKeyRecords(sql).tombstone(owner, NOW),
+    pruneDirectoryLakeWindow: async (_a, ds, before, limit) => pruneDirectoryLakeWindow(sql, ds, before, limit),
   } as Partial<HostAdmin> as HostAdmin;
   /** Open a shipped row's sealed whole copy with the directory's key, or null where none opens it. */
   const open = async (row: DirectoryLakeRow): Promise<string | null> => {
@@ -132,5 +138,79 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
       expect(shipped).toEqual([]);
       expect(readDirectoryOutbox(d.sql, 10).map((r) => r.rowKey)).toEqual(['A1']);
     }
+  });
+
+  it('records where the archive began, walks the rows before it whole, and holds the admin log\'s prune until that walk ends', () => {
+    const d = directory();
+    const LATER = '2026-12-18T00:00:00.000Z';
+    const CUT = '2026-12-19T00:00:00.000Z';
+    d.link('A1', 'T1');
+    d.link('A2', null);
+    // Captured and backfilled as projections: the prune's other guards hold, so only the archive refuses.
+    setDirectoryLakeCapture(d.sql, ['admin_log'], NOW);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 2, done: true }, NOW);
+    expect(directoryLakePruneVerdict(d.sql, 'admin_log', CUT)).toMatchObject({ archivedAt: null, refused: 'not-archived' });
+    expect(pruneDirectoryLakeWindow(d.sql, 'admin_log', CUT, 10)).toEqual({ pruned: 0, refused: 'not-archived' });
+    expect(() => readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true })).toThrow(/archive is off/);
+
+    d.link('A3', 'T1');
+    const on = setDirectoryLakeCapture(d.sql, ['admin_log'], LATER, { archive: true });
+    expect(on.archive).toBe('enabled');
+    expect(on.current[0]!.archive).toEqual({ since: LATER, backfillUntil: 3, backfillAfter: 0, backfilledAt: null });
+    // A reconcile that does not say keeps the record; only the archive's own switch or the capture's moves it.
+    expect(setDirectoryLakeCapture(d.sql, ['admin_log'], CUT).archive).toBeUndefined();
+
+    d.link('A4', 'T1');
+    const page = readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true });
+    // Up to where the archive began (A4 drains sealed), each row whole for the seal.
+    expect(page.rows.map((r) => r.rowKey)).toEqual(['A1', 'A2', 'A3']);
+    expect(JSON.parse(page.rows[0]!.whole!).after).toContain('sub-of-A1');
+    expect(page).toMatchObject({ next: 3, done: true, archive: { since: LATER, until: 3 } });
+    const walk = page.archive!;
+    expect(() => advanceDirectoryLakeArchiveBackfill(d.sql, { after: 1, next: 3, done: true, archive: walk }, LATER)).toThrow(/resumes after rowid 0, not 1/);
+    expect(advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 3, done: true, archive: walk }, LATER).state.backfilledAt).toBe(LATER);
+    // Its own mark: the capture's is where it was.
+    expect(setDirectoryLakeCapture(d.sql, ['admin_log'], CUT).current[0]).toMatchObject({ backfillAfter: 2, archive: { backfillAfter: 3 } });
+
+    expect(directoryLakePruneVerdict(d.sql, 'admin_log', CUT).refused).toBe('queued-before-window');
+    ackDirectoryOutbox(d.sql, 100);
+    expect(directoryLakePruneVerdict(d.sql, 'admin_log', CUT)).toMatchObject({ archivedAt: LATER, refused: null });
+
+    // Off, or the admin log's capture off, and the record is gone with its walk: on again starts over.
+    expect(setDirectoryLakeCapture(d.sql, [], CUT, { archive: true }).archive).toBe('disabled');
+    expect(directoryLakePruneVerdict(d.sql, 'admin_log', CUT).refused).toBe('not-capturing');
+    expect(setDirectoryLakeCapture(d.sql, ['admin_log'], CUT, { archive: true }).current[0]!.archive)
+      .toEqual({ since: CUT, backfillUntil: 4, backfillAfter: 0, backfilledAt: null });
+    // A page read against the record before, shipped while the archive went off and on: it starts at
+    // rowid 0 like the new walk, ends at 3, and says done. It must not finish a walk that runs to 4.
+    expect(() => advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 3, done: true, archive: walk }, CUT)).toThrow(/read the page again/);
+    expect(directoryLakePruneVerdict(d.sql, 'admin_log', CUT).archivedAt).toBeNull();
+    const fresh = readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true });
+    expect(fresh).toMatchObject({ next: 4, done: true, archive: { since: CUT, until: 4 } });
+    expect(setDirectoryLakeCapture(d.sql, ['admin_log'], CUT, { archive: false }).archive).toBe('disabled');
+    expect(() => advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 4, done: true, archive: fresh.archive! }, CUT)).toThrow(/archive is off/);
+  });
+
+  it('prunes the admin log only to its own window, never the default, and only once its archive is whole', async () => {
+    const d = directory();
+    d.link('A1', 'T1');
+    await pass(d);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 1, done: true }, NOW);
+    const nowMs = Date.parse(NOW) + 50 * 86_400_000;
+    const prune = async (windows?: { admin_log: number }) => {
+      const out = report();
+      await sweepDirectoryLake(d.admin, actor, {
+        sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'], nowMs,
+        ...(windows ? { windows } : {}),
+      }, out);
+      return out.pruned;
+    };
+    // 50 days on, the default window would take A1; the admin log has none until one is chosen.
+    expect(await prune()).toEqual({ admin_log: 'no-window' });
+    expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 'not-archived' });
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 1, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
+    expect(await prune({ admin_log: 60 })).toEqual({ admin_log: 0 });
+    expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 1 });
+    expect(d.sql(`SELECT id FROM _substrat_admin_log`, [])).toEqual([]);
   });
 });

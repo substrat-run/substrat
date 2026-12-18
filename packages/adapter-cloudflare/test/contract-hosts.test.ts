@@ -44,6 +44,7 @@ import {
   causedByContractSuite,
   scopeCausedByContractSuite,
   membershipExecutorContractSuite,
+  scopeMembershipContractSuite,
   findingsContractSuite,
   supportGrantContractSuite,
   scopeStoreContractSuite,
@@ -1049,6 +1050,13 @@ membershipExecutorContractSuite('adapter-cloudflare', async () => {
     controlPlane: env.CONTROL_PLANE,
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
+  return { host, cleanup: async () => host.close() };
+});
+
+// K-82: every scope-role door's write recorded at a scope whose roles are its own (its class reads the
+// declaration from env), and nothing recorded through the same doors on the ordinary class.
+scopeMembershipContractSuite('adapter-cloudflare', async ({ ownRoles }) => {
+  const host = new CloudflareScopeHost({ scope: ownRoles ? env.OWN_ROLES_SCOPE : env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
   return { host, cleanup: async () => host.close() };
 });
 

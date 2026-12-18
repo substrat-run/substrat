@@ -326,11 +326,15 @@ export const scope = z.object({
    * App contracts step 5b: `contracts` is the contract bindings that reconcile delivered to the scope,
    * one line per (calling install, contract); absent for none. It is compared with the directory's
    * list now, so an install whose bindings moved since is reconciled again.
+   *
+   * `entitlements` is the tenant's list that reconcile delivered, one line per grant, compared with the
+   * directory's the same way. Absent reads as unknown, and the install is reconciled again.
    */
   boundShapes: z.object({
     versionId: z.string().min(1),
     types: z.array(z.string().min(1)),
     contracts: z.array(z.string().min(1)).optional(),
+    entitlements: z.array(z.string().min(1)).optional(),
   }).nullish(),
   // The scope's migration state: the count of applied (module, version) pairs,
   // as a string. Written host-side after migrations apply — never caller-supplied.

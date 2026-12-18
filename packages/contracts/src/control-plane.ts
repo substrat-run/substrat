@@ -71,6 +71,8 @@ export const adminAction = z.enum([
   'grantToOrg',
   'addMember',
   'removeMember', // K-21 — tombstones the membership tuple, never deletes it
+  // K-82 — a scope whose roles are its own copied a person's roles to the tenant node, at a later position
+  'copyScopeMembership',
   'createOrg', // K-22 — orgs are a real record, not a free-form string
   'registerIdentityPool',
   'registerVertical', // #31 — the vertical + version registry
@@ -135,6 +137,9 @@ export const adminAction = z.enum([
   // K-70: a backfill walked a capturing data set to its end, so the rows it held before capture
   // began have reached the lake too.
   'backfillDirectoryLake',
+  // K-70: the admin archive's own backfill walked the admin log to where the archive began, each row
+  // sealed whole under its owner's key, so every admin row is in the lake whole.
+  'backfillAdminArchive',
   // K-70: directory rows older than the window deleted, once the lake held them. A deletion of the
   // record of tenants' activity from the directory, so it is recorded: how many, of what, before when.
   'pruneDirectoryLake',
@@ -1105,6 +1110,7 @@ export const ACCESS_LOG_METHODS = [
   'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
@@ -1119,16 +1125,16 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
-  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
+  'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
-  'verticalScopeStores', 'verticalServing',
+  'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
 

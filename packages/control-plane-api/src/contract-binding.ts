@@ -21,7 +21,10 @@
  * (`contractOperationFits`, `contractEventFits`).
  *
  * - **An app** binds each use on its own: a use no live install fits is refused, naming the contract.
- *   An app may use a plugin's offer (§4: a host calls its plugin).
+ *   An app may use a plugin's offer (§4: a host calls its plugin). An OPTIONAL use (D-89, owner
+ *   decision 2026-12-17) is never refused: it binds where exactly one live install fits or one is
+ *   chosen, and is otherwise left unbound, the app running without it until one is chosen on the
+ *   peers panel. A plugin's use is never optional (`pluginWithoutUse`).
  * - **A plugin** (`plugin: true`) has one host: one install, not of a plugin, that fits EVERY use.
  *   With none, the refusal says why: a use nothing fits, a use only a plugin's install fits (D-84: a
  *   plugin does not depend on another plugin), or uses that installs of different apps fit and no
@@ -68,6 +71,8 @@ export interface UseCandidate {
 
 export interface PlannedUse {
   readonly contract: string;
+  /** The app runs without it: no fitting install refuses nothing, and several leave it unbound. Absent when required. */
+  readonly optional?: true;
   /** Every live install offering the contract, fitting or not, in scope id order. */
   readonly candidates: readonly UseCandidate[];
 }
@@ -120,12 +125,12 @@ function planAmong(declared: EmittedAppContracts, installs: readonly OfferingIns
       const candidates = sorted
         .filter((i) => i.offers[contract])
         .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: useMisfits(use, i.offers[contract]!) }));
-      return { contract, candidates };
+      return { contract, ...(use.optional === true && !plugin ? { optional: true as const } : {}), candidates };
     });
   const fitting = (u: PlannedUse) => u.candidates.filter((c) => c.misfits.length === 0);
 
   const refusals: ContractBindingRefusal[] = uses
-    .filter((u) => fitting(u).length === 0)
+    .filter((u) => !u.optional && fitting(u).length === 0)
     .map((u) => ({ code: 'contract_not_offered', contract: u.contract }));
   if (!plugin) return { plugin, uses, hosts: [], refusals };
 
@@ -162,6 +167,83 @@ export function offeredHostsOf(plan: ContractBindingPlan): readonly string[] {
 export interface ContractBindingChoice {
   readonly host?: string;
   readonly uses?: Readonly<Record<string, string>>;
+  /**
+   * The other installs' optional uses this install is to be bound for (`hostUsesBoundBy`), as the
+   * install's review showed them and the admin installed on it. Each is judged again when written.
+   */
+  readonly hostUses?: readonly HostUseRef[];
+}
+
+/** One install's use of one contract. */
+export interface HostUseRef {
+  readonly scopeId: string;
+  readonly contract: string;
+}
+
+/**
+ * An optional use of another install that a new install would be bound for (D-89, owner decision
+ * 2026-12-17): the row is the using install's, and it is written with the new install, once the admin
+ * installed on a review that showed it. `as` and `personalData` are the use's own, so the review says
+ * when the use calls as the person or takes personal data.
+ */
+export interface HostUse extends HostUseRef {
+  /** The using install's app. */
+  readonly app: string;
+  readonly as?: 'person';
+  readonly personalData?: true;
+}
+
+/** An install whose optional uses a new install may be bound for: its declaration, the scope its app was built for (D-94), and its rows. */
+export interface UsingInstall {
+  readonly scopeId: string;
+  readonly app: string;
+  readonly declared: EmittedAppContracts;
+  readonly builtForScope: string | null;
+  readonly rows: readonly HeldBinding[];
+}
+
+/**
+ * The optional uses of `hosts` that `offering`, a new install, would be bound for: a use it offers
+ * with a fitting shape, that no row of the host carries yet, and that it alone of the tenant's live
+ * installs fits (`others`, the offering install left out). Never a use another install fits too: with
+ * more than one candidate the tenant chooses on the peers panel. Nor one of a host already bound to
+ * another install of the offering app, since a host holds one row per app; nor one of an app built for
+ * one scope (D-94), which binds to that scope alone; nor any when the new install is a child scope,
+ * which an app's uses never bind to. A plugin's use is never optional, so a plugin is never a host here.
+ * No binding is ever written backwards from a plugin's own uses: this reads the hosts' declarations.
+ */
+export function hostUsesBoundBy(
+  offering: OfferingInstall,
+  others: readonly OfferingInstall[],
+  hosts: readonly UsingInstall[],
+): HostUse[] {
+  if (offering.child) return [];
+  const found: HostUse[] = [];
+  for (const host of [...hosts].sort((a, b) => a.scopeId.localeCompare(b.scopeId))) {
+    if (host.scopeId === offering.scopeId || host.declared.plugin === true) continue;
+    if (host.builtForScope !== null && host.builtForScope !== offering.scopeId) continue;
+    // A row for the offering app holds its place even once its install is gone: the write never moves a
+    // held row (`keepHeld`), so the peers panel changes it. A row carries a contract only while it works.
+    if (host.rows.some((b) => b.app === offering.app)) continue;
+    const live = host.rows.filter((b) => !b.invalidated);
+    for (const [contract, use] of Object.entries(host.declared.uses ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
+      const offer = offering.offers[contract];
+      if (use.optional !== true || !offer || useMisfits(use, offer).length > 0) continue;
+      if (live.some((b) => b.contracts?.includes(contract))) continue;
+      const alsoFits = others.some(
+        (i) => i.scopeId !== host.scopeId && i.scopeId !== offering.scopeId && !i.child && i.offers[contract] && useMisfits(use, i.offers[contract]!).length === 0,
+      );
+      if (alsoFits) continue;
+      found.push({
+        scopeId: host.scopeId,
+        app: host.app,
+        contract,
+        ...(use.as === 'person' ? { as: 'person' as const } : {}),
+        ...(use.personalData === true ? { personalData: true as const } : {}),
+      });
+    }
+  }
+  return found;
 }
 
 /**
@@ -192,6 +274,19 @@ export interface ContractBindingAnswer {
     /** Step 5b: where the target's bound markers stand. Absent from a control plane that predates it. */
     readonly seated?: ContractTargetSeat;
   })[];
+  /**
+   * D-89: each of the other installs' optional uses the request named (`ContractBindingChoice.hostUses`).
+   * `bound`: the using install's row now carries it, audited (`operationId`), or did already; `left`:
+   * not written, for its peers panel; `failed`: the directory refused the row (`reason`). Absent when the
+   * request named none, or from a control plane that predates it.
+   */
+  readonly hostUses?: readonly (HostUseRef & {
+    readonly outcome: 'bound' | 'left' | 'failed';
+    readonly operationId?: string;
+    readonly reason?: string;
+  })[];
+  /** Where the install's own markers stand once a host use is bound to it. */
+  readonly hostUsesSeated?: ContractTargetSeat;
 }
 
 /**
@@ -356,12 +451,22 @@ export function refusalText(r: ContractBindingRefusal): string {
  * - a choice that is not a fitting candidate (a plugin's host, or a use's install), or a use the app
  *   does not declare;
  * - several fitting candidates and no choice: the admin picks, never the platform;
+ *   for an optional use, the use is left unbound instead, as one that no install fits is;
  * - an APP whose uses would bind to two installs of one app. Its binding is the peer binding, one row
  *   per (caller install, app), so it can hold one install of each app; the uses must agree on it.
  *
+ * An optional use nobody chose an install for is judged last, and its one fitting install is taken only
+ * where that contradicts nothing: not another use's install of the same app, nor what `standing` holds (the
+ * caller's rows, a gone install's too, the install its people come from). Otherwise it is left unbound, since an install is
+ * never refused for an optional use, and the admin, shown no choice for one candidate, could not decline it.
+ *
  * A plugin writes one binding, to its host, carrying every contract it uses.
  */
-export function contractBindingTargets(plan: ContractBindingPlan, choice: ContractBindingChoice = {}): ContractBindingDecision {
+export function contractBindingTargets(
+  plan: ContractBindingPlan,
+  choice: ContractBindingChoice = {},
+  standing: readonly StandingBinding[] = [],
+): ContractBindingDecision {
   const first = plan.refusals[0];
   if (first) return { refused: { code: first.code, message: plan.refusals.map(refusalText).join('; ') } };
   const contracts = plan.uses.map((u) => u.contract);
@@ -384,13 +489,26 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
   const unknown = Object.keys(choice.uses ?? {}).filter((c) => !contracts.includes(c));
   if (unknown.length > 0) return { refused: { code: 'choice_invalid', message: `this app does not use ${unknown.sort().join(', ')}` } };
   const byApp = new Map<string, { targetScopeId: string; contracts: string[] }>();
-  for (const use of plan.uses) {
+  const unchosenOptional = (u: ContractBindingPlan['uses'][number]) => u.optional === true && choice.uses?.[u.contract] === undefined;
+  for (const use of [...plan.uses.filter((u) => !unchosenOptional(u)), ...plan.uses.filter(unchosenOptional)]) {
     const fits = use.candidates.filter((c) => c.misfits.length === 0);
     const chosen = choice.uses?.[use.contract];
     const pick = chosen !== undefined ? fits.find((c) => c.scopeId === chosen) : fits.length === 1 ? fits[0] : undefined;
     if (chosen !== undefined && !pick) {
       return { refused: { code: 'choice_invalid', message: `${chosen} does not offer ${use.contract} with a shape that fits its use` } };
     }
+    if (pick && unchosenOptional(use)) {
+      const other = byApp.get(pick.app);
+      // A row of the same app counts even once its install is gone: the route never moves a held target,
+      // so it would refuse the whole call. Another app's row takes the contract only while it works.
+      const contradicts =
+        (other !== undefined && other.targetScopeId !== pick.scopeId) ||
+        standing.some((b) =>
+          b.app === pick.app ? b.targetScopeId !== pick.scopeId : !b.invalidated && b.contracts?.includes(use.contract) === true,
+        );
+      if (contradicts) continue;
+    }
+    if (!pick && use.optional) continue;
     if (!pick) {
       return {
         refused: {
@@ -412,7 +530,22 @@ export function contractBindingTargets(plan: ContractBindingPlan, choice: Contra
     }
     byApp.set(pick.app, { targetScopeId: pick.scopeId, contracts: [...(held?.contracts ?? []), use.contract] });
   }
-  return { bind: [...byApp].sort(([a], [b]) => a.localeCompare(b)).map(([app, t]) => ({ app, ...t })) };
+  const order = (c: string) => contracts.indexOf(c);
+  return {
+    bind: [...byApp]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([app, t]) => ({ app, targetScopeId: t.targetScopeId, contracts: t.contracts.sort((a, b) => order(a) - order(b)) })),
+  };
+}
+
+/** What already binds the caller, as `contractBindingTargets` weighs an optional use's one candidate against it. */
+export interface StandingBinding {
+  /** The app of the install the row names, or of the install the people come from. */
+  readonly app: string | null;
+  readonly targetScopeId: string;
+  readonly contracts?: readonly string[];
+  /** A row whose install is gone: it holds its app's place still, but no contract. */
+  readonly invalidated?: boolean;
 }
 
 /** The app a new install takes its people from (K-63), as much of it as its contract choice has to agree with. */
@@ -455,7 +588,10 @@ export function oneInstallChoice(
   const { chosen } = people ?? {};
   const peopleApp = people?.installs.find((i) => i.scopeId === chosen)?.app;
   const contracts = peopleApp === undefined ? choice : withPeopleInstall(plan, choice, chosen!, peopleApp);
-  const decision = contractBindingTargets(plan, contracts);
+  // The people's row stands under the app's name and the master's, so an optional use's lone candidate
+  // must not name another install of either.
+  const peopleRows = peopleApp === undefined ? [] : [peopleApp, people!.master].map((app) => ({ app, targetScopeId: chosen! }));
+  const decision = contractBindingTargets(plan, contracts, peopleRows);
   const answer = { contracts, ...(chosen !== undefined ? { peopleMaster: chosen } : {}) };
   if ('refused' in decision) return { ...answer, refused: decision.refused };
   if (!people) return answer;

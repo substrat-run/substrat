@@ -202,6 +202,47 @@ describe("the install form's choice of master (K-63)", () => {
     expect((await host.admin.listScopes(staff, { tenantId: tenant })).filter((s) => s.vertical === 'label')).toEqual([]);
   });
 
+  // D-89 (owner decision 2026-12-17): an app runs without an optional use, so no install offering it refuses
+  // nothing and owes no choice. Over the 1 s node budget for the reason above: an install through the route.
+  it('answers an optional use as owing no choice, and installs an app whose optional use nothing offers', { timeout: 15_000 }, async () => {
+    const lists = '@acme/lists@1';
+    const shape = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    await served('notebook', { model: { entities: {}, uses: { [lists]: { operations: { page: { input: shape, output: shape } }, optional: true } } } });
+    const res = await app.request(
+      `/api/teams/${tenant}/install/contracts?verticalSlug=notebook`,
+      { headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}` } },
+      env,
+      { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+    );
+    expect(await res.json()).toEqual({ plugin: false, hosts: [], uses: [{ contract: lists, optional: true, candidates: [] }], refusal: null, hostUses: [] });
+    const [status] = await post('apps', { verticalSlug: 'notebook', name: 'Notebook' });
+    expect(status).toBeLessThan(300);
+  });
+
+  // D-89 (owner decision 2026-12-17): an install that alone offers what another install optionally uses shows the
+  // binding on the form, with how the use calls, and the install made on the form writes it as that install's row.
+  // Over the 1 s node budget for the reason above: an install through the route.
+  it("shows another install's optional use it alone fits, and the install made on the form binds it", { timeout: 15_000 }, async () => {
+    const lists = '@acme/lists@1';
+    const shape = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    await served('jotter', { model: { entities: {}, uses: { [lists]: { operations: { page: { input: shape, output: shape } }, optional: true, as: 'person' } } } });
+    await served('library', { model: { entities: {}, offers: { [lists]: { operations: { page: { operation: 'library/page', input: shape, output: shape } } } } } });
+    const jotter = await install(tenant, 'jotter');
+    const res = await app.request(
+      `/api/teams/${tenant}/install/contracts?verticalSlug=library`,
+      { headers: { cookie: `sb_session=sub-owner; sb_team=${tenant}` } },
+      env,
+      { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+    );
+    const { hostUses } = (await res.json()) as { hostUses: { scopeId: string; contract: string; as?: string }[] };
+    expect(hostUses).toEqual([{ scopeId: jotter, name: expect.any(String), contract: lists, as: 'person' }]);
+    const [status] = await post('apps', { verticalSlug: 'library', name: 'Library', contracts: { hostUses: [{ scopeId: jotter, contract: lists }] } });
+    expect(status).toBeLessThan(300);
+    await Promise.all(background);
+    const library = (await host.admin.listScopes(staff, { tenantId: tenant })).find((s) => s.vertical === 'library')!;
+    expect((await host.admin.peerBindings(staff, tenant, jotter)).map((r) => [r.targetScopeId, r.contracts])).toEqual([[library.id, [lists]]]);
+  });
+
   // Over the 1 s node budget for the reason above: two installs and a resume, each through the route.
   it("takes the people master and the plugin's host as one choice, at install and at resume, and refuses two that differ", { timeout: 15_000 }, async () => {
     const person = '@substrat/identity.person@1';

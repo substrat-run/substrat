@@ -307,6 +307,7 @@ export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
+  hostUsesBoundBy,
   offeredHostsOf,
   oneInstallChoice,
   refusalText,
@@ -315,7 +316,10 @@ export {
   type ContractBindingDecision,
   type ContractBindingPlan,
   type ContractBindingRefusal,
+  type StandingBinding,
   type ContractBindingTarget,
+  type HostUse,
+  type HostUseRef,
   type InstallChoice,
   type PeopleChoice,
   type PlannedUse,
@@ -419,7 +423,7 @@ export {
   type OutsideBindTarget,
   type OutsideConnectorRunDeps,
 } from './outside-connector-bindings.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
@@ -693,6 +697,7 @@ export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
+  parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,

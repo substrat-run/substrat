@@ -1,5 +1,6 @@
 import { secretMatches } from '@substrat-run/contracts/wire-auth';
 import { DurableObject } from 'cloudflare:workers';
+import type { DBAdapter } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { Hono } from 'hono';
@@ -29,7 +30,7 @@ import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
 import { clientIdOrConsole, ensureConsoleClient } from './console-client.js';
 import { clientSignIn, clientSignInRoute, clientStraightThrough, readSignInPolicy } from './sign-in-policy.js';
 import { readSignInLog, signInLoggerFor, type SignInLogQuery } from './sign-in-log.js';
-import { PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
+import { PARTITION_PRUNE_KINDS, PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
 import { optionalTwilioFrom } from './twilio.js';
 import { ACCOUNT_LINKING, ALLOW_SIGNUP, MACHINE_SCOPES, accountLinkingMode, deliveredConfig, isTruthy, machineScopesOf, putDeliveredConfig, supabaseBridgeFrom } from './settings.js';
 import { databaseConnectionSettings } from './database-connection.js';
@@ -67,7 +68,17 @@ import { transportFor, senderFor, emailBrandOf } from './email.js';
 import { ISSUER_LOCALE, issuerLocale } from './locale-wire.js';
 import { AUTH_SERVER_ENV } from './manifest.js';
 import { isResourcesEntry, parseResourcesEntry, syncPlatformResources } from './resources.js';
-import { isPlacesEntry, parsePlacesEntry, syncPlaceRegistrations } from './places.js';
+import {
+  drainDrops,
+  isPlacesEntry,
+  parsePlacesEntry,
+  pendingDrops,
+  PLACE_DROP_RETRY_MS,
+  queueDrop,
+  settleDrop,
+  syncPlaceRegistrations,
+  type DropMembers,
+} from './places.js';
 import { isClientRedirectsEntry, parseClientRedirectsEntry, syncClientRedirects } from './client-redirects.js';
 import { authenticateClient, servePlaces, serveReport } from './places-http.js';
 import { isDelegationsEntry, parseDelegationsEntry, syncDelegations } from './delegations.js';
@@ -80,7 +91,9 @@ import {
 } from './social-relay.js';
 import { claimHeal, recordHealResult, type HealClaim, type HealResult } from './social-relay-heal.js';
 import { exchangeToken } from './token-exchange.js';
-import { backfillActivity, recordClientToken } from './user-activity.js';
+import { backfillActivity } from './user-activity.js';
+import { forgetThenRemove, localPeople, type People } from './people.js';
+import { PersonLocks } from './person-locks.js';
 import {
   auth0TokenForm,
   ensureManagementResource,
@@ -93,11 +106,20 @@ import {
   PreviewClientRefusal,
   claimsParent,
   mintPreviewClient,
+  previewRetireTargets,
   retirePreviewClients,
   type RegisterClientFn,
 } from './preview-clients.js';
-import { ensureMachineClient, removeMachineClient } from './app-machine-clients.js';
-import { ensureManagedClient, ensureStudioClient, pauseManagedClient, removeManagedClient, removeStudioClient } from './managed-clients.js';
+import { ensureMachineClient, machineClientTarget, removeMachineClient } from './app-machine-clients.js';
+import {
+  ensureManagedClient,
+  ensureStudioClient,
+  managedClientTarget,
+  pauseManagedClient,
+  removeManagedClient,
+  removeStudioClient,
+  studioClientTarget,
+} from './managed-clients.js';
 import type { ConfigEntry, InstanceMeta, IssuerState, PreviewClientOutcome, SessionSubject } from './do-contract.js';
 import type {
   EnsuredMachineClient,
@@ -123,6 +145,11 @@ import type {
 import { log, noteVersion } from './log.js';
 import { PAGE_PATH_HEADER, pageTemplateFor } from './page-template-data.js';
 import { indexHtml } from './assets.js';
+import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimAnswer, type ClaimedBucket, type ClaimOwner } from './partition-claims.js';
+import type { PartitionRpc } from './partition-rpc.js';
+import { runPersonOp, type PersonOpName } from './person-ops.js';
+import type { Claim, QueryMethod } from './partition-route.js';
+import { PARTITION_STATEMENTS } from './partition-schema.js';
 
 /**
  * One issuer, as one Durable Object. STANDALONE (own worker, own hostname): a single
@@ -311,10 +338,12 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // where a hosted install can actually be read: the admin console, the dashboard's Data
       // tab, and `/internal/export`. A dispatch-namespace script's `console.log` is none of
       // those.
-      recordSignIn: signInLoggerFor(this.ctx.storage.sql),
+      recordSignIn: signInLoggerFor(this.ctx.storage.sql, this.people()),
       // When each application last got a token for a person — the Management API's extension
       // read (#3107, `management-api.ts`).
-      recordToken: (userId, clientId) => recordClientToken(this.ctx.storage.sql, userId, clientId),
+      recordToken: async (userId, clientId) => {
+        await this.people().ofUser(userId, 'recordClientToken', userId, clientId);
+      },
       fetchSignInDiagnostic: (input, init) => globalThis.fetch(input, init),
       // `ctx.waitUntil`, which is the DO's own way of saying "finish this, but not before the
       // response". Better Auth cannot find it by itself — it is handed a `Request` and nothing
@@ -359,6 +388,65 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * not at all. One answer, read by the sign-in plugin, the login screen and the console's
    * connection test alike.
    */
+  /**
+   * Where this issuer's people are (K-71): its own SQLite. A shared issuer switched onto its
+   * partitions reaches them in its partition objects instead; until that switch, every issuer
+   * is one object.
+   */
+  private people(): People {
+    return localPeople(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn), this.#personLocks);
+  }
+
+  /** Its people's locks, while they are in this object (`src/person-locks.ts`). */
+  readonly #personLocks = new PersonLocks();
+
+  /**
+   * How a write removing an app drops its entries (`places.ts`): in the same transaction when the
+   * people are in this object; otherwise queued in that transaction, for `drainPlaceDrops` once it
+   * has committed.
+   */
+  private placeDrops(): DropMembers | undefined {
+    return this.people().inOneObject ? undefined : queueDrop(this.ctx.storage.sql, Date.now());
+  }
+
+  /**
+   * Drop the queued apps' entries in every partition: after each write that may have queued one,
+   * which finishes an earlier write's drop that failed too, and from the alarm. A drop that fails
+   * stays queued and arms the alarm to retry it; the write still answers with the failure.
+   */
+  private async drainPlaceDrops(): Promise<void> {
+    if (pendingDrops(this.ctx.storage.sql) === 0) return;
+    try {
+      await this.oneDrainAtATime(() => drainDrops(this.ctx.storage.sql, this.people()));
+    } catch (error) {
+      await this.armAlarmBy(Date.now() + PLACE_DROP_RETRY_MS);
+      throw error;
+    }
+  }
+
+  /**
+   * Finish one app's queued drop before a report writes under it (`settleDrop`). In line behind
+   * any drain under way, so a drop already sent to a partition cannot arrive after the report's
+   * write there.
+   */
+  private async settlePlaceDrop(appScopeId: string): Promise<void> {
+    try {
+      await this.oneDrainAtATime(() => settleDrop(this.ctx.storage.sql, this.people(), appScopeId));
+    } catch (error) {
+      await this.armAlarmBy(Date.now() + PLACE_DROP_RETRY_MS);
+      throw error;
+    }
+  }
+
+  #drains: Promise<unknown> = Promise.resolve();
+
+  /** Run `fn` after every drain this object started before it has settled. */
+  private oneDrainAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.#drains.then(fn, fn);
+    this.#drains = run.catch(() => undefined);
+    return run;
+  }
+
   private bankidTransportKind(): BankIdTransportKind {
     if (this.env.BANKID) return 'direct';
     return relayHop(this.ctx.storage.sql) ? 'hop' : 'none';
@@ -656,9 +744,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async retirePreviewClients(input: PreviewClientRetire): Promise<PreviewClientOutcome<RetiredPreviewClients>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => retirePreviewClients(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const sql = this.ctx.storage.sql;
+      return forgetThenRemove(
+        this.people(),
+        previewRetireTargets(sql, input).targets,
+        () => this.ctx.storage.transactionSync(() => retirePreviewClients(sql, input)),
+        (retired) => retired.deleted,
+      );
+    });
   }
 
   /**
@@ -679,9 +773,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeMachineClient(input: MachineClientRemove): Promise<PreviewClientOutcome<RemovedMachineClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeMachineClient(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const sql = this.ctx.storage.sql;
+      return forgetThenRemove(
+        this.people(),
+        [machineClientTarget(sql, input)],
+        () => this.ctx.storage.transactionSync(() => removeMachineClient(sql, input)),
+        (removed) => [removed.removed],
+      );
+    });
   }
 
   /**
@@ -689,15 +789,19 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * it while its app is archived, or remove it with its place and redirect record. Addressed and refused like the machine client.
    */
   async ensureManagedClient(input: ManagedClientEnsure): Promise<PreviewClientOutcome<EnsuredManagedClient>> {
-    return this.previewCall(input, () =>
-      ensureManagedClient(
+    return this.previewCall(input, async () => {
+      const drop = this.placeDrops();
+      const ensured = await ensureManagedClient(
         this.ctx.storage.sql,
         this.registerClient("the managed tenant's client"),
         input,
         (fn) => this.ctx.storage.transactionSync(fn),
         Date.now(),
-      ),
-    );
+        drop,
+      );
+      await this.drainPlaceDrops();
+      return ensured;
+    });
   }
 
   async pauseManagedClient(input: ManagedClientPause): Promise<PreviewClientOutcome<PausedManagedClient>> {
@@ -705,9 +809,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeManagedClient(input: ManagedClientRemove): Promise<PreviewClientOutcome<RemovedManagedClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeManagedClient(this.ctx.storage.sql, input, Date.now())),
-    );
+    return this.previewCall(input, async () => {
+      const sql = this.ctx.storage.sql;
+      const drop = this.placeDrops();
+      const removed = await forgetThenRemove(
+        this.people(),
+        [managedClientTarget(sql, input)],
+        () => this.ctx.storage.transactionSync(() => removeManagedClient(sql, input, Date.now(), drop)),
+        (result) => [result.removed],
+      );
+      await this.drainPlaceDrops();
+      return removed;
+    });
   }
 
   /**
@@ -723,9 +836,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   async removeStudioClient(input: StudioClientRemove): Promise<PreviewClientOutcome<RemovedStudioClient>> {
-    return this.previewCall(input, () =>
-      this.ctx.storage.transactionSync(() => removeStudioClient(this.ctx.storage.sql, input)),
-    );
+    return this.previewCall(input, async () => {
+      const sql = this.ctx.storage.sql;
+      return forgetThenRemove(
+        this.people(),
+        [studioClientTarget(sql, input)],
+        () => this.ctx.storage.transactionSync(() => removeStudioClient(sql, input)),
+        (removed) => [removed.removed],
+      );
+    });
   }
 
   /**
@@ -781,7 +900,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       try {
         const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
         await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
-        return this.applyConfig(entries);
+        return await this.applyConfig(entries);
       } catch {
         return 'Could not create the administrator. Check the email and password and save again.';
       }
@@ -790,7 +909,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return result;
   }
 
-  private applyConfig(entries: ConfigEntry[]) {
+  private async applyConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
     // `substrat:resources:<scope>` is not config but the platform's registration of a
     // vertical's MCP endpoint (#1619, `resources.ts`). It becomes rows in `oauth_resource`,
     // which is the registry the plugin reads, and is NOT also kept as a `cfg:` row: one
@@ -830,6 +949,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // reconcile to finish the job. `transactionSync` rolls every write back on a throw.
     // It is synchronous, which is why the admin seed, which awaits, stays outside it.
     const now = Date.now();
+    const drop = this.placeDrops();
     const synced = this.ctx.storage.transactionSync(() => {
       const results = resources.map((delivery) => ({
         app: delivery.appScopeId,
@@ -837,7 +957,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       }));
       const placeResults = places.map((delivery) => ({
         tenant: delivery.tenantId,
-        ...syncPlaceRegistrations(this.ctx.storage.sql, delivery, now),
+        ...syncPlaceRegistrations(this.ctx.storage.sql, delivery, now, drop),
       }));
       const delegationResults = delegations.map((delivery) => ({
         host: delivery.hostAppScopeId,
@@ -848,6 +968,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
+    await this.drainPlaceDrops();
     for (const sync of synced.redirectResults) {
       if (sync.added.length || sync.removed.length) log.info('client redirects synced', { sync });
     }
@@ -922,23 +1043,27 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /**
-   * #3695: after a handoff, the alarm is what is next: the prune's own time, or a retry still
-   * waiting, whichever is first. A prune time this object has not read is left as it stands.
+   * #3695: after a handoff, the alarm is what is next: the prune's own time, a handoff retry still
+   * waiting, or a place drop still queued (K-71), whichever is first. A prune time this object has not read is left as it stands.
    */
   private async rearmAlarm(): Promise<void> {
     const due = (await this.handoffStorage().getState())?.due;
     const prune = this.pruneAlarmAt;
-    const next = [due, typeof prune === 'number' ? prune : undefined].filter((v): v is number => v !== undefined);
+    const drops = pendingDrops(this.ctx.storage.sql) > 0 ? Date.now() + PLACE_DROP_RETRY_MS : undefined;
+    const next = [due, typeof prune === 'number' ? prune : undefined, drops].filter((v): v is number => v !== undefined);
     if (next.length) await this.ctx.storage.setAlarm(Math.min(...next));
     else if (prune === null) await this.ctx.storage.deleteAlarm();
   }
 
   /**
-   * The alarm: a handoff retry that is due, then the prune. The prune keeps its own time when the
-   * alarm was a due retry's and the prune's time is still ahead; any other alarm runs it.
+   * The alarm: a handoff retry that is due, the place drops still queued, then the prune. The prune
+   * keeps its own time when the alarm was a due retry's and the prune's time is still ahead; any
+   * other alarm runs it.
    */
   override async alarm(): Promise<void> {
     const now = Date.now();
+    // Not rethrown: the runtime would retry at once and again. `rearmAlarm` retries what is left.
+    await this.drainPlaceDrops().catch((error: unknown) => log.error('place drop retry failed', { error }));
     const retry = handoffDue(await this.handoffStorage().getState(), now);
     if (retry) await this.handOffNow().catch((error: unknown) => log.error('delivery handoff retry failed', { error }));
     if (!(retry && this.pruneAlarmAt != null && this.pruneAlarmAt > now)) await this.prunePass(now);
@@ -1023,6 +1148,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     const answer = await exchangeToken(
       {
         sql: this.ctx.storage.sql,
+        people: this.people(),
         issuer,
         // #3360: the person exchange, off unless this issuer's setting says `on`.
         personExchange: this.effectiveCfg()['MCP_PERSON_EXCHANGE']?.trim().toLowerCase() === 'on',
@@ -1119,7 +1245,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // A login's places (#1670, `places.ts`). The read takes its subject from the session and
     // nothing else; the report is a vertical's, held to the checks `places.ts` describes.
     if (url.pathname === '/__places' && request.method === 'GET') {
-      return servePlaces(this.ctx.storage.sql, session, request.headers);
+      return servePlaces(this.ctx.storage.sql, session, request.headers, this.people());
     }
     if (url.pathname === '/__places/report' && request.method === 'POST') {
       return serveReport({
@@ -1128,6 +1254,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         origin: url.origin,
         body: await request.json().catch(() => null),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
+        people: this.people(),
+        settleDrop: this.people().inOneObject ? undefined : (appScopeId) => this.settlePlaceDrop(appScopeId),
         log: (line) => log.info(line),
       });
     }
@@ -1166,6 +1294,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (url.pathname === '/api/v2' || url.pathname.startsWith('/api/v2/')) {
       return managementApiApp({
         sql: this.ctx.storage.sql,
+        people: this.people(),
         verify: managementTokenVerifier(
           async () => (await auth.handler(new Request(`${url.origin}/api/auth/jwks`))).json() as Promise<JSONWebKeySet>,
           issuer(),
@@ -1184,6 +1313,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         machineScopes,
         issuer: issuer(),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
+        people: this.people(),
       }).fetch(request);
     }
     // The install's page template and this request's variables (#3350, `page-template-data.ts`).
@@ -1195,6 +1325,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         await pageTemplateFor(
           {
             sql: this.ctx.storage.sql,
+            people: this.people(),
             cfg,
             secret: async () => (await auth.$context).secret,
             user: async () => {
@@ -1236,6 +1367,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         '/__admin',
         createAdminApi({
           sql: this.ctx.storage.sql,
+          people: this.people(),
           session,
           effectiveCfg: () => this.effectiveCfg(),
           auth: () => auth.api as never,
@@ -1261,3 +1393,158 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 // import there, so the HTTP layer and node tests can share them); re-exported for
 // worker-build importers.
 export type { AuthServerStub, SessionSubject, InstanceMeta } from './do-contract.js';
+
+/**
+ * One partition of a shared issuer (K-71, `docs/rfc/tenant-scale.md` §10), as its own Durable
+ * Object: a slice of the issuer's people (users, accounts, sessions, tokens, consents,
+ * verifications) and the claims that hash to it, in its own SQLite.
+ *
+ * It runs no Better Auth endpoint and holds no secret. The issuer object runs Better Auth and sends
+ * each of its database queries here through the partitioned adapter (`src/partitioned-adapter.ts`,
+ * `src/partition-rpc.ts`). This object answers it on its own Better Auth adapter, built over the
+ * same plugin list the issuer's schema is emitted from (`scripts/gen-schema.mts`), so that a
+ * plugin's fields map here exactly as they do there.
+ *
+ * **What expires is deleted** (K-71): a write arms this object's alarm, so a partition in use
+ * prunes at least every `PRUNE_DEFAULTS.intervalMs`, and the alarm deletes the sessions, tokens,
+ * verifications and token claims a day past their expiry, in the bounded batches the issuer
+ * object's prune uses (`src/expiry-prune.ts`), then re-arms for the next row due, or not at all
+ * when nothing here will expire. Unlike the issuer object's, this prune has no switch: a
+ * partitioned issuer is itself the switch, and K-71 asks every partition to prune.
+ *
+ * Nothing addresses a partition yet: the issuer still keeps everyone in its own object. Running
+ * an issuer on its partitions is a later step, behind a switch.
+ */
+
+/** The queries that can leave a row that expires, and so arm the prune. */
+const PARTITION_WRITES: ReadonlySet<QueryMethod> = new Set<QueryMethod>(['create', 'update', 'updateMany', 'incrementOne']);
+
+const PARTITION_METHODS: ReadonlySet<string> = new Set<QueryMethod>([
+  'create',
+  'findOne',
+  'findMany',
+  'count',
+  'update',
+  'updateMany',
+  'delete',
+  'deleteMany',
+  'consumeOne',
+  'incrementOne',
+]);
+
+/** A partition sends no mail: the issuer object does. */
+const PARTITION_NO_MAIL = {
+  send: async () => {
+    throw new Error('a partition object sends no mail');
+  },
+};
+
+export class AuthPartitionDO extends DurableObject implements PartitionRpc {
+  #adapter: DBAdapter | undefined;
+  /** Its people's locks (`src/person-locks.ts`): a person's writes, one at a time. */
+  readonly #locks = new PersonLocks();
+  /** When the alarm is set for, as last read or set here: `undefined` until read. */
+  #alarmAt: number | null | undefined;
+
+  constructor(ctx: DurableObjectState, env: unknown) {
+    super(ctx, env as never);
+    ctx.blockConcurrencyWhile(async () => {
+      for (const statement of PARTITION_STATEMENTS) ctx.storage.sql.exec(statement);
+    });
+  }
+
+  /** Better Auth's adapter over this object's SQLite, with the options the schema is emitted from. */
+  private adapter(): DBAdapter {
+    if (!this.#adapter) {
+      const database = drizzleAdapter(drizzle(this.ctx.storage, { schema }), { provider: 'sqlite', schema });
+      // Only the plugin list shapes the adapter's mapping; the rest is never used here. The
+      // secret is fresh per instance because nothing here signs, and a fixed one would read
+      // as a credential.
+      const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      const auth = buildAuth({
+        database,
+        secret,
+        baseURL: 'http://partition.invalid',
+        trustedOrigins: [],
+        transport: PARTITION_NO_MAIL,
+        sender: { email: 'no-reply@partition.invalid' },
+      });
+      this.#adapter = database(auth.options as never);
+    }
+    return this.#adapter;
+  }
+
+  async query(method: QueryMethod, args: Record<string, unknown>): Promise<unknown> {
+    if (!PARTITION_METHODS.has(method)) throw new Error(`a partition answers no '${String(method)}'`);
+    const adapter = this.adapter() as unknown as Record<QueryMethod, (a: Record<string, unknown>) => Promise<unknown>>;
+    const result = await adapter[method](args);
+    if (PARTITION_WRITES.has(method)) await this.armPrune(Date.now());
+    return result;
+  }
+
+  /** Make sure a partition in use prunes within `intervalMs`: a comparison in memory once read. */
+  private async armPrune(now: number): Promise<void> {
+    const by = now + PRUNE_DEFAULTS.intervalMs;
+    if (this.#alarmAt != null && this.#alarmAt <= by) return;
+    if (this.#alarmAt === undefined) {
+      this.#alarmAt = await this.ctx.storage.getAlarm();
+      if (this.#alarmAt !== null && this.#alarmAt <= by) return;
+    }
+    await this.ctx.storage.setAlarm(by);
+    this.#alarmAt = by;
+  }
+
+  /** The prune: bounded batches of what is a grace past its expiry, then re-armed for what is next. */
+  override async alarm(): Promise<void> {
+    const now = Date.now();
+    const graceMs = PRUNE_DEFAULTS.graceHours * 3_600_000;
+    const sql = this.ctx.storage.sql;
+    let next: number | null;
+    try {
+      const rows = pruneExpired(sql, now, { mode: 'on', graceMs, kinds: PARTITION_PRUNE_KINDS });
+      const claims = pruneExpiredClaims(sql, now - graceMs, PRUNE_DEFAULTS.batch, PRUNE_DEFAULTS.maxBatches);
+      const more = rows.more || claims.more;
+      log.info('partition: expired rows pruned', { counts: rows.counts, claims: claims.deleted, more });
+      next = nextPruneAlarm(sql, now, graceMs, more, PARTITION_PRUNE_KINDS);
+      const claimDue = more ? null : nextClaimExpiry(sql, now - graceMs);
+      if (claimDue !== null) {
+        const at = Math.max(claimDue + graceMs, now + PRUNE_DEFAULTS.minGapMs);
+        next = next === null ? at : Math.min(next, at);
+      }
+    } catch (error) {
+      // Not rethrown: the runtime would retry at once and again. The next interval retries it.
+      log.error('partition: expired-row prune failed', { error });
+      next = now + PRUNE_DEFAULTS.intervalMs;
+    }
+    if (next === null) await this.ctx.storage.deleteAlarm();
+    else await this.ctx.storage.setAlarm(next);
+    this.#alarmAt = next;
+  }
+
+  async claimFind(kind: Claim, value: string): Promise<ClaimedBucket | undefined> {
+    return findClaim(this.ctx.storage.sql, kind, value);
+  }
+
+  async claimPut(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner, expiresAt?: number): Promise<ClaimAnswer> {
+    const claimed = putClaim(this.ctx.storage.sql, kind, value, bucket, owner, expiresAt);
+    if (expiresAt !== undefined) await this.armPrune(Date.now());
+    return claimed;
+  }
+
+  async claimRelease(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): Promise<void> {
+    releaseClaim(this.ctx.storage.sql, kind, value, bucket, owner);
+  }
+
+  async personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown> {
+    // One transaction, so an operation writing several rows lands entirely or not at all.
+    return this.ctx.storage.transactionSync(() => runPersonOp(this.ctx.storage.sql, op, args));
+  }
+
+  async lockAcquire(personId: string): Promise<string> {
+    return this.#locks.acquire(personId);
+  }
+
+  async lockRelease(personId: string, token: string): Promise<void> {
+    return this.#locks.release(personId, token);
+  }
+}

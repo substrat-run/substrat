@@ -4,8 +4,9 @@
  *
  * A person asks for it with the control plane's `WIRE_DOWN_CHANNEL` setting, and a person's fleet walk
  * makes it: a pass gives `signed-only` only when the gate holds as the pass begins, and records what it
- * gave in its `walkWireAuth` row. An upload follows the newest applied pass, so an upload never gives
- * `signed-only` before a walk admitted it, and needs no read of the counts.
+ * gave in its `walkWireAuth` row, and in the down channel's own record beside it (`wireDownChannel`,
+ * K-70: the admin log may keep only a window). An upload follows the newest applied pass, so an upload
+ * never gives `signed-only` before a walk admitted it, and needs no read of the counts.
  *
  * The flip is judged twice. First the environment, once, until a walk admits it:
  *
@@ -36,7 +37,7 @@
  *
  * Every sentence here is fixed, naming at most a setting or a count; never a key, a key id or a tenant.
  */
-import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type AdminLogEntry, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { OBSERVABILITY_RETENTION_DAYS, storedDeployManifest, z, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { WIRE_OUTCOMES, wireVerificationKeys } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireKeysRolloutOf, wireSettingsRefusal, type WireDownChannelVerdict, type WireUploadSettings } from './wire-upload.js';
@@ -368,24 +369,15 @@ function schedulesOf(manifest: string) {
   }
 }
 
-/** How many walk rows are read for the newest applied pass. */
-export const WIRE_DOWN_CHANNEL_ROWS = 50;
-
-const walkDownChannel = z.object({ apply: z.boolean(), downChannel: z.enum(['dual', 'signed-only']).optional() });
-
 /**
- * Whether the newest applied fleet walk pass gave `signed-only`, from the walk's rows, newest first.
- * Fails closed: a row it cannot read, no applied pass among the rows, or a pass that names no state
- * (refused, or written before the flip existed) reads as not admitted.
+ * Whether the newest applied fleet walk pass gave `signed-only`, from the down channel's own record
+ * (K-70), never from the admin log. Fails closed: a host that keeps no record, no applied pass
+ * recorded, or a pass that named no state (refused, or written before the flip existed) reads as not
+ * admitted.
  */
-export function wireDownChannelAdmitted(rows: readonly Pick<AdminLogEntry, 'after'>[]): boolean {
-  for (const row of rows) {
-    const p = walkDownChannel.safeParse(row.after);
-    if (!p.success) return false;
-    if (!p.data.apply) continue;
-    return p.data.downChannel === 'signed-only';
-  }
-  return false;
+export async function wireDownChannelAdmitted(admin: Pick<HostAdmin, 'wireDownChannel'>, actor: PlatformActorId): Promise<boolean> {
+  if (!admin.wireDownChannel) return false;
+  return (await admin.wireDownChannel(actor))?.downChannel === 'signed-only';
 }
 
 /** What one reading of the flip found: what was asked, whether a walk admitted it, the verdict, and the counts when they were read. */
@@ -441,8 +433,7 @@ export async function wireDownChannelFor(deps: {
       if (kids.platform < 2) held.push(H.noPlatformStandby);
     }
   }
-  const rows = await deps.admin.auditLog(deps.actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_DOWN_CHANNEL_ROWS });
-  const admitted = wireDownChannelAdmitted(rows);
+  const admitted = await wireDownChannelAdmitted(deps.admin, deps.actor);
   // The window only shapes the counts, which an admitted flip no longer judges: a refused window
   // holds a flip not yet admitted, and never takes back one a walk already gave.
   if (cutover.refused && !admitted) held.push(cutover.refused);

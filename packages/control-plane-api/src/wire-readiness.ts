@@ -13,7 +13,7 @@
  * holds, and the script's own bundle can serve it, so this report shows a person what that gate will
  * say, script by script, with the cutover counts it judged. The other gates stay **advisory**: nothing
  * in the tooling enforces a key drop or the credential's withdrawal yet. It is **read-only** by
- * construction: it reads the registry, the capability records, the fleet walk's admin rows, the
+ * construction: it reads the registry, the capability records, the fleet walk's passes, the
  * counts it is handed and the per-deployment counts its reader answers for the page, and calls
  * nothing else. It never reads a script, never walks, and writes
  * nothing; the record reads it makes leave their own access-log rows.
@@ -21,8 +21,10 @@
  * **Unknown is never read as fact.** A script with no record, a record the walk holds (`walkHold`),
  * and a record the walk could not verify (`withheld: 'unverified'`) are listed as unknown, and every
  * gate treats unknown as blocking. A record is trusted as current only when it was written after the
- * last confirming walk began (`wireConfirmation`); when that walk cannot be found whole in the admin
- * log, confirmation is unknown, and every gate that needs it is blocked.
+ * last confirming walk began (`wireConfirmation`); when that walk cannot be found whole among the
+ * walk's passes, confirmation is unknown, and every gate that needs it is blocked. The passes are read
+ * from their own record (`HostAdmin.wireWalkPasses`, K-70), never from the admin log, which may keep
+ * only a window; a host without that record reads confirmation as unknown.
  *
  * **Traffic the entry never saw (#3373).** The cutover counts are fleet-wide, so a version whose
  * entry writes nothing is invisible in them: one whose default export has no `fetch`, which the
@@ -47,7 +49,10 @@ import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, ty
 export const WIRE_READINESS_LIMIT_DEFAULT = 25;
 /** A report page covers at most this many scripts. */
 export const WIRE_READINESS_LIMIT_MAX = 50;
-/** The most walk rows the report reads to find the last confirming walk; a walk longer than that is unknown. */
+/**
+ * The most walk passes the report reads to find the last confirming walk; a walk longer than that is
+ * unknown. Dry runs are not among them (K-70: the record keeps none).
+ */
 export const WIRE_CONFIRM_ROWS_MAX = 200;
 
 /** What every report says first. */
@@ -310,7 +315,7 @@ const walkRow = z.object({
 });
 
 /**
- * What the last confirming walk proves, from the walk's admin rows, newest first (at most
+ * What the last confirming walk proves, from the walk's passes, newest first (at most
  * `WIRE_CONFIRM_ROWS_MAX`, plus one more to tell a full read from a cut one). Fails closed: confirmed
  * only when the newest APPLIED pass is a confirming one that reached the end of the fleet, and the
  * applied passes before it, one after another with no other applied pass between, are confirming ones
@@ -393,8 +398,9 @@ export async function wireReadinessReport(
   input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
-  const rows = await admin.auditLog(actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_CONFIRM_ROWS_MAX + 1 });
-  const confirmation = wireConfirmation(rows);
+  const confirmation: WireConfirmation = admin.wireWalkPasses
+    ? wireConfirmation(await admin.wireWalkPasses(actor, WIRE_CONFIRM_ROWS_MAX + 1))
+    : { status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' };
   const refused = await wireSettingsRefusal(settings);
   const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);

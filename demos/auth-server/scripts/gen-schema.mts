@@ -279,6 +279,16 @@ ${models
   // The primary key serves the login's own read (\`WHERE sub = ?\`); this serves an app's
   // whole-set repair and the drop of an app's entries.
   \`CREATE INDEX IF NOT EXISTS place_member_app_idx ON place_member (app_scope_id)\`,
+  // A partitioned issuer's drop of an app's entries (K-71): its people's \`place_member\` rows are
+  // in every partition, so the write removing or re-registering the app cannot drop them in its
+  // own transaction. It queues the app here instead, in that transaction, and the row is deleted
+  // only once every partition has dropped them: a drop that fails after the commit is finished by
+  // the next write or the alarm. \`token\` is the queuing's own, so a drop queued again while one
+  // is under way is not deleted with it. Always empty on an issuer that is one object.
+  \`CREATE TABLE IF NOT EXISTS place_member_drop (
+    app_scope_id TEXT PRIMARY KEY NOT NULL,
+    queued_at INTEGER NOT NULL,
+    token TEXT NOT NULL) WITHOUT ROWID\`,
   // DELEGATION (#1824, \`src/delegations.ts\`): which host app lets which actor app act for its
   // users, and with which of the host's permissions (a JSON array of permission keys). Token
   // exchange (\`src/token-exchange.ts\`) re-reads it on every exchange, which is what makes a
@@ -408,6 +418,28 @@ ${models
   \`CREATE INDEX IF NOT EXISTS oauth_refresh_token_expires_at_idx ON oauth_refresh_token (expires_at)\`,
   \`CREATE INDEX IF NOT EXISTS oauth_refresh_token_rotation_replay_idx ON oauth_refresh_token (rotation_replay_expires_at)\`,
   \`CREATE INDEX IF NOT EXISTS oauth_client_assertion_expires_at_idx ON oauth_client_assertion (expires_at)\`,
+];
+
+/**
+ * K-71's claims (\`src/partition-claims.ts\`), created in each partition of an issuer that keeps
+ * its people in partitions (\`src/partition-schema.ts\`), and in no object of one that does not.
+ * A claim is the row a lookup by a value nothing can carry a bucket in goes through: kept in the
+ * partition the value hashes to, naming the bucket of the partition the row is in, or NULL for
+ * the configuration object (a machine client's token). \`owner\` is the id of the person whose row
+ * holds the value, or NULL when nobody's does (a reservation, a machine client's token): a claim
+ * is kept, and given back, only by its owner. \`expires_at\` (epoch ms) is a token's own expiry;
+ * NULL holds until released (an email, a provider account).
+ */
+export const PARTITION_CLAIM_STATEMENTS: string[] = [
+  \`CREATE TABLE IF NOT EXISTS partition_claim (
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL,
+    bucket INTEGER,
+    owner TEXT,
+    expires_at INTEGER,
+    PRIMARY KEY (kind, key)
+  ) WITHOUT ROWID\`,
+  \`CREATE INDEX IF NOT EXISTS partition_claim_expires_at_idx ON partition_claim (expires_at) WHERE expires_at IS NOT NULL\`,
 ];
 `;
 

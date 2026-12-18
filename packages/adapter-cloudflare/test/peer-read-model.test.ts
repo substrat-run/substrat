@@ -53,12 +53,13 @@ interface World {
 }
 
 /** A tenant, the caller's vertical and the target's (two versions, serving the first), one scope each. */
-function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; owners?: readonly [string | null, string | null] } = {}): World {
+function seed(sql: SqlStorage, opts: { jurisdiction?: string | null; owners?: readonly [string | null, string | null]; teamSlug?: string } = {}): World {
   const id = ulid().toLowerCase();
-  const from = `from-${id}`;
-  const to = `to-${id}`;
+  const prefix = opts.teamSlug === undefined ? '' : `${opts.teamSlug}/`;
+  const from = `${prefix}from-${id}`;
+  const to = `${prefix}to-${id}`;
   const w = { tenant: ulid(), caller: ulid(), target: ulid(), from, to };
-  sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, `t-${id}`, AT);
+  sql.exec(`INSERT INTO tenants (tenant_id, slug, name, created_at) VALUES (?, ?, 'T', ?)`, w.tenant, opts.teamSlug ?? `t-${id}`, AT);
   const version = (slug: string, n: string, host: string) =>
     sql.exec(
       `INSERT INTO vertical_versions (id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
@@ -273,6 +274,104 @@ describe('#3395 follow-up: peer-call answers on the routing read model', () => {
         return d === 'miss' || d.outcome !== 'dispatch' ? d : d.oneOwner;
       }));
       expect({ asked, decided }).toEqual({ asked: [true, undefined, undefined], decided: [true, undefined, undefined] });
+    });
+  });
+
+  it('seeds person-only peer delegations from serving manifests, including same-owner writes (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const owner = ulid();
+      const reader = seed(sql, { owners: [owner, ulid()] });
+      const writer = seed(sql, { owners: [owner, owner] });
+      const mcpOnly = seed(sql);
+      await dir.settleRouteReadModel();
+      const get = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      expect(await get(reader.key)).toBeNull();
+      expect(await get(writer.key)).toBeNull();
+      for (const [w, channel] of [[reader, 'peer'], [writer, 'peer'], [mcpOnly, 'mcp']] as const) {
+        const manifest = { registry: { delegations: [{ actor: w.from, permissions: ['items:read'], channels: [channel] }] } };
+        // A serving promote can add a delegation without updating either scope.
+        sql.exec('UPDATE vertical_versions SET manifest_json = ? WHERE id = ?', JSON.stringify(manifest), `${w.to}-v2`);
+        sql.exec('UPDATE verticals SET serving_version_id = ? WHERE slug = ?', `${w.to}-v2`, w.to);
+      }
+      await dir.settleRouteReadModel();
+      expect(await get(reader.key)).toMatchObject({ target: { scope_id: reader.target } });
+      expect(await get(reader.key)).not.toHaveProperty('one_owner');
+      expect(await get({ ...reader.key, scopeId: reader.target })).toMatchObject({ target: { scope_id: reader.target } });
+      expect(await get(writer.key)).toMatchObject({ one_owner: true, target: { scope_id: writer.target } });
+      expect(await get({ ...writer.key, scopeId: writer.target })).toMatchObject({ one_owner: true });
+      expect(await get(mcpOnly.key)).toBeNull();
+    });
+  });
+
+  it('prepublishes both routes of a marked people binding and moves write authority to the new host (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const w = seed(sql);
+      const secondHost = ulid();
+      sql.exec(
+        `INSERT INTO scopes (scope_id, tenant_id, slug, kind, name, vertical, vertical_version_id, serving_ref, created_at)
+         VALUES (?, ?, 's-second', 'install', 'S', ?, ?, ?, ?)`,
+        secondHost, w.tenant, w.from, `${w.from}-v1`, `${w.from}-serving`, LATER,
+      );
+      const reverse = { tenantId: w.tenant, callerScopeId: w.target, callerVertical: w.to, vertical: w.from };
+      const second = { ...w.key, callerScopeId: secondHost };
+      const kv = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      sql.exec(
+        'INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id) VALUES (?, ?, ?, ?)',
+        w.tenant, w.target, w.from, w.caller,
+      );
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).toBeNull();
+      sql.exec('UPDATE peer_bindings SET people = 1 WHERE caller_scope_id = ?', w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).toMatchObject({ bound_host: true, target: { scope_id: w.target } });
+      expect(await kv({ ...w.key, scopeId: w.target })).toMatchObject({ bound_host: true });
+      expect(await kv(reverse)).toMatchObject({ target: { scope_id: w.caller } });
+      expect(await kv(reverse)).not.toHaveProperty('bound_host');
+      expect(await kv({ ...reverse, scopeId: w.caller })).toMatchObject({ target: { scope_id: w.caller } });
+      expect(await kv(second)).toBeNull();
+
+      sql.exec('UPDATE peer_bindings SET target_scope_id = ? WHERE caller_scope_id = ?', secondHost, w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(w.key)).not.toHaveProperty('bound_host');
+      expect(await kv({ ...w.key, scopeId: w.target })).not.toHaveProperty('bound_host');
+      expect(await kv(second)).toMatchObject({ bound_host: true });
+      expect(await kv(reverse)).toMatchObject({ target: { scope_id: secondHost } });
+      expect(await kv({ ...reverse, scopeId: w.caller })).toBeNull();
+
+      sql.exec('UPDATE peer_bindings SET invalidated = 1 WHERE caller_scope_id = ?', w.target);
+      await dir.settleRouteReadModel();
+      expect(await kv(second)).toMatchObject({ target: { scope_id: w.target } });
+      expect(await kv(second)).not.toHaveProperty('bound_host');
+    });
+  });
+
+  it('publishes people bindings and their bare peer names for a long tenant slug (D-96)', async () => {
+    await runInDurableObject(stub(), async (instance, state) => {
+      const dir = instance as unknown as Directory;
+      const sql = state.storage.sql;
+      const teamSlug = `long-team-${ulid().toLowerCase()}-${'a'.repeat(32)}`;
+      const w = seed(sql, { teamSlug });
+      sql.exec(
+        'INSERT INTO peer_bindings (tenant_id, caller_scope_id, vertical, target_scope_id, people) VALUES (?, ?, ?, ?, 1)',
+        w.tenant, w.target, w.from, w.caller,
+      );
+      await dir.settleRouteReadModel();
+      const bare = { ...w.key, vertical: w.to.slice(teamSlug.length + 1) };
+      const get = (key: PeerCallKey) => env.TEST_ROUTES.get(peerCallKvKey(key), 'json');
+      expect(await get(w.key)).toMatchObject({ bound_host: true });
+      expect(await get(bare)).toMatchObject({ bound_host: true });
+
+      sql.exec('UPDATE scopes SET serving_ref = NULL WHERE scope_id = ?', w.target);
+      new RouteReadModelPublisher(sql, env.TEST_ROUTES).markAll();
+      await dir.settleRouteReadModel();
+      expect(await get({ ...bare, scopeId: w.target })).toMatchObject({
+        bound_host: true,
+        target: { dispatch: { kind: 'version' } },
+      });
     });
   });
 

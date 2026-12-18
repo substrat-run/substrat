@@ -1,5 +1,6 @@
 import { createControlPlaneApi } from './setup/build-fixtures.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +23,7 @@ import {
   selectOutsideConnectorRelease,
   storeOutsideConnectorRelease,
 } from '../src/index.js';
+import { currentOutsideConnectorRelease, outsideConnectorProviders } from '../src/outside-connectors.js';
 
 /**
  * #2614 (outside-connectors.md §2): an outside connector's release is stored under the digest the
@@ -159,6 +161,27 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
       const res = await call(method, `/connectors/outside/tampered/releases/${digest}${path}`, method === 'POST' ? review(true) : undefined);
       expect(res.status).toBe(409);
     }
+  });
+
+  it("keeps a release's upload and approval once the admin log no longer holds their rows (K-70)", async () => {
+    const provider = 'keptbox';
+    const bytes = { get: async (k: string) => stored.get(k), put: async (k: string, v: Uint8Array) => void stored.set(k, v) };
+    const put = await call('PUT', `/connectors/outside/${provider}/releases`, upload({ provider }));
+    const { digest } = (await put.json()) as { digest: string };
+    expect((await call('POST', `/connectors/outside/${provider}/releases/${digest}/approvals`, review(true))).status).toBe(201);
+
+    // The window prunes every row of the release's life.
+    const raw = new Database(join(dir, '_directory.sqlite'));
+    raw.prepare("DELETE FROM _substrat_admin_log WHERE action LIKE '%OutsideConnectorRelease'").run();
+    raw.close();
+
+    // Still approved, still the provider's current release and listed, and the same bytes still a repeat.
+    expect((await call('POST', `/connectors/outside/${provider}/releases/${digest}/admission`)).status).toBe(200);
+    expect(await liveOutsideConnectorApproval({ admin: host.admin, actor: person, provider, digest })).toMatchObject({ approvedBy: person, unmet: [] });
+    expect((await currentOutsideConnectorRelease({ admin: host.admin, actor: person, bytes, provider }))?.release.digest).toBe(digest);
+    expect(await outsideConnectorProviders({ admin: host.admin, actor: person })).toContain(provider);
+    const again = await storeOutsideConnectorRelease({ admin: host.admin, actor: person, bytes, provider, compiledProviders: new Set(), body: upload({ provider }) });
+    expect(again.stored).toBe(false);
   });
 
   it('writes the upload row on a retry whose first try stored the bytes and failed to record them', async () => {
@@ -313,7 +336,7 @@ describe('an outside connector release, admitted on its bytes (#2614)', () => {
   });
 
   it('refuses (503) when the approvals cannot be read, never reading them as approved', async () => {
-    const admin = { auditLog: async () => { throw new Error('directory unreachable'); } } as unknown as HostAdmin;
+    const admin = { outsideConnectorReleases: async () => { throw new Error('directory unreachable'); } } as unknown as HostAdmin;
     await expect(liveOutsideConnectorApproval({ admin, actor: person as PlatformActorId, provider: 'docbox', digest: 'a'.repeat(64) }))
       .rejects.toMatchObject({ status: 503 });
   });
