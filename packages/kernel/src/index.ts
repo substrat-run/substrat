@@ -92,6 +92,7 @@ export {
 } from './attachment-bytes.js';
 export {
   backoffAt,
+  EXECUTOR_OWED_LIMIT,
   globalFetch,
   fetchLikeOf,
   resolveRetryPolicy,
@@ -100,6 +101,7 @@ export {
   type ConnectorRequestInit,
   type ConnectorResponse,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
   type ExecutorRetryPolicy,
   type FetchLike,
   type ScopedConnectorConnection,
@@ -1045,6 +1047,7 @@ export {
   recordScopeAdmin,
   recordScopeMembership,
   scopeMembershipFence,
+  scopeMembershipStateIn,
   scopeRoleTupleOf,
 } from './scope-membership.js';
 export type {
@@ -1052,6 +1055,7 @@ export type {
   ScopeMembershipChange,
   ScopeMembershipIo,
   ScopeMembershipResult,
+  ScopeMembershipState,
   ScopeMembershipWrite,
   ScopeRoleWriter,
 } from './scope-membership.js';
@@ -1245,9 +1249,20 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
 export {
-  ALL_ADMIN_RECORD_CATCH_UPS,
-  adminRecordCatchUpsOf,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
+} from './store-driver-deploy-record.js';
+export {
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
+  type StudioAdmissionRecord,
+} from './studio-admission-record.js';
+export {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   OUTSIDE_CONNECTOR_RELEASE_READ_MAX,
   readOutsideConnectorReleases,
@@ -2037,6 +2052,8 @@ export {
   MEMBERSHIP_EXECUTOR_ID,
   MEMBERSHIP_REMOVAL_SKEW_MS,
   membershipEntity,
+  membershipCopiesOwed,
+  membershipCopyExecutorId,
   membershipRemoveExecutorId,
   memberRemoveRequestedPayload,
   registerMembershipExecutor,

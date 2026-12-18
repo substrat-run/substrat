@@ -426,13 +426,17 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   // K-70: the owner (`tenant:<id>` or `platform`) is a pseudonymous id, kept as `shredSubject` keeps its subject.
   shredAdminArchive: ['owner'],
   shredSubject: FILTER,
+  // K-70: a registration digest names a configuration, no one's data.
+  storeDriverAttestation: [...FILTER, 'registrationDigest'],
   storeDriverApprovals: FILTER,
   storeDriverDeclarations: FILTER,
+  storeDriverGoodRollout: FILTER,
   storeDriverRebuild: FILTER,
   storeDriverRevokeWalk: FILTER,
   storeDriverRolloutPending: FILTER,
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
+  studioAdmission: FILTER,
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,

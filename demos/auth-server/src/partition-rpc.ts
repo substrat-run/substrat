@@ -54,6 +54,7 @@ export function remotePartition(rpc: PartitionRpc): Partition {
       put: (kind, value, bucket, owner, expiresAt) => rpc.claimPut(kind, value, bucket, owner, expiresAt),
       release: (kind, value, bucket, owner) => rpc.claimRelease(kind, value, bucket, owner),
     },
+    locks: { acquire: (personId) => rpc.lockAcquire(personId), release: (personId, token) => rpc.lockRelease(personId, token) },
   };
 }
 
@@ -61,11 +62,8 @@ export function remotePartition(rpc: PartitionRpc): Partition {
 export function durablePeople(ns: PartitionNamespace, issuer: string, count: number): People {
   return partitionedPeople(count, (index) => {
     const rpc = ns.get(ns.idFromName(partitionName(issuer, count, index))) as PartitionRpc;
-    return {
-      run: (op, args) => rpc.personOp(op, args),
-      claims: remotePartition(rpc).claims,
-      locks: { acquire: (personId) => rpc.lockAcquire(personId), release: (personId, token) => rpc.lockRelease(personId, token) },
-    };
+    const { claims, locks } = remotePartition(rpc);
+    return { run: (op, args) => rpc.personOp(op, args), claims, locks };
   });
 }
 

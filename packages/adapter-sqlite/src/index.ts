@@ -576,6 +576,11 @@ import {
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
   adminRecordCatchUpsOf,
   ALL_ADMIN_RECORD_CATCH_UPS,
   readOutsideConnectorReleases,
@@ -648,6 +653,8 @@ import {
   type TenantBlobStore,
   type ConsumerHandler,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
+  EXECUTOR_OWED_LIMIT,
   type ExecutorDrainReport,
   type MigrateScopeOutcome,
   type MigrationFrontier,
@@ -700,6 +707,7 @@ import {
   REDACTED_DELIVERY_NOTE,
   seatScopeTuple,
   applyScopeMembershipIn,
+  scopeMembershipStateIn,
   applyScopeRoleChange,
   recordScopeMembership,
   type ScopeMembershipChange,
@@ -3733,6 +3741,10 @@ export class SqliteScopeHost implements ScopeHost {
       ${OUTSIDE_CONNECTOR_HOLD_DDL}
       -- K-70: each outside connector release's own record, caught up from its admin rows.
       ${OUTSIDE_CONNECTOR_RELEASES_DDL}
+      -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
+      ${SCOPE_STUDIO_ADMISSIONS_DDL}
+      -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+      ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -9458,6 +9470,8 @@ export class SqliteScopeHost implements ScopeHost {
         this.assignmentBound(asPrincipal(principalId.parse(principal)), rt.tenantId, level === 'scope' ? rt.scopeId : null, roleKey),
       // K-82: already inside this scope's actor task, so the unit runs here, not re-enqueued.
       applyScopeMembership: (change) => this.applyScopeMembershipHere(rt, change),
+      // K-82's rollback copy: the roles and the position, read together in this task.
+      scopeMembershipOf: async (principal) => scopeMembershipStateIn(switchSqlOf(rt.db), rt.scopeId, this.clock(), principal),
     };
   }
 
@@ -10382,6 +10396,29 @@ export class SqliteScopeHost implements ScopeHost {
         },
       };
     }
+  }
+
+  async executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit = EXECUTOR_OWED_LIMIT): Promise<ExecutorOwed[]> {
+    const executor = this.executors.get(executorId);
+    if (!executor) throw new Error(`no executor '${executorId}' is registered on this host`);
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    // Undelivered: no journal row yet, retrying, or terminal with an error (refused, dead-lettered, inert).
+    const rows = this.readDb(rt)
+      .prepare(
+        `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+         LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+         WHERE o.type = ? AND ${emittedHere('o.')}
+           AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+         ORDER BY o.id LIMIT ?`,
+      )
+      .all(`executor:${executorId}`, executor.eventType, Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT))) as {
+      id: string;
+      attempts: number | null;
+      error: string | null;
+      next_attempt_at: string | null;
+    }[];
+    return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
   }
 
   async executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]> {
@@ -14342,6 +14379,21 @@ export class SqliteScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      storeDriverAttestation: async (actor, driver, registrationDigest) => {
+        const record = readStoreDriverAttestation(switchSqlOf(this.directory), driver, registrationDigest);
+        this.recordAccess(actor, 'storeDriverAttestation', { tenantId: null }, { driver, registrationDigest }, record ? 1 : 0);
+        return record;
+      },
+      storeDriverGoodRollout: async (actor, driver, seq) => {
+        const record = readStoreDriverGoodRollout(switchSqlOf(this.directory), driver, seq);
+        this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
+        return record;
+      },
+      studioAdmission: async (actor, tenantId, scopeId) => {
+        const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);
+        this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
+        return record;
       },
       confirmStudioInstall: async (actor, input) => {
         const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);

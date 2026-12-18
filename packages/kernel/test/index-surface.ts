@@ -203,6 +203,7 @@ export const INDEX_VALUE_EXPORTS = [
   'ENVIRONMENT_SECRETS_DDL',
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'EVERY_TABLE',
+  'EXECUTOR_OWED_LIMIT',
   'EXPORT_HOPS_SQL',
   'EXPORT_PREVIOUS_SQL',
   'EXTRACTION_STRIDE',
@@ -429,6 +430,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2447: the role keys a scope seats anyone but a system principal in — a role set is judged against it.
   'SCOPE_SEATED_ROLES_SQL',
   'SCOPE_STORAGE_DDL',
+  // K-70: a scope's studio admission, a record both adapters' directories carry.
+  'SCOPE_STUDIO_ADMISSIONS_DDL',
   'SCOPE_TYPE_META_KEY',
   // #3316: the binding names the uploader (control-plane-api) injects and the scope host
   // (adapter-cloudflare) reads to count its rows by origin; neither may import the other.
@@ -466,6 +469,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_GAUGE_RETENTION_MONTHS',
   // #2915: the most history rows one read returns — a caller at the cap knows its read was clipped.
   'STORAGE_HISTORY_LIMIT_MAX',
+  // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
@@ -1143,6 +1148,8 @@ export const INDEX_VALUE_EXPORTS = [
   'memberAddedAudit',
   // #3367: the executor's parse of a removal, which a vertical states as the event's payload (`emittedPayloads`).
   'memberRemoveRequestedPayload',
+  'membershipCopiesOwed',
+  'membershipCopyExecutorId',
   'membershipCopyPlan',
   'membershipEntity',
   'membershipFencesBackfillSql',
@@ -1367,7 +1374,10 @@ export const INDEX_VALUE_EXPORTS = [
   'readScheduleDue',
   'readScopeHistory',
   'readScopeTimeline',
+  'readStoreDriverAttestation',
+  'readStoreDriverGoodRollout',
   'readStoreDump',
+  'readStudioAdmission',
   'readSubjectPage',
   // #4361 row 6: the signal socket's words, limits and read table (read-signals.ts).
   'readTableSchema',
@@ -1559,6 +1569,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'schemaOf',
   'scopeMembershipFence',
+  'scopeMembershipStateIn',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',

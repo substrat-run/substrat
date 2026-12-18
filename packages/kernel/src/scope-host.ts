@@ -1,5 +1,5 @@
 import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
-import type { ScopeMembershipChange, ScopeMembershipResult } from './scope-membership.js';
+import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
@@ -11,6 +11,8 @@ import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
+import type { StudioAdmissionRecord } from './studio-admission-record.js';
+import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -254,6 +256,7 @@ import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, O
 import type {
   ConnectorOptions,
   ExecutorDeadLetter,
+  ExecutorOwed,
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
@@ -1597,6 +1600,11 @@ export interface ExecutorScope {
    * from before K-82.
    */
   applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
+  /**
+   * K-82: `principal`'s scope roles here now and their position, read in one task of this scope
+   * (`scopeMembershipStateIn`), for the rollback copy. Absent on a host from before it.
+   */
+  scopeMembershipOf?(principal: PrincipalId): Promise<ScopeMembershipState>;
 }
 
 /**
@@ -3150,9 +3158,16 @@ export interface HostAdmin {
    * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
    * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
    * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
-   * Optional: a host without it admits nobody.
+   * Optional: a host without it admits nobody. The scope's own record ({@link studioAdmission}) is
+   * caught up from the row in the unit that writes it (K-70).
    */
   admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
+   * D-94, K-70: the scope's newest studio admission (`StudioAdmissionRecord`), or null when nobody was let
+   * into its studio. Read from its own record, never from the admin log, which may keep only a window: a
+   * reap reads it to know whether the scope has a studio workspace to delete with it. Access-logged (K-24).
+   */
+  studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
    * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
    * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.
@@ -4172,6 +4187,19 @@ export interface HostAdmin {
     actor: PlatformActorId,
     entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true; registrationDigest?: string },
   ): Promise<void>;
+  /**
+   * K-70: the newest attestation that the deploy registering `driver` under `registrationDigest` has
+   * finished (`StoreDriverAttestationRecord`), or null. Read from its own record, caught up from the
+   * `rebuildStoreDriver` row in the unit that writes it, never from the admin log, which may keep only a
+   * window: what the first-rollout gate counts. Access-logged (K-24).
+   */
+  storeDriverAttestation?(actor: PlatformActorId, driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
+  /**
+   * K-70: the admin row rollout `seq` of `driver` ended good on, and the registration digest it was
+   * moved under (`StoreDriverGoodRolloutRecord`), or null. Its own record, as above: what the gate judges
+   * the next rollout's basis against. Access-logged (K-24).
+   */
+  storeDriverGoodRollout?(actor: PlatformActorId, driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
   /**
    * One scope's directory record. Cross-checks the (tenantId, scopeId) pair and
    * returns undefined on a mismatch rather than another tenant's scope (K-3) —
@@ -7692,6 +7720,14 @@ export interface ScopeHost {
    * dead-letter is a decision rather than a disappearance.
    */
   executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]>;
+
+  /**
+   * The events of `executorId`'s type emitted in this scope that it has not delivered, oldest first,
+   * at most `limit` (`EXECUTOR_OWED_LIMIT`): never attempted, retrying, or terminal without a
+   * delivery. K-82's switch-off read asks it of the membership copy (`membershipCopiesOwed`), and
+   * proceeds only on an empty answer. Throws for an executor this host does not register.
+   */
+  executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit?: number): Promise<ExecutorOwed[]>;
 
   /**
    * The scope's PENDING platform intents (platform-intents.md) — rows a vertical enqueued via

@@ -102,20 +102,22 @@ export interface ReapedWorkspace {
  * or undefined where there can be none. Called before the reap backs up or wipes anything, and it throws
  * while a turn or a build runs there or the studio does not answer, so an ordinary running build stops
  * a reap that has touched nothing. The builder is asked only about a scope somebody was let into: each
- * admission is written to the admin log before it is answered (and the admin log's window stays shut
- * while this reads it, `ADMIN_LOG_RECORD_READERS`), so a scope without
- * one has no workspace, and its reap does not wait for the builder. Nor has a copy of a scope. The log
- * is read again at the removal: an admission already on its way when the scope was archived lands late.
+ * admission is written to the admin log before it is answered, and the scope's own record of it
+ * (`HostAdmin.studioAdmission`, K-70) is caught up in the same unit, so a scope without one has no
+ * workspace, and its reap does not wait for the builder. The record is read, never the admin log, which
+ * may keep only a window. Nor has a copy of a scope a workspace. The record is read again at the removal:
+ * an admission already on its way when the scope was archived lands late.
  */
 export async function reapedWorkspaceOf(
-  { admin, actor }: { admin: Pick<HostAdmin, 'auditLog'>; actor: PlatformActorId },
+  { admin, actor }: { admin: Pick<HostAdmin, 'studioAdmission'>; actor: PlatformActorId },
   builds: Pick<SourceBuildService, 'scopeWorkspace'> | undefined,
   scope: Scope,
 ): Promise<ReapedWorkspace | undefined> {
   const studio = builds?.scopeWorkspace;
   if (!studio || !isPrimaryScope(scope)) return undefined;
-  const admitted = async () =>
-    (await admin.auditLog(actor, { tenantId: scope.tenantId, scopeId: scope.id, action: 'admitStudioBuilder', limit: 1 })).length > 0;
+  if (!admin.studioAdmission) throw new ControlPlaneError(501, `scope ${scope.id} is not reaped: this host cannot tell whether anybody was let into its studio`);
+  const read = admin.studioAdmission.bind(admin);
+  const admitted = async () => (await read(actor, scope.tenantId, scope.id)) !== null;
   const failed = (e: unknown, what: string) =>
     new ControlPlaneError(e instanceof ControlPlaneError ? e.status : 502, `scope ${scope.id} is not reaped yet: ${what} (${e instanceof Error ? e.message : String(e)})`);
   if (await admitted()) {

@@ -132,46 +132,11 @@ export interface StoreDriverDeployAttestation {
   readonly registrationDigest: string;
 }
 
-/** How many audit rows of one kind the gate reads, newest first, before it stops looking. */
-export const STORE_DEPLOY_ATTESTATION_SCAN = 500;
-const ATTESTATION_PAGE = 100;
-
-type AdminRow = Awaited<ReturnType<HostAdmin['auditLog']>>[number];
-
 /**
- * The first row, newest first, that `match` accepts, reading at most `max` rows of `action`, and
- * stopping early once `stop` says the rest are too old. A log that cannot be read refuses (503).
+ * How many audit rows of one kind the gate read, newest first, before it stopped looking. Unused since
+ * K-70: the gate reads the attestations and good rollouts from records of their own, with no scan.
  */
-export async function newestAdminRow<T>(input: {
-  admin: HostAdmin;
-  actor: PlatformActorId;
-  action: AdminRow['action'] | AdminRow['action'][];
-  max: number;
-  unreadable: string;
-  match: (entry: AdminRow) => T | undefined;
-  stop?: (entry: AdminRow) => boolean;
-}): Promise<T | undefined> {
-  let read = 0;
-  let cursor: string | undefined;
-  while (read < input.max) {
-    const limit = Math.min(ATTESTATION_PAGE, input.max - read);
-    let page: AdminRow[];
-    try {
-      page = await input.admin.auditLog(input.actor, { action: input.action, order: 'desc', limit, ...(cursor ? { cursor } : {}) });
-    } catch {
-      throw new ControlPlaneError(503, input.unreadable);
-    }
-    for (const entry of page) {
-      if (input.stop?.(entry)) return undefined;
-      const found = input.match(entry);
-      if (found !== undefined) return found;
-    }
-    read += page.length;
-    if (page.length < limit) break;
-    cursor = page.at(-1)!.id;
-  }
-  return undefined;
-}
+export const STORE_DEPLOY_ATTESTATION_SCAN = 500;
 
 /**
  * The newest attestation, under this registration, that the deploy registering the driver has
@@ -181,40 +146,37 @@ export async function newestAdminRow<T>(input: {
  * out" said there means the registering deploy has finished. A row counts only when it names this
  * registration's digest, so an attestation made under another isolation basis, or by a control
  * plane that recorded none, does not. With `newerThan`, an audit row id, only a row written after it
- * counts. The read is bounded ({@link STORE_DEPLOY_ATTESTATION_SCAN} rows, newest first), so a fresh
- * attestation is always found; a log that cannot be read refuses (503), never counts as attested.
+ * counts. It is read from its own record (`HostAdmin.storeDriverAttestation`, K-70), never from the
+ * admin log, which may keep only a window; a record that cannot be read refuses (503), never counts as
+ * attested.
  */
 export async function findStoreDriverDeployAttestation(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   registration: StoreDriverRegistration;
   newerThan?: string;
-  /** For a test: fewer rows than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
+  /** Unused since K-70: the record is one row, with no log to scan. */
   scan?: number;
 }): Promise<StoreDriverDeployAttestation | undefined> {
   const { registration, newerThan } = input;
   const registrationDigest = await storeDriverRegistrationDigest(registration);
-  return newestAdminRow({
-    admin: input.admin,
-    actor: input.actor,
-    action: 'rebuildStoreDriver',
-    max: input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN,
-    unreadable: `the attestations for scope store driver '${registration.driver}' could not be read; try again shortly`,
-    // Audit ids are ULIDs one writer mints in order, so a row at or before `newerThan` is not newer.
-    ...(newerThan === undefined ? {} : { stop: (entry: AdminRow) => entry.id <= newerThan }),
-    match: (entry) => {
-      const after = entry.after as { driver?: unknown; deployFinished?: unknown; registrationDigest?: unknown } | null;
-      return after?.driver === registration.driver && after.deployFinished === true && after.registrationDigest === registrationDigest
-        ? { actor: entry.actor, at: entry.at, registrationDigest }
-        : undefined;
-    },
-  });
+  if (!input.admin.storeDriverAttestation) throw new ControlPlaneError(501, 'this host keeps no record of store driver attestations');
+  let found;
+  try {
+    found = await input.admin.storeDriverAttestation(input.actor, registration.driver, registrationDigest);
+  } catch {
+    throw new ControlPlaneError(503, `the attestations for scope store driver '${registration.driver}' could not be read; try again shortly`);
+  }
+  // The record is the newest attestation under this digest: when it is not after `newerThan`, none is.
+  // Audit ids are ULIDs one writer mints in order, so a row at or before `newerThan` is not newer.
+  if (!found || (newerThan !== undefined && found.adminId <= newerThan)) return undefined;
+  return { actor: found.actor, at: found.at, registrationDigest };
 }
 
 /**
  * The audit row on which rollout `seq` of `driver` ended good, and the registration digest it was
- * moved under (null for a row from a control plane that recorded none). Undefined when it is not
- * among the newest {@link STORE_DEPLOY_ATTESTATION_SCAN} rollout rows.
+ * moved under (null for a row from a control plane that recorded none), from its own record
+ * (`HostAdmin.storeDriverGoodRollout`, K-70). Undefined when no record holds it.
  */
 async function goodRolloutRow(input: {
   admin: HostAdmin;
@@ -223,18 +185,14 @@ async function goodRolloutRow(input: {
   seq: number;
   scan?: number;
 }): Promise<{ id: string; registrationDigest: string | null } | undefined> {
-  return newestAdminRow({
-    admin: input.admin,
-    actor: input.actor,
-    action: ['rollOutStoreDriver', 'rollBackStoreDriver'],
-    max: input.scan ?? STORE_DEPLOY_ATTESTATION_SCAN,
-    unreadable: `the rollouts of scope store driver '${input.driver}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as { driver?: unknown; seq?: unknown; state?: unknown; registrationDigest?: unknown } | null;
-      if (after?.driver !== input.driver || after.seq !== input.seq || after.state !== 'good') return undefined;
-      return { id: entry.id, registrationDigest: typeof after.registrationDigest === 'string' ? after.registrationDigest : null };
-    },
-  });
+  if (!input.admin.storeDriverGoodRollout) throw new ControlPlaneError(501, 'this host keeps no record of store driver rollouts');
+  let found;
+  try {
+    found = await input.admin.storeDriverGoodRollout(input.actor, input.driver, input.seq);
+  } catch {
+    throw new ControlPlaneError(503, `the rollouts of scope store driver '${input.driver}' could not be read; try again shortly`);
+  }
+  return found ? { id: found.adminId, registrationDigest: found.registrationDigest } : undefined;
 }
 
 /**
@@ -244,7 +202,7 @@ async function goodRolloutRow(input: {
  * registration. Otherwise `reason` says why it is judged:
  * - `first`: no rollout of the driver has ended good;
  * - `basisChanged`: the newest that did was moved under another registration digest, or none;
- * - `notFound`: it is not among the newest rollout audit rows read, so it is judged (fail closed).
+ * - `notFound`: no record holds the row it ended good on, so it is judged (fail closed).
  *
  * A rollback never makes a rollout unjudged: only a good rollout's digest is compared, so a rollback
  * served after a deploy changed the basis does not stand in for the attestation. A judged rollout
@@ -265,7 +223,7 @@ export async function storeDriverDeployVerdict(input: {
   actor: PlatformActorId;
   registration: StoreDriverRegistration;
   rollouts: readonly StoreDriverRolloutRecord[];
-  /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
+  /** Unused since K-70: the records are read with no scan. */
   scan?: number;
 }): Promise<StoreDriverDeployVerdict> {
   const { registration } = input;
@@ -705,7 +663,7 @@ export interface StoreDriverRolloutDeps {
   perRequest?: number;
   /** For a test: fewer verticals walked per request than {@link ROLLOUT_WALKS_PER_REQUEST}. */
   perRequestWalks?: number;
-  /** For a test: fewer audit rows read than {@link STORE_DEPLOY_ATTESTATION_SCAN}. */
+  /** Unused since K-70: the gate's records are read with no scan. */
   attestationScan?: number;
 }
 

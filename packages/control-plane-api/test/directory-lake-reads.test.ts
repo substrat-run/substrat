@@ -175,9 +175,9 @@ describe('which data sets the prune may take (K-70)', () => {
     expect(judge('on', { ...ready, archive: false })).toMatch(/whole archive is off/);
     expect(judge('on', { ...ready, windowDays: null })).toBe('no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)');
     expect(judge(parseDirectoryLakeReads('admin_log:compare'), ready)).toBe('DIRECTORY_LAKE_READS is compare for it, not on');
-    // Every switch set, and still refused: the reap would no longer see a studio admission older than
-    // the window, and leave the scope's workspace behind (the first of the readers named).
-    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toMatch(/^decisions still read it as their own record: reapedWorkspaceOf \(scope-build\.ts\);/);
+    // Every switch set, and still refused: the wire's confirming walk older than the window would read
+    // as none (the first of the readers named).
+    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toMatch(/^decisions still read it as their own record: wireConfirmation \(wire-readiness\.ts\);/);
     expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['sweep_runs']);
   });
 
