@@ -83,7 +83,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'updateConnectionSecret', 'revokeConnection', 'insertConnectLink', 'readConnectLink', 'listConnectLinks',
   'revokeConnectLink', 'consumeConnectLink', 'restoreConnectLink', 'recordConnectionGrant',
   'grantConnectionInDirectory', 'revokeConnectionGrantInDirectory', 'recordSwitchedOff', 'recordSwitchedOn',
-  'restoreSwitchRecord', 'tenantHeldOf', 'listSystemSwitches', 'switchRecordsOf', 'switchRecordStatesOf',
+  'restoreSwitchRecord', 'tenantHeldOf', 'listSystemSwitches', 'switchRecordsOf', 'switchedOffByOf', 'switchRecordStatesOf',
   'switchesOwedOf', 'clearSwitchOwed', 'listConnectionGrants', 'recordConnectionUse', 'putConnectorState',
   'swapConnectorState', 'putConnectorStateFenced', 'getConnectorState', 'listConnectorState', 'linkIdentity',
   'unlinkIdentity', 'resolveIdentity', 'dumpTenantIdentities', 'recordAccess', 'accessLog',
