@@ -968,6 +968,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
+    // The platform's switch-off is not refused: the relay has already stopped serving the
+    // provider. What it left nobody able to sign in to is said here and in the client list.
+    // Before the drain, which can fail: the delivery sent again finds the provider already off
+    // and has nothing left to report.
+    for (const { switchedOff } of synced.socialRelayResults) {
+      if (!switchedOff.length) continue;
+      const offered = this.offeredProviders();
+      const lost = clientsLosingSignIn(this.ctx.storage.sql, [...offered, ...switchedOff.map((id) => ({ id, label: id }))], offered);
+      if (lost.length) log.warn('applications left with no sign-in method', { switchedOff, clients: lost.map((l) => l.clientId) });
+    }
     await this.drainPlaceDrops();
     for (const sync of synced.redirectResults) {
       if (sync.added.length || sync.removed.length) log.info('client redirects synced', { sync });
@@ -991,13 +1001,6 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     for (const sync of synced.socialRelayResults) {
       if (sync.refused || sync.created.length || sync.switchedOff.length || sync.operatorOwned.length) {
         log.info('social relay providers synced', { sync });
-      }
-      // The platform's switch-off is not refused: the relay has already stopped serving the
-      // provider. What it left nobody able to sign in to is said here and in the client list.
-      if (sync.switchedOff.length) {
-        const offered = this.offeredProviders();
-        const lost = clientsLosingSignIn(this.ctx.storage.sql, [...offered, ...sync.switchedOff.map((id) => ({ id, label: id }))], offered);
-        if (lost.length) log.warn('applications left with no sign-in method', { switchedOff: sync.switchedOff, clients: lost.map((l) => l.clientId) });
       }
     }
     return { socialRelayRefused: synced.socialRelayResults.find((sync) => sync.refused)?.refused ?? null };
