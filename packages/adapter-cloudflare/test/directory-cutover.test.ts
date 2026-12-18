@@ -451,6 +451,14 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
       runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = NULL WHERE tenant_id = ?`, t)),
     ).rejects.toThrow(/directory cut-over/);
 
+    // K-82's rollback copy is kept in the directory alone, so a tenant whose tuples are its object's refuses it.
+    await expect(() =>
+      directory.copyScopeMembership(
+        { tenantId: t, scopeId: ulid(), principal: ulid(), roles: [], position: ulid() } as never,
+        entry(t, 'copyScopeMembership') as never,
+      ),
+    ).rejects.toThrow(/kept in the directory alone/);
+
     // Still verified while on, and off returns the tenant to a directory that answers what the object did.
     await directory.settleDirectoryMirror();
     await compareAgain(directory);

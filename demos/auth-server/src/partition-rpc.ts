@@ -20,6 +20,9 @@ export interface PartitionRpc {
   claimRelease(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): Promise<void>;
   /** One of the issuer's own person operations (`src/person-ops.ts`), over this partition's rows. */
   personOp(op: PersonOpName, args: readonly unknown[]): Promise<unknown>;
+  /** Hold one of this partition's people's lock (`src/person-locks.ts`), and release it. */
+  lockAcquire(personId: string): Promise<string>;
+  lockRelease(personId: string, token: string): Promise<void>;
 }
 
 const METHODS: readonly QueryMethod[] = [
@@ -58,7 +61,11 @@ export function remotePartition(rpc: PartitionRpc): Partition {
 export function durablePeople(ns: PartitionNamespace, issuer: string, count: number): People {
   return partitionedPeople(count, (index) => {
     const rpc = ns.get(ns.idFromName(partitionName(issuer, count, index))) as PartitionRpc;
-    return { run: (op, args) => rpc.personOp(op, args), claims: remotePartition(rpc).claims };
+    return {
+      run: (op, args) => rpc.personOp(op, args),
+      claims: remotePartition(rpc).claims,
+      locks: { acquire: (personId) => rpc.lockAcquire(personId), release: (personId, token) => rpc.lockRelease(personId, token) },
+    };
   });
 }
 

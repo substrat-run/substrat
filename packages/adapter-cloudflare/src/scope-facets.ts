@@ -357,7 +357,7 @@ export const SCOPE_RPC_METHODS = [
   'importCursorMove', 'switchPeer', 'peerDoorState', 'peerCovers', 'canAssignFor',
   'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor', 'changeScopeRoleBoundedFor', 'reservedRoleRefusalFor',
   'reservedRoleRefusalHere', 'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere',
-  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'systemGrantsStatus', 'rewindProbe',
+  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'systemGrantsStatus', 'rewindProbe',
   'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin', 'switchHoldYoungestMs',
   'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
   'principalHoldings', 'peerGrantsStatus', 'exchangeCapability', 'exchangeBecomeLinkById',
@@ -398,6 +398,7 @@ export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
 export const SCOPE_CALL_TENANT_ARG = {
   admission: 0,
   applyContractBindingsFor: 0,
+  applyScopeMembershipFor: 0,
   applyDeliveryMode: 0,
   assignScopeRoleBoundedFor: 0,
   attachmentAdd: 2,
