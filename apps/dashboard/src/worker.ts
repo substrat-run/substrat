@@ -6240,9 +6240,11 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
     log: (line) => console.error(JSON.stringify(line)),
   });
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
-  await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
   const verdict = effectVerdict(outcomes, 'remove', principal);
   if (verdict.kind === 'refused') throw new HTTPException(409, { message: `the removal was refused: ${verdict.reason}` });
+  // Only a removal the executor carried out: a refused one moved no role and the take must not
+  // either, and a pending one has not been judged against the remover's bound yet.
+  if (verdict.kind === 'done') await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, principal);
   return { removed: true, pending: verdict.kind !== 'done' };
 }
 
@@ -6254,7 +6256,10 @@ async function removeMemberIn({ c, node }: TeamContext, memberId: string): Promi
  * converted seat would outlive the removal and come back with a re-invite. With the switch on, the
  * scope-level executor has already taken them, and this finds none. Leaving takes them the same way.
  * Both run it after the login is severed: a take that fails then leaves a seat no login reaches,
- * which the next removal's caller cannot retry but no person can use either.
+ * which the next removal's caller cannot retry but no person can use either. A removal runs it only
+ * once the executor has carried the removal out, so it never takes a role the remover's bound did
+ * not cover. A removal left pending therefore keeps its scope seat, with no login reaching it, even
+ * after the retry carries it out: closing that needs the take inside the executor (open, K-82).
  */
 async function takeDashboardScopeRoles(host: ScopeHost, tenant: TenantId, scope: ScopeId, principal: PrincipalId): Promise<void> {
   for (const { roleKey } of await host.listScopeRoleHolders(tenant, scope, principal)) {
