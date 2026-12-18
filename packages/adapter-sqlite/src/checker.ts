@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import type { Node, RoleDefinition } from '@substrat-run/contracts';
 import {
+  byCheckedNode,
   capabilityByIdQuery,
   createTupleEvaluator,
   shapeProtectedTypesQuery,
@@ -46,8 +47,9 @@ export interface CheckerDeps {
   clock?: Clock;
   /**
    * K-82: whether this host's scopes declare their roles their own. When it answers true, a
-   * person's tenant-node role tuples confer nothing in a check (`withoutTenantRoles`); the
-   * directory's own units read them unfiltered. Asked per read.
+   * person's tenant-node role tuples confer nothing in a check inside a scope
+   * (`withoutTenantRoles`); a check at the tenant node, and the directory's own units, read them
+   * unfiltered. Asked per read.
    */
   ownRoles?: () => boolean;
 }
@@ -142,19 +144,23 @@ export function directoryTenantReader(
  */
 export function createTupleChecker(deps: CheckerDeps): PermissionChecker {
   const tenant = directoryTenantReader(deps);
+  // No scope on the node, or no open database for it, means no scope-level tuples and
+  // no entity walk — the entity tuples are in that database and nowhere else.
+  const scopeFor = (node: Node) => {
+    const db = node.scopeId ? deps.scopeDb(node.scopeId) : undefined;
+    return db ? scopeReader(db) : undefined;
+  };
+  const atTenant = createTupleEvaluator({ ...tenant, scopeFor });
+  if (!deps.ownRoles) return atTenant;
+  const ownRoles = deps.ownRoles;
   const reader: PermissionTupleReader = {
     ...tenant,
     tenantTuples: (tenantId, subject, relationPrefix) => {
       const rows = tenant.tenantTuples(tenantId, subject, relationPrefix);
-      return deps.ownRoles?.() ? withoutTenantRoles(rows) : rows;
+      return ownRoles() ? withoutTenantRoles(rows) : rows;
     },
-    // No scope on the node, or no open database for it, means no scope-level tuples and
-    // no entity walk — the entity tuples are in that database and nowhere else.
-    scopeFor: (node: Node) => {
-      const db = node.scopeId ? deps.scopeDb(node.scopeId) : undefined;
-      return db ? scopeReader(db) : undefined;
-    },
+    scopeFor,
   };
-
-  return createTupleEvaluator(reader);
+  // K-82: the filter is for a check inside a scope; at the tenant node its roles are its own.
+  return byCheckedNode(createTupleEvaluator(reader), atTenant);
 }
