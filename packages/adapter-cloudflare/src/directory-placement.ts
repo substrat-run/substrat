@@ -70,11 +70,28 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   // K-70: each outside connector release's own record, where its approvals were read from: platform-wide, as its admin rows are.
   outside_connector_releases: { to: 'registry', rfc: 'G' },
+  // K-70: a store driver's attestations and good rollouts, platform-wide as the drivers are.
+  store_driver_attestations: { to: 'registry', rfc: 'G' },
+  store_driver_good_rollouts: { to: 'registry', rfc: 'G' },
   scope_studio_admissions: {
     to: 'tenant',
     rfc: 'not covered (K-70, after the RFC)',
     ambiguous:
       'A live scope’s newest studio admission, taken from the admin rows of the tenant holding it and gone with the scope’s row. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
+  scope_reconcile_marks: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'A scope’s newest provision receipt or kill-switch row, taken from the admin rows of the tenant holding it. ' +
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+  },
+  pass_receipt_priors: {
+    to: 'tenant',
+    rfc: 'not covered (K-70, after the RFC)',
+    ambiguous:
+      'The row before each provision receipt the admin log still holds, taken when the receipt is written. ' +
       'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
   },
   scope_sign_in_detached: {
@@ -171,6 +188,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   vertical_wire_auth: { to: 'registry', rfc: 'G' },
   // K-70: the down channel the newest applied fleet walk gave, the fleet's one record (as the walk is).
   _substrat_wire_down_channel: { to: 'registry', rfc: 'G' },
+  // K-70: the fleet walk's passes, platform-wide as the walk is.
+  wire_walk_passes: { to: 'registry', rfc: 'G' },
   _substrat_connect_links: { to: 'tenant', rfc: 'D' },
   _substrat_impersonations: { to: 'tenant', rfc: 'D' },
   _substrat_system_switches: { to: 'tenant', rfc: 'D' },

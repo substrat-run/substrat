@@ -1125,16 +1125,16 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
-  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
   'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
-  'verticalScopeStores', 'verticalServing', 'wireDownChannel',
+  'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
 

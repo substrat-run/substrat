@@ -577,7 +577,14 @@ import {
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
   readStudioAdmission,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
   adminRecordCatchUpsOf,
   ALL_ADMIN_RECORD_CATCH_UPS,
   readOutsideConnectorReleases,
@@ -3742,6 +3749,12 @@ export class SqliteScopeHost implements ScopeHost {
       ${OUTSIDE_CONNECTOR_RELEASES_DDL}
       -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
       ${SCOPE_STUDIO_ADMISSIONS_DDL}
+      -- K-70: the row before each provision receipt, and each scope's newest receipt or switch.
+      ${PASS_RECEIPT_RECORDS_DDL}
+      -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+      ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+      -- K-70: the fleet walk's passes the last confirming walk is judged from.
+      ${WIRE_WALK_PASSES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -14377,9 +14390,29 @@ export class SqliteScopeHost implements ScopeHost {
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
       },
+      storeDriverAttestation: async (actor, driver, registrationDigest) => {
+        const record = readStoreDriverAttestation(switchSqlOf(this.directory), driver, registrationDigest);
+        this.recordAccess(actor, 'storeDriverAttestation', { tenantId: null }, { driver, registrationDigest }, record ? 1 : 0);
+        return record;
+      },
+      storeDriverGoodRollout: async (actor, driver, seq) => {
+        const record = readStoreDriverGoodRollout(switchSqlOf(this.directory), driver, seq);
+        this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
+        return record;
+      },
+      wireWalkPasses: async (actor, limit) => {
+        const rows = readWireWalkPasses(switchSqlOf(this.directory), limit);
+        this.recordAccess(actor, 'wireWalkPasses', { tenantId: null }, { limit }, rows.length);
+        return rows;
+      },
       studioAdmission: async (actor, tenantId, scopeId) => {
         const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);
         this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
+        return record;
+      },
+      passReceiptPrior: async (actor, tenantId, scopeId, receiptAdminId) => {
+        const record = readPassReceiptPrior(switchSqlOf(this.directory), tenantId, scopeId, receiptAdminId);
+        this.recordAccess(actor, 'passReceiptPrior', { tenantId, scopeId }, { receiptAdminId }, record ? 1 : 0);
         return record;
       },
       confirmStudioInstall: async (actor, input) => {

@@ -10,7 +10,6 @@
  * in the cross-tenant index instead of these rows; its shape does not change.
  */
 import {
-  SWITCH_ACTIONS,
   isPrimaryScope,
   contractsToInstalls,
   entitlementsOfTenants,
@@ -18,6 +17,7 @@ import {
   reconcileProgressOf,
   runningVersionOf,
   type HostAdmin,
+  type PassReceiptPriorRecord,
   type ServingPointer,
 } from '@substrat-run/kernel';
 import {
@@ -98,15 +98,16 @@ const KIND_ORDER: readonly PassReceiptKind[] = ['behind', 'unjudged', 'followUp'
  * record (#2045), so an applied one means the receipt named nothing; any other phase may or may not
  * have got that far.
  */
-function passReceiptKindOf(prior: AdminLogEntry | undefined, versionId: string): PassReceiptKind {
-  if (prior === undefined) return 'first';
-  const after = (prior.after ?? null) as { versionId?: unknown; phase?: unknown } | null;
+function passReceiptKindOf(record: PassReceiptPriorRecord | null, versionId: string): PassReceiptKind {
+  // No record holds the receipt: never guessed.
+  if (record === null) return 'unjudged';
+  const { prior } = record;
+  if (prior === null) return 'first';
   if (prior.action === 'markScopeProvisioned') {
-    const named = after?.versionId;
-    if (typeof named !== 'string') return 'first';
-    return named === versionId ? 'followUp' : 'behind';
+    if (prior.versionId === null) return 'first';
+    return prior.versionId === versionId ? 'followUp' : 'behind';
   }
-  return after?.phase === 'applied' ? 'first' : 'unjudged';
+  return prior.phase === 'applied' ? 'first' : 'unjudged';
 }
 
 /**
@@ -127,7 +128,7 @@ function passReceiptKindOf(prior: AdminLogEntry | undefined, versionId: string):
  * a reading they crowd out says `truncated` rather than miscounting.
  */
 export async function readReconcileParity(
-  admin: InstallsAdmin & Pick<HostAdmin, 'auditLog'>,
+  admin: InstallsAdmin & Pick<HostAdmin, 'auditLog' | 'passReceiptPrior'>,
   actor: PlatformActorId,
   vertical: string,
   query: ReconcileParityQuery,
@@ -194,9 +195,10 @@ export async function readReconcileParity(
   }
 
   // #3540: each pass receipt's kind, from the one row before it on its install (the previous receipt or
-  // a switch's), read newest first strictly before the receipt's own id. Bounded by `lookups`, which a
-  // reading of one version (`version`) spends on that version alone: the walk meets versions in no order.
-  const switchOrReceipt = ['markScopeProvisioned', ...SWITCH_ACTIONS] as AdminLogEntry['action'][];
+  // a switch's), read from the receipt's own record (K-70), taken when the receipt was written, so a row
+  // the admin log's window has pruned still counts. Bounded by `lookups`, which a reading of one version
+  // (`version`) spends on that version alone: the walk meets versions in no order. A host without the
+  // record judges none.
   let lookupsLeft = Math.max(0, lookups);
   const kindsByVersion = new Map<string, Record<PassReceiptKind, number>>();
   for (const [versionId, byScope] of receiptsByVersion) {
@@ -205,20 +207,12 @@ export async function readReconcileParity(
       if (paths.pass.length === 0) continue;
       const seen = new Set<PassReceiptKind>();
       for (const id of paths.pass) {
-        if (lookupsLeft === 0) {
+        if (lookupsLeft === 0 || !admin.passReceiptPrior) {
           seen.add('unjudged');
           continue;
         }
         lookupsLeft -= 1;
-        const [prior] = await admin.auditLog(actor, {
-          tenantId: paths.tenantId,
-          scopeId: scope as Scope['id'],
-          action: switchOrReceipt,
-          order: 'desc',
-          cursor: id,
-          limit: 1,
-        });
-        seen.add(passReceiptKindOf(prior, versionId));
+        seen.add(passReceiptKindOf(await admin.passReceiptPrior(actor, paths.tenantId, scope as Scope['id'], id), versionId));
       }
       const kinds = kindsByVersion.get(versionId) ?? { first: 0, followUp: 0, behind: 0, unjudged: 0 };
       kinds[KIND_ORDER.find((k) => seen.has(k))!] += 1;

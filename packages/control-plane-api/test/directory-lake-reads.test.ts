@@ -175,9 +175,9 @@ describe('which data sets the prune may take (K-70)', () => {
     expect(judge('on', { ...ready, archive: false })).toMatch(/whole archive is off/);
     expect(judge('on', { ...ready, windowDays: null })).toBe('no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)');
     expect(judge(parseDirectoryLakeReads('admin_log:compare'), ready)).toBe('DIRECTORY_LAKE_READS is compare for it, not on');
-    // Every switch set, and still refused: a store driver's attestation older than the window would read
+    // Every switch set, and still refused: the wire's confirming walk older than the window would read
     // as none (the first of the readers named).
-    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toMatch(/^decisions still read it as their own record: findStoreDriverDeployAttestation and goodRolloutRow \(store-releases\.ts\);/);
+    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toMatch(/^decisions still read it as their own record: backfillScopeScriptCopies \(scope-copy-backfill\.ts\);/);
     expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['sweep_runs']);
   });
 

@@ -1254,6 +1254,25 @@ export {
 } from './outside-connector-hold.js';
 export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
 export {
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
+} from './store-driver-deploy-record.js';
+export {
+  WIRE_WALK_PASSES_DDL,
+  WIRE_WALK_PASSES_READ_MAX,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
+} from './wire-walk-passes-record.js';
+export {
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
+  type ReconcileMark,
+} from './pass-receipt-record.js';
+export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   type StudioAdmissionRecord,

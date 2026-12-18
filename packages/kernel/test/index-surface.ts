@@ -336,6 +336,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #4361 row 6: the live filter (read-filter.ts), which the scope object records reads and writes with.
   'OutsideStopped',
   'PARENT_SCOPE_META_KEY',
+  // K-70: the row before each provision receipt, a record both adapters' directories carry.
+  'PASS_RECEIPT_RECORDS_DDL',
   // D-85: the pass-record switch — the uploader binds it, the scope object reads it.
   'PASS_RECORDS_BINDING',
   'PASS_RECORDS_ON',
@@ -469,6 +471,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_GAUGE_RETENTION_MONTHS',
   // #2915: the most history rows one read returns — a caller at the cap knows its read was clipped.
   'STORAGE_HISTORY_LIMIT_MAX',
+  // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
@@ -541,6 +545,9 @@ export const INDEX_VALUE_EXPORTS = [
   'WIRE_NONCE_FULL',
   'WIRE_NONCE_PURGE_BATCH',
   'WIRE_NONCE_TABLE_NAMES',
+  // K-70: the fleet walk's passes, a record both adapters' directories carry.
+  'WIRE_WALK_PASSES_DDL',
+  'WIRE_WALK_PASSES_READ_MAX',
   'WITHHELD_SECRET',
   'WRITE_REVISION_KEY',
   'WatermarkPruned',
@@ -1363,6 +1370,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readLifecycleFlow',
   'readOperationSeries',
   'readOutsideConnectorReleases',
+  'readPassReceiptPrior',
   'readPendingPlatformRequest',
   'readPendingPlatformRequestPage',
   // K-63: the read behind `ctx.personProfile`, called by both adapters so they answer alike.
@@ -1374,6 +1382,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readScheduleDue',
   'readScopeHistory',
   'readScopeTimeline',
+  'readStoreDriverAttestation',
+  'readStoreDriverGoodRollout',
   'readStoreDump',
   'readStudioAdmission',
   'readSubjectPage',
@@ -1384,6 +1394,7 @@ export const INDEX_VALUE_EXPORTS = [
   'readUndrainedOutbox',
   // K-70: the wire down channel's own record, as both adapters read it.
   'readWireDownChannel',
+  'readWireWalkPasses',
   // Both adapters' `listScopesReadable` map directory rows through it, so they name an
   // unreadable row alike.
   'readableScopes',
