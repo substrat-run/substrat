@@ -27,7 +27,7 @@ export const WIRE_FAULT_REASONS = {
 
 /** What every answer says about what it cannot count. */
 export const WIRE_FAULT_NOTE =
-  'a 503 the platform got is sent once more, so it is not always a failed call; a line naming no version may not be counted';
+  'the platform may send a call that got a 503 once more, so a 503 is not always a failed call; a line naming no version may not be counted';
 
 /**
  * What a fault did to its call: `handed-on` to the app as it would have been with no envelope (the app's
