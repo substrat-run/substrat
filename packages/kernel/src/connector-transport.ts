@@ -310,6 +310,21 @@ export interface ExecutorDeadLetter {
 }
 
 /**
+ * One event an executor has not delivered (K-82's switch-off read): never attempted (`attempts` 0,
+ * no `error`), retrying (`nextAttemptAt` set), or terminal without a delivery (refused, dead-lettered
+ * or held inert, `error` set and no `nextAttemptAt`).
+ */
+export interface ExecutorOwed {
+  eventId: string;
+  attempts: number;
+  error: string | null;
+  nextAttemptAt: string | null;
+}
+
+/** How many owed events `ScopeHost.executorOwed` answers at most, unless asked for fewer. */
+export const EXECUTOR_OWED_LIMIT = 100;
+
+/**
  * Retry defaults (#100). Tuned for the directory write the first executor does;
  * a connector making an outbound call should raise `maxAttempts` explicitly,
  * which is why the policy is per-executor rather than a host constant.
