@@ -173,8 +173,10 @@ export interface MembershipExecutorOptions {
    * to the remover and correlated to the request, so a seat written between the two reads goes too;
    * one the first read did not see, other than the removed role, is held to the bound on its own
    * and left where the remover does not cover it. A failure there leaves the delivery to the
-   * retry, which finds the tenant role gone and takes them then. Refused at level `'scope'`, whose
-   * removal takes every scope role already.
+   * retry. The unit has applied by then and the bound was judged in it, so a retry whose bound now
+   * refuses (the remover since demoted, or removed by this very request) reads that off the admin
+   * rows written under the request's id and takes the seats without asking it again. Refused at
+   * level `'scope'`, whose removal takes every scope role already.
    */
   takeScopeSeats?: boolean;
   retry?: ExecutorRetryPolicy;
@@ -263,7 +265,13 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
     MEMBER_REMOVE_REQUESTED,
     async (admin, event, scope) => {
       const decided = await authorizeRemove(event, scope);
-      if ('refused' in decided) return decided.refused;
+      if ('refused' in decided) {
+        // A retry of a delivery whose unit already applied: the bound was judged there, and asking
+        // it again now (the remover since demoted, or removed by this very request) would refuse
+        // for good with the seats still live. It finishes the take instead.
+        const finished = options.takeScopeSeats ? await finishSeatsAfterApplied(admin, event, scope) : false;
+        return finished ? undefined : decided.refused;
+      }
       const { request, remover } = decided;
       const node = { tenantId: event.tenantId, scopeId: event.scopeId };
       // The seats a host opted to take with the tenant role, each held to the remover's bound
@@ -304,6 +312,30 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
     },
     options.retry,
   );
+
+  /**
+   * Whether this removal's directory unit already applied, read off the admin rows it and its seat
+   * takes wrote under the request's id (`causedBy`), and if so take every seat the person still holds
+   * in the scope, as the remover. Only asked when the bound refuses, so a first attempt never pays
+   * for it. A unit that took nothing at the tenant node and failed before any seat writes no row, and
+   * its retry is judged afresh.
+   */
+  async function finishSeatsAfterApplied(admin: HostAdmin, event: DomainEvent, scope: ExecutorScope): Promise<boolean> {
+    const parsed = requestOf(event, memberRemoveRequestedPayload);
+    const remover = principalId.safeParse(event.actor);
+    if ('refused' in parsed || !remover.success || !scope.scopeMembershipOf) return false;
+    const { request } = parsed;
+    // The rows are stamped by the directory's clock, the event by the scope's: the same skew an add allows.
+    const since = new Date(Date.parse(event.occurredAt) - MEMBERSHIP_REMOVAL_SKEW_MS).toISOString();
+    const rows = await admin.auditLog(options.actor, { tenantId: event.tenantId, action: 'unassignRole', since });
+    if (!rows.some((r) => r.causedBy === event.id)) return false;
+    const attributed = adminFor(removeId, admin, remover.data, event);
+    const node = { tenantId: event.tenantId, scopeId: event.scopeId };
+    for (const roleKey of (await scope.scopeMembershipOf(request.principal)).roles) {
+      await attributed.unassignRole(options.actor, { principalId: request.principal, roleKey, node });
+    }
+    return true;
+  }
 }
 
 /**

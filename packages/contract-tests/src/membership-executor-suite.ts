@@ -56,6 +56,7 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
     const w = {
       failNextAdds: 0,
       failNextRemoves: 0,
+      failNextSeatTakes: 0,
       staleSeatReads: 0,
       fixture: undefined as unknown as ScopeHostFixture,
       host: undefined as unknown as ScopeHost,
@@ -137,14 +138,15 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
    * `host`, except that, through the `admin` an executor is handed and every attributed view of
    * it, an add's `applyMembership` fails while `w.failNextAdds` counts down, a removal's while
    * `w.failNextRemoves` does, and every unit, an add's or a removal's, otherwise waits for `hold`
-   * before it runs. While `w.staleSeatReads` counts down, the executor's read of a person's scope
+   * before it runs. An `unassignRole` at a scope node fails while `w.failNextSeatTakes` counts down.
+   * While `w.staleSeatReads` counts down, the executor's read of a person's scope
    * roles answers none: a read taken before a seat landed, which a call that cannot interleave
    * with the scope's own (every SQLite scope) can only stage this way. `legacy` shapes it as an
    * older host.
    */
   const intercepting = (
     host: ScopeHost,
-    w: { failNextAdds: number; failNextRemoves: number; staleSeatReads: number },
+    w: { failNextAdds: number; failNextRemoves: number; failNextSeatTakes: number; staleSeatReads: number },
     hold?: () => Promise<void>,
     legacy?: Legacy,
   ): ScopeHost => {
@@ -176,6 +178,14 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
                 await hold?.();
                 return t.applyMembership(...args);
               }
+            : key === 'unassignRole'
+              ? async (...args: Parameters<HostAdmin['unassignRole']>) => {
+                  if (args[1].node.scopeId !== null && w.failNextSeatTakes > 0) {
+                    w.failNextSeatTakes -= 1;
+                    throw new Error('scope unavailable');
+                  }
+                  return t.unassignRole(...args);
+                }
             : key === 'attributed'
               ? legacy
                 ? undefined
@@ -636,6 +646,23 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       w.staleSeatReads = 1;
       expect((await removeAs(w, w.alice, joe, 'member')).map((o) => o.outcome)).toEqual(['delivered']);
       expect(w.staleSeatReads).toBe(0);
+      expect(await seats(joe)).toEqual([]);
+      expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
+    });
+
+    it('a seat take that fails is finished by the retry, though the remover has since lost the role the unit judged them by', async () => {
+      const joe = await seated('member');
+      const carol = principalId.parse(ulid());
+      await w.host.admin.assignRole(staff, { principalId: carol, roleKey: 'lead', node: tenantNode(w) });
+      // The unit takes joe's tenant role; the seat take after it fails once.
+      w.failNextSeatTakes = 1;
+      expect((await removeAs(w, carol, joe, 'member')).map((o) => o.outcome)).toEqual(['retrying']);
+      expect(await seats(joe)).toEqual(['member']);
+      // Carol is demoted before the retry: asked again, the bound would refuse for good.
+      await w.host.admin.unassignRole(staff, { principalId: carol, roleKey: 'lead', node: tenantNode(w) });
+
+      await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
+      expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
       expect(await seats(joe)).toEqual([]);
       expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
     });
