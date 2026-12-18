@@ -1,5 +1,66 @@
 # @substrat-run/dashboard
 
+## 0.55.0
+
+### Minor Changes
+
+- 988f36d: Support grants on the dashboard (D-92 Q3): owners and admins give, list and revoke a time-bound trace read for one app's developer, and that developer team's members read a trace under one.
+
+### Patch Changes
+
+- 562b4d0: An install that alone offers what another install uses optionally (D-89) is bound for that use: the install preflight and the install review list each such use with how it calls (as the person, with personal data), the dashboard's install form shows them, and the install made on the form writes each as the using install's peer binding, audited and removable on its peers panel. A use another install fits too is left for the peers panel. A use the form showed and the install could not bind fails the install's contracts step, naming each host and contract.
+- fc97662: Bind first-administrator setup to the installing account and validate initial credentials at delivery.
+- Updated dependencies [cfb8a60]
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [26f948f]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [562b4d0]
+- Updated dependencies [fc97662]
+- Updated dependencies [8be9e6c]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [1dc4f66]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [db4701d]
+- Updated dependencies [057af4c]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [931b667]
+- Updated dependencies [fce5762]
+- Updated dependencies [d945ccc]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [42b4be5]
+- Updated dependencies [a3d9941]
+- Updated dependencies [aae44b9]
+- Updated dependencies [243c029]
+- Updated dependencies [3bcad30]
+  - @substrat-run/adapter-cloudflare@0.271.0
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/kernel@0.271.0
+  - @substrat-run/control-plane-api@0.271.0
+  - @substrat-run/vertical-host@0.271.0
+
 ## 0.54.8
 
 ### Patch Changes

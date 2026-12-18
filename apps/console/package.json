@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/console",
-  "version": "0.14.188",
+  "version": "0.15.0",
   "private": true,
   "description": "The control-plane admin console (control-plane.md §4.5)",
   "type": "module",

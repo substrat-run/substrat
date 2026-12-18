@@ -1,5 +1,12 @@
 # @substrat-run/demo-shop-app
 
+## 0.0.15
+
+### Patch Changes
+
+- Updated dependencies [db4701d]
+  - @substrat-run/ui@0.5.1
+
 ## 0.0.14
 
 ### Patch Changes
