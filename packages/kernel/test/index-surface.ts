@@ -576,6 +576,7 @@ export const INDEX_VALUE_EXPORTS = [
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
   'applyContractBindings',
   'applyRegistryTenantSummaryIn',
+  'applyScopeMembershipIn',
   'applyScopeRoleChange',
   // D-65: both directory adapters share the approval and revoke writes in the kernel.
   'approveStoreDriverReleaseIn',

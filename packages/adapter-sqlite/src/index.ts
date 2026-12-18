@@ -698,8 +698,11 @@ import {
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
   seatScopeTuple,
+  applyScopeMembershipIn,
   applyScopeRoleChange,
   recordScopeMembership,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
   type ScopeMembershipWrite,
   type ScopeRoleWriter,
   changeScopeRole,
@@ -9443,7 +9446,43 @@ export class SqliteScopeHost implements ScopeHost {
       history: async (entity, page) => readHistory({ sql: scopedSql(rt.db) }, entity, page),
       covers: (principal, roleKey, level) =>
         this.assignmentBound(asPrincipal(principalId.parse(principal)), rt.tenantId, level === 'scope' ? rt.scopeId : null, roleKey),
+      // K-82: already inside this scope's actor task, so the unit runs here, not re-enqueued.
+      applyScopeMembership: (change) => this.applyScopeMembershipHere(rt, change),
     };
+  }
+
+  /** K-82: whether a membership executor may be mounted here at `level: 'scope'` (`ownRoles`). */
+  declaresOwnRoles(): boolean {
+    return this.ownRoles;
+  }
+
+  /**
+   * K-82: a scope-level membership executor's add or removal, as one unit of `rt`'s task
+   * (`applyScopeMembershipIn`). A host whose scopes' roles are not their own answers `notOwn`.
+   */
+  private async applyScopeMembershipHere(rt: ScopeRuntime, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+    if (!this.ownRoles) return { applied: false, notOwn: true };
+    return applyScopeMembershipIn(
+      {
+        sql: switchSqlOf(rt.db),
+        stamp: { tenantId: rt.tenantId, scopeId: rt.scopeId, now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId },
+        bound: this.roleBound(principalId.parse(change.boundedBy), rt.tenantId, rt.scopeId),
+        // The person's door's own refusals (#2430, #2993), answered as data.
+        refusal: async (roleKey) => {
+          try {
+            this.refuseRoleOutsideType(rt.scopeId, roleKey);
+            this.refuseReservedRole(rt.tenantId, roleKey, 'person');
+            return null;
+          } catch (err) {
+            const code = errorCodeOf(err);
+            if (code !== 'forbidden' && code !== 'not_found') throw err;
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+        atomically: (run) => rt.db.transaction(run)(),
+      },
+      change,
+    );
   }
 
   private async dispatchExecutors(

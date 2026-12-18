@@ -1039,6 +1039,7 @@ export {
   SCOPE_ADMIN_LOG_TABLE,
   SCOPE_MEMBERSHIP_DDL,
   SCOPE_MEMBERSHIP_FENCES_TABLE,
+  applyScopeMembershipIn,
   fencedOut,
   raiseScopeMembershipFence,
   recordScopeAdmin,
@@ -1046,7 +1047,14 @@ export {
   scopeMembershipFence,
   scopeRoleTupleOf,
 } from './scope-membership.js';
-export type { ScopeAdminRow, ScopeMembershipWrite, ScopeRoleWriter } from './scope-membership.js';
+export type {
+  ScopeAdminRow,
+  ScopeMembershipChange,
+  ScopeMembershipIo,
+  ScopeMembershipResult,
+  ScopeMembershipWrite,
+  ScopeRoleWriter,
+} from './scope-membership.js';
 export {
   SYSTEM_SWITCH_OFF_QUERY,
   SWITCH_FENCES_DDL,
