@@ -22092,10 +22092,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // (the fleet walk before #4792 sent the service bindings an upload gives with props back without them,
   // and the drain door then refused every drain ask from the script). Each of the app's live version
   // scripts, or those the body names, is uploaded again onto itself, in place, from what its push stored,
-  // exactly as that push uploaded it: the same version, the shared values, nothing minted, no scope moved.
+  // exactly as that push uploaded it: the same version, no scope moved, and the values its push gave: the
+  // shared ones, or, where the shared-credential withdrawal names the app, new values of its own (`ownValues`).
   // A dry run unless the body says `apply: true`. A name that is not one of the app's live version scripts
-  // is refused before anything is uploaded, and one whose record holds values of its own is left alone
-  // (`own-values`), since uploading it with none minted would put the shared ones back. Each upload writes
+  // is refused before anything is uploaded. One whose record holds values of its own is given new ones by
+  // name where the withdrawal names the app, so an upload that could not hold them fails rather than carry
+  // the shared ones; elsewhere it is left alone (`own-values`), since the upload would put the shared ones
+  // back. Each upload writes
   // its `recordWireAuth` row in the admin log under the person who asked, as every upload's record is written.
   app.post('/verticals/:slug/version-scripts/reupload', async (c) => {
     const actor = await byAPerson(c, { write: 'a version script re-upload', person: 'a version script is uploaded again by a person' });
@@ -22121,13 +22124,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
     }
     const targets = named ? [...new Set(named)].map((ref) => byRef.get(ref)!) : live;
-    const scripts: { deploymentRef: string; versionId: string; action: 'would-reupload' | 'reuploaded' | 'own-values' | 'failed'; reason?: string }[] = [];
+    const scripts: { deploymentRef: string; versionId: string; ownValues?: true; action: 'would-reupload' | 'reuploaded' | 'own-values' | 'failed'; reason?: string }[] = [];
+    // Where the shared-credential withdrawal names the app, every upload of it gives the script values of its
+    // own, as its push did: so does this one, and the answer says so.
+    const mintsOwn = options.wireCredentialWithdraw !== undefined && wireCredentialWithdrawFor(options.wireCredentialWithdraw, slug).withdraw;
     for (const target of targets) {
-      const base = { deploymentRef: target.deploymentRef, versionId: target.versionId };
-      // A script holding values of its own (a re-wrap's, or a withdrawal's) would get the shared ones back
-      // from an upload that mints nothing: it is not uploaded, dry or applied, and a person decides.
+      const base = { deploymentRef: target.deploymentRef, versionId: target.versionId, ...(mintsOwn ? { ownValues: true as const } : {}) };
+      // A script holding values of its own gets new ones by name where the withdrawal names the app, so an
+      // upload that could not hold them refuses rather than carry the shared ones. Elsewhere (a re-wrap's)
+      // the upload would give it the shared ones back: it is not uploaded, dry or applied, and a person decides.
       const [stored] = await admin.listWireAuth(actor, { reach: { fleet: true }, verticalSlug: slug, deploymentRef: target.deploymentRef, limit: 1 });
-      if (stored?.record.perDeployment) {
+      if (stored?.record.perDeployment && !mintsOwn) {
         scripts.push({ ...base, action: 'own-values', reason: VERSION_SCRIPT_OWN_VALUES });
         continue;
       }
@@ -22136,7 +22143,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         continue;
       }
       try {
-        await uploadVersionScriptAgain(admin, actor, slug, target.versionId, undefined, target.deploymentRef);
+        const own = stored?.record.perDeployment ? { router: mintDeploymentCredential(), platform: mintDeploymentCredential() } : undefined;
+        await uploadVersionScriptAgain(admin, actor, slug, target.versionId, own, target.deploymentRef);
         scripts.push({ ...base, action: 'reuploaded' });
       } catch (e) {
         const reason = e instanceof Error ? e.message : 'the upload failed';
