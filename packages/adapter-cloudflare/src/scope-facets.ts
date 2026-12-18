@@ -340,7 +340,7 @@ export const SCOPE_RPC_METHODS = [
   'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
-  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
+  'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
   'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
   'applyDeliveryMode', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',

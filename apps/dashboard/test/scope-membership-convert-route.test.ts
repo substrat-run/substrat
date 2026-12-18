@@ -15,7 +15,11 @@ import { convertScopeMembership, type ScopeMembershipConvertDeps } from '../src/
  * goes on. Driven through the WORKER over a SQLite host; the directory's `dumpTenantTuples` (a
  * Cloudflare directory method) is read from the SQLite directory's own copy of the table.
  */
-const shared = vi.hoisted(() => ({ host: null as unknown }));
+const shared = vi.hoisted(() => ({
+  host: null as unknown,
+  /** Run once, just before the conversion's conditional seat: what commits between its read and its write. */
+  beforeSeat: undefined as (() => Promise<void>) | undefined,
+}));
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
@@ -28,6 +32,21 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
       return new Proxy(shared.host as object, {
         get(t, key) {
           if (key === 'registerModule') return () => undefined;
+          if (key === 'admin') {
+            const admin = Reflect.get(t, key) as Record<string, unknown>;
+            return new Proxy(admin, {
+              get(a, k) {
+                const f = Reflect.get(a, k) as unknown;
+                if (k !== 'seatScopeRoleUnlessRemoved' || typeof f !== 'function') return f;
+                return async (...args: unknown[]) => {
+                  const hook = shared.beforeSeat;
+                  shared.beforeSeat = undefined;
+                  await hook?.();
+                  return (f as (...a: unknown[]) => unknown).apply(a, args);
+                };
+              },
+            });
+          }
           const v = Reflect.get(t, key) as unknown;
           return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
         },
@@ -60,6 +79,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  shared.beforeSeat = undefined;
   await host.close();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -188,6 +208,24 @@ describe('POST /api/internal/scope-membership-convert (#1343 step 3)', () => {
     expect([holders.includes(late), holders.includes(removed)]).toEqual([true, false]);
   });
 
+  it('does not undo a removal at the scope that commits between the pass reading the person and seating them', async () => {
+    await host.close();
+    host = open(true);
+    const { id, scope } = await team();
+    const late = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: late, roleKey: 'member', node: { tenantId: id, scopeId: null } });
+    // The pass reads no removal for `late`; the removal commits after that read and before the seat.
+    shared.beforeSeat = () => host.admin.unassignRole(staff, { principalId: late, roleKey: 'member', node: { tenantId: id, scopeId: scope } });
+
+    const run = (await (await convert({ ...ENV, DASHBOARD_SCOPE_MEMBERSHIP: 'on' })).json()) as { teams: { roles: unknown[]; seated: number }[] };
+    expect(run.teams[0]!.roles).toContainEqual({
+      principal: late, roleKey: 'member', tenantNode: true, scopeBefore: false, scopeAfter: false,
+      skipped: expect.stringMatching(/^removed at the scope \(record \w+\); invite again to restore$/),
+    });
+    expect(run.teams[0]!.seated).toBe(0);
+    expect((await host.listScopeRoleHolders(id, scope)).map((h) => h.principal)).not.toContain(late);
+  });
+
   it('seats the owner in the scope at provisioning where the scope’s roles are its own', async () => {
     await host.close();
     host = open(true);
@@ -223,7 +261,7 @@ describe('convertScopeMembership', () => {
           t('principal:p5', 'role:owner'),
           t('principal:p5', 'dashboard:read'),
         ],
-        async (_t, _s, p, r) => void seats.push(`${p}/${r}`),
+        async (_t, _s, p, r) => { seats.push(`${p}/${r}`); return { seated: true }; },
       ),
       { limit: 50 },
       { dryRun: false },

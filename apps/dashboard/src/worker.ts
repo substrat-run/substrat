@@ -7593,9 +7593,11 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
         return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
       },
       seat: async (teamId, scope, principal, roleKey) => {
+        // A host without the conditional seat cannot keep a removal from being undone: it seats nothing.
+        if (!host.admin.seatScopeRoleUnlessRemoved) throw new Error('this host has no conditional seat (seatScopeRoleUnlessRemoved)');
         // With the switch on, the seat records a membership event only the sweeper delivers here.
         if (scopeMembershipOn(c.env)) await enrollTeamScope(c.env, tenantId.parse(teamId), scopeId.parse(scope));
-        await host.admin.assignRole(STAFF, {
+        return host.admin.seatScopeRoleUnlessRemoved(STAFF, {
           principalId: principalId.parse(principal),
           roleKey,
           node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },

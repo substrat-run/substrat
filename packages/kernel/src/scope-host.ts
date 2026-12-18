@@ -2194,6 +2194,9 @@ export interface ServingCheckClaim {
   heldUntil: string | null;
 }
 
+/** What `HostAdmin.seatScopeRoleUnlessRemoved` did: seated, or refused at the removal record it read. */
+export type ScopeSeatResult = { seated: true } | { seated: false; removedAt: string };
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -2239,6 +2242,15 @@ export interface HostAdmin {
    * keeps the earlier key-only decision. A person-held role made only of reserved keys is refused.
    */
   assignRole(actor: PlatformActorId, assignment: RoleAssignment): Promise<void>;
+  /**
+   * K-82: `assignRole` at a scope node, made only when the person's latest membership record at that
+   * scope is not a take (`scopeMembershipTakenIn`), judged in the same unit as the write. A removal
+   * at the scope that commits before the seat is seen, and the seat answers `{ seated: false,
+   * removedAt }` having written nothing; one that commits after it comes after it. The one-time
+   * conversion seats through it, so it never undoes a removal the scope made from a rollback copy
+   * that has not caught up. Refuses a tenant node. Absent on a host from before it.
+   */
+  seatScopeRoleUnlessRemoved?(actor: PlatformActorId, assignment: RoleAssignment): Promise<ScopeSeatResult>;
   /**
    * Revoke a role assignment — the inverse of `assignRole`, same `RoleAssignment`
    * shape. Tombstones the role tuple (K-21, never DELETE), so the checker stops

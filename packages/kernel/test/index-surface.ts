@@ -1579,6 +1579,7 @@ export const INDEX_VALUE_EXPORTS = [
   'schemaOf',
   'scopeMembershipFence',
   'scopeMembershipStateIn',
+  'scopeMembershipTakenIn',
   'scopeMoveOf',
   'scopeNotHeldRefusal',
   'scopeObjectsDueRows',

@@ -1,4 +1,4 @@
-import { isTenantRoleTuple } from '@substrat-run/kernel';
+import { isTenantRoleTuple, type ScopeSeatResult } from '@substrat-run/kernel';
 
 /**
  * Step 3 of the dashboard directory's retirement (#1343, K-82): the one-time conversion that seats
@@ -17,8 +17,10 @@ import { isTenantRoleTuple } from '@substrat-run/kernel';
  * accepted between a team's first pass and the switch wrote its role at the tenant node only, and
  * the second pass seats it. Once the switch is on the scope speaks for itself, so a pass never
  * seats a person whose latest scope membership record took their roles (a removal at the scope):
- * the tenant-node row it would read is the rollback copy, which may not have caught up yet. It is
- * asked for each person just before their seat. `dryRun` writes nothing and answers the same table, so the before and after can be read
+ * the tenant-node row it would read is the rollback copy, which may not have caught up yet. The
+ * seat itself decides that (`HostAdmin.seatScopeRoleUnlessRemoved`), in the scope's own unit, so a
+ * removal that commits between the pass's read and its seat is not undone; the read before it only
+ * lets a dry run report the same person. `dryRun` writes nothing and answers the same table, so the before and after can be read
  * before anything moves. Role definitions, entitlements and every other tenant tuple (a grant of
  * one key, an org membership) are listed and left as they are.
  */
@@ -59,8 +61,11 @@ export interface ScopeMembershipConvertDeps {
    * roles (a removal at the scope), or null: no record, or the latest one granted.
    */
   takenAt(teamId: string, scopeId: string, principal: string): Promise<string | null>;
-  /** Seat `roleKey` for `principal` at the scope node. */
-  seat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<void>;
+  /**
+   * Seat `roleKey` for `principal` at the scope node, unless their latest scope membership record
+   * took their roles, judged in the scope's own unit with the write.
+   */
+  seat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<ScopeSeatResult>;
 }
 
 /** A person's role, where it was before the walk and where it is after. */
@@ -177,7 +182,13 @@ async function convertTeam(deps: ScopeMembershipConvertDeps, teamId: string, sco
       roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${taken}); invite again to restore` });
       continue;
     }
-    if (!dryRun) await deps.seat(teamId, scopeId, principal, roleKey);
+    if (!dryRun) {
+      const result = await deps.seat(teamId, scopeId, principal, roleKey);
+      if (!result.seated) {
+        roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${result.removedAt}); invite again to restore` });
+        continue;
+      }
+    }
     seated++;
     roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
   }
