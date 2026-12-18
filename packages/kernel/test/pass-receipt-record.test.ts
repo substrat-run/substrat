@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import {
+  ADMIN_LOG_INDEXES_SQL,
   ALL_ADMIN_RECORD_CATCH_UPS,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   PASS_RECEIPT_RECORDS_DDL,
@@ -24,6 +25,7 @@ describe('the pass receipt prior record (K-70)', () => {
       id TEXT PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, tenant_id TEXT, scope_id TEXT,
       vertical TEXT, before TEXT, after TEXT, at TEXT NOT NULL
     )`);
+    db.exec(ADMIN_LOG_INDEXES_SQL);
     db.exec(`CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, status TEXT NOT NULL)`);
     // Every record a start's catch-up reaches, as an adapter's directory holds them.
     for (const ddl of [PASS_RECEIPT_RECORDS_DDL, WIRE_WALK_PASSES_DDL, STORE_DRIVER_DEPLOY_RECORDS_DDL, OUTSIDE_CONNECTOR_RELEASES_DDL, SCOPE_STUDIO_ADMISSIONS_DDL]) db.exec(ddl);
@@ -40,7 +42,7 @@ describe('the pass receipt prior record (K-70)', () => {
     const receipt = (id: string, scope: string, versionId: unknown, tenant?: string) => write(id, 'markScopeProvisioned', scope, { versionId }, tenant);
     const prior = (id: string, scope = 's1', tenant = 't1') => readPassReceiptPrior(sql, tenant, scope, id);
     const catchUpAll = () => { for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) db.exec(stmt); };
-    return { db, write, receipt, prior, catchUpAll };
+    return { db, sql, write, receipt, prior, catchUpAll };
   };
 
   it("keeps each receipt's row before it on its install: none, the previous receipt, or a switch's row", () => {
@@ -104,5 +106,66 @@ describe('the pass receipt prior record (K-70)', () => {
     db.prepare(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES ('01JO05', 'staff', 'markScopeProvisioned', 't1', 's1', '{}', 'x')`).run();
     for (const stmt of adminRecordCatchUpsOf('markScopeProvisioned')) db.exec(stmt);
     expect(prior('01JO05')?.prior).toMatchObject({ adminId: '01JO04', versionId: 'v2' });
+  });
+
+  // An audit a cut-over tenant object owes the log (a kill switch's row among them) is replayed into it
+  // later, with the id it was written with: rows with newer ids, on any scope, are there before it.
+  describe('a row that reaches the log after rows with newer ids', () => {
+    it("moves its own scope's mark, whatever other scopes' marks hold", () => {
+      const { db, write, receipt, prior } = fresh();
+      receipt('01JP01', 's1', 'v1');
+      receipt('01JP05', 's2', 'v1');
+      write('01JP03', 'revokeFromSystem', 's1', { phase: 'applied', moduleId: 'm' });
+      // The window prunes the log, so the next receipt on s1 reads its scope's mark.
+      db.exec('DELETE FROM _substrat_admin_log');
+      receipt('01JP07', 's1', 'v1');
+      expect(prior('01JP07')?.prior).toEqual({ adminId: '01JP03', action: 'revokeFromSystem', versionId: null, phase: 'applied' });
+    });
+
+    it('becomes the prior of the receipt it comes just before, recorded already', () => {
+      const { receipt, write, prior } = fresh();
+      receipt('01JQ01', 's1', 'v1');
+      receipt('01JQ05', 's1', 'v1');
+      receipt('01JQ06', 's1', 'v1');
+      write('01JQ03', 'restoreToPeer', 's1', { phase: 'applied' });
+      expect(prior('01JQ05')?.prior).toEqual({ adminId: '01JQ03', action: 'restoreToPeer', versionId: null, phase: 'applied' });
+      // The receipt after that one still has its own receipt before it, and the scope's mark stays the newest.
+      expect(prior('01JQ06')?.prior?.adminId).toBe('01JQ05');
+      receipt('01JQ09', 's1', 'v1');
+      expect(prior('01JQ09')?.prior?.adminId).toBe('01JQ06');
+    });
+
+    it('takes its own prior when it is a receipt, and is the prior of the receipt after it', () => {
+      const { receipt, prior } = fresh();
+      receipt('01JR01', 's1', 'v1');
+      receipt('01JR05', 's2', 'v1');
+      receipt('01JR06', 's1', 'v3');
+      receipt('01JR03', 's1', 'v2');
+      expect(prior('01JR03')?.prior).toMatchObject({ adminId: '01JR01', versionId: 'v1' });
+      expect(prior('01JR06')?.prior).toMatchObject({ adminId: '01JR03', versionId: 'v2' });
+    });
+
+    it("is taken in by a start's catch-up when no unit wrote the records", () => {
+      const { db, receipt, prior, catchUpAll } = fresh();
+      receipt('01JS01', 's1', 'v1');
+      receipt('01JS05', 's1', 'v1');
+      receipt('01JS06', 's2', 'v1');
+      // Written by code from before the records (a rollback), with an id below rows already recorded.
+      db.prepare(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES ('01JS03', 'staff', 'revokeFromPeer', 't1', 's1', '{"phase":"intent"}', 'x')`).run();
+      db.prepare(`INSERT INTO _substrat_admin_log (id, actor, action, tenant_id, scope_id, after, at) VALUES ('01JS04', 'staff', 'markScopeProvisioned', 't1', 's2', '{"versionId":"v0"}', 'x')`).run();
+      catchUpAll();
+      expect(prior('01JS05')?.prior).toEqual({ adminId: '01JS03', action: 'revokeFromPeer', versionId: null, phase: 'intent' });
+      expect(prior('01JS04', 's2')).toEqual({ prior: null });
+      expect(prior('01JS06', 's2')?.prior?.adminId).toBe('01JS04');
+    });
+  });
+
+  it('touches only the rows of the scope just written to, through an index, in the unit that writes', () => {
+    const { db } = fresh();
+    const plans = adminRecordCatchUpsOf('markScopeProvisioned').map((stmt) =>
+      (db.prepare(`EXPLAIN QUERY PLAN ${stmt}`).all() as { detail: string }[]).map((r) => r.detail));
+    expect(plans.length).toBe(4);
+    // A walk of a whole table is a SCAN; a one-row subquery's result is the only thing scanned.
+    for (const plan of plans) expect(plan.filter((d) => /^SCAN (?!\(subquery)/.test(d))).toEqual([]);
   });
 });
