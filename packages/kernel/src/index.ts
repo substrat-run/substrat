@@ -1050,6 +1050,7 @@ export {
   scopeMembershipFence,
   scopeMembershipStateIn,
   scopeRoleTupleOf,
+  isTenantRoleTuple,
   withoutTenantRoles,
 } from './scope-membership.js';
 export type {

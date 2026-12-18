@@ -114,7 +114,17 @@ Code (on `main`): the catalog writes nothing to a directory; the platform's pass
 
 Code: behind a switch, off by default, the dashboard's host takes its role definitions and its members' tuples from the dashboard scope and nowhere else, and holds `dashboard` and `invites` as a constant of its own host instead of reading stored grants. Its later writes go there too: the owner seat, an invite accepted, a member removed or leaving and a role reconcile are written in the dashboard scope through its bounded role doors, by a scope-level membership executor that keeps its removal fence in the scope. That executor's shape is [K-82](../decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md), ratified on 2026-12-17 with its three questions answered. Off, the local directory decides as today. This phase is a permission checkpoint: the pull request shows where each role, tuple and entitlement is decided before and after.
 
-Steps: after phase 1's window, switch it on in the test environment and walk phase 1's matrix again; then production.
+Steps: after phase 1's window, run the one-time conversion (`POST /api/internal/scope-membership-convert`), a dry run (`?dryRun=1`) first and then for real. A request handles one page of teams (20 unless `?limit` says otherwise, at most 50), and one without a cursor starts at the first page again, so every run, the dry run, the conversion and the catch-up alike, follows `nextCursor` until it is null. Before the switch goes on:
+
+- **No team is left in `failed`.** A failed team is reported and the pass goes on. Retry it (the conversion is idempotent) until it converts; the switch waits for every one.
+- **Every role skipped for carrying an expiry is reviewed.** A scope seat has no expiry, so the conversion seats none of them, and a person holding only such a role has no access in the scope once the switch is on. Wait until each has expired, or the person holds a role without one, before switching on; nobody extends an expiry to make a role convert.
+
+Then switch it on in the test environment, run the conversion once more, every page again, as the catch-up for an invite accepted in between, and walk phase 1's matrix again; then production, in the same order.
+
+**Hold: the conversion must not run anywhere until two pull requests after #4805 are merged.** Until both are on `main`, the route is not called, in the test environment or in production.
+
+1. **The conditional seat (#4818).** Today a pass checks a person's latest scope membership record and then seats them in a second call, so a removal at the scope that commits between the two is reseated. The fix seats only when that record is not a take, in the same task as the seat, on both hosts.
+2. **The executor's take on a removal carried out at retry.** With the switch off, a removal whose executor did not finish inline is left pending, and the dashboard takes a person's dashboard-scope roles only on a removal carried out inline. When the retry later carries it out, the tenant-level executor takes the tenant-node role alone, so a seat the conversion wrote outlives the removal and a re-invite would find it. The fix takes those seats inside the executor, on the retry as on the inline run.
 
 Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 

@@ -197,6 +197,16 @@ export async function provisionDashboard(
     roleKey: 'owner',
     node: { tenantId: input.tenantId, scopeId: null },
   });
+  // K-82 (#1343 step 3): where the scope's roles are its own, a tenant-node role confers nothing
+  // there, so the owner is seated in the scope too. The tenant-node seat above stays, as the
+  // rollback copy a switch back reads.
+  if (host.declaresOwnRoles?.() === true) {
+    await host.admin.assignRole(staff, {
+      principalId: input.owner,
+      roleKey: 'owner',
+      node: { tenantId: input.tenantId, scopeId: input.scopeId },
+    });
+  }
   return { tenantId: input.tenantId, scopeId: input.scopeId, principal: input.owner };
 }
 
