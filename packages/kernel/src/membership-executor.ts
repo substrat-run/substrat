@@ -1,5 +1,7 @@
 import {
   instant,
+  MEMBERSHIP_ROLES_CHANGED,
+  membershipRolesChangedPayload,
   orgId,
   principalId,
   z,
@@ -9,10 +11,13 @@ import {
   type OrgId,
   type PlatformActorId,
   type PrincipalId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import { isUnknownRoleError } from './permission-checker.js';
 import { refuseDelivery, type DeliveryRefusal } from './delivery-refusal.js';
-import type { ExecutorRetryPolicy } from './connector-transport.js';
+import type { ExecutorOwed, ExecutorRetryPolicy } from './connector-transport.js';
+import type { ScopeMembershipChange } from './scope-membership.js';
 import {
   type ExecutorScope,
   type HostAdmin,
@@ -86,6 +91,8 @@ export const MEMBER_REMOVE_REQUESTED = 'member.remove-requested';
 export const MEMBERSHIP_EXECUTOR_ID = 'membership';
 /** The remove path's id, derived from the add path's: `<id>-remove`. */
 export const membershipRemoveExecutorId = (id: string = MEMBERSHIP_EXECUTOR_ID): string => `${id}-remove`;
+/** The rollback copy's id (K-82), derived from the add path's: `<id>-copy`. */
+export const membershipCopyExecutorId = (id: string = MEMBERSHIP_EXECUTOR_ID): string => `${id}-copy`;
 
 /** The membership entity both requests are emitted on — what orders a removal after an add. */
 export const membershipEntity = (principal: string): EntityRef => ({ entityType: 'membership', entityId: principal });
@@ -126,13 +133,18 @@ export interface MembershipExecutorOptions {
   /** The platform identity the admin rows record as having executed the write. */
   actor: PlatformActorId;
   /**
-   * Where the role is assigned and removed, and the bound asked: the tenant node, and only
-   * there. Optional, and `'tenant'` is the only value it takes. A scope-level role lives in
-   * the scope's store while membership lives in the directory, and no single operation spans
-   * the two, so a scope-level add could always interleave with a removal between its writes.
-   * A scope role has its own atomic check-and-grant: `assignScopeRoleBounded`.
+   * Where the role is assigned and removed, and the bound asked. `'tenant'`, the default: the
+   * tenant node, in one directory unit with the directory's removal fence.
+   *
+   * `'scope'` (K-82): the scope the request was emitted in, and no other, for a host whose scopes
+   * declare their roles their own (`ScopeHost.declaresOwnRoles`); any other host refuses the mount.
+   * The fence, the bound, the role and its record are one task of that scope
+   * (`ExecutorScope.applyScopeMembership`). The fence is a position in the scope's own event order,
+   * so an add is refused only when a removal was recorded after its request, with no skew. A
+   * removal takes every scope role the person holds. `orgs: 'join'` is refused at scope level: an
+   * org is a directory record.
    */
-  level?: 'tenant';
+  level?: 'tenant' | 'scope';
   /**
    * What happens to the org a request names (#2047). `'ignore'`, the default: nothing — the org
    * is the vertical's own vocabulary, and only the role is effected. `'join'`: an add joins it
@@ -140,6 +152,16 @@ export interface MembershipExecutorOptions {
    * the inviter's or remover's own live membership of it (`MembershipChange.orgId`).
    */
   orgs?: 'ignore' | 'join';
+  /**
+   * K-82's rollback copy, at level `'scope'` only: while a switch keeps the host's directory as the
+   * store it returns to, every `membership.roles-changed` a scope records (each door's write, this
+   * executor's included) is delivered to a third path, `<id>-copy`. It reads the person's scope
+   * roles and position now (`ExecutorScope.scopeMembershipOf`) and copies them to the tenant node
+   * (`HostAdmin.copyScopeMembership`), which applies them only at a later position. The delivery is
+   * journaled as delivered only once the copy has landed or found a later one already there, so
+   * `membershipCopiesOwed` empty means the directory decides as the scope last decided.
+   */
+  copy?: boolean;
   retry?: ExecutorRetryPolicy;
 }
 
@@ -154,11 +176,27 @@ export const MEMBERSHIP_REMOVAL_SKEW_MS = 5 * 60_000;
 
 /** Mount the membership executor — both paths — on a host. One call, at host construction. */
 export function registerMembershipExecutor(host: ScopeHost, options: MembershipExecutorOptions): void {
-  if (options.level !== undefined && options.level !== 'tenant') {
-    throw new Error(
-      `the membership executor is tenant-level only (got level '${String(options.level)}'): no single operation ` +
-        'spans the directory and a scope store. A scope role has assignScopeRoleBounded.',
-    );
+  const level = options.level ?? 'tenant';
+  if (level !== 'tenant' && level !== 'scope') {
+    throw new Error(`the membership executor mounts at level 'tenant' or 'scope' (got '${String(level)}')`);
+  }
+  if (options.copy && level !== 'scope') {
+    throw new Error("copy is K-82's rollback copy of a scope's own roles, so it mounts at level 'scope' only");
+  }
+  if (level === 'scope') {
+    // K-82: two writers of one role is the hazard K-22 rejected, so only a host whose scopes hold
+    // their roles as their own may effect membership in them.
+    if (host.declaresOwnRoles?.() !== true) {
+      throw new Error(
+        "the membership executor mounts at level 'scope' only on a host whose scopes declare their roles their own " +
+          '(K-82): a scope whose roles the tenant projects would have two writers of one role',
+      );
+    }
+    if (options.orgs === 'join') {
+      throw new Error("orgs: 'join' is refused at level 'scope' (K-82): an org is a directory record, not the scope's");
+    }
+    registerScopeLevel(host, options);
+    return;
   }
   const id = options.id ?? MEMBERSHIP_EXECUTOR_ID;
   const removeId = membershipRemoveExecutorId(id);
@@ -225,6 +263,113 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
   );
 }
 
+/**
+ * K-82: both paths at `level: 'scope'`. Each reads and refuses as the tenant level does, then hands
+ * the write to the scope the request was emitted in, as one task of it.
+ */
+function registerScopeLevel(host: ScopeHost, options: MembershipExecutorOptions): void {
+  const id = options.id ?? MEMBERSHIP_EXECUTOR_ID;
+  const removeId = membershipRemoveExecutorId(id);
+  const effect = async (
+    scope: ExecutorScope,
+    change: ScopeMembershipChange,
+    as: 'inviter' | 'remover',
+  ): Promise<DeliveryRefusal | undefined> => {
+    if (!scope.applyScopeMembership) {
+      return refuseDelivery("this host cannot effect membership at level 'scope': it predates K-82");
+    }
+    const result = await scope.applyScopeMembership(change);
+    if (result.applied) return undefined;
+    if ('fencedAt' in result) return refuseDelivery(`${change.principal} was removed after this request was made`);
+    if ('notOwn' in result) return refuseDelivery("this scope's roles are not its own, so it does not effect membership (K-82)");
+    return refusalOf(result, change, as, change.boundedBy);
+  };
+
+  host.registerExecutor(
+    id,
+    MEMBER_ADD_REQUESTED,
+    async (_admin, event, scope) => {
+      const decided = await authorizeAdd(event, scope, 'scope');
+      if ('refused' in decided) return decided.refused;
+      const { request, inviter } = decided;
+      return effect(scope, {
+        op: 'add',
+        principal: request.principal,
+        roleKey: request.roleKey,
+        boundedBy: inviter,
+        request: event.id,
+        door: `executor:${id}`,
+        actor: options.actor,
+        onBehalfOf: { principal: inviter, tenantId: event.tenantId },
+      }, 'inviter');
+    },
+    options.retry,
+  );
+
+  host.registerExecutor(
+    removeId,
+    MEMBER_REMOVE_REQUESTED,
+    async (_admin, event, scope) => {
+      const decided = await authorizeRemove(event, scope, 'scope');
+      if ('refused' in decided) return decided.refused;
+      const { request, remover } = decided;
+      return effect(scope, {
+        op: 'remove',
+        principal: request.principal,
+        roleKey: request.roleKey,
+        boundedBy: remover,
+        request: event.id,
+        door: `executor:${removeId}`,
+        actor: options.actor,
+        onBehalfOf: { principal: remover, tenantId: event.tenantId },
+      }, 'remover');
+    },
+    options.retry,
+  );
+
+  if (!options.copy) return;
+  const copyId = membershipCopyExecutorId(id);
+  host.registerExecutor(
+    copyId,
+    MEMBERSHIP_ROLES_CHANGED,
+    async (admin, event, scope) => {
+      const parsed = membershipRolesChangedPayload.safeParse(event.payload);
+      if (!parsed.success) return refuseDelivery(`not a ${MEMBERSHIP_ROLES_CHANGED} payload: ${parsed.error.message}`);
+      if (!scope.scopeMembershipOf) return refuseDelivery("this host cannot read a scope's membership for the copy: it predates K-82");
+      const { principal } = parsed.data;
+      // The state NOW, not the event's: a copy is state, and the directory keeps only the latest.
+      const state = await scope.scopeMembershipOf(principal);
+      if (state.position === null) return refuseDelivery(`no membership record on ${principal} in this scope to copy`);
+      const result = await admin.copyScopeMembership(options.actor, {
+        tenantId: event.tenantId,
+        scopeId: event.scopeId,
+        principal,
+        roles: state.roles,
+        position: state.position,
+      });
+      // Landed, or a copy at or after this position already had: either way the directory holds it.
+      if (result.applied || 'heldAt' in result) return undefined;
+      if ('unknownRole' in result) return refuseDelivery(`no such role in this tenant's directory: ${result.unknownRole}`);
+      return refuseDelivery(result.reserved);
+    },
+    options.retry,
+  );
+}
+
+/**
+ * K-82's switch-off read: the scope's membership writes whose rollback copy has not landed in the
+ * directory (`<id>-copy`'s undelivered events). Switching a scope-level mount off proceeds only on an
+ * empty answer, and a refused or dead-lettered copy is repaired first.
+ */
+export function membershipCopiesOwed(
+  host: ScopeHost,
+  tenantId: TenantId,
+  scopeId: ScopeId,
+  options: { id?: string; limit?: number } = {},
+): Promise<ExecutorOwed[]> {
+  return host.executorOwed(tenantId, scopeId, membershipCopyExecutorId(options.id), options.limit);
+}
+
 /** Why a directory unit applied nothing, as the refusal the journal keeps. */
 function refusalOf(
   result: Exclude<MembershipChangeResult, { applied: true }>,
@@ -256,20 +401,26 @@ function requestOf<T extends { tenantId: string }>(
   return { request: parsed.data };
 }
 
-/** §5.1's bound for `who` over `roleKey` at the tenant node, or the refusal saying what is missing. */
+/** §5.1's bound for `who` over `roleKey` at `level`'s node, or the refusal saying what is missing. */
 async function bounded(
   scope: ExecutorScope,
   who: PrincipalId,
   roleKey: string,
   as: 'inviter' | 'remover',
+  level: 'tenant' | 'scope' = 'tenant',
 ): Promise<Refused | null> {
   // Read the way the unit's own answer is, so one `refusalOf` words both.
   let refusal: Exclude<MembershipChangeResult, { applied: true }> | null;
   try {
-    const bound = await scope.covers(who, roleKey, 'tenant');
+    const bound = await scope.covers(who, roleKey, level);
     refusal = bound.covered ? null : { applied: false, missing: bound.missing };
   } catch (err) {
     if (!isUnknownRoleError(err, roleKey)) throw err;
+    // A scope-level removal takes every role the person holds, not the one it names, and the
+    // unit judges each of those against its own bound. A named role the tenant does not define
+    // is then no bound to ask: refusing on it would leave the person holding every other role,
+    // with no fence raised, for good.
+    if (level === 'scope' && as === 'remover') return null;
     refusal = { applied: false, unknownRole: roleKey };
   }
   return refusal && { refused: refusalOf(refusal, { principal: who, roleKey }, as, who) };
@@ -279,6 +430,7 @@ async function bounded(
 async function authorizeAdd(
   event: DomainEvent,
   scope: ExecutorScope,
+  level: 'tenant' | 'scope' = 'tenant',
 ): Promise<Refused | { request: z.infer<typeof memberAddRequested>; inviter: PrincipalId }> {
   const parsed = requestOf(event, memberAddRequested);
   if ('refused' in parsed) return parsed;
@@ -320,8 +472,8 @@ async function authorizeAdd(
   if (membership.some((e) => e.type === MEMBER_REMOVE_REQUESTED && e.id > event.id)) {
     return refused(`${request.principal} was removed after this request was made`);
   }
-  // The early refusal; `applyMembership` asks the same bound again inside its unit.
-  const bound = await bounded(scope, inviter.data, request.roleKey, 'inviter');
+  // The early refusal; the unit that writes asks the same bound again inside it.
+  const bound = await bounded(scope, inviter.data, request.roleKey, 'inviter', level);
   return bound ?? { request, inviter: inviter.data };
 }
 
@@ -329,12 +481,13 @@ async function authorizeAdd(
 async function authorizeRemove(
   event: DomainEvent,
   scope: ExecutorScope,
+  level: 'tenant' | 'scope' = 'tenant',
 ): Promise<Refused | { request: MemberRemoveRequestedPayload; remover: PrincipalId }> {
   const parsed = requestOf(event, memberRemoveRequestedPayload);
   if ('refused' in parsed) return parsed;
   const remover = principalId.safeParse(event.actor);
   if (!remover.success) return refused('the removal was not requested by a principal');
-  const bound = await bounded(scope, remover.data, parsed.request.roleKey, 'remover');
+  const bound = await bounded(scope, remover.data, parsed.request.roleKey, 'remover', level);
   return bound ?? { request: parsed.request, remover: remover.data };
 }
 

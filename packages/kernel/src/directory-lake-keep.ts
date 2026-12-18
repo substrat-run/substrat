@@ -72,6 +72,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   createOrg: after('id', 'tenantId'),
   addMember: after('orgId', 'principal', 'expiresAt'),
   removeMember: both(['principal', 'orgId'], []),
+  // K-82: a person's roles as a scope decided them, and that scope event's id.
+  copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked'),
   // Kill switches and their restores: module, vertical and permission keys.

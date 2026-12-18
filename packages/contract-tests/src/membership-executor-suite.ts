@@ -602,20 +602,6 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
     });
   });
 
-  describe(`membership executor (#1184), tenant level only: ${adapterName}`, () => {
-    it('refuses to mount at a scope level — a type error, and a refusal at run time', async () => {
-      const fixture = await makeFixture();
-      try {
-        expect(() =>
-          // @ts-expect-error — 'scope' is not a level the executor takes.
-          registerMembershipExecutor(fixture.host, { id: 'membership-scope', actor: staff, level: 'scope' }),
-        ).toThrow(/tenant-level only/);
-      } finally {
-        await fixture.cleanup();
-      }
-    });
-  });
-
   describe(`membership executor (#1184), an add held in front of its directory unit: ${adapterName}`, () => {
     // Every add waits here, after the executor's own checks and before its directory unit.
     const g = gated();

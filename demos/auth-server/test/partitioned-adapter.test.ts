@@ -8,6 +8,7 @@ import { buildAuth, type Auth } from '../src/auth.js';
 import type { SqlExec } from '../src/introspect.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
+import { PersonLocks } from '../src/person-locks.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
 
@@ -122,12 +123,13 @@ async function authorizeAndIssue(person: { email: string; password: string }, cl
 
 /** Better Auth over a configuration store and `partitions.length` partition stores. */
 function buildIssuer(config: Database.Database, partitions: Database.Database[]): Auth {
+  const locks = partitions.map(() => new PersonLocks());
   const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
   return buildAuth({
     database: partitionedAdapter({
       count: partitions.length,
       config: byDb(config),
-      partition: (i) => ({ adapter: byDb(partitions[i]!), claims: claimsOver(sqlOver(partitions[i]!)) }),
+      partition: (i) => ({ adapter: byDb(partitions[i]!), claims: claimsOver(sqlOver(partitions[i]!)), locks: locks[i]! }),
     }),
     secret: 'test-secret-000000000000000000000000',
     baseURL: ORIGIN,
@@ -159,6 +161,7 @@ describe('a partitioned issuer', () => {
         'oauth_refresh_token',
         'partition_claim',
         'place_member',
+        'scim_user',
         'session',
         'user',
         'user_activity',
@@ -170,7 +173,7 @@ describe('a partitioned issuer', () => {
     const config = tables(configDb);
     // Clients, and the tokens that belong to nobody; no person and no claim.
     for (const table of ['oauth_client', 'oauth_access_token', 'oauth_refresh_token']) expect(config).toContain(table);
-    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'place_member', 'partition_claim']) {
+    for (const table of ['user', 'session', 'account', 'oauth_consent', 'user_activity', 'user_client_activity', 'place_member', 'scim_user', 'partition_claim']) {
       expect(config).not.toContain(table);
     }
     for (const table of keysTo(configDb)) expect(config).toContain(table);

@@ -157,10 +157,13 @@ can check that they are the same person.
 **Not part of SCIM.** SCIM has no dry run, so this server adds one: `?dryRun=true` on
 `POST /Users`, `PATCH /Users/{id}`, `DELETE /Users/{id}` and `POST /Bulk`.
 
-- **How it runs.** The request runs for real inside a database transaction, which is then rolled
-  back. The answer is the real run's own, status codes included. Within one Bulk request, later
-  operations see what earlier ones would have written: two operations creating the same address
-  report the second as a conflict, exactly as the real run will.
+- **How it runs.** Every operation is checked exactly as the real run checks it, against the
+  stored people and against what the earlier operations of the same request would have written,
+  which the server keeps in memory instead of writing. The answer is the real run's own, status
+  codes included. Within one Bulk request, later operations see what earlier ones would have
+  written: two operations creating the same address report the second as a conflict, exactly as
+  the real run will, and a `PATCH` of `bulkId:<id>` finds the person a dry-run `POST` would have
+  created.
 - **What it returns.**
   - Every dry-run response carries the header `Substrat-Dry-Run: true`.
   - A would-be-created person comes back without `id` or `meta.location`, because the real run

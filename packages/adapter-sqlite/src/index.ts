@@ -119,6 +119,7 @@ import {
   org as orgSchema,
   orgMembership,
   principalId,
+  membershipCopyInput,
   resolvedIdentity,
   identityMembership,
   roleDefinition,
@@ -656,6 +657,8 @@ import {
   type TenantBlobStore,
   type ConsumerHandler,
   type ExecutorDeadLetter,
+  type ExecutorOwed,
+  EXECUTOR_OWED_LIMIT,
   type ExecutorDrainReport,
   type MigrateScopeOutcome,
   type MigrationFrontier,
@@ -707,8 +710,12 @@ import {
   DELIVERY_ERROR_REDACTION_SQL,
   REDACTED_DELIVERY_NOTE,
   seatScopeTuple,
+  applyScopeMembershipIn,
+  scopeMembershipStateIn,
   applyScopeRoleChange,
   recordScopeMembership,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
   type ScopeMembershipWrite,
   type ScopeRoleWriter,
   changeScopeRole,
@@ -949,6 +956,13 @@ import {
   refusalJournalText,
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
+  MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  copyIsLater,
+  membershipCopyPlan,
+  tenantRoleKeyOf,
+  type MembershipCopyResult,
   membershipFencesTableExists,
   MEMBERSHIP_FENCE_SINCE_SQL,
   RAISE_MEMBERSHIP_FENCE_SQL,
@@ -3812,6 +3826,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${IMPERSONATION_DDL}
       ${SYSTEM_SWITCHES_DDL}
       ${MEMBERSHIP_FENCES_DDL}
+      -- K-82: the position of each person's rollback copy from a scope whose roles are its own.
+      ${MEMBERSHIP_COPIES_DDL}
       ${PEER_SWITCHES_DDL}
       ${SWITCH_OWED_DDL}
       -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
@@ -9461,7 +9477,45 @@ export class SqliteScopeHost implements ScopeHost {
       history: async (entity, page) => readHistory({ sql: scopedSql(rt.db) }, entity, page),
       covers: (principal, roleKey, level) =>
         this.assignmentBound(asPrincipal(principalId.parse(principal)), rt.tenantId, level === 'scope' ? rt.scopeId : null, roleKey),
+      // K-82: already inside this scope's actor task, so the unit runs here, not re-enqueued.
+      applyScopeMembership: (change) => this.applyScopeMembershipHere(rt, change),
+      // K-82's rollback copy: the roles and the position, read together in this task.
+      scopeMembershipOf: async (principal) => scopeMembershipStateIn(switchSqlOf(rt.db), rt.scopeId, this.clock(), principal),
     };
+  }
+
+  /** K-82: whether a membership executor may be mounted here at `level: 'scope'` (`ownRoles`). */
+  declaresOwnRoles(): boolean {
+    return this.ownRoles;
+  }
+
+  /**
+   * K-82: a scope-level membership executor's add or removal, as one unit of `rt`'s task
+   * (`applyScopeMembershipIn`). A host whose scopes' roles are not their own answers `notOwn`.
+   */
+  private async applyScopeMembershipHere(rt: ScopeRuntime, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+    if (!this.ownRoles) return { applied: false, notOwn: true };
+    return applyScopeMembershipIn(
+      {
+        sql: switchSqlOf(rt.db),
+        stamp: { tenantId: rt.tenantId, scopeId: rt.scopeId, now: this.clock(), mintEventId: (ms) => rt.mintEventId(ms), version: this.versionId },
+        bound: this.roleBound(principalId.parse(change.boundedBy), rt.tenantId, rt.scopeId),
+        // The person's door's own refusals (#2430, #2993), answered as data.
+        refusal: async (roleKey) => {
+          try {
+            this.refuseRoleOutsideType(rt.scopeId, roleKey);
+            this.refuseReservedRole(rt.tenantId, roleKey, 'person');
+            return null;
+          } catch (err) {
+            const code = errorCodeOf(err);
+            if (code !== 'forbidden' && code !== 'not_found') throw err;
+            return err instanceof Error ? err.message : String(err);
+          }
+        },
+        atomically: (run) => rt.db.transaction(run)(),
+      },
+      change,
+    );
   }
 
   private async dispatchExecutors(
@@ -10351,6 +10405,29 @@ export class SqliteScopeHost implements ScopeHost {
         },
       };
     }
+  }
+
+  async executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit = EXECUTOR_OWED_LIMIT): Promise<ExecutorOwed[]> {
+    const executor = this.executors.get(executorId);
+    if (!executor) throw new Error(`no executor '${executorId}' is registered on this host`);
+    const rt = this.runtime(tenantId, scopeId);
+    await this.applyPendingMigrations(rt);
+    // Undelivered: no journal row yet, retrying, or terminal with an error (refused, dead-lettered, inert).
+    const rows = this.readDb(rt)
+      .prepare(
+        `SELECT o.id, d.attempts, d.error, d.next_attempt_at FROM _substrat_outbox o
+         LEFT JOIN _substrat_deliveries d ON d.event_id = o.id AND d.consumer_module = ?
+         WHERE o.type = ? AND ${emittedHere('o.')}
+           AND (d.event_id IS NULL OR d.error IS NOT NULL OR d.next_attempt_at IS NOT NULL)
+         ORDER BY o.id LIMIT ?`,
+      )
+      .all(`executor:${executorId}`, executor.eventType, Math.max(1, Math.min(limit, EXECUTOR_OWED_LIMIT))) as {
+      id: string;
+      attempts: number | null;
+      error: string | null;
+      next_attempt_at: string | null;
+    }[];
+    return rows.map((r) => ({ eventId: r.id, attempts: r.attempts ?? 0, error: r.error, nextAttemptAt: r.next_attempt_at }));
   }
 
   async executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]> {
@@ -14848,6 +14925,55 @@ export class SqliteScopeHost implements ScopeHost {
           return { applied: true };
         })();
       },
+      copyScopeMembership: async (actor, copy) => {
+        // K-82's rollback copy, ONE directory transaction: the position held, each role's
+        // reservation, then the person's tenant-node roles set to the scope's. No bound and no
+        // fence: the scope decided, and a role taken here is tombstoned without one.
+        const { tenantId, scopeId, principal, position, roles } = membershipCopyInput.parse(copy);
+        return this.directory.transaction((): MembershipCopyResult => {
+          const held = (
+            this.directory.prepare(MEMBERSHIP_COPY_POSITION_SQL).get(tenantId, scopeId, principal) as { position: string } | undefined
+          )?.position ?? null;
+          if (!copyIsLater(held, position)) return { applied: false, heldAt: held! };
+          for (const roleKey of roles) {
+            const role = directoryReader.getRole(tenantId, roleKey);
+            if (!role) return { applied: false, unknownRole: roleKey };
+            // #2430: the copy seats a person's role, so a role carrying a reserved key is refused.
+            const reserved = reservedRoleRefusal(role, this.reservedKeys, 'person');
+            if (reserved) return { applied: false, reserved };
+          }
+          const live = this.directory
+            .prepare(
+              `SELECT relation, object FROM _substrat_tenant_tuples
+                WHERE tenant_id = ? AND subject = ? AND relation LIKE 'role:%' AND revoked_at IS NULL`,
+            )
+            .all(tenantId, `principal:${principal}`) as { relation: string; object: string }[];
+          const heldRoles = live.flatMap((t) => tenantRoleKeyOf(t.relation, t.object, tenantId) ?? []).sort();
+          const plan = membershipCopyPlan(heldRoles, roles);
+          const at = this.clock();
+          for (const roleKey of plan.grant) writeTenantTuple(tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`);
+          for (const roleKey of plan.revoke) {
+            this.directory
+              .prepare(
+                `UPDATE _substrat_tenant_tuples SET revoked_at = ?
+                  WHERE tenant_id = ? AND subject = ? AND relation = ? AND object = ? AND revoked_at IS NULL`,
+              )
+              .run(at, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`);
+          }
+          this.directory.prepare(RECORD_MEMBERSHIP_COPY_SQL).run(tenantId, scopeId, principal, position);
+          if (plan.grant.length > 0 || plan.revoke.length > 0) {
+            this.recordAdmin(
+              actor,
+              'copyScopeMembership',
+              { tenantId, scopeId: null },
+              { principal, roles: heldRoles },
+              { principal, roles: [...new Set(roles)].sort(), scopeId, position },
+              at,
+            );
+          }
+          return { applied: true, granted: plan.grant, revoked: plan.revoke };
+        })();
+      },
       removeMember: async (actor, tenantId, principal, orgId) => {
         requireOrg(tenantId, orgId);
         // Tombstone (K-21), never DELETE: a repeat revoke neither moves the timestamp nor writes
@@ -15931,6 +16057,7 @@ export class SqliteScopeHost implements ScopeHost {
           'orgs', // K-22 org records
           '_substrat_system_switches', // #1674: the schedule switch's record, per scope
           '_substrat_membership_fences', // #1184: the latest removal, per principal
+          '_substrat_membership_copies', // K-82: each person's rollback copy position, per scope
           '_substrat_peer_switches', // #2029: the peer switch's record, per scope
           'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
           'app_environments', // D-83: the names over the tenant's pinned previews
