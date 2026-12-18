@@ -1,8 +1,8 @@
 /**
- * The route paths of the up-calls, by family. A subpath, and never re-exported by the package root: the
- * platform reads these paths out of a vertical's bundle, the root is in every such bundle, and a
- * bundler keeps the table there, so from the root it would be found in bundles that make no such call.
- * Only the control plane imports it.
+ * The route paths of the up-calls, by family. A subpath, and never imported by the package root: the
+ * platform reads these paths out of a vertical's bundle, and the root is in every such bundle. While the
+ * root's family list was derived from this table as the module loaded, a bundler had to keep the table,
+ * and every bundle read as making every call. Only the control plane imports it.
  */
 import type { WireUpCall } from './control-plane.js';
 

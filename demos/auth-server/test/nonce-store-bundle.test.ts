@@ -26,8 +26,9 @@ it('the auth server’s own bundle reads as keeping no nonces, and as prompting 
     const text = modules.map((m) => new TextDecoder().decode(m.content)).join('\n');
     expect(text).toContain('_substrat_wire_nonces');
     expect(wireNonceStoreOf(modules)).toBe(false);
+    // The root of contracts is in this bundle, the table of up-call paths is not: it reads as making the
+    // calls its own code can make, its relay sign-in's healing among them, and no drain prompt.
     expect(wireUpCallsOf(modules)).not.toContain('drain-prompt');
-    // Not an empty read: it does ask the platform to heal its relay sign-in.
     expect(wireUpCallsOf(modules)).toContain('social-relay-self');
   } finally {
     rmSync(out, { recursive: true, force: true });

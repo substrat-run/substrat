@@ -2918,9 +2918,9 @@ export const WALK_HOLD_BINDINGS_MAX = 64;
 /**
  * The families of up-call a deployed bundle can make to a platform worker with the shared credential
  * (RFC wire-signing §7 and §9, step 6; the inventory on #3374). Names only: the route paths that tell
- * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. They must not be
- * written as text here: this package's root is in every vertical's bundle, and the uploader reads a
- * bundle's text for those paths, so a table here would vouch for calls no bundle makes.
+ * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. The list is
+ * written out, not derived from that table: the uploader reads a bundle's text for those paths, this
+ * root is in every vertical's bundle, and deriving it would keep the table in all of them.
  */
 export const WIRE_UP_CALL_FAMILIES = [
   'drain-prompt',

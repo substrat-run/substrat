@@ -104,7 +104,7 @@ describe('zero-import subpaths (#1998)', () => {
       './wire-auth',
       './wire-headers',
       './wire-signing',
-      // The table the control plane reads bundles with: in the root it would be text in every bundle it reads.
+      // The table the control plane reads bundles with, which must be in none of them (the root's list is not derived from it).
       './wire-up-calls',
     ]);
     const allContracts = subpathsOf(join(import.meta.dirname, '../../contracts')).map(([path]) => path);

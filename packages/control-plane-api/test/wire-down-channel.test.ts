@@ -159,6 +159,7 @@ describe('what a script’s own bundle must carry for signed-only', () => {
     // What every bundle that imports contracts and kernel carries: the method’s name in a comment, the table’s in a list.
     const named = "/** Kept by `claimWireNonceLocal` on the scope host. */ const NAMES = ['_substrat_wire_nonces'];";
     expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}`)])).toBe(false);
+    expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}\n${claim}`)])).toBe(false);
     expect(wireNonceStoreOf([mod('worker.js', `${registers}\nhost.claimWireNonceLocal(tenant, scope, nonce, until);\n${ddl}`)])).toBe(false);
     expect(wireNonceStoreOf([mod(PLATFORM_ENTRY_MODULE, host), mod('worker.js', 'export default {}')])).toBe(false);
     expect(wireNonceStoreOf([{ name: 'data.txt', content: new TextEncoder().encode(host), contentType: 'text/plain' }])).toBe(false);
