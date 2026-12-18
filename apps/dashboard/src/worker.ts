@@ -96,7 +96,7 @@ import {
 } from './identity-mirror.js';
 import { inventoryCallerAllowed, inventoryPage } from './directory-inventory.js';
 import { reconcileProjections } from './projection-reconcile.js';
-import { convertScopeMembership, type ConvertTuple } from './scope-membership-convert.js';
+import { convertScopeMembership, takeUnmatchedSeat, type ConvertTuple, type ScopeMembershipConvertDeps } from './scope-membership-convert.js';
 import { directoryFor } from './directory-shadow.js';
 import { BoundScopeError, moveBoundScopes, readBoundScopes, readMoveReview, retireBoundScopes } from './bound-scopes.js';
 import { listDeploymentsFromCp, ownedDeploymentFromCp, ownedDeploymentOrThrow, assertOwnedFromCp, assertOwnedBareFromCp, verticalDeploymentFromCp, verticalDeploymentPageFromCp, versionPair, type Deployment } from './deployments.js';
@@ -7538,13 +7538,70 @@ app.post('/api/internal/projection-reconcile', async (c) => {
   return c.json(answer);
 });
 
+/** What the conversion and the take of a reviewed seat read and write through. */
+function scopeMembershipConvertDeps(env: Env): ScopeMembershipConvertDeps {
+  // The dashboard's own directory holds the team's roles, whatever `DASHBOARD_DIRECTORY` says.
+  const host = hostFor(env, { directory: 'local' });
+  const ns = env.CONTROL_PLANE;
+  const directory = ns.get(ns.idFromName('control-plane')) as unknown as { dumpTenantTuples(tenantId: string): Promise<ConvertTuple[]> };
+  const now = () => new Date().toISOString();
+  return {
+    switchOn: scopeMembershipOn(env),
+    now,
+    teams: (page) => host.admin.listTenants(STAFF, page),
+    dashboardScope: async (teamId) =>
+      (await host.admin.listScopes(STAFF, { tenantId: tenantId.parse(teamId), vertical: VERTICAL }))[0]?.id ?? null,
+    tenantTuples: (teamId) => directory.dumpTenantTuples(teamId),
+    logins: async (teamId) => (await host.admin.listIdentityLinks(STAFF, tenantId.parse(teamId))).map((l) => l.principal),
+    scopeRoles: (teamId, scope) => host.listScopeRoleHolders(tenantId.parse(teamId), scopeId.parse(scope)),
+    roleDefinitions: async (teamId) => (await host.admin.listRoles(STAFF, { tenantId: tenantId.parse(teamId) })).map((r) => r.key),
+    entitlements: async (teamId) => {
+      const at = now();
+      return (await host.admin.listEntitlements(STAFF, tenantId.parse(teamId)))
+        .filter((e) => e.expiresAt === null || e.expiresAt > at)
+        .map((e) => e.entitlementKey);
+    },
+    takenAt: async (teamId, scope, principal) => {
+      let last: { id: string; payload: unknown } | undefined;
+      let cursor: string | undefined;
+      do {
+        const page = await host.admin.entityHistory(STAFF, tenantId.parse(teamId), scopeId.parse(scope), {
+          entityType: 'membership',
+          entityId: principal,
+          ...(cursor ? { cursor } : {}),
+        });
+        last = page.entries.filter((e) => e.type === MEMBERSHIP_ROLES_CHANGED).at(-1) ?? last;
+        cursor = page.nextCursor ?? undefined;
+      } while (cursor);
+      return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
+    },
+    seat: async (teamId, scope, principal, roleKey) => {
+      // A host without the conditional seat cannot keep a removal from being undone: it seats nothing.
+      if (!host.admin.seatScopeRoleUnlessRemoved) throw new Error('this host has no conditional seat (seatScopeRoleUnlessRemoved)');
+      // With the switch on, the seat records a membership event only the sweeper delivers here.
+      if (scopeMembershipOn(env)) await enrollTeamScope(env, tenantId.parse(teamId), scopeId.parse(scope));
+      return host.admin.seatScopeRoleUnlessRemoved(STAFF, {
+        principalId: principalId.parse(principal),
+        roleKey,
+        node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
+      });
+    },
+    unseat: (teamId, scope, principal, roleKey) =>
+      host.admin.unassignRole(STAFF, {
+        principalId: principalId.parse(principal),
+        roleKey,
+        node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
+      }),
+  };
+}
+
 /**
  * Step 3 of the directory's retirement (#1343, K-82): seat every person's team role in the team's
  * dashboard scope (`scope-membership-convert.ts`), the one-time conversion that must run before
  * `DASHBOARD_SCOPE_MEMBERSHIP` goes on, and once more after it as the catch-up for an invite
  * accepted in between. A person the scope has since removed is reported, not reseated. The owner runs it; nothing calls it on its own. Idempotent,
- * and it takes nothing from the tenant node: those rows stay, as K-82's rollback copy. With the
- * switch off it takes back a scope seat whose tenant role a removal has taken. `?dryRun=1` writes
+ * and it takes nothing from the tenant node: those rows stay, as K-82's rollback copy. Every scope
+ * role no member's tenant role answers for is named in `unmatched`. `?dryRun=1` writes
  * nothing and answers the same before-and-after table. `?limit` (1–50) and `?cursor` page it like
  * the reconcile walk. Gated on a credential of its own: unset or wrong, it answers 404.
  */
@@ -7552,59 +7609,8 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
   if (!(await inventoryCallerAllowed(c.env.SCOPE_MEMBERSHIP_CONVERT_TOKEN, c.req.header('authorization')))) {
     throw new HTTPException(404, { message: 'not found' });
   }
-  // The dashboard's own directory holds the team's roles, whatever `DASHBOARD_DIRECTORY` says.
-  const host = hostFor(c.env, { directory: 'local' });
-  const ns = c.env.CONTROL_PLANE;
-  const directory = ns.get(ns.idFromName('control-plane')) as unknown as { dumpTenantTuples(tenantId: string): Promise<ConvertTuple[]> };
-  const now = () => new Date().toISOString();
   const answer = await convertScopeMembership(
-    {
-      switchOn: scopeMembershipOn(c.env),
-      now,
-      teams: (page) => host.admin.listTenants(STAFF, page),
-      dashboardScope: async (teamId) =>
-        (await host.admin.listScopes(STAFF, { tenantId: tenantId.parse(teamId), vertical: VERTICAL }))[0]?.id ?? null,
-      tenantTuples: (teamId) => directory.dumpTenantTuples(teamId),
-      scopeRoles: (teamId, scope) => host.listScopeRoleHolders(tenantId.parse(teamId), scopeId.parse(scope)),
-      roleDefinitions: async (teamId) => (await host.admin.listRoles(STAFF, { tenantId: tenantId.parse(teamId) })).map((r) => r.key),
-      entitlements: async (teamId) => {
-        const at = now();
-        return (await host.admin.listEntitlements(STAFF, tenantId.parse(teamId)))
-          .filter((e) => e.expiresAt === null || e.expiresAt > at)
-          .map((e) => e.entitlementKey);
-      },
-      takenAt: async (teamId, scope, principal) => {
-        let last: { id: string; payload: unknown } | undefined;
-        let cursor: string | undefined;
-        do {
-          const page = await host.admin.entityHistory(STAFF, tenantId.parse(teamId), scopeId.parse(scope), {
-            entityType: 'membership',
-            entityId: principal,
-            ...(cursor ? { cursor } : {}),
-          });
-          last = page.entries.filter((e) => e.type === MEMBERSHIP_ROLES_CHANGED).at(-1) ?? last;
-          cursor = page.nextCursor ?? undefined;
-        } while (cursor);
-        return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
-      },
-      seat: async (teamId, scope, principal, roleKey) => {
-        // A host without the conditional seat cannot keep a removal from being undone: it seats nothing.
-        if (!host.admin.seatScopeRoleUnlessRemoved) throw new Error('this host has no conditional seat (seatScopeRoleUnlessRemoved)');
-        // With the switch on, the seat records a membership event only the sweeper delivers here.
-        if (scopeMembershipOn(c.env)) await enrollTeamScope(c.env, tenantId.parse(teamId), scopeId.parse(scope));
-        return host.admin.seatScopeRoleUnlessRemoved(STAFF, {
-          principalId: principalId.parse(principal),
-          roleKey,
-          node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
-        });
-      },
-      unseat: (teamId, scope, principal, roleKey) =>
-        host.admin.unassignRole(STAFF, {
-          principalId: principalId.parse(principal),
-          roleKey,
-          node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
-        }),
-    },
+    scopeMembershipConvertDeps(c.env),
     inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
     { dryRun: c.req.query('dryRun') === '1' },
   );
@@ -7616,7 +7622,24 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
     teams: answer.teams.length,
     seated: answer.teams.reduce((n, t) => n + t.seated, 0),
     failed: answer.failed.length,
+    unmatched: answer.unmatched.length,
   }));
+  return c.json(answer);
+});
+
+/**
+ * Take one scope seat the owner reviewed in the conversion's `unmatched` list. The seat is compared
+ * again first, so a member keeps theirs, and nothing is taken with the switch on. On the conversion's
+ * credential: unset or wrong, it answers 404.
+ */
+app.post('/api/internal/scope-membership-take', async (c) => {
+  if (!(await inventoryCallerAllowed(c.env.SCOPE_MEMBERSHIP_CONVERT_TOKEN, c.req.header('authorization')))) {
+    throw new HTTPException(404, { message: 'not found' });
+  }
+  const seat = z.object({ teamId: tenantId, principal: principalId, roleKey: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
+  if (!seat.success) throw new HTTPException(400, { message: 'name one seat: { teamId, principal, roleKey }' });
+  const answer = await takeUnmatchedSeat(scopeMembershipConvertDeps(c.env), seat.data);
+  console.log(JSON.stringify({ event: 'dashboard.scope-membership-take', taken: answer.taken }));
   return c.json(answer);
 });
 
