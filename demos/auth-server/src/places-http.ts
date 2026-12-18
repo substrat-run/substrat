@@ -1,7 +1,7 @@
 import { placeReport } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 import { localPeople, type People } from './people.js';
-import { applyReport, authMethodOf, placesWhere, registrationOfClient } from './places.js';
+import { applyReportSettled, authMethodOf, PLACE_DROP_RETRY_MS, placesWhere, registrationOfClient } from './places.js';
 
 /**
  * The HTTP half of a login's places (#1670): the read the account page makes and the report a
@@ -86,6 +86,11 @@ export async function serveReport(deps: {
   body: unknown;
   transaction: <T>(fn: () => T) => T;
   people?: People;
+  /**
+   * Finish the app's queued drop before the report writes under it (`settleDrop`); throws when
+   * the drop is still queued. A partitioned issuer's only: one object drops in the same transaction.
+   */
+  settleDrop?: (appScopeId: string) => Promise<void>;
   log?: (line: string) => void;
 }): Promise<Response> {
   const parsed = placeReport.safeParse(deps.body);
@@ -102,7 +107,13 @@ export async function serveReport(deps: {
     return privateJson({ error: 'this client is registered for a different scope' }, 403);
   }
   const people = deps.people ?? localPeople(deps.sql, deps.transaction);
-  const outcome = await applyReport(people, registration.appScopeId, report);
+  const outcome = await applyReportSettled(people, registration.appScopeId, report, deps.settleDrop);
+  if (outcome === 'busy') {
+    // Accepted now, the report's entries could be deleted by the drop when it is retried.
+    const busy = privateJson({ error: 'this app’s earlier entries are still being removed; retry the report' }, 503);
+    busy.headers.set('retry-after', String(PLACE_DROP_RETRY_MS / 1000));
+    return busy;
+  }
   if (outcome.added || outcome.removed || outcome.dropped) {
     deps.log?.(`auth-server: places report ${JSON.stringify({ app: registration.appScopeId, op: report.op, ...outcome })}`);
   }

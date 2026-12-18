@@ -14,7 +14,7 @@ import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
-import { applyReport, placesWhere, registerPlace } from '../src/places.js';
+import { applyReport, applyReportSettled, drainDrops, pendingDrops, placesWhere, queueDrop, registerPlace, settleDrop } from '../src/places.js';
 import { adminErasePerson } from '../src/user-erasure.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
@@ -286,6 +286,55 @@ describe("a login's places, where its people are", () => {
     for (const id of drops) await people.everywhere('dropMembers', id);
     expect([...memberIn(ada), ...memberIn(bea)]).toEqual([]);
     expect(await placesFor(ada)).toEqual([]);
+  });
+
+  it('finishes a drop that failed after the commit before a report writes under the app, and dequeues it only once every partition dropped', async () => {
+    const config = sqlOver(configDb);
+    const NEW = 'fifth-client';
+    registerPlace(config, '01J0000000000000000000TEAM', { appScopeId: APP, clientId: CLIENT, hostname: 'shop.people.test', name: 'Shop' }, 2, () => {});
+    await applyReport(people, APP, report({ op: 'replace', subs: [ada, bea] }));
+    const adaHome = memberIn(ada)[0]!;
+    const beaHome = memberIn(bea)[0]!;
+    partitionDbs[adaHome]!
+      .prepare("INSERT INTO oauth_consent (id, client_id, user_id, scopes, created_at, updated_at) VALUES (?, ?, ?, '[]', 0, 0)")
+      .run(`place-consent-new-${ada}`, NEW, ada);
+    let failures = 2;
+    const flaky = partitionedPeople(COUNT, (i) => ({
+      run: async (op, args) => {
+        if (i === beaHome && op === 'dropMembers' && failures > 0) {
+          failures -= 1;
+          throw new Error('partition reset');
+        }
+        return runPersonOp(sqlOver(partitionDbs[i]!), op, args);
+      },
+      claims: claimsOver(sqlOver(partitionDbs[i]!)),
+    }));
+    const handOver = () =>
+      configDb.transaction(() =>
+        registerPlace(config, '01J0000000000000000000TEAM', { appScopeId: APP, clientId: NEW, hostname: 'shop.people.test', name: 'Shop' }, 3, queueDrop(config, 3)),
+      )();
+    // The report as the route applies it (`serveReport`, which answers 'busy' 503 with a Retry-After).
+    const newReport = () =>
+      applyReportSettled(flaky, APP, placeReport.parse({ client_id: NEW, client_secret: 'unused-in-this-test', scope_id: APP, op: 'present', sub: ada }), (app) =>
+        settleDrop(config, flaky, app),
+      );
+
+    handOver();
+    await expect(drainDrops(config, flaky)).rejects.toThrow('partition reset');
+    expect(pendingDrops(config)).toBe(1);
+    expect(memberIn(bea)).toEqual([beaHome]);
+
+    // The retry finds the hand-over committed and queues nothing.
+    handOver();
+    // A report under the app is refused while its drop is still queued: accepted, the drop would delete it.
+    expect(await newReport()).toBe('busy');
+    expect(memberIn(ada)).toEqual([]);
+    // The next report finishes the drop first, then lands; a later drain leaves it.
+    expect(await newReport()).toEqual({ added: 1, removed: 0, dropped: 0 });
+    expect(pendingDrops(config)).toBe(0);
+    await drainDrops(config, flaky);
+    expect(memberIn(ada)).toEqual([adaHome]);
+    expect(memberIn(bea)).toEqual([]);
   });
 });
 
