@@ -85,8 +85,11 @@ export function platformContractSuite(adapterName: string, makeFixture: () => Pr
           after: { vertical: admission.vertical, versionId: 'v-1', issuer: admission.issuer, sub: 'person-1' },
         }),
       ]);
+      // K-70: the scope's own record of it, written with the row, which a reap reads instead of the log.
+      expect(await fixture.host.admin.studioAdmission!(staff, t, s)).toEqual({ adminId: rows[0]!.id, at: rows[0]!.at });
       const elsewhere = { ...admission, scopeId: scopeId.parse(ulid()) };
       expect(await refusal(fixture.host.admin.admitStudioBuilder!(staff, elsewhere))).toBe('not_found');
+      expect(await fixture.host.admin.studioAdmission!(staff, t, elsewhere.scopeId)).toBeNull();
     });
 
     it("writes an install confirmed in the studio to the holding tenant's admin log, and refuses a scope that is not its", async () => {

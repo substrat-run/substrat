@@ -576,6 +576,8 @@ import {
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
   adminRecordCatchUpsOf,
   ALL_ADMIN_RECORD_CATCH_UPS,
   readOutsideConnectorReleases,
@@ -3733,6 +3735,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${OUTSIDE_CONNECTOR_HOLD_DDL}
       -- K-70: each outside connector release's own record, caught up from its admin rows.
       ${OUTSIDE_CONNECTOR_RELEASES_DDL}
+      -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
+      ${SCOPE_STUDIO_ADMISSIONS_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -14342,6 +14346,11 @@ export class SqliteScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      studioAdmission: async (actor, tenantId, scopeId) => {
+        const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);
+        this.recordAccess(actor, 'studioAdmission', { tenantId, scopeId }, null, record ? 1 : 0);
+        return record;
       },
       confirmStudioInstall: async (actor, input) => {
         const { tenantId, scopeId, ...after } = studioInstallConfirmation.parse(input);
