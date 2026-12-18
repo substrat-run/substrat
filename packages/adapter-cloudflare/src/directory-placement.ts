@@ -70,6 +70,9 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   // K-70: each outside connector release's own record, where its approvals were read from: platform-wide, as its admin rows are.
   outside_connector_releases: { to: 'registry', rfc: 'G' },
+  // K-70: a store driver's attestations and good rollouts, platform-wide as the drivers are.
+  store_driver_attestations: { to: 'registry', rfc: 'G' },
+  store_driver_good_rollouts: { to: 'registry', rfc: 'G' },
   scope_studio_admissions: {
     to: 'tenant',
     rfc: 'not covered (K-70, after the RFC)',

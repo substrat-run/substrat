@@ -578,6 +578,9 @@ import {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
   adminRecordCatchUpsOf,
   ALL_ADMIN_RECORD_CATCH_UPS,
   readOutsideConnectorReleases,
@@ -3740,6 +3743,8 @@ export class SqliteScopeHost implements ScopeHost {
       ${OUTSIDE_CONNECTOR_RELEASES_DDL}
       -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
       ${SCOPE_STUDIO_ADMISSIONS_DDL}
+      -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+      ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -14374,6 +14379,16 @@ export class SqliteScopeHost implements ScopeHost {
           null,
           { vertical: admission.vertical, versionId: admission.versionId, issuer: admission.issuer, sub: admission.sub },
         );
+      },
+      storeDriverAttestation: async (actor, driver, registrationDigest) => {
+        const record = readStoreDriverAttestation(switchSqlOf(this.directory), driver, registrationDigest);
+        this.recordAccess(actor, 'storeDriverAttestation', { tenantId: null }, { driver, registrationDigest }, record ? 1 : 0);
+        return record;
+      },
+      storeDriverGoodRollout: async (actor, driver, seq) => {
+        const record = readStoreDriverGoodRollout(switchSqlOf(this.directory), driver, seq);
+        this.recordAccess(actor, 'storeDriverGoodRollout', { tenantId: null }, { driver, seq }, record ? 1 : 0);
+        return record;
       },
       studioAdmission: async (actor, tenantId, scopeId) => {
         const record = readStudioAdmission(switchSqlOf(this.directory), tenantId, scopeId);

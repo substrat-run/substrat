@@ -9,11 +9,19 @@
  * (`control-plane-api`'s `ADMIN_LOG_RECORD_READERS` lists those that still do).
  */
 import { OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS } from './outside-connector-release-record.js';
+import {
+  STORE_DRIVER_ATTESTATION_ACTION,
+  STORE_DRIVER_ATTESTATION_CATCH_UP,
+  STORE_DRIVER_GOOD_ROLLOUT_CATCH_UP,
+  STORE_DRIVER_ROLLOUT_ACTIONS,
+} from './store-driver-deploy-record.js';
 import { STUDIO_ADMISSION_ACTION, STUDIO_ADMISSION_CATCH_UP, STUDIO_ADMISSION_CATCH_UP_NEWEST } from './studio-admission-record.js';
 
 const ADMIN_RECORD_CATCH_UPS: Readonly<Record<string, readonly string[]>> = {
   ...Object.fromEntries(Object.entries(OUTSIDE_CONNECTOR_RELEASE_CATCH_UPS).map(([action, stmt]) => [action, [stmt]])),
   [STUDIO_ADMISSION_ACTION]: [STUDIO_ADMISSION_CATCH_UP_NEWEST],
+  [STORE_DRIVER_ATTESTATION_ACTION]: [STORE_DRIVER_ATTESTATION_CATCH_UP],
+  ...Object.fromEntries(STORE_DRIVER_ROLLOUT_ACTIONS.map((action) => [action, [STORE_DRIVER_GOOD_ROLLOUT_CATCH_UP]])),
 };
 
 /**

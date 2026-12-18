@@ -469,6 +469,8 @@ export const INDEX_VALUE_EXPORTS = [
   'STORAGE_GAUGE_RETENTION_MONTHS',
   // #2915: the most history rows one read returns — a caller at the cap knows its read was clipped.
   'STORAGE_HISTORY_LIMIT_MAX',
+  // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
+  'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
   'STORE_LOCAL_META_KEYS',
   // #2996 (K-64): store proofs — both adapters mint, redeem and build their store stub's invoke here.
@@ -1372,6 +1374,8 @@ export const INDEX_VALUE_EXPORTS = [
   'readScheduleDue',
   'readScopeHistory',
   'readScopeTimeline',
+  'readStoreDriverAttestation',
+  'readStoreDriverGoodRollout',
   'readStoreDump',
   'readStudioAdmission',
   'readSubjectPage',

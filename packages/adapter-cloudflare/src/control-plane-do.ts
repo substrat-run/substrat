@@ -112,6 +112,11 @@ import {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   type StudioAdmissionRecord,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
   ALL_ADMIN_RECORD_CATCH_UPS,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
@@ -1769,6 +1774,8 @@ const DIRECTORY_DDL = `
   ${OUTSIDE_CONNECTOR_RELEASES_DDL}
   -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
   ${SCOPE_STUDIO_ADMISSIONS_DDL}
+  -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+  ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -9830,6 +9837,16 @@ export class ControlPlaneDO extends DurableObject {
     // K-70: a row that is the source of a record of its own catches that record up in the same unit:
     // synchronous statements with no await between them, inside whatever transaction the caller holds.
     for (const stmt of adminRecordCatchUpsOf(entry.action)) this.sql.exec(stmt);
+  }
+
+  /** A store driver's newest attestation under one registration digest, from its own record (K-70). */
+  storeDriverAttestation(driver: string, registrationDigest: string): StoreDriverAttestationRecord | null {
+    return readStoreDriverAttestation(this.kernelSql, driver, registrationDigest);
+  }
+
+  /** The row a store driver's rollout ended good on, from its own record (K-70). */
+  storeDriverGoodRollout(driver: string, seq: number): StoreDriverGoodRolloutRecord | null {
+    return readStoreDriverGoodRollout(this.kernelSql, driver, seq);
   }
 
   /** A scope's newest studio admission, from its own record (K-70). */

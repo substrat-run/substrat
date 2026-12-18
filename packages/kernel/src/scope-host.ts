@@ -12,6 +12,7 @@ import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
+import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -4186,6 +4187,19 @@ export interface HostAdmin {
     actor: PlatformActorId,
     entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true; registrationDigest?: string },
   ): Promise<void>;
+  /**
+   * K-70: the newest attestation that the deploy registering `driver` under `registrationDigest` has
+   * finished (`StoreDriverAttestationRecord`), or null. Read from its own record, caught up from the
+   * `rebuildStoreDriver` row in the unit that writes it, never from the admin log, which may keep only a
+   * window: what the first-rollout gate counts. Access-logged (K-24).
+   */
+  storeDriverAttestation?(actor: PlatformActorId, driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
+  /**
+   * K-70: the admin row rollout `seq` of `driver` ended good on, and the registration digest it was
+   * moved under (`StoreDriverGoodRolloutRecord`), or null. Its own record, as above: what the gate judges
+   * the next rollout's basis against. Access-logged (K-24).
+   */
+  storeDriverGoodRollout?(actor: PlatformActorId, driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
   /**
    * One scope's directory record. Cross-checks the (tenantId, scopeId) pair and
    * returns undefined on a mismatch rather than another tenant's scope (K-3) —
