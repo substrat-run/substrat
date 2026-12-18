@@ -116,7 +116,10 @@ Code: behind a switch, off by default, the dashboard's host takes its role defin
 
 Steps: after phase 1's window, run the one-time conversion (`POST /api/internal/scope-membership-convert`, a dry run first), switch it on in the test environment, run the conversion once more as the catch-up for an invite accepted in between, and walk phase 1's matrix again; then production, in the same order.
 
-**Hold: the conversion must not run anywhere until the conditional seat is merged.** Today a pass checks a person's latest scope membership record and then seats them in a second call, so a removal at the scope that commits between the two is reseated. The fix seats only when that record is not a take, in the same task as the seat, on both hosts, in its own pull request after #4805. Until it is on `main`, the route is not called, in the test environment or in production.
+**Hold: the conversion must not run anywhere until two pull requests after #4805 are merged.** Until both are on `main`, the route is not called, in the test environment or in production.
+
+1. **The conditional seat (#4818).** Today a pass checks a person's latest scope membership record and then seats them in a second call, so a removal at the scope that commits between the two is reseated. The fix seats only when that record is not a take, in the same task as the seat, on both hosts.
+2. **The executor's take on a removal carried out at retry.** With the switch off, a removal whose executor did not finish inline is left pending, and the dashboard takes a person's dashboard-scope roles only on a removal carried out inline. When the retry later carries it out, the tenant-level executor takes the tenant-node role alone, so a seat the conversion wrote outlives the removal and a re-invite would find it. The fix takes those seats inside the executor, on the retry as on the inline run.
 
 Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
