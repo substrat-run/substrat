@@ -60,9 +60,9 @@ export function wireFaultAnswerOf(line: { readonly state: string | null; readonl
   }
 }
 
-/** One group's count in one time bucket, as the log store dated it. */
+/** One group's count at one time, as the log store dated it. */
 export interface WireFaultPoint {
-  /** When the bucket starts, or `null` for a count the log store gave no readable time. */
+  /** The log store's own time, finer than the buckets asked for, or `null` when it gave none that can be read. */
   readonly at: string | null;
   readonly deploymentRef: string | null;
   readonly versionId: string | null;
@@ -91,14 +91,14 @@ export interface WireFaultRow {
   readonly legacy: string | null;
   readonly answer: WireFaultAnswer;
   readonly count: number;
-  /** The buckets that hold any, oldest first. A bucket not listed held none that was read. */
+  /** The buckets that hold any, by when each starts, oldest first. A bucket not listed held none that was read. */
   readonly series: readonly { readonly at: string | null; readonly count: number }[];
 }
 
 export interface WireFaultReport {
   readonly since: string;
   readonly until: string;
-  /** The bucket width asked for. Each `at` is the log store's own. */
+  /** The width of every bucket, counted from `since`. */
   readonly bucketMinutes: number;
   readonly note: string;
   /** `true`: every number here is an estimate, a missing group or bucket included. */
@@ -131,7 +131,8 @@ export async function readWireFaults(reader: WireFaultReader | undefined, until:
   if (!reader) return { unread: WIRE_FAULT_REASONS.noReader };
   // At most 24 buckets: a quarter of an hour each up to six hours, an hour each above.
   const bucketMinutes = hours <= 6 ? 15 : 60;
-  const window = { since: new Date(until.getTime() - hours * 3_600_000).toISOString(), until: until.toISOString() };
+  const from = until.getTime() - hours * 3_600_000;
+  const window = { since: new Date(from).toISOString(), until: until.toISOString() };
   let read: WireFaultPoints;
   try {
     read = await reader({ ...window, buckets: (hours * 60) / bucketMinutes });
@@ -139,6 +140,10 @@ export async function readWireFaults(reader: WireFaultReader | undefined, until:
     // The log store's own text is not echoed: it is not ours to vouch for.
     return { unread: wireUnreadReason(WIRE_FAULT_REASONS.unread, error) };
   }
+  // The log store answers finer times than the buckets it was asked for, so each is put in its bucket
+  // here. One it dated just before the window is in the window's first.
+  const bucketMs = bucketMinutes * 60_000;
+  const bucketOf = (at: string) => new Date(from + Math.max(0, Math.floor((Date.parse(at) - from) / bucketMs)) * bucketMs).toISOString();
   const groups = new Map<string, Omit<WireFaultRow, 'count' | 'series'> & { count: number; readonly at: Map<string | null, number> }>();
   const totals = { handedOn: 0, answered503: 0, unknown: 0 };
   for (const { at, count, deploymentRef, versionId, state, fault, legacy } of read.points) {
@@ -147,7 +152,8 @@ export async function readWireFaults(reader: WireFaultReader | undefined, until:
     const group = groups.get(key) ?? { ...line, answer: wireFaultAnswerOf(line), count: 0, at: new Map() };
     groups.set(key, group);
     group.count += count;
-    group.at.set(at, (group.at.get(at) ?? 0) + count);
+    const bucket = at === null ? null : bucketOf(at);
+    group.at.set(bucket, (group.at.get(bucket) ?? 0) + count);
     totals[group.answer === 'handed-on' ? 'handedOn' : group.answer === '503' ? 'answered503' : 'unknown'] += count;
   }
   const rows = [...groups.values()]

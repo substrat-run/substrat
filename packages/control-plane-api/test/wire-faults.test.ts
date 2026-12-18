@@ -66,6 +66,20 @@ describe('the faults, grouped', () => {
     expect(r.rows[2]!.series).toEqual([{ at: at(1), count: 1 }, { at: at(3), count: 2 }]);
   });
 
+  it('puts every time in the step it falls in, counted from the start of the window, whatever the log store cut', async () => {
+    const until = new Date('2026-12-02T06:05:30.000Z');
+    const points = ['05:05:28', '05:05:30', '05:20:28', '05:20:30', '05:20:32', '06:05:28'].map((t) => point({ at: `2026-12-02T${t}.000Z` }));
+    const r = (await readWireFaults(async () => ({ points: [...points, point({ at: null })], sampled: false, complete: true }), until, 1)) as WireFaultReport;
+    // A step the log store began just before the window is the window's first; a time it did not give stays unknown.
+    expect(r.rows[0]!.series).toEqual([
+      { at: null, count: 1 },
+      { at: '2026-12-02T05:05:30.000Z', count: 3 },
+      { at: '2026-12-02T05:20:30.000Z', count: 2 },
+      { at: '2026-12-02T05:50:30.000Z', count: 1 },
+    ]);
+    expect(r).toMatchObject({ bucketMinutes: 15, totals: { handedOn: 7 }, rows: [{ count: 7 }] });
+  });
+
   it('lists a bounded number of rows and says how many it left out; the totals count them', async () => {
     const r = await held(Array.from({ length: WIRE_FAULT_ROWS_MAX + 3 }, (_, i) => point({ deploymentRef: `acme-${i}` })));
     expect([r.rows.length, r.unlisted, r.totals.handedOn]).toEqual([WIRE_FAULT_ROWS_MAX, 3, WIRE_FAULT_ROWS_MAX + 3]);
