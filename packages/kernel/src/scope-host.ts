@@ -11,6 +11,7 @@ import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
+import type { StudioAdmissionRecord } from './studio-admission-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -3156,9 +3157,16 @@ export interface HostAdmin {
    * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
    * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
    * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
-   * Optional: a host without it admits nobody.
+   * Optional: a host without it admits nobody. The scope's own record ({@link studioAdmission}) is
+   * caught up from the row in the unit that writes it (K-70).
    */
   admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
+   * D-94, K-70: the scope's newest studio admission (`StudioAdmissionRecord`), or null when nobody was let
+   * into its studio. Read from its own record, never from the admin log, which may keep only a window: a
+   * reap reads it to know whether the scope has a studio workspace to delete with it. Access-logged (K-24).
+   */
+  studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
   /**
    * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
    * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.

@@ -9,13 +9,17 @@ import type { SqlExec } from '../src/introspect.js';
 import { managementApiApp } from '../src/management-api.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
-import { carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
+import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
+import { peopleScimStore, ScimConflict, ScimGone } from '../src/scim-store.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
+import { PersonLocks } from '../src/person-locks.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
 import { applyReport, applyReportSettled, drainDrops, pendingDrops, placesWhere, queueDrop, registerPlace, settleDrop } from '../src/places.js';
 import { adminErasePerson } from '../src/user-erasure.js';
+import { normalizePersonalNumber } from '../src/personal-number.js';
+import { BANKID_SCHEMA, scimApp } from '../src/scim.js';
 import { signInLoggerFor } from '../src/sign-in-log.js';
 
 /**
@@ -51,9 +55,12 @@ function store(statements: readonly string[]): Database.Database {
 
 const configDb = store(CONFIG_STATEMENTS);
 const partitionDbs = Array.from({ length: COUNT }, () => store(PARTITION_STATEMENTS));
+/** Each partition's locks, kept across calls as its object keeps them. */
+const partitionLocks = Array.from({ length: COUNT }, () => new PersonLocks());
 const people = partitionedPeople(COUNT, (i) => ({
   run: async (op, args) => runPersonOp(sqlOver(partitionDbs[i]!), op, args),
   claims: claimsOver(sqlOver(partitionDbs[i]!)),
+  locks: partitionLocks[i]!,
 }));
 let auth: Auth;
 
@@ -308,6 +315,7 @@ describe("a login's places, where its people are", () => {
         return runPersonOp(sqlOver(partitionDbs[i]!), op, args);
       },
       claims: claimsOver(sqlOver(partitionDbs[i]!)),
+      locks: partitionLocks[i]!,
     }));
     const handOver = () =>
       configDb.transaction(() =>
@@ -418,5 +426,340 @@ describe('erasing a person whose rows are spread across partitions', () => {
     const other = partitionDbs.find((db) => db !== home && (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n)!;
     other.prepare("UPDATE user SET role = 'admin' WHERE id = (SELECT id FROM user LIMIT 1)").run();
     expect(await adminErasePerson(issuer, people, ada, 'some-administrator')).toEqual({ erased: ada });
+  });
+});
+
+describe('SCIM on a partitioned issuer', () => {
+  const PROVISIONER = 'people-scim';
+  const USER = 'urn:ietf:params:scim:schemas:core:2.0:User';
+  const PATCH = 'urn:ietf:params:scim:api:messages:2.0:PatchOp';
+  const BULK = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest';
+  const pnr = (() => {
+    for (let c = 0; c <= 9; c++) if (!('refused' in normalizePersonalNumber(`19800101238${c}`))) return `19800101238${c}`;
+    throw new Error('unreachable');
+  })();
+  const app = () =>
+    scimApp({
+      sql: sqlOver(configDb),
+      verify: async () => ({ azp: PROVISIONER, sub: PROVISIONER, scope: 'users:provision' }),
+      machineScopes: () => ['users:provision'],
+      issuer: ORIGIN,
+      transaction: (fn) => configDb.transaction(fn)(),
+      people,
+    });
+  const scim = async (path: string, init: { method?: string; body?: unknown } = {}) => {
+    const res = await app().request(`${ORIGIN}/scim/v2${path}`, {
+      method: init.method ?? 'GET',
+      headers: { authorization: 'Bearer machine', 'content-type': 'application/scim+json' },
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+    return { status: res.status, body: (res.status === 204 ? null : await res.json()) as Record<string, unknown> & { Resources?: { id: string }[] } };
+  };
+  const claimOf = async (kind: Parameters<typeof findClaim>[1], value: string) => findClaim(sqlOver(await homeOf(value)), kind, value);
+  /** A PATCH of person `id`, through the SCIM app over `over` instead of `people`. */
+  const patchWith = async (over: People, id: string, body: unknown) => {
+    const res = await scimApp({
+      sql: sqlOver(configDb),
+      verify: async () => ({ azp: PROVISIONER, sub: PROVISIONER, scope: 'users:provision' }),
+      machineScopes: () => ['users:provision'],
+      issuer: ORIGIN,
+      transaction: (fn) => configDb.transaction(fn)(),
+      people: over,
+    }).request(`${ORIGIN}/scim/v2/Users/${id}`, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer machine', 'content-type': 'application/scim+json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status };
+  };
+  const everyone = () => partitionDbs.reduce((n, db) => n + (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n, 0);
+
+  beforeAll(() => {
+    configDb
+      .prepare(
+        `INSERT INTO oauth_client (id, client_id, name, redirect_uris, grant_types, client_credentials_scopes, created_at, updated_at)
+         VALUES (?, ?, 'Provisioner', '[]', '["client_credentials"]', '["users:provision"]', 0, 0)`,
+      )
+      .run(PROVISIONER, PROVISIONER);
+  });
+
+  it('places a provisioned person by their address, finds them by every key, and moves their claims with a change', async () => {
+    const created = await scim('/Users', {
+      method: 'POST',
+      body: { schemas: [USER, BANKID_SCHEMA], userName: 'Dee-1', externalId: 'ext-dee', emails: [{ value: 'dee@people.test' }], [BANKID_SCHEMA]: { personalNumber: pnr } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const home = await homeOf('dee@people.test');
+    expect(home.prepare('SELECT user_name, client_id FROM scim_user WHERE user_id = ?').get(id)).toEqual({ user_name: 'dee-1', client_id: PROVISIONER });
+    expect(await claimOf('scim-user-name', 'dee-1')).toBe(await claimOf('email', 'dee@people.test'));
+
+    const ids = async (filter: string) => ((await scim(`/Users?filter=${encodeURIComponent(filter)}`)).body.Resources ?? []).map((r) => r.id);
+    expect(await ids('userName eq "DEE-1"')).toEqual([id]);
+    expect(await ids('emails.value eq "dee@people.test"')).toEqual([id]);
+    expect(await ids('externalId eq "ext-dee"')).toEqual([id]);
+    expect((await scim('/Users')).body.totalResults).toBe(everyone());
+
+    // Another account may not take the userName or the personal number, wherever it would be placed.
+    expect((await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'dee-1', emails: [{ value: 'other@people.test' }] } })).status).toBe(409);
+    expect(
+      (await scim('/Users', { method: 'POST', body: { schemas: [USER, BANKID_SCHEMA], userName: 'other', [BANKID_SCHEMA]: { personalNumber: pnr } } })).status,
+    ).toBe(409);
+
+    const patched = await scim(`/Users/${id}`, {
+      method: 'PATCH',
+      body: { schemas: [PATCH], Operations: [{ op: 'replace', value: { userName: 'dee-2', emails: [{ value: 'dee2@people.test' }] } }] },
+    });
+    expect(patched.status).toBe(200);
+    expect(await ids('userName eq "dee-1"')).toEqual([]);
+    expect(await ids('userName eq "dee-2"')).toEqual([id]);
+    expect(await claimOf('scim-user-name', 'dee-1')).toBeUndefined();
+    expect(await claimOf('email', 'dee@people.test')).toBeUndefined();
+
+    expect((await scim(`/Users/${id}`, { method: 'DELETE' })).status).toBe(204);
+    expect(await claimOf('scim-user-name', 'dee-2')).toBeUndefined();
+    expect(await claimOf('email', 'dee2@people.test')).toBeUndefined();
+    expect(await claimOf('provider-account', `bankid:${pnr}`)).toBeUndefined();
+    expect((await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'dee-2', emails: [{ value: 'dee2@people.test' }] } })).status).toBe(201);
+  });
+
+  it('answers a dry-run Bulk from what its earlier operations would have written, and writes nothing', async () => {
+    const before = everyone();
+    const res = await scim('/Bulk?dryRun=true', {
+      method: 'POST',
+      body: {
+        schemas: [BULK],
+        Operations: [
+          { method: 'POST', bulkId: 'eve', path: '/Users', data: { schemas: [USER], userName: 'eve', emails: [{ value: 'eve@people.test' }] } },
+          { method: 'POST', bulkId: 'dup', path: '/Users', data: { schemas: [USER], userName: 'eve-again', emails: [{ value: 'eve@people.test' }] } },
+          { method: 'PATCH', path: '/Users/bulkId:eve', data: { schemas: [PATCH], Operations: [{ op: 'replace', path: 'displayName', value: 'Eve E.' }] } },
+        ],
+      },
+    });
+    expect((res.body.Operations as { status: string }[]).map((o) => o.status)).toEqual(['201', '409', '200']);
+    expect(everyone()).toBe(before);
+    expect(await claimOf('email', 'eve@people.test')).toBeUndefined();
+  });
+
+  /**
+   * Two creates for one person (a master retrying a slow POST): both judge the address and the
+   * userName free, and both land in the partition the address hashes to, so the second finds the
+   * first's claims already naming it. Its write then fails on the partition's own unique index, and
+   * it must give back nothing it did not take, or the first person is no longer found by either.
+   */
+  /**
+   * A change judged from a read another write overtook (`before` is read before the claims and the
+   * apply, outside the partition's transaction): the claims given back are what the apply replaced.
+   */
+  describe('a change that another write overtook', () => {
+    const changeOf = (id: string, over: { user_name?: string; email?: string }) => ({
+      id,
+      name: 'Kai',
+      email: over.email ?? 'kai@people.test',
+      emailChanged: over.email !== undefined,
+      user_name: over.user_name ?? 'kai',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      active: 'keep' as const,
+      now: Date.now(),
+    });
+    const issuer = { sql: sqlOver(configDb), transaction: <T,>(fn: () => T) => configDb.transaction(fn)() };
+    /** `people`, answering a read of the person with what it was before. */
+    const staleFor = (before: unknown): People => ({
+      ...people,
+      ofUser: ((userId: string, op: string, ...args: never[]) =>
+        op === 'scimPerson' ? Promise.resolve(before) : (people.ofUser as (...a: unknown[]) => unknown)(userId, op, ...args)) as People['ofUser'],
+    });
+    let kai: string;
+
+    beforeAll(async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'kai', emails: [{ value: 'kai@people.test' }] } });
+      expect(created.status).toBe(201);
+      kai = created.body.id as string;
+    });
+
+    it('gives back the userName the apply replaced, not the one it was judged against', async () => {
+      const before = await people.ofUser(kai, 'scimPerson', kai);
+      await peopleScimStore(people, issuer).apply(changeOf(kai, { user_name: 'kai-x' }));
+      await peopleScimStore(staleFor(before), issuer).apply(changeOf(kai, { user_name: 'kai-y' }));
+
+      expect(await claimOf('scim-user-name', 'kai-y')).toBe(carriedBucket(kai));
+      expect(await claimOf('scim-user-name', 'kai-x')).toBeUndefined();
+      expect(await claimOf('scim-user-name', 'kai')).toBeUndefined();
+    });
+
+    it('refuses a change of a person erased since it was judged, and gives back what it claimed', async () => {
+      const before = await people.ofUser(kai, 'scimPerson', kai);
+      await peopleScimStore(people, issuer).erase(kai);
+
+      await expect(peopleScimStore(staleFor(before), issuer).apply(changeOf(kai, { user_name: 'kai-z', email: 'kai-new@people.test' }))).rejects.toBeInstanceOf(ScimGone);
+      expect(await claimOf('email', 'kai-new@people.test')).toBeUndefined();
+      expect(await claimOf('scim-user-name', 'kai-z')).toBeUndefined();
+    });
+  });
+
+  /**
+   * Two changes of one person, interleaved: A replaces `lia` with `lia-x`; B, judged from the row A
+   * left, sets `lia` back, and its claim on `lia` lands before A gives `lia` back. Run that way, A's
+   * release takes the claim B's row needs. A person's changes hold their lock, so B waits for A.
+   */
+  it('runs two changes of one person in turn, so one setting back what the other replaces keeps its claim', async () => {
+    const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'lia', emails: [{ value: 'lia@people.test' }] } });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const rename = (userName: string) => ({ schemas: [PATCH], Operations: [{ op: 'replace', path: 'userName', value: userName }] });
+    let bClaimed!: () => void;
+    const claimedByB = new Promise<void>((resolve) => (bClaimed = resolve));
+    let b: Promise<{ status: number }> | undefined;
+    const gated: People = {
+      ...people,
+      ofUser: (async (userId: string, op: string, ...args: never[]) => {
+        const out = await (people.ofUser as (...a: unknown[]) => Promise<unknown>)(userId, op, ...args);
+        // A has applied: B starts now, judged from the row A left.
+        if (op === 'scimApply' && (args[0] as { user_name?: string } | undefined)?.user_name === 'lia-x') b ??= patchWith(gated, id, rename('lia'));
+        return out;
+      }) as People['ofUser'],
+      async claim(kind, value, ownerId) {
+        const answer = await people.claim(kind, value, ownerId);
+        if (kind === 'scim-user-name' && value === 'lia') bClaimed();
+        return answer;
+      },
+      async release(kind, value, ownerId) {
+        // A gives `lia` back only after B has claimed it, or, while B waits for A, after a moment.
+        if (kind === 'scim-user-name' && value === 'lia') await Promise.race([claimedByB, new Promise((r) => setTimeout(r, 50))]);
+        return people.release(kind, value, ownerId);
+      },
+    };
+
+    expect((await patchWith(gated, id, rename('lia-x'))).status).toBe(200);
+    expect((await b!).status).toBe(200);
+    expect(((await people.ofUser(id, 'scimPerson', id)) as { user_name: string }).user_name).toBe('lia');
+    expect(await claimOf('scim-user-name', 'lia')).toBe(carriedBucket(id));
+    expect(await claimOf('scim-user-name', 'lia-x')).toBeUndefined();
+  });
+
+  /**
+   * The review's two interleavings, each run against a write that slips in once the first has read
+   * the person (`slipIn`): it waits for that write, or a moment if the write is waiting for it.
+   */
+  describe("a person's write and another of theirs", () => {
+    const rename = (userName: string) => ({ schemas: [PATCH], Operations: [{ op: 'replace', path: 'userName', value: userName }] });
+    const slipIn = (after: string, write: () => Promise<{ status: number }>) => {
+      let slipped: Promise<{ status: number }> | undefined;
+      const over: People = {
+        ...people,
+        ofUser: (async (userId: string, op: string, ...args: never[]) => {
+          const real = () => (people.ofUser as (...a: unknown[]) => Promise<unknown>)(userId, op, ...args);
+          if (op !== after || slipped) return real();
+          // `erasureSubject` is the read an erasure releases from; `scimApply` is where a change writes what it judged.
+          const out = op === 'erasureSubject' ? await real() : undefined;
+          slipped = write();
+          await Promise.race([slipped, new Promise((r) => setTimeout(r, 50))]);
+          return op === 'erasureSubject' ? out : real();
+        }) as People['ofUser'],
+      };
+      return { over, slipped: () => slipped! };
+    };
+
+    it('runs a change judged before a rename after it, so the row keeps the name its claim holds', async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'mo', emails: [{ value: 'mo@people.test' }] } });
+      const id = created.body.id as string;
+      const { over, slipped } = slipIn('scimApply', () => patchWith(people, id, rename('mo-y')));
+
+      const named = { schemas: [PATCH], Operations: [{ op: 'replace', path: 'name.givenName', value: 'Mo' }] };
+      expect((await patchWith(over, id, named)).status).toBe(200);
+      expect((await slipped()).status).toBe(200);
+      expect(((await people.ofUser(id, 'scimPerson', id)) as { user_name: string }).user_name).toBe('mo-y');
+      expect(await claimOf('scim-user-name', 'mo-y')).toBe(carriedBucket(id));
+      expect(await claimOf('scim-user-name', 'mo')).toBeUndefined();
+    });
+
+    it('runs a change after an erasure that read the person first, so it takes no claim for nobody', async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'nia', emails: [{ value: 'nia@people.test' }] } });
+      const id = created.body.id as string;
+      const moved = { schemas: [PATCH], Operations: [{ op: 'replace', path: 'emails', value: [{ value: 'nia-x@people.test' }] }] };
+      const { over, slipped } = slipIn('erasureSubject', () => patchWith(people, id, moved));
+      const issuer = { sql: sqlOver(configDb), transaction: <T,>(fn: () => T) => configDb.transaction(fn)() };
+
+      expect(await adminErasePerson(issuer, over, id, 'some-administrator')).toEqual({ erased: id });
+      expect((await slipped()).status).toBe(404);
+      expect(await claimOf('email', 'nia-x@people.test')).toBeUndefined();
+      expect(await claimOf('email', 'nia@people.test')).toBeUndefined();
+    });
+  });
+
+  it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {
+    const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'gus', emails: [{ value: 'gus@people.test' }] } });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const write = {
+      name: 'Gus',
+      email: 'gus@people.test',
+      emailChanged: true,
+      user_name: 'gus',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      active: 'keep' as const,
+      now: Date.now(),
+    };
+
+    await expect(peopleScimStore(people, { sql: sqlOver(configDb), transaction: (fn) => configDb.transaction(fn)() }).apply(write)).rejects.toBeInstanceOf(ScimConflict);
+    expect(await claimOf('email', 'gus@people.test')).toBe(carriedBucket(id));
+    expect(await claimOf('scim-user-name', 'gus')).toBe(carriedBucket(id));
+    expect((await scim('/Users?filter=userName%20eq%20%22gus%22')).body.Resources?.map((r) => r.id)).toEqual([id]);
+  });
+
+  /**
+   * One personal number, two addresses in two partitions, both judged free: the second create must
+   * not take the BankID over (a pointer would have been written over, linking it twice), nor give
+   * the first person's back when it fails.
+   */
+  it('answers a racing create for a personal number another person holds 409, and leaves their BankID with them', async () => {
+    const number = (() => {
+      for (let c = 0; c <= 9; c++) if (!('refused' in normalizePersonalNumber(`19700101238${c}`))) return `19700101238${c}`;
+      throw new Error('unreachable');
+    })();
+    const created = await scim('/Users', {
+      method: 'POST',
+      body: { schemas: [USER, BANKID_SCHEMA], userName: 'hal', emails: [{ value: 'hal@people.test' }], [BANKID_SCHEMA]: { personalNumber: number } },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const halPartition = partitionOf(await hashedBucket('hal@people.test'), COUNT);
+    let other = '';
+    for (let i = 0; !other; i++) {
+      if (partitionOf(await hashedBucket(`ivy${i}@people.test`), COUNT) !== halPartition) other = `ivy${i}@people.test`;
+    }
+    const write = {
+      name: 'Ivy',
+      email: other,
+      emailChanged: true,
+      user_name: 'ivy',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      personalNumber: number,
+      active: 'keep' as const,
+      now: Date.now(),
+    };
+
+    await expect(peopleScimStore(people, { sql: sqlOver(configDb), transaction: (fn) => configDb.transaction(fn)() }).apply(write)).rejects.toBeInstanceOf(ScimConflict);
+    expect(await claimOf('provider-account', `bankid:${number}`)).toBe(carriedBucket(id));
+    expect(await claimOf('email', other)).toBeUndefined();
+    expect(partitionDbs.some((db) => db.prepare('SELECT 1 FROM user WHERE email = ?').get(other))).toBe(false);
+  });
+
+  it('refuses a value another request claimed after it was judged free, and gives back what it had taken', async () => {
+    // A claim with no row behind it reads as free, and is still held: the race, frozen.
+    await people.claim('scim-user-name', 'fay', carryingBucket(0, 'Someoneelse'.padEnd(32, '0')));
+    const res = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'fay', emails: [{ value: 'fay@people.test' }] } });
+    expect(res).toMatchObject({ status: 409, body: { scimType: 'uniqueness' } });
+    expect(await claimOf('email', 'fay@people.test')).toBeUndefined();
+    expect(partitionDbs.some((db) => db.prepare("SELECT 1 FROM user WHERE email = 'fay@people.test'").get())).toBe(false);
   });
 });

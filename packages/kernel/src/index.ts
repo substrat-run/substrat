@@ -1251,9 +1251,13 @@ export {
   outsideReleaseHoldersIn,
   settleOutsideConnectorDeliveryIn,
 } from './outside-connector-hold.js';
+export { ALL_ADMIN_RECORD_CATCH_UPS, adminRecordCatchUpsOf } from './admin-record-catch-ups.js';
 export {
-  ALL_ADMIN_RECORD_CATCH_UPS,
-  adminRecordCatchUpsOf,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  readStudioAdmission,
+  type StudioAdmissionRecord,
+} from './studio-admission-record.js';
+export {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   OUTSIDE_CONNECTOR_RELEASE_READ_MAX,
   readOutsideConnectorReleases,
