@@ -33,7 +33,9 @@ const WIRE = /^SUBSTRAT_WIRE_/;
 const SECRET_VALUE = 'injected-secret-value-never-echoed';
 
 /** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one: the claim and its table. */
-const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+const KEEPS_NONCES = "export default {}; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+/** One that only names the store, in a comment and a list, as every bundle importing contracts and the kernel does. */
+const NAMES_NONCES = "export default {}; /** Kept by `claimWireNonceLocal`. */ const NAMES = ['_substrat_wire_nonces'];";
 
 describe('the fleet walk', () => {
   let dir: string;
@@ -603,9 +605,9 @@ describe('the fleet walk', () => {
       legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     });
     const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
-    const served = async (tenant: string, setting: (slug: string) => string) => {
+    const served = async (tenant: string, setting: (slug: string) => string, fresh = true) => {
       // The setting names the app by its registry slug, which the push mints: read it off a first push.
-      const t = await tenantOf(tenant);
+      const t = fresh ? await tenantOf(tenant) : tenant;
       const slug = (await push(appWith(fleet(), { deployVertical }), t)).verticalSlug;
       const withdrawing = appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(slug) });
       const pushed = await push(withdrawing, t);
@@ -635,6 +637,15 @@ describe('the fleet walk', () => {
     // with the shared value and be refused against a value of its own, so it keeps the shared ones.
     workerSource = 'export default {}';
     const storeless = await served('withdraw-storeless', (slug) => `canary:${slug}`);
+    // Nor does one that held values of its own, pushed again on a bundle that only names the store, as an
+    // auth server's does: its serving script gets the shared ones back, and its record says neither.
+    expect((await recordsOf(named.slug))[named.serving]?.record.nonceStore).toBe(1);
+    workerSource = NAMES_NONCES;
+    const renamed = await served('withdraw-named', (slug) => `canary:${slug}`, false);
+    expect(renamed.serving).toBe(named.serving);
+    expect([secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    const after = (await recordsOf(named.slug))[named.serving]?.record;
+    expect([after?.perDeployment, after?.nonceStore]).toEqual([undefined, undefined]);
     const others: [string, (slug: string) => string][] = [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug) => `canary:${slug},x`]];
     for (const [tenant, setting] of others) {
       const other = await served(tenant, setting);

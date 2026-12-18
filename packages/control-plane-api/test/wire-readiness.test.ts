@@ -37,7 +37,7 @@ import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
 
 /** What a bundle whose scope host keeps nonces carries (RFC §4): the claim the entry asks for, and the table. */
-const NONCE = " class Host { claimWireNonceLocal() {} } const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
+const NONCE = " class Host { claimWireNonceLocal() {} } globalThis[Symbol.for('substrat.scope-sweep-host')] = () => new Host(); const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
 
 const T0 = '2026-10-01T10:00:00.000Z';
 const T1 = '2026-10-01T10:01:00.000Z';
@@ -206,8 +206,8 @@ describe('the readiness report', () => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
-    const push = async () => {
-      pushedWorker = worker;
+    const push = async (source = worker) => {
+      pushedWorker = source;
       const fd = new FormData();
       const manifest = await heldManifest({
         version: `0.1.${ulid().toLowerCase()}`,
@@ -221,7 +221,7 @@ describe('the readiness report', () => {
       });
       fd.set('manifest', JSON.stringify(manifest));
       fd.set('tenant', slug);
-      fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
+      fd.set('worker.js', new Blob([source], { type: 'application/javascript+module' }), 'worker.js');
       const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
       expect(res.status, await res.clone().text()).toBe(201);
       const pushed = (await res.json()) as { id: string; verticalSlug: string };
@@ -229,8 +229,8 @@ describe('the readiness report', () => {
       return pushed;
     };
     /** A push and its promote: the serving script, uploaded again. */
-    const release = async () => {
-      const served = await push();
+    const release = async (source?: string) => {
+      const served = await push(source);
       const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
         method: 'POST',
         headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
@@ -665,6 +665,13 @@ describe('the readiness report', () => {
     const typoed = await report(typo);
     expect(typoed.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
     expect(typoed.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).not.toContainEqual(expect.stringContaining('WIRE_CUTOVER_WINDOW_HOURS'));
+    // Flipped while its record said it keeps nonces, then pushed on a bundle that only names the store, as an
+    // auth server's does: the upload reads the new bundle, so the script is back in dual, and says so.
+    const wasFlipped = late.scripts[0]!;
+    expect((await recordOf(late.slug, wasFlipped)).record.nonceStore).toBe(1);
+    await late.release("export default {}; /** Kept by `claimWireNonceLocal`. */ const NAMES = ['_substrat_wire_nonces'];");
+    expect(await stateOf(late.slug, wasFlipped)).toEqual(['dual', 'dual']);
+    expect((await recordOf(late.slug, wasFlipped)).record.nonceStore).toBeUndefined();
     // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
     const bare = await vertical(app, 'flip-c', 'export default {}');
     for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
