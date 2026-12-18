@@ -575,6 +575,10 @@ import {
   type MeterDayTakeInput,
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  adminRecordCatchUpsOf,
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  readOutsideConnectorReleases,
   beginOutsideConnectorStartIn,
   endOutsideConnectorStartIn,
   outsideConnectorStartsPendingIn,
@@ -3730,6 +3734,8 @@ export class SqliteScopeHost implements ScopeHost {
       -- #2614: the provider's hold around an outside connector release, and the release stamped on
       -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
       ${OUTSIDE_CONNECTOR_HOLD_DDL}
+      -- K-70: each outside connector release's own record, caught up from its admin rows.
+      ${OUTSIDE_CONNECTOR_RELEASES_DDL}
       CREATE TABLE IF NOT EXISTS _substrat_identities (
         provider     TEXT NOT NULL,
         external_id  TEXT NOT NULL,
@@ -4132,6 +4138,8 @@ export class SqliteScopeHost implements ScopeHost {
       if (fencesAreNew) this.directory.exec(membershipFencesBackfillSql(this.clock()));
       // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
       this.directory.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+      // K-70: every record an admin row is the source of, caught up the same way.
+      for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.directory.exec(stmt);
     })();
     this.splitVersionMigrations();
   }
@@ -11344,6 +11352,27 @@ export class SqliteScopeHost implements ScopeHost {
     /** When the row says it happened; the wall clock unless the write took its time elsewhere (#1184). */
     at: string = new Date().toISOString(),
   ): void {
+    // K-70: a row that is the source of a record of its own catches that record up in the same unit
+    // (a savepoint inside a caller's transaction), so the record never trails the row.
+    const catchUps = adminRecordCatchUpsOf(action);
+    if (catchUps.length > 0) {
+      this.directory.transaction(() => {
+        this.insertAdminRow(actor, action, target, before, after, at);
+        for (const stmt of catchUps) this.directory.exec(stmt);
+      })();
+      return;
+    }
+    this.insertAdminRow(actor, action, target, before, after, at);
+  }
+
+  private insertAdminRow(
+    actor: PlatformActorId,
+    action: WrittenAdminAction,
+    target: { tenantId: TenantId | null; scopeId?: ScopeId | null; vertical?: string | null },
+    before: unknown,
+    after: unknown,
+    at: string,
+  ): void {
     this.directory
       .prepare(
         `INSERT INTO _substrat_admin_log
@@ -15344,6 +15373,11 @@ export class SqliteScopeHost implements ScopeHost {
       },
       recordOutsideConnectorRelease: async (actor, entry) => {
         this.recordAdmin(actor, OUTSIDE_CONNECTOR_RELEASE_ACTIONS[entry.action], { tenantId: null }, null, entry, this.clock());
+      },
+      outsideConnectorReleases: async (actor, filter) => {
+        const records = readOutsideConnectorReleases(switchSqlOf(this.directory), filter);
+        this.recordAccess(actor, 'outsideConnectorReleases', { tenantId: null }, filter, records.length);
+        return records;
       },
       revokeOutsideConnectorReleaseUnlessSelected: async (actor, entry) => {
         let holders: OutsideReleaseHolders = { connections: [], deliveries: [] };

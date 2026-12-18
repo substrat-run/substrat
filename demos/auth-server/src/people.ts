@@ -30,7 +30,8 @@ export interface People {
   ofEmail<K extends PersonOpName>(email: string, op: K, ...args: Rest<PersonOps[K]>): Promise<Out<PersonOps[K]> | undefined>;
   /**
    * Give back the claim a row of `ownerId` held, once the issuer's own code has deleted the row
-   * (an account's, by provider). One object keeps no claims, so there it is nothing.
+   * (an account's, by provider). Only a claim naming `ownerId` goes: one another person holds is
+   * kept. One object keeps no claims, so there it is nothing.
    */
   release(kind: Claim, value: string, ownerId: string): Promise<void>;
   /** `op` over every store that holds people: the issuer's own SQLite, or each partition. Each store's answer. */
@@ -110,7 +111,7 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
     async release(kind, value, ownerId) {
       const bucket = carriedBucket(ownerId);
       if (bucket === undefined) return;
-      await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket);
+      await inBucket(await hashedBucket(value)).claims.release(kind, value, bucket, ownerId);
     },
     async everywhere(op, ...args) {
       return (await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)))) as never;
