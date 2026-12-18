@@ -18,6 +18,7 @@ import {
   registerMembershipExecutor,
   ulid,
   type ExecutorOutcome,
+  type ExecutorScope,
   type HostAdmin,
   type ScopeHost,
 } from '@substrat-run/kernel';
@@ -55,6 +56,7 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
     const w = {
       failNextAdds: 0,
       failNextRemoves: 0,
+      staleSeatReads: 0,
       fixture: undefined as unknown as ScopeHostFixture,
       host: undefined as unknown as ScopeHost,
       t: tenantId.parse(ulid()),
@@ -135,15 +137,29 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
    * `host`, except that, through the `admin` an executor is handed and every attributed view of
    * it, an add's `applyMembership` fails while `w.failNextAdds` counts down, a removal's while
    * `w.failNextRemoves` does, and every unit, an add's or a removal's, otherwise waits for `hold`
-   * before it runs. `legacy` shapes it as an
+   * before it runs. While `w.staleSeatReads` counts down, the executor's read of a person's scope
+   * roles answers none: a read taken before a seat landed, which a call that cannot interleave
+   * with the scope's own (every SQLite scope) can only stage this way. `legacy` shapes it as an
    * older host.
    */
   const intercepting = (
     host: ScopeHost,
-    w: { failNextAdds: number; failNextRemoves: number },
+    w: { failNextAdds: number; failNextRemoves: number; staleSeatReads: number },
     hold?: () => Promise<void>,
     legacy?: Legacy,
   ): ScopeHost => {
+    const stale = (scope: ExecutorScope): ExecutorScope =>
+      new Proxy(scope, {
+        get: (t, key) =>
+          key === 'scopeMembershipOf' && t.scopeMembershipOf
+            ? async (...args: Parameters<NonNullable<ExecutorScope['scopeMembershipOf']>>) => {
+                const state = await t.scopeMembershipOf!(...args);
+                if (w.staleSeatReads <= 0) return state;
+                w.staleSeatReads -= 1;
+                return { ...state, roles: [] };
+              }
+            : Reflect.get(t, key),
+      });
     const held = (admin: HostAdmin): HostAdmin =>
       new Proxy(admin, {
         get: (t, key) =>
@@ -170,7 +186,7 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
       get: (t, key) => {
         if (key === 'registerExecutor') {
           return (...[id, type, handler, retry]: Parameters<ScopeHost['registerExecutor']>) =>
-            t.registerExecutor(id, type, (admin, event, scope) => handler(held(admin), event, scope), retry);
+            t.registerExecutor(id, type, (admin, event, scope) => handler(held(admin), event, stale(scope)), retry);
         }
         if (key === 'attributed' && legacy === 'host') return undefined;
         const v = Reflect.get(t, key) as unknown;
@@ -609,6 +625,17 @@ export function membershipExecutorContractSuite(adapterName: string, makeFixture
 
       await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
       expect((await w.host.drainDue(w.t, w.s)).delivered).toBe(1);
+      expect(await seats(joe)).toEqual([]);
+      expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
+    });
+
+    it('a seat that lands after the first read is taken too: the executor reads the seats again after the unit', async () => {
+      // On Cloudflare a conversion's seat can land between the executor's read and its unit. The
+      // first read here answers as it would have then: no seat.
+      const joe = await seated('member');
+      w.staleSeatReads = 1;
+      expect((await removeAs(w, w.alice, joe, 'member')).map((o) => o.outcome)).toEqual(['delivered']);
+      expect(w.staleSeatReads).toBe(0);
       expect(await seats(joe)).toEqual([]);
       expect(await holds(w, joe, INVITEFIX_A)).toBe(false);
     });

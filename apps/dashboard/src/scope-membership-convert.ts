@@ -20,7 +20,11 @@ import { isTenantRoleTuple, type ScopeSeatResult } from '@substrat-run/kernel';
  * the tenant-node row it would read is the rollback copy, which may not have caught up yet. The
  * seat itself decides that (`HostAdmin.seatScopeRoleUnlessRemoved`), in the scope's own unit, so a
  * removal that commits between the pass's read and its seat is not undone; the read before it only
- * lets a dry run report the same person. `dryRun` writes nothing and answers the same table, so the before and after can be read
+ * lets a dry run report the same person. With the switch off a removal records no such take, so
+ * after a team's seats the pass reads the tenant node again and takes back each seat whose role
+ * has gone since: a removal that took the tenant role between the pass's read and its seat. The
+ * removal's executor reads the scope again after its own unit, so whichever of the two runs second
+ * sees the other's write. `dryRun` writes nothing and answers the same table, so the before and after can be read
  * before anything moves. Role definitions, entitlements and every other tenant tuple (a grant of
  * one key, an org membership) are listed and left as they are.
  */
@@ -66,13 +70,18 @@ export interface ScopeMembershipConvertDeps {
    * took their roles, judged in the scope's own unit with the write.
    */
   seat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<ScopeSeatResult>;
+  /** Take back a seat this pass wrote at the scope node (see `convertTeam`'s re-read). */
+  unseat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<void>;
 }
 
 /** A person's role, where it was before the walk and where it is after. */
 export interface ConvertedRole {
   readonly principal: string;
   readonly roleKey: string;
-  /** Held at the tenant node: before and after alike, since the walk removes nothing. */
+  /**
+   * Held at the tenant node. The walk removes nothing there, so before and after alike, except for
+   * a role a removal took while the pass ran, whose seat the pass took back.
+   */
   readonly tenantNode: boolean;
   readonly scopeBefore: boolean;
   readonly scopeAfter: boolean;
@@ -159,6 +168,8 @@ async function convertTeam(deps: ScopeMembershipConvertDeps, teamId: string, sco
   const held = new Set((await deps.scopeRoles(teamId, scopeId)).map((h) => key(h.principal, h.roleKey)));
   const roles: ConvertedRole[] = [];
   const named = new Set<string>();
+  /** Where in `roles` each seat this pass wrote is, so a seat taken back can say so. */
+  const wrote: number[] = [];
   let seated = 0;
   for (const t of tuples.filter(isTenantRoleTuple).sort((a, b) => a.subject.localeCompare(b.subject) || a.relation.localeCompare(b.relation))) {
     const principal = t.subject.slice('principal:'.length);
@@ -188,9 +199,21 @@ async function convertTeam(deps: ScopeMembershipConvertDeps, teamId: string, sco
         roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${result.removedAt}); invite again to restore` });
         continue;
       }
+      wrote.push(roles.length);
     }
     seated++;
     roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: true });
+  }
+  if (wrote.length > 0 && !deps.switchOn) {
+    // Read again after the seats: a role removed at the tenant node since the read above.
+    const still = new Set((await deps.tenantTuples(teamId)).filter((t) => live(t, deps.now()) && isTenantRoleTuple(t)).map((t) => key(t.subject.slice('principal:'.length), t.relation.slice('role:'.length))));
+    for (const i of wrote) {
+      const { principal, roleKey } = roles[i]!;
+      if (still.has(key(principal, roleKey))) continue;
+      await deps.unseat(teamId, scopeId, principal, roleKey);
+      seated--;
+      roles[i] = { principal, roleKey, tenantNode: false, scopeBefore: false, scopeAfter: false, skipped: 'removed while this pass ran; its seat was taken back' };
+    }
   }
   for (const k of held) {
     if (named.has(k)) continue;

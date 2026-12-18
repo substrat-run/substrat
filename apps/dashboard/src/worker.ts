@@ -7597,6 +7597,12 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
           node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
         });
       },
+      unseat: (teamId, scope, principal, roleKey) =>
+        host.admin.unassignRole(STAFF, {
+          principalId: principalId.parse(principal),
+          roleKey,
+          node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
+        }),
     },
     inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
     { dryRun: c.req.query('dryRun') === '1' },

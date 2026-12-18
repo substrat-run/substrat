@@ -169,10 +169,12 @@ export interface MembershipExecutorOptions {
    * takes the tenant role cannot leave that seat behind, whether it is carried out inline or later
    * by the retry. Each such role is held to the remover's bound before the directory unit, as the
    * tenant role is, and a removal whose remover does not cover one of them is refused whole. The
-   * seats are taken after the unit has taken the tenant role, each attributed to the remover and
-   * correlated to the request; a failure there leaves the delivery to the retry, which finds the
-   * tenant role gone and takes them then. Refused at level `'scope'`, whose removal takes every
-   * scope role already.
+   * seats are read again after the unit has taken the tenant role and taken then, each attributed
+   * to the remover and correlated to the request, so a seat written between the two reads goes too;
+   * one the first read did not see, other than the removed role, is held to the bound on its own
+   * and left where the remover does not cover it. A failure there leaves the delivery to the
+   * retry, which finds the tenant role gone and takes them then. Refused at level `'scope'`, whose
+   * removal takes every scope role already.
    */
   takeScopeSeats?: boolean;
   retry?: ExecutorRetryPolicy;
@@ -290,7 +292,12 @@ export function registerMembershipExecutor(host: ScopeHost, options: MembershipE
         ...orgOf(request),
       });
       if (!applied.applied) return refusalOf(applied, request, 'remover', remover);
-      for (const roleKey of seats) {
+      if (!options.takeScopeSeats) return undefined;
+      // Read again now the tenant role is gone: a seat written since the read above (a conversion
+      // pass seating that role, say) is taken too, so whichever of the two runs second sees the
+      // other's write. A role neither read before nor the removed one is still held to the bound.
+      for (const roleKey of (await scope.scopeMembershipOf!(request.principal)).roles) {
+        if (roleKey !== request.roleKey && !seats.includes(roleKey) && (await bounded(scope, remover, roleKey, 'remover'))) continue;
         await attributed.unassignRole(options.actor, { principalId: request.principal, roleKey, node });
       }
       return undefined;

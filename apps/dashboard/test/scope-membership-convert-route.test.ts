@@ -226,6 +226,23 @@ describe('POST /api/internal/scope-membership-convert (#1343 step 3)', () => {
     expect((await host.listScopeRoleHolders(id, scope)).map((h) => h.principal)).not.toContain(late);
   });
 
+  it('with the switch off, takes back a seat whose tenant role a removal took between the pass reading it and seating it', async () => {
+    const { id, scope } = await team();
+    const late = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: late, roleKey: 'member', node: { tenantId: id, scopeId: null } });
+    // A removal takes the tenant role after the pass read it; with the switch off it records no take
+    // at the scope for the conditional seat to see, so the seat lands. The pass's re-read takes it back.
+    shared.beforeSeat = () => host.admin.unassignRole(staff, { principalId: late, roleKey: 'member', node: { tenantId: id, scopeId: null } });
+
+    const run = (await (await convert(ENV)).json()) as { teams: { roles: unknown[]; seated: number }[] };
+    expect(run.teams[0]!.roles).toContainEqual({
+      principal: late, roleKey: 'member', tenantNode: false, scopeBefore: false, scopeAfter: false,
+      skipped: 'removed while this pass ran; its seat was taken back',
+    });
+    expect(run.teams[0]!.seated).toBe(1); // the owner's seat alone
+    expect((await host.listScopeRoleHolders(id, scope)).map((h) => h.principal)).not.toContain(late);
+  });
+
   it('seats the owner in the scope at provisioning where the scope’s roles are its own', async () => {
     await host.close();
     host = open(true);
@@ -246,6 +263,9 @@ describe('convertScopeMembership', () => {
     entitlements: async () => ['invites', 'dashboard'],
     takenAt: async () => null,
     seat,
+    unseat: async () => {
+      throw new Error('the switch is on: a pass takes no seat back');
+    },
   });
 
   it('leaves an expiring, an expired and a revoked role unseated, lists other tuples, and keeps a scope-only role', async () => {
