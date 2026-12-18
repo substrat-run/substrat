@@ -1,5 +1,11 @@
 # @substrat-run/demo-auth-server-app
 
+## 0.5.2
+
+### Patch Changes
+
+- fc97662: Bind first-administrator setup to the installing account and validate initial credentials at delivery.
+
 ## 0.5.1
 
 ### Patch Changes
