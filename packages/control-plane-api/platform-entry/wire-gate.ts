@@ -50,6 +50,7 @@ import {
   WIRE_ENVELOPE_HEADER,
   WIRE_ENVELOPE_MIN_VAR,
   WIRE_SIGNATURE_HEADER,
+  WIRE_FAULT_CAUSES,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
@@ -65,6 +66,7 @@ import {
   type WireClaims,
   type WireExpectation,
   type WireFault,
+  type WireFaultCause,
   type WireLegacyCredential,
   type WireNonceCache,
   type WireOutcome,
@@ -150,8 +152,22 @@ const ROUTER_CREDENTIAL = 'x-substrat-router';
 
 /** The deployment's own fault, by kind. Thrown inside the gate, never past it. */
 class GateFault extends Error {
-  constructor(readonly fault: WireFault) {
+  constructor(
+    readonly fault: WireFault,
+    /** What the fault was made of, by name. Not `cause`: `Error` has one of its own. */
+    readonly thrown?: WireFaultCause,
+  ) {
     super(fault);
+  }
+}
+
+/** The name of what was thrown, off the closed list: never its message, and never a name nobody listed. */
+function thrownName(error: unknown): WireFaultCause {
+  try {
+    const name = (error as { name?: unknown } | null | undefined)?.name;
+    return WIRE_FAULT_CAUSES.find((cause) => cause === name && cause !== 'timeout') ?? 'other';
+  } catch {
+    return 'other';
   }
 }
 
@@ -168,8 +184,8 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
       let cache: WireNonceCache | undefined;
       try {
         cache = reach();
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw new GateFault('nonce-store', thrownName(error));
       }
       // `== null`: an untyped `null` says the same as `undefined`, as it did when the seam was read up front.
       if (cache == null) throw new GateFault('no-nonce-store');
@@ -178,11 +194,11 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
         return await Promise.race([
           cache.claim(nonce, until),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('the nonce store did not answer in time')), timeoutMs);
+            timer = setTimeout(() => reject(new GateFault('nonce-store', 'timeout')), timeoutMs);
           }),
         ]);
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw error instanceof GateFault ? error : new GateFault('nonce-store', thrownName(error));
       } finally {
         clearTimeout(timer);
       }
@@ -294,8 +310,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         /* a counter is never a failed request */
       }
     };
-    const faulted = (fault: WireFault, legacy: WireLegacyCredential) => {
-      line('fault', legacy, { fault });
+    const faulted = (fault: WireFault, legacy: WireLegacyCredential, cause?: WireFaultCause) => {
+      line('fault', legacy, { fault, ...(cause ? { cause } : {}) });
       return problem(WIRE_FAULT_BODY, 503);
     };
 
@@ -398,12 +414,14 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // the claim, so the envelope passed every other check. `dual` would have served this valid
         // legacy credential with no envelope beside it, so it does here: the fault is counted, which
         // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
-        line('fault', 'valid', { fault: 'nonce-store', ...servedAs(legacy.identity ?? claimed ?? null) });
+        line('fault', 'valid', { fault: 'nonce-store', ...(error.thrown ? { cause: error.thrown } : {}), ...servedAs(legacy.identity ?? claimed ?? null) });
         return serve(downstream, env, ctx);
       } else {
         // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
         // of the verifier in every state: the platform's failure, answered.
-        return faulted(error instanceof GateFault ? error.fault : 'verifier', legacy.credential);
+        return error instanceof GateFault
+          ? faulted(error.fault, legacy.credential, error.thrown)
+          : faulted('verifier', legacy.credential, thrownName(error));
       }
     }
     // An envelope that passed everything else, on a call that keeps nonces with no store to keep

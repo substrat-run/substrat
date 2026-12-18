@@ -1276,6 +1276,27 @@ export type WireOutcome = (typeof WIRE_OUTCOMES)[number];
 export const WIRE_FAULTS = ['keys', 'no-nonce-store', 'nonce-store', 'verifier', 'unscoped'] as const;
 export type WireFault = (typeof WIRE_FAULTS)[number];
 
+/**
+ * What kind of throw a `nonce-store` or `verifier` fault was: the time limit, or the exception's own name
+ * when it is one of the language's and the platform's. Any other name is `other`: a name is the thrower's
+ * text, and the thrower may be the vertical's code. Append only.
+ */
+export const WIRE_FAULT_CAUSES = [
+  'timeout',
+  'Error',
+  'TypeError',
+  'RangeError',
+  'ReferenceError',
+  'SyntaxError',
+  'AggregateError',
+  'AbortError',
+  'TimeoutError',
+  'NetworkError',
+  'DataCloneError',
+  'other',
+] as const;
+export type WireFaultCause = (typeof WIRE_FAULT_CAUSES)[number];
+
 /** The legacy credential beside the envelope: present and valid, present and not, or not sent. */
 export type WireLegacyCredential = 'valid' | 'invalid' | 'absent';
 
@@ -1310,6 +1331,8 @@ export interface WireVerificationLine {
    * watched; null when no envelope was verified. Absent from a line an entry wrote before version 2.
    */
   readonly envelope?: WireEnvelopeVersion | null;
+  /** Beside a `nonce-store` or `verifier` fault: what was thrown, by name alone. Absent otherwise, and from an older entry. */
+  readonly cause?: WireFaultCause;
 }
 
 /*

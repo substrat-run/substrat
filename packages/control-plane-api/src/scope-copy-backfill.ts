@@ -61,7 +61,8 @@ export const BACKFILL_PAGE_MAX = 200;
 /**
  * How long BEFORE its `provisionScope` row a store may have been born. `POST /verticals/:slug/instances`
  * provisions in the vertical first and writes the directory row after, inside one request, whose
- * `retryTransient` waits about three seconds at most: fifteen minutes is a generous margin over
+ * `retryTransient` waits about three seconds at most, and whose calls to a script just made wait no
+ * later than a minute after it was (`FRESH_SCRIPT_MS`): fifteen minutes is a generous margin over
  * that, not a measured bound. The other side of the window has no constant (`birthEnd`).
  */
 export const BIRTH_WINDOW_MS = 15 * 60_000;

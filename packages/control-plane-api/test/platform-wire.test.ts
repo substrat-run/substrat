@@ -21,10 +21,13 @@ import {
 } from '@substrat-run/contracts/wire-signing';
 import { CONNECTOR_ATTACHMENT_META_HEADER } from '@substrat-run/contracts/wire-headers';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { ulidFloor } from '@substrat-run/kernel';
 import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
-import { withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
-import { platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
-import { PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
+import { WIRE_FAULT_BODY, withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
+import { deploymentRefFor, environmentServingRefFor, stableDeploymentRefFor } from '../src/deploy.js';
+import { FAULT_RESEND_DELAYS_MS, FRESH_SCRIPT_MS, freshScriptUntil, platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
+import { SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
+import { AUDITED_CALL_DEADLINE_MS, PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
 
 /**
  * RFC wire-signing step 2, the control plane's signer: a `call` envelope, issuer `platform`, on
@@ -778,6 +781,103 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(await reap([down, () => true])).toEqual(servedOnce);
     expect(await reap([cold, () => true])).toEqual(servedOnce);
     expect(await reap([down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'], nonces: 2, resent: [false, true] });
+  });
+
+  describe('a script just made, whose scope object cannot be reached yet', () => {
+    const MADE = Date.parse('2026-12-18T12:00:00.000Z');
+    const NEW_AUD = `acme-widgets-${ulidFloor(MADE).toLowerCase()}`;
+    /** A clock nobody waits for: a wait moves it, and is recorded. */
+    const clockAt = (start: number) => {
+      const waits: number[] = [];
+      let at = start;
+      return { waits, now: () => at, advance: (ms: number) => void (at += ms), sleep: async (ms: number) => (waits.push(ms), void (at += ms)) };
+    };
+    /** A deployment whose nonce store cannot be reached until `reachableAt`, and a client at `aud` that waits on `clock`. */
+    const fresh = (clock: ReturnType<typeof clockAt>, reachableAt: number, aud = NEW_AUD, env = deploymentEnv('signed-only', active.publicKey, aud)) => {
+      const d = deployment(env, () => ({
+        claim: () => {
+          if (clock.now() < reachableAt) throw new Error('not reachable');
+          return true;
+        },
+      }));
+      let sends = 0;
+      const send = ((input: RequestInfo | URL, init?: RequestInit) => (sends++, d.fetch(input, init))) as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, aud, send);
+      const reap = () => new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { reap, d, sends: () => sends };
+    };
+
+    it('is asked again until its store is reached, and runs the writing call once', async () => {
+      const clock = clockAt(MADE + 11_000);
+      const f = fresh(clock, MADE + 25_000);
+      expect(await f.reap()).toBe(200);
+      expect(clock.waits).toEqual([750, 2_500, 5_000, 10_000]);
+      expect(f.d.handed).toHaveLength(1);
+      expect(f.d.lines.map((l) => l.outcome)).toEqual(['fault', 'fault', 'fault', 'fault', 'fault', 'signed-accepted']);
+    });
+
+    it('one that never answers: callers that try the whole call again share the one end, a minute after it was made', async () => {
+      const clock = clockAt(MADE + 11_000);
+      const f = fresh(clock, Number.POSITIVE_INFINITY);
+      for (let attempt = 0; attempt < 9; attempt++) expect(await f.reap()).toBe(503);
+      expect(clock.now()).toBeLessThanOrEqual(MADE + FRESH_SCRIPT_MS);
+      expect(clock.waits.slice(0, 5)).toEqual(FAULT_RESEND_DELAYS_MS);
+      const sends = f.sends();
+      const waited = clock.waits.length;
+      clock.advance(FRESH_SCRIPT_MS);
+      expect(await f.reap()).toBe(503);
+      expect([f.sends() - sends, clock.waits.length - waited]).toEqual([2, 0]);
+      expect(f.d.handed).toEqual([]);
+    });
+
+    it('a stable script, and a version script made earlier, are asked twice at once and never waited for', async () => {
+      for (const [aud, at] of [[AUD, MADE], [NEW_AUD, MADE + FRESH_SCRIPT_MS]] as const) {
+        const clock = clockAt(at);
+        const f = fresh(clock, Number.POSITIVE_INFINITY, aud);
+        expect(await f.reap()).toBe(503);
+        expect([f.sends(), clock.waits]).toEqual([2, []]);
+      }
+    });
+
+    it('a signature the script refuses, and a 503 of the vertical’s own, are sent once', async () => {
+      const clock = clockAt(MADE);
+      const refused = fresh(clock, 0, NEW_AUD, deploymentEnv('signed-only', standby.publicKey, NEW_AUD));
+      expect(await refused.reap()).toBe(401);
+      expect([refused.sends(), refused.d.handed, refused.d.lines.map((l) => l.outcome)]).toEqual([1, [], ['refused']]);
+      let calls = 0;
+      const busy = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, NEW_AUD, busy);
+      await expect(new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+      expect([calls, clock.waits]).toEqual([1, []]);
+    });
+
+    it('a call past its deadline stops waiting and is not sent again', async () => {
+      const aborter = new AbortController();
+      let sends = 0;
+      const faulting = (async () => {
+        if (++sends === 2) setTimeout(() => aborter.abort(new Error('past its deadline')), 0);
+        return new Response(WIRE_FAULT_BODY, { status: 503, headers: { 'content-type': 'application/problem+json' } });
+      }) as unknown as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: () => MADE } }, NEW_AUD, faulting);
+      await expect(fetch('https://vertical.invalid/internal/x', { method: 'POST', body: '{}', signal: aborter.signal })).rejects.toThrow('past its deadline');
+      expect(sends).toBe(2);
+    });
+
+    it('reads when a script was made off the names the deploys mint, and nothing off any other', () => {
+      const id = ulidFloor(MADE);
+      expect(freshScriptUntil(deploymentRefFor('acme', id))).toBe(MADE + FRESH_SCRIPT_MS);
+      expect(freshScriptUntil(environmentServingRefFor('acme', id))).toBe(MADE + FRESH_SCRIPT_MS);
+      for (const name of [stableDeploymentRefFor('acme'), 'acme', id, `acme-${'z'.repeat(26)}`]) expect(freshScriptUntil(name)).toBeNull();
+    });
+
+    it('waits inside every limit it runs under', () => {
+      const ladder = FAULT_RESEND_DELAYS_MS.reduce((a, b) => a + b, 0);
+      expect(ladder).toBe(28_250);
+      // A held sign-in delivery and a page call are aborted at their deadlines; the ladder ends before either.
+      expect(ladder).toBeLessThan(Math.min(SIGN_IN_DELIVERY_DEADLINE_MS, PAGE_CALL_DEADLINE_MS, AUDITED_CALL_DEADLINE_MS));
+      // A create, and a scheduled pass, have fifteen minutes.
+      expect(FRESH_SCRIPT_MS).toBeLessThan(15 * 60_000);
+    });
   });
 
   it('a 503 of the vertical’s own is its answer, never resent', async () => {

@@ -34,6 +34,7 @@ import {
   type WireEnvelopeInput,
   type WireNonceCache,
   type WireSigningKey,
+  type WireFaultCause,
   type WireVerificationLine,
 } from '@substrat-run/contracts/wire-signing';
 import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
@@ -579,25 +580,32 @@ describe('dual, a call to the internal surface', () => {
       expect(g.wire()[0]).toMatchObject({ outcome: 'legacy-accepted', reason: 'replay' });
     });
 
-    const failingStores: [string, Partial<WireGateOptions<Env>>][] = [
-      ['throws', { nonceCache: () => ({ claim: () => { throw new Error(`store detail ${CALL_VALUE}`); } }) }],
-      ['never answers', { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 }],
-      ['cannot be reached', { nonceCache: () => { throw new Error('store detail: no binding'); } }],
+    /** A store whose claim throws `thrown`. */
+    const throwing = (thrown: unknown): Partial<WireGateOptions<Env>> => ({ nonceCache: () => ({ claim: () => { throw thrown; } }) });
+    const failingStores: [string, Partial<WireGateOptions<Env>>, WireFaultCause][] = [
+      ['throws', throwing(new Error(`store detail ${CALL_VALUE}`)), 'Error'],
+      ['never answers', { nonceCache: () => ({ claim: () => new Promise<boolean>(() => {}) }), claimTimeoutMs: 20 }, 'timeout'],
+      ['cannot be reached', { nonceCache: () => { throw new TypeError('store detail: no binding'); } }, 'TypeError'],
+      ['throws under a name of its own', throwing(Object.assign(new Error('x'), { name: `store detail ${CALL_VALUE}` })), 'other'],
+      ['throws something that says it was the time limit', throwing({ name: 'timeout' }), 'other'],
+      ['throws nothing at all', throwing(undefined), 'other'],
     ];
 
-    it.each(failingStores)('a store that %s: dual counts it and serves a valid legacy credential, signed-only answers the fixed 503', async (_, options) => {
+    it.each(failingStores)('a store that %s: dual counts it and serves a valid legacy credential, signed-only answers the fixed 503; either line names what was thrown and no more', async (_, options, cause) => {
       const dual = await scopedCall(envOf('dual'), options);
       expect(dual.res.status).toBe(200);
       expect(await bodyOf(dual.res)).toBe('{"x":1}');
       expect(dual.g.wire()).toEqual([
-        expect.objectContaining({ outcome: 'fault', fault: 'nonce-store', reason: null, legacy: 'valid', issuer: 'platform', tenantId: TENANT, scopeId: SCOPE }),
+        expect.objectContaining({ outcome: 'fault', fault: 'nonce-store', cause, reason: null, legacy: 'valid', issuer: 'platform', tenantId: TENANT, scopeId: SCOPE }),
       ]);
       const signedOnly = await scopedCall(envOf('signed-only'), options);
       expect(signedOnly.res.status).toBe(503);
       expect(await signedOnly.res.text()).toBe(WIRE_FAULT_BODY);
       expect(signedOnly.g.seen).toEqual([]);
-      expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store' });
-      expect([...dual.g.lines, ...signedOnly.g.lines].join('\n')).not.toContain('store detail');
+      expect(signedOnly.g.wire()[0]).toMatchObject({ outcome: 'fault', fault: 'nonce-store', cause });
+      const written = [...dual.g.lines, ...signedOnly.g.lines].join('\n');
+      expect(written).not.toContain('store detail');
+      expect(written).not.toContain(CALL_VALUE);
     });
 
     it.each([
