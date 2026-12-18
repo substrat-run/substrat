@@ -851,6 +851,22 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
       expect([calls, clock.waits]).toEqual([1, []]);
     });
 
+    it.each([
+      ['the caller’s clock is 20 s behind the one that minted the id: the end comes 20 s later', -20_000, 11_000, FRESH_SCRIPT_MS + 20_000],
+      ['the caller’s clock is 20 s ahead: the end comes 20 s sooner', 20_000, 11_000, FRESH_SCRIPT_MS - 20_000],
+      ['the upload ended 34 s after the id: what is left of the minute', 0, 34_000, FRESH_SCRIPT_MS],
+      ['the upload ended past the minute: the one resend, as to an older script', 0, FRESH_SCRIPT_MS + 1, FRESH_SCRIPT_MS + 1],
+    ])('%s', async (_, skew, firstCallAt, end) => {
+      const clock = clockAt(MADE + firstCallAt + skew);
+      const f = fresh(clock, Number.POSITIVE_INFINITY);
+      for (let attempt = 0; attempt < 9; attempt++) expect(await f.reap()).toBe(503);
+      const endedAt = clock.now() - skew - MADE;
+      expect(endedAt).toBeLessThanOrEqual(end);
+      // Less than the shortest wait is left unused, so the end is the one named and not some earlier one.
+      expect(endedAt).toBeGreaterThan(end - FAULT_RESEND_DELAYS_MS[0]!);
+      if (firstCallAt > FRESH_SCRIPT_MS) expect(clock.waits).toEqual([]);
+    });
+
     it('a call past its deadline stops waiting and is not sent again', async () => {
       const aborter = new AbortController();
       let sends = 0;

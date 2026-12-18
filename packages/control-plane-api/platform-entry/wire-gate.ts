@@ -50,7 +50,7 @@ import {
   WIRE_ENVELOPE_HEADER,
   WIRE_ENVELOPE_MIN_VAR,
   WIRE_SIGNATURE_HEADER,
-  WIRE_FAULT_CAUSES,
+  WIRE_FAULT_ERROR_NAMES,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
@@ -66,7 +66,7 @@ import {
   type WireClaims,
   type WireExpectation,
   type WireFault,
-  type WireFaultCause,
+  type WireFaultThrown,
   type WireLegacyCredential,
   type WireNonceCache,
   type WireOutcome,
@@ -154,21 +154,25 @@ const ROUTER_CREDENTIAL = 'x-substrat-router';
 class GateFault extends Error {
   constructor(
     readonly fault: WireFault,
-    /** What the fault was made of, by name. Not `cause`: `Error` has one of its own. */
-    readonly thrown?: WireFaultCause,
+    /** What the fault was made of. Not `cause`: `Error` has one of its own. */
+    readonly thrown?: WireFaultThrown,
   ) {
     super(fault);
   }
 }
 
-/** The name of what was thrown, off the closed list: never its message, and never a name nobody listed. */
-function thrownName(error: unknown): WireFaultCause {
-  try {
-    const name = (error as { name?: unknown } | null | undefined)?.name;
-    return WIRE_FAULT_CAUSES.find((cause) => cause === name && cause !== 'timeout') ?? 'other';
-  } catch {
-    return 'other';
-  }
+/**
+ * What was thrown, as its line says it: the name, off the closed list, and Cloudflare's three flags as
+ * plain booleans. Never its message or stack, and never a name nobody listed.
+ */
+function thrownOf(error: unknown, cause?: 'timeout'): WireFaultThrown {
+  const e = (error ?? {}) as Record<string, unknown>;
+  return {
+    cause: cause ?? WIRE_FAULT_ERROR_NAMES.find((name) => name === e['name']) ?? 'other',
+    remote: e['remote'] === true,
+    retryable: e['retryable'] === true,
+    overloaded: e['overloaded'] === true,
+  };
 }
 
 /**
@@ -185,7 +189,7 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
       try {
         cache = reach();
       } catch (error) {
-        throw new GateFault('nonce-store', thrownName(error));
+        throw new GateFault('nonce-store', thrownOf(error));
       }
       // `== null`: an untyped `null` says the same as `undefined`, as it did when the seam was read up front.
       if (cache == null) throw new GateFault('no-nonce-store');
@@ -194,11 +198,11 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
         return await Promise.race([
           cache.claim(nonce, until),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new GateFault('nonce-store', 'timeout')), timeoutMs);
+            timer = setTimeout(() => reject(new GateFault('nonce-store', thrownOf(null, 'timeout'))), timeoutMs);
           }),
         ]);
       } catch (error) {
-        throw error instanceof GateFault ? error : new GateFault('nonce-store', thrownName(error));
+        throw error instanceof GateFault ? error : new GateFault('nonce-store', thrownOf(error));
       } finally {
         clearTimeout(timer);
       }
@@ -310,8 +314,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         /* a counter is never a failed request */
       }
     };
-    const faulted = (fault: WireFault, legacy: WireLegacyCredential, cause?: WireFaultCause) => {
-      line('fault', legacy, { fault, ...(cause ? { cause } : {}) });
+    const faulted = (fault: WireFault, legacy: WireLegacyCredential, thrown?: WireFaultThrown) => {
+      line('fault', legacy, { fault, ...thrown });
       return problem(WIRE_FAULT_BODY, 503);
     };
 
@@ -414,14 +418,14 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // the claim, so the envelope passed every other check. `dual` would have served this valid
         // legacy credential with no envelope beside it, so it does here: the fault is counted, which
         // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
-        line('fault', 'valid', { fault: 'nonce-store', ...(error.thrown ? { cause: error.thrown } : {}), ...servedAs(legacy.identity ?? claimed ?? null) });
+        line('fault', 'valid', { fault: 'nonce-store', ...error.thrown, ...servedAs(legacy.identity ?? claimed ?? null) });
         return serve(downstream, env, ctx);
       } else {
         // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
         // of the verifier in every state: the platform's failure, answered.
         return error instanceof GateFault
           ? faulted(error.fault, legacy.credential, error.thrown)
-          : faulted('verifier', legacy.credential, thrownName(error));
+          : faulted('verifier', legacy.credential, thrownOf(error));
       }
     }
     // An envelope that passed everything else, on a call that keeps nonces with no store to keep
