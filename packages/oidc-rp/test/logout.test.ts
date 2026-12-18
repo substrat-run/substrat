@@ -2,7 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vite
 import { Hono } from 'hono';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import { DISCOVERY_FAILURE_TTL_MS } from '../src/discovery.js';
-import { mountOidcRoutes, LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, type OidcEnv } from '../src/index.js';
+import { mountOidcRoutes, LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, SIGNED_OUT_COOKIE, type OidcEnv } from '../src/index.js';
 
 /**
  * RP-initiated logout, driven through the mounted routes rather than a helper — the
@@ -32,6 +32,8 @@ let jwks: { keys: object[] };
 let endSessionEndpoint: string | null;
 /** Whether this test's issuer is reachable at all — its discovery document 503s when not. */
 let discoveryDown: boolean;
+/** The `prompt_values_supported` this test's issuer lists, or undefined for one that lists none. */
+let promptValues: string[] | undefined;
 
 beforeAll(async () => {
   const pair = await generateKeyPair('RS256');
@@ -53,6 +55,7 @@ beforeEach(() => {
   };
   endSessionEndpoint = `${ISSUER}/api/auth/oauth2/end-session`;
   discoveryDown = false;
+  promptValues = undefined;
 
   vi.stubGlobal('fetch', (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
@@ -64,6 +67,7 @@ beforeEach(() => {
         token_endpoint: `${ISSUER}/token`,
         jwks_uri: `${ISSUER}/jwks`,
         ...(endSessionEndpoint ? { end_session_endpoint: endSessionEndpoint } : {}),
+        ...(promptValues ? { prompt_values_supported: promptValues } : {}),
       });
     }
     if (url === `${ISSUER}/jwks`) return Response.json(jwks);
@@ -124,8 +128,8 @@ function setCookieFor(res: Response, name: string): string | undefined {
  * The nonce rides to the stubbed token endpoint through a spare form field so the signed
  * ID token can echo back the one the library itself minted.
  */
-async function signIn(a: Hono<{ Bindings: OidcEnv }>): Promise<Map<string, string>> {
-  const start = await a.request(`${APP}/api/auth/login`, {}, env);
+async function signIn(a: Hono<{ Bindings: OidcEnv }>, held = ''): Promise<Map<string, string>> {
+  const start = await a.request(`${APP}/api/auth/login`, { headers: { cookie: held } }, env);
   const flow = cookiesOf(start).get('sb_oidc_flow')!;
   const authorize = new URL(start.headers.get('location')!);
   const state = authorize.searchParams.get('state')!;
@@ -142,7 +146,7 @@ async function signIn(a: Hono<{ Bindings: OidcEnv }>): Promise<Map<string, strin
 
   const back = await a.request(
     `${APP}/api/auth/callback?code=c-1&state=${state}`,
-    { headers: { cookie: `sb_oidc_flow=${flow}` } },
+    { headers: { cookie: `sb_oidc_flow=${flow}; ${held}` } },
     env,
   );
   expect(back.status).toBe(302);
@@ -428,5 +432,51 @@ describe('federated logout', () => {
     );
 
     expect(res.headers.get('location')).toBe('/');
+  });
+});
+
+describe('the sign-in after a sign-out', () => {
+  const MARKED = `${SIGNED_OUT_COOKIE}=1`;
+  /** The `prompt` a visit to the login route sends the issuer, or null. */
+  const promptOf = async (cookie: string, query = ''): Promise<string | null> => {
+    const res = await app().request(`${APP}/api/auth/login${query}`, { headers: { cookie } }, env);
+    return new URL(res.headers.get('location')!).searchParams.get('prompt');
+  };
+
+  it.each(['', '?federated'])('marks a logout%s with a cookie the page can read, for ten minutes', async (query) => {
+    const res = await app().request(`${APP}/api/auth/logout${query}`, {}, env);
+    const header = setCookieFor(res, SIGNED_OUT_COOKIE)!;
+    expect(header).toBe(`${SIGNED_OUT_COOKIE}=1; Max-Age=600; Path=/; Secure; SameSite=Lax`);
+  });
+
+  it.each<[string, string[] | undefined, string | null]>([
+    ['lists nothing', undefined, 'select_account'],
+    ['lists the chooser', ['login', 'select_account'], 'select_account'],
+    ['lists only login', ['none', 'login', 'consent'], 'login'],
+    ['lists neither', ['none'], null],
+  ])('asks which account, the way an issuer that %s understands', async (_, values, sent) => {
+    promptValues = values;
+    expect(await promptOf(MARKED)).toBe(sent);
+  });
+
+  it('asks nothing of a first sign-in, and leaves a prompt the link names alone', async () => {
+    expect(await promptOf('')).toBeNull();
+    expect(await promptOf(MARKED, '?prompt=login')).toBe('login');
+  });
+
+  it('is over once somebody has signed in', async () => {
+    const a = app();
+    // A value of '' is the clear; a sign-in that followed no sign-out writes nothing.
+    expect((await signIn(a, MARKED)).get(SIGNED_OUT_COOKIE)).toBe('');
+    expect((await signIn(a)).has(SIGNED_OUT_COOKIE)).toBe(false);
+  });
+
+  it.each([
+    ['survives the person backing out, so the next try asks again', 'access_denied', false],
+    ['does not survive an issuer refusing the request, so a retry is not refused the same way', 'account_selection_required', true],
+  ])('%s', async (_, error, cleared) => {
+    const back = await app().request(`${APP}/api/auth/callback?error=${error}`, { headers: { cookie: MARKED } }, env);
+    expect(back.headers.get('location')).toBe('/?error=auth');
+    expect(setCookieFor(back, SIGNED_OUT_COOKIE) !== undefined).toBe(cleared);
   });
 });

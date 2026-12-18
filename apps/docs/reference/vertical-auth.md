@@ -140,8 +140,7 @@ With neither — no usable delivered OIDC choice, and no `AUTH_PROVIDER=oidc` wi
 
 `GET /api/auth/logout` clears this app's session cookie and sends the browser to a
 same-origin `returnTo`. That is not the whole sign-out: the **issuer** holds a session on
-its own domain, so the next "Sign in" is a silent re-authentication as the same person, and
-"use another account" never works.
+its own domain, shared with every other app signed in through it.
 
 `GET /api/auth/logout?federated` ends that one too, through OIDC RP-Initiated Logout — the
 issuer's `end_session_endpoint`, with the ID token from this login as `id_token_hint`. The
@@ -164,6 +163,13 @@ does not match, and the mismatch is quiet: the person is signed out and left at 
 instead of coming back. At an issuer that asks for confirmation, the first sign-out after
 turning them on can still show its page: the ID token minted before then
 carries no session id for the issuer to match, and the next sign-in puts one there.
+
+After either logout, for ten minutes, the next sign-in asks which account to use
+(`prompt=select_account`), because a session further up, such as Google's, would otherwise sign
+the same person straight back in. The `sb_signed_out` cookie carries that, and the page can read
+it: an app that starts sign-in by itself when nobody is signed in should show a signed-out page
+while it is set. See [the sign-in after a
+sign-out](/reference/oidc-rp#the-sign-in-after-a-sign-out).
 
 Local sign-out happens **first, always**. An issuer that is down, advertises no end-session
 endpoint, or refuses the redirect URI can only leave its own session standing — never keep
