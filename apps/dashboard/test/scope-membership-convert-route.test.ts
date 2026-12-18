@@ -170,8 +170,16 @@ describe('POST /api/internal/scope-membership-convert (#1343 step 3)', () => {
     await host.admin.assignRole(staff, { principalId: removed, roleKey: 'member', node: at(scope) });
     await host.admin.unassignRole(staff, { principalId: removed, roleKey: 'member', node: at(scope) });
 
-    const run = (await (await convert({ ...ENV, DASHBOARD_SCOPE_MEMBERSHIP: 'on' })).json()) as { switchOn: boolean; teams: { roles: unknown[]; seated: number }[] };
+    // Only the exact value turns the switch on: a padded one is off, and seats nothing here.
+    const padded = (await (await convert({ ...ENV, DASHBOARD_SCOPE_MEMBERSHIP: ' on ' }, '?dryRun=1')).json()) as { switchOn: boolean };
+    expect(padded.switchOn).toBe(false);
+    // With the switch on a seat records a membership event only the sweeper delivers there, so the
+    // pass puts the team scope on its roster before it seats.
+    const enrolled: string[] = [];
+    const SWEEPER = { idFromName: (n: string) => n, get: () => ({ noteScope: async (t: string, sc: string) => void enrolled.push(`${t}/${sc}`) }) };
+    const run = (await (await convert({ ...ENV, DASHBOARD_SCOPE_MEMBERSHIP: 'on', SWEEPER })).json()) as { switchOn: boolean; teams: { roles: unknown[]; seated: number }[] };
     expect(run.switchOn).toBe(true);
+    expect(new Set(enrolled)).toEqual(new Set([`${id}/${scope}`]));
     expect(run.teams[0]!.roles).toEqual(expect.arrayContaining([
       { principal: late, roleKey: 'member', tenantNode: true, scopeBefore: false, scopeAfter: true },
       { principal: removed, roleKey: 'member', tenantNode: true, scopeBefore: false, scopeAfter: false, skipped: expect.stringMatching(/^removed at the scope \(record \w+\); invite again to restore$/) },
