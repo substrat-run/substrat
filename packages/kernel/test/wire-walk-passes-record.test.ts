@@ -108,6 +108,32 @@ describe('the fleet walk passes record (K-70)', () => {
     expect(kept()).toEqual(['01JK02', '01JK01']);
   });
 
+  it('takes in a pass written after rows with newer ids, which can stop the walk', () => {
+    // An audit a cut-over tenant object owes the log arrives later than rows with newer ids, keeping its
+    // own; a refused pass among them makes the walk unconfirmed, wherever its id sorts.
+    const { pass, kept, catchUpAll } = fresh();
+    pass('01JL01', null, 'b');
+    pass('01JL05', 'c', null);
+    pass('01JL03', 'b', 'c', { refused: 'r' });
+    expect(kept()).toEqual(['01JL05', '01JL03']);
+    // A start reads every row from the newest stop on, so it agrees with the record kept row by row.
+    catchUpAll();
+    expect(kept()).toEqual(['01JL05', '01JL03']);
+  });
+
+  it("a start's catch-up takes in a pass the record missed above its newest stop, and none below it", () => {
+    const { db, pass, kept, catchUpAll } = fresh();
+    pass('01JM02', null, 'b');
+    pass('01JM05', 'c', null);
+    const row = (id: string, after: Record<string, unknown>) =>
+      db.prepare(`INSERT INTO _substrat_admin_log (id, actor, action, after, at) VALUES (?, 'staff', 'walkWireAuth', ?, 'x')`).run(id, JSON.stringify(after));
+    // Written while nothing kept the record (code from before it), with ids below the newest row.
+    row('01JM03', { apply: true, confirm: true, startedAt: '2026-12-17T10:00:00.000Z', from: 'b', next: 'c' });
+    row('01JM01', { apply: true, confirm: true, startedAt: '2026-12-17T10:00:00.000Z', from: null, next: null });
+    catchUpAll();
+    expect(kept()).toEqual(['01JM05', '01JM03', '01JM02']);
+  });
+
   it('refuses a limit outside one to the read cap, never clamping it', () => {
     const { sql } = fresh();
     for (const limit of [0, WIRE_WALK_PASSES_READ_MAX + 1, 1.5]) expect(() => readWireWalkPasses(sql, limit)).toThrow(RangeError);
