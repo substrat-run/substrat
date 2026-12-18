@@ -147,9 +147,12 @@ import {
   grantEntityShapeOnceIn,
   grantEntityShapeUnheldIn,
   topUpEntityGrantShapes,
+  applyScopeMembershipIn,
   applyScopeRoleChange,
   recordScopeMembership,
   scopeRoleTupleOf,
+  type ScopeMembershipChange,
+  type ScopeMembershipResult,
   type ScopeMembershipWrite,
   type ScopeRoleWriter,
   changeScopeRole,
@@ -9188,6 +9191,35 @@ function scopeClass(
           }),
         ),
       );
+    }
+
+    /**
+     * K-82: a scope-level membership executor's add or removal, as ONE task of this scope
+     * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. A scope whose roles
+     * are not its own answers `notOwn` and writes nothing, whatever the coordinator believed.
+     */
+    async applyScopeMembershipFor(tenantId: TenantId, scopeId: ScopeId, change: ScopeMembershipChange): Promise<ScopeMembershipResult> {
+      await this.ensureMigrations();
+      return this.queue.enqueue(async (): Promise<ScopeMembershipResult> => {
+        if (!this.ownsRoles()) return { applied: false, notOwn: true };
+        return applyScopeMembershipIn(
+          {
+            sql: this.switchSql(),
+            stamp: {
+              tenantId,
+              scopeId,
+              now: new Date().toISOString(),
+              mintEventId: (ms) => this.mintEventId(ms),
+              version: this.env.SUBSTRAT_VERSION_ID ?? null,
+            },
+            bound: this.roleBound(principalId.parse(change.boundedBy), tenantId, scopeId),
+            // The person's door's own refusal: a reserved key, or a role of another scope type.
+            refusal: (roleKey) => this.reservedRoleRefusalFor(tenantId, roleKey, 'person'),
+            atomically: (run) => this.revision.transactionSync(run),
+          },
+          change,
+        );
+      });
     }
 
     /** The caller's bound per role at the scope; `null` for a role the tenant does not define. */

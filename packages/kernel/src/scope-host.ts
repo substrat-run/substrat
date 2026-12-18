@@ -1,3 +1,5 @@
+import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
+import type { ScopeMembershipChange, ScopeMembershipResult } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
@@ -1590,6 +1592,13 @@ export interface ExecutorScope {
    * not define.
    */
   covers(principal: PrincipalId, roleKey: string, level: 'scope' | 'tenant'): Promise<Coverage>;
+  /**
+   * K-82: effect a scope-level add or removal in this scope, as ONE task of it
+   * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. Answers
+   * `{ notOwn: true }` and writes nothing at a scope whose roles are not its own. Absent on a host
+   * from before K-82.
+   */
+  applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
 }
 
 /**
@@ -2621,6 +2630,17 @@ export interface HostAdmin {
    * since a removal of someone whose add is still on its way must still win.
    */
   applyMembership(actor: PlatformActorId, change: MembershipChange): Promise<MembershipChangeResult>;
+  /**
+   * K-82's rollback copy, as ONE directory unit: `copy.principal`'s roles at the tenant node set to
+   * exactly `copy.roles`, the scope's decision, when `copy.position` is later than the position the
+   * directory holds for that person and scope; otherwise nothing changes and the answer names the
+   * position held. It asks no bound and applies no removal fence, and a role it takes is tombstoned
+   * (K-21) without one: the scope decided, and its fence is its own. A role this tenant does not
+   * define, or one carrying a key reserved to a system principal (#2430), is refused and nothing is
+   * written. One `copyScopeMembership` admin row is written when a role moved. The table is
+   * `_substrat_membership_copies` (`membership-copy.ts`).
+   */
+  copyScopeMembership(actor: PlatformActorId, copy: MembershipCopy): Promise<MembershipCopyResult>;
   /**
    * Revoke a membership (K-21). **Tombstones, never deletes**: the tuple keeps its
    * row, gains a `revokedAt`, and the permission walk skips it. Deletion would
@@ -7031,6 +7051,12 @@ export interface ScopeHost {
 
   /** Register a module: validates the manifest, applies migrations lazily per scope. */
   registerModule(registration: ModuleRegistration): void;
+
+  /**
+   * K-82: whether this host's scopes declare their roles their own, so a membership executor may be
+   * mounted at `level: 'scope'` on it. Absent, or false, on a host that does not.
+   */
+  declaresOwnRoles?(): boolean;
 
   /**
    * Register an executor for an event type (K-22 §4.2). Host code, not module code:

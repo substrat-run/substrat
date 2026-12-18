@@ -71,6 +71,8 @@ export const adminAction = z.enum([
   'grantToOrg',
   'addMember',
   'removeMember', // K-21 — tombstones the membership tuple, never deletes it
+  // K-82 — a scope whose roles are its own copied a person's roles to the tenant node, at a later position
+  'copyScopeMembership',
   'createOrg', // K-22 — orgs are a real record, not a free-form string
   'registerIdentityPool',
   'registerVertical', // #31 — the vertical + version registry
