@@ -76,6 +76,11 @@ export interface ScimStore {
   apply(write: ScimWrite): Promise<string>;
   /** The console's erasure (`user-erasure.ts`). */
   erase(id: string): Promise<void>;
+  /**
+   * Run `fn` as the only write of person `id` (`People.exclusive`): a change or an erasure, from
+   * its first read to its last release, so two of them cannot interleave.
+   */
+  exclusive<T>(id: string, fn: () => Promise<T>): Promise<T>;
 }
 
 const SELECT_USER = `SELECT u.id, u.email, u.name, u.created_at, u.updated_at, u.banned, u.ban_reason, u.role,
@@ -274,6 +279,7 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
       if (people.inOneObject) issuer.transaction(() => eraseUser(issuer.sql, id));
       else await erasePerson(issuer, people, id);
     },
+    exclusive: (id, fn) => people.exclusive(id, fn),
   };
   return store;
 }
@@ -337,5 +343,7 @@ export function dryRunStore(real: ScimStore): ScimStore {
     erase: async (id) => {
       written.set(id, null);
     },
+    // A dry run writes nothing, so it races nobody.
+    exclusive: (_id, fn) => fn(),
   };
 }

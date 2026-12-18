@@ -549,18 +549,27 @@ async function createOp(ctx: OpContext, body: unknown): Promise<OpResult> {
   return { status: 201, id, resource: await written(ctx, id) };
 }
 
+/**
+ * A change of one person, from the read it is judged against to the claims it gives back, as the
+ * only write of that person (`ScimStore.exclusive`): another change judged from the same read could
+ * otherwise set back a value this one replaces, and leave it in the row with no claim.
+ */
 async function patchOp(ctx: OpContext, id: string, body: unknown): Promise<OpResult> {
-  const row = await writable(ctx.store, id, ctx.clientId);
-  const draft = draftOf(row);
-  applyPatch(draft, body);
-  await applied(ctx, await judgeWrite(ctx.store, draft, row, ctx.clientId, ctx.now));
-  return { status: 200, id, resource: await written(ctx, id) };
+  return ctx.store.exclusive(id, async () => {
+    const row = await writable(ctx.store, id, ctx.clientId);
+    const draft = draftOf(row);
+    applyPatch(draft, body);
+    await applied(ctx, await judgeWrite(ctx.store, draft, row, ctx.clientId, ctx.now));
+    return { status: 200, id, resource: await written(ctx, id) };
+  });
 }
 
 /** The console's erasure (`user-erasure.ts`): one list of what identifies a person, for every door. */
 async function deleteOp(ctx: OpContext, id: string): Promise<OpResult> {
-  await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
-  return { status: 204, id };
+  return ctx.store.exclusive(id, async () => {
+    await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
+    return { status: 204, id };
+  });
 }
 
 /* ---- filters ---- */

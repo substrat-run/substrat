@@ -13,6 +13,7 @@ import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src
 import { peopleScimStore, ScimConflict, ScimGone } from '../src/scim-store.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
+import { PersonLocks } from '../src/person-locks.js';
 import { runPersonOp } from '../src/person-ops.js';
 import { placeReport, scopeId } from '@substrat-run/contracts';
 import { applyReport, applyReportSettled, drainDrops, pendingDrops, placesWhere, queueDrop, registerPlace, settleDrop } from '../src/places.js';
@@ -54,9 +55,12 @@ function store(statements: readonly string[]): Database.Database {
 
 const configDb = store(CONFIG_STATEMENTS);
 const partitionDbs = Array.from({ length: COUNT }, () => store(PARTITION_STATEMENTS));
+/** Each partition's locks, kept across calls as its object keeps them. */
+const partitionLocks = Array.from({ length: COUNT }, () => new PersonLocks());
 const people = partitionedPeople(COUNT, (i) => ({
   run: async (op, args) => runPersonOp(sqlOver(partitionDbs[i]!), op, args),
   claims: claimsOver(sqlOver(partitionDbs[i]!)),
+  locks: partitionLocks[i]!,
 }));
 let auth: Auth;
 
@@ -311,6 +315,7 @@ describe("a login's places, where its people are", () => {
         return runPersonOp(sqlOver(partitionDbs[i]!), op, args);
       },
       claims: claimsOver(sqlOver(partitionDbs[i]!)),
+      locks: partitionLocks[i]!,
     }));
     const handOver = () =>
       configDb.transaction(() =>
@@ -451,6 +456,22 @@ describe('SCIM on a partitioned issuer', () => {
     return { status: res.status, body: (res.status === 204 ? null : await res.json()) as Record<string, unknown> & { Resources?: { id: string }[] } };
   };
   const claimOf = async (kind: Parameters<typeof findClaim>[1], value: string) => findClaim(sqlOver(await homeOf(value)), kind, value);
+  /** A PATCH of person `id`, through the SCIM app over `over` instead of `people`. */
+  const patchWith = async (over: People, id: string, body: unknown) => {
+    const res = await scimApp({
+      sql: sqlOver(configDb),
+      verify: async () => ({ azp: PROVISIONER, sub: PROVISIONER, scope: 'users:provision' }),
+      machineScopes: () => ['users:provision'],
+      issuer: ORIGIN,
+      transaction: (fn) => configDb.transaction(fn)(),
+      people: over,
+    }).request(`${ORIGIN}/scim/v2/Users/${id}`, {
+      method: 'PATCH',
+      headers: { authorization: 'Bearer machine', 'content-type': 'application/scim+json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status };
+  };
   const everyone = () => partitionDbs.reduce((n, db) => n + (db.prepare('SELECT count(*) AS n FROM user').get() as { n: number }).n, 0);
 
   beforeAll(() => {
@@ -577,6 +598,46 @@ describe('SCIM on a partitioned issuer', () => {
       expect(await claimOf('email', 'kai-new@people.test')).toBeUndefined();
       expect(await claimOf('scim-user-name', 'kai-z')).toBeUndefined();
     });
+  });
+
+  /**
+   * Two changes of one person, interleaved: A replaces `lia` with `lia-x`; B, judged from the row A
+   * left, sets `lia` back, and its claim on `lia` lands before A gives `lia` back. Run that way, A's
+   * release takes the claim B's row needs. A person's changes hold their lock, so B waits for A.
+   */
+  it('runs two changes of one person in turn, so one setting back what the other replaces keeps its claim', async () => {
+    const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'lia', emails: [{ value: 'lia@people.test' }] } });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+    const rename = (userName: string) => ({ schemas: [PATCH], Operations: [{ op: 'replace', path: 'userName', value: userName }] });
+    let bClaimed!: () => void;
+    const claimedByB = new Promise<void>((resolve) => (bClaimed = resolve));
+    let b: Promise<{ status: number }> | undefined;
+    const gated: People = {
+      ...people,
+      ofUser: (async (userId: string, op: string, ...args: never[]) => {
+        const out = await (people.ofUser as (...a: unknown[]) => Promise<unknown>)(userId, op, ...args);
+        // A has applied: B starts now, judged from the row A left.
+        if (op === 'scimApply' && (args[0] as { user_name?: string } | undefined)?.user_name === 'lia-x') b ??= patchWith(gated, id, rename('lia'));
+        return out;
+      }) as People['ofUser'],
+      async claim(kind, value, ownerId) {
+        const answer = await people.claim(kind, value, ownerId);
+        if (kind === 'scim-user-name' && value === 'lia') bClaimed();
+        return answer;
+      },
+      async release(kind, value, ownerId) {
+        // A gives `lia` back only after B has claimed it, or, while B waits for A, after a moment.
+        if (kind === 'scim-user-name' && value === 'lia') await Promise.race([claimedByB, new Promise((r) => setTimeout(r, 50))]);
+        return people.release(kind, value, ownerId);
+      },
+    };
+
+    expect((await patchWith(gated, id, rename('lia-x'))).status).toBe(200);
+    expect((await b!).status).toBe(200);
+    expect(((await people.ofUser(id, 'scimPerson', id)) as { user_name: string }).user_name).toBe('lia');
+    expect(await claimOf('scim-user-name', 'lia')).toBe(carriedBucket(id));
+    expect(await claimOf('scim-user-name', 'lia-x')).toBeUndefined();
   });
 
   it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {

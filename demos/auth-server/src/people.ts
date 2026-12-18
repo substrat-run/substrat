@@ -1,6 +1,7 @@
 import type { SqlExec } from './introspect.js';
 import type { ClaimAnswer, PartitionClaims } from './partition-claims.js';
 import { carriedBucket, hashedBucket, partitionOf, type Claim } from './partition-route.js';
+import { holding, PersonLocks, type PersonLock } from './person-locks.js';
 import { runPersonOp, type PersonOpName, type PersonOps } from './person-ops.js';
 
 /**
@@ -51,6 +52,11 @@ export interface People {
    * own transaction. A partitioned issuer's cannot, so it does them after its own commits.
    */
   readonly inOneObject: boolean;
+  /**
+   * Run `fn` holding the person's lock (`src/person-locks.ts`), where the person is: their writes
+   * that read, claim, apply and give back across several awaits run one at a time.
+   */
+  exclusive<T>(personId: string, fn: () => Promise<T>): Promise<T>;
 }
 
 /**
@@ -79,8 +85,11 @@ export async function forgetThenRemove<T>(
 /** A store's transaction: the DO's `storage.transactionSync`, better-sqlite3's `transaction`. */
 export type Transaction = <T>(fn: () => T) => T;
 
-/** Everyone in the issuer's own SQLite. `transaction` makes each operation one. */
-export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn()): People {
+/**
+ * Everyone in the issuer's own SQLite. `transaction` makes each operation one; `locks` is the
+ * object's own, kept by the object across requests, so `exclusive` holds across them.
+ */
+export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn(), locks: PersonLock = new PersonLocks()): People {
   const run = (op: string, args: readonly unknown[]) => {
     try {
       return Promise.resolve(transaction(() => runPersonOp(sql, op, args)) as never);
@@ -96,6 +105,7 @@ export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn(
     release: async () => undefined,
     everywhere: async (op, ...args) => [await run(op, args)],
     inOneObject: true,
+    exclusive: (personId, fn) => holding(locks, personId, fn),
   };
 }
 
@@ -103,6 +113,8 @@ export function localPeople(sql: SqlExec, transaction: Transaction = (fn) => fn(
 export interface PersonStore {
   run(op: PersonOpName, args: readonly unknown[]): Promise<unknown>;
   claims: PartitionClaims;
+  /** The partition's locks on its people (`src/person-locks.ts`). */
+  locks: PersonLock;
 }
 
 /** Everyone in `count` partitions (a power of two). */
@@ -135,6 +147,12 @@ export function partitionedPeople(count: number, store: (index: number) => Perso
       return (await Promise.all(Array.from({ length: count }, (_, index) => store(index).run(op, args)))) as never;
     },
     inOneObject: false,
+    async exclusive(personId, fn) {
+      const bucket = carriedBucket(personId);
+      // An id carrying no partition names nobody, so there is nobody to write: nothing to hold.
+      if (bucket === undefined) return fn();
+      return holding(inBucket(bucket).locks, personId, fn);
+    },
   };
   return people;
 }
