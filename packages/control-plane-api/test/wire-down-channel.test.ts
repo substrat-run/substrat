@@ -154,6 +154,13 @@ describe('the counts an isolate keeps', () => {
     expect(await cache.read(['traffic', 24, ['acme']], load(unread))).toBe(unread);
     expect(await cache.read(['traffic', 24, ['acme']], load(first))).toBe(first);
     expect(reads).toBe(5);
+    // Two requests missed the same window: the one that fails last leaves the counts the other kept.
+    let fail!: (value: typeof unread) => void;
+    const failing = cache.read(['traffic', 24, ['beta']], () => new Promise<typeof unread>((resolve) => (fail = resolve)));
+    expect(await cache.read(['traffic', 24, ['beta']], load(first))).toBe(first);
+    fail(unread);
+    expect(await failing).toBe(unread);
+    expect(await cache.read(['traffic', 24, ['beta']], load(fresh))).toBe(first);
     expect(WIRE_COUNTS_TTL_MS).toBe(300_000);
     // Past its size, the oldest window goes first.
     const one = wireCountsCache({ max: 1, now: () => 0 });

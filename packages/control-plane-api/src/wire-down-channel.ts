@@ -292,8 +292,9 @@ export function wireCountsCache({
       const hit = held.get(k);
       if (hit && at - hit.at < ttlMs) return hit.value as T;
       const value = await load();
-      held.delete(k);
+      // A failed read leaves what another request kept meanwhile.
       if ('unread' in value) return value;
+      held.delete(k);
       held.set(k, { at, value });
       while (held.size > max) held.delete(held.keys().next().value!);
       return value;
