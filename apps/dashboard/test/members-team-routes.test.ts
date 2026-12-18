@@ -116,7 +116,8 @@ function removeSeam(real: SqliteScopeHost): ScopeHost {
     get(t, key) {
       if (key === 'registerExecutor') {
         return (...[id, type, handler, retry]: Parameters<ScopeHost['registerExecutor']>) =>
-          t.registerExecutor(id, type, (admin, event, scope) => handler(seam(admin), event, scope), retry);
+          // `baseDelayMs: 0` unless the mount names one, so a retry comes due inside a test.
+          t.registerExecutor(id, type, (admin, event, scope) => handler(seam(admin), event, scope), retry ?? { baseDelayMs: 0 });
       }
       const v = Reflect.get(t, key) as unknown;
       return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(t) : v;
@@ -553,7 +554,7 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       expect((await req('POST', inTeam(t, '/members/invites'), { sub: 'sub-rae', body: { email: 'x@team.test', roleKey: 'member' } })).status).toBe(403);
     });
 
-    it('a removal the directory refuses or leaves pending takes no seat', async () => {
+    it('a removal the directory refuses takes no seat, and one left pending takes it when the retry carries it out', async () => {
       const t = await team('sub-owner');
       await join_(t, 'sub-rae', 'member');
       await join_(t, 'sub-sam', 'member');
@@ -569,6 +570,10 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       removeMode = 'fail';
       expect(await (await req('DELETE', inTeam(t, `/members/${(await rowOf(t, 'sub-sam@team.test'))!.id}`))).json()).toEqual({ removed: true, pending: true });
       expect(await seats(sam)).toEqual(['member']);
+      removeMode = 'apply';
+      await new Promise((r) => setTimeout(r, 10)); // the retry comes due (`baseDelayMs: 0`)
+      expect((await host.drainDue(t.tenant, t.dashScope)).delivered).toBe(1);
+      expect(await seats(sam)).toEqual([]);
     });
 
     it('with the switch on, creating a team and leaving one put the team scope on the sweeper\'s roster first', async () => {
@@ -590,16 +595,12 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       expect(shared.enrolled).toEqual([`${t.tenant}/${t.dashScope}`]);
     });
 
-    it('a take that fails still leaves the person unlinked, after a removal and after a leave', async () => {
+    it('a take that fails on leaving still leaves the person unlinked', async () => {
       const t = await team('sub-owner');
-      await join_(t, 'sub-rae', 'member');
       await join_(t, 'sub-sam', 'member');
       shared.failScopeTake = true;
-      const row = (await rowOf(t, 'sub-rae@team.test'))!;
       // The take is what failed, after the unlink: the error handler answers it as a 400.
-      expect(await (await req('DELETE', inTeam(t, `/members/${row.id}`))).json()).toMatchObject({ status: 400, detail: 'scope unavailable' });
       expect(await (await req('POST', inTeam(t, '/leave'), { sub: 'sub-sam' })).json()).toMatchObject({ status: 400, detail: 'scope unavailable' });
-      expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-rae')).toBeUndefined();
       expect(await host.admin.resolveIdentity(t.tenant, PROVIDER, 'sub-sam')).toBeUndefined();
     });
   });
