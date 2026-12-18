@@ -397,6 +397,7 @@ export { actorOf, asPrincipal, unknownRoleError } from './permission-checker.js'
 export type { Holdings, PermissionChecker } from './permission-checker.js';
 export {
   ancestorsWithin,
+  byCheckedNode,
   createTupleEvaluator,
   grantedEntitiesForContext,
   memberAddedAudit,

@@ -44,6 +44,27 @@ export function inheritTupleTrust<T extends PermissionChecker>(inner: Permission
   return wrapper;
 }
 
+/**
+ * K-82's read rule, held to the node a check asks at. Inside a scope whose roles are its own, a
+ * person's tenant-node role confers nothing (`withoutTenantRoles`); AT the tenant node that role is
+ * the node's own, so it answers there as on any host. A checker over filtered tenant tuples cannot
+ * tell the two apart, so a host builds one evaluator over each reader and this picks by the node.
+ * Node-wide only when both evaluators are: each answer is one of theirs, never a claim of its own.
+ */
+export function byCheckedNode(inScope: PermissionChecker, atTenant: PermissionChecker): PermissionChecker {
+  const at = (node: Node): PermissionChecker => (node.scopeId === null ? atTenant : inScope);
+  const routed: PermissionChecker = {
+    check: (subject, permission, node, entity) => at(node).check(subject, permission, node, entity),
+    covers: (subject, required, node) => at(node).covers(subject, required, node),
+    ...(inScope.grantedEntities && atTenant.grantedEntities
+      ? { grantedEntities: (subject, permission, node, entityType, checkEntity, options) =>
+          at(node).grantedEntities!(subject, permission, node, entityType, checkEntity, options) }
+      : {}),
+    ...(inScope.holdings && atTenant.holdings ? { holdings: (subject, node) => at(node).holdings!(subject, node) } : {}),
+  };
+  return nodeWideTupleCheckers.has(inScope) && nodeWideTupleCheckers.has(atTenant) ? inheritTupleTrust(inScope, routed) : routed;
+}
+
 /** The one result selector both adapter contexts call, using their own `ctx.check` path. */
 export async function grantedEntitiesForContext(
   checker: PermissionChecker,

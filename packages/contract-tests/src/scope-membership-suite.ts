@@ -159,6 +159,36 @@ export function scopeMembershipContractSuite(
     });
   });
 
+  describe(`a tenant-node role still answers at the tenant node, where it is that node's own (K-82): ${adapterName}`, () => {
+    let fixture: ScopeHostFixture | undefined;
+    afterAll(async () => {
+      await fixture?.cleanup();
+    });
+
+    it('admits a tenant-level add whose inviter holds the bound through a tenant-node role', async () => {
+      fixture = await makeFixture({ ownRoles: true });
+      const { host } = fixture;
+      host.registerModule(membershipFixtureMod);
+      registerMembershipExecutor(host, { actor: staff });
+      const t = tenantId.parse(ulid());
+      const s = scopeId.parse(ulid());
+      const [alice, joe] = [principalId.parse(ulid()), principalId.parse(ulid())];
+      await host.admin.createTenant(staff, { id: t, slug: `tenant-exec-${t.toLowerCase()}`, name: 'Tenant executor' });
+      await host.admin.grantEntitlement(staff, t, 'invitefix');
+      await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'invitefix-vertical' });
+      await host.admin.activateScope(staff, t, s);
+      await host.admin.defineRole(staff, t, { key: 'lead', permissions: [INVITEFIX_A, INVITEFIX_B], source: 'vertical' });
+      await host.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
+      await host.admin.assignRole(staff, { principalId: alice, roleKey: 'lead', node: { tenantId: t, scopeId: null } });
+
+      const inv = { invitationId: ulid(), orgId: orgId.parse(ulid()), roleKey: 'member' };
+      await (await host.getScope(alice, t, s)).invoke('invitefix/send', inv);
+      const outcomes: ExecutorOutcome[] = [];
+      await (await host.getScope(joe, t, s)).invoke('invitefix/accept', inv, { onExecutorOutcomes: (o) => outcomes.push(...o) });
+      expect(outcomes.filter((o) => o.eventType === 'member.add-requested').map((o) => o.outcome)).toEqual(['delivered']);
+    });
+  });
+
   describe(`a scope whose roles are not its own records nothing: ${adapterName}`, () => {
     const { w, recorded } = world(false);
 
