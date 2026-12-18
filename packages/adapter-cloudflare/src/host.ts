@@ -551,6 +551,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type ScopeSeatResult,
   type ConnectionNamedBy,
   type ConnectionOfTenant,
   type ReconcileOutcome,
@@ -2444,6 +2445,7 @@ interface ScopeStubRpc {
     writer?: ScopeRoleWriter & { tenantId?: string },
   ): Promise<DoReply<null>>;
   writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<DoReply<null>>;
+  writeRoleTupleUnlessRemoved(subject: string, relation: string, object: string, writer: ScopeRoleWriter & { tenantId?: string }): Promise<DoReply<string | null>>;
   /** Provisioning's write (#1659): creates a missing tuple, never un-revokes one. */
   seatTuple(
     subject: string,
@@ -10356,6 +10358,34 @@ export class CloudflareScopeHost implements ScopeHost {
           logError: (message, fields) => console.error(message, fields),
         });
         if (refusal) throw substratError('forbidden', refusal);
+      },
+      seatScopeRoleUnlessRemoved: async (actor, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
+        const { tenantId, scopeId } = assignment.node;
+        if (!scopeId) throw substratError('validation_failed', 'seatScopeRoleUnlessRemoved seats at a scope node, never the tenant node');
+        // Its write is the scope's own unit; a scope another host serves has none to judge it in.
+        if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
+          throw substratError('conflict', `scope ${scopeId} is served elsewhere; seatScopeRoleUnlessRemoved writes in a scope this host serves`);
+        }
+        const answer = await auditedScopePermissionWrite<{ refusal: string } | { removedAt: string | null }>({
+          action: 'assignRole', request: { ...assignment },
+          record: (after) => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, after),
+          write: async () => {
+            // #2430: the refusal `assignRole` makes, against the scope class's own reservations.
+            const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
+            if (refusal) return { refusal };
+            const removedAt = unwrapReply(await this.scopeStub(scopeId).writeRoleTupleUnlessRemoved(
+              `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`,
+              { ...this.roleWriter('seatScopeRoleUnlessRemoved', actor), tenantId },
+            ));
+            return { removedAt };
+          },
+          outcome: (a) => 'refusal' in a
+            ? { phase: 'refused' }
+            : a.removedAt ? { phase: 'refused', details: { removedAt: a.removedAt } } : { phase: 'applied', details: { changed: true } },
+          logError: (message, fields) => console.error(message, fields),
+        });
+        if ('refusal' in answer) throw substratError('forbidden', answer.refusal);
+        return answer.removedAt ? { seated: false, removedAt: answer.removedAt } : { seated: true };
       },
       unassignRole: async (actor, assignment: RoleAssignment) => {
         // Tombstone (K-21) — the checker skips revoked rows. A no-op returns false so

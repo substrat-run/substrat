@@ -7560,12 +7560,15 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
         } while (cursor);
         return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
       },
-      seat: (teamId, scope, principal, roleKey) =>
-        host.admin.assignRole(STAFF, {
+      seat: (teamId, scope, principal, roleKey) => {
+        // A host without the conditional seat cannot keep a removal from being undone: it seats nothing.
+        if (!host.admin.seatScopeRoleUnlessRemoved) throw new Error('this host has no conditional seat (seatScopeRoleUnlessRemoved)');
+        return host.admin.seatScopeRoleUnlessRemoved(STAFF, {
           principalId: principalId.parse(principal),
           roleKey,
           node: { tenantId: tenantId.parse(teamId), scopeId: scopeId.parse(scope) },
-        }),
+        });
+      },
     },
     inventoryPage({ limit: c.req.query('limit'), cursor: c.req.query('cursor') }),
     { dryRun: c.req.query('dryRun') === '1' },

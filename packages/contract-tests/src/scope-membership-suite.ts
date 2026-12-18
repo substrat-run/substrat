@@ -9,6 +9,8 @@ import {
   scopeId,
   tenantId,
   type PrincipalId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import {
   MEMBERSHIP_EXECUTOR_ID,
@@ -113,6 +115,35 @@ export function scopeMembershipContractSuite(
       // Positions from the scope's own floored mint: strictly increasing, in the order written.
       expect(ids).toEqual([...ids].sort());
       expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it("seats a scope role only while the person's latest record is not a take, judged in the seat's own unit", async () => {
+      const { host, t, s } = w;
+      const [fay, gus] = [principalId.parse(ulid()), principalId.parse(ulid())];
+      const node = { tenantId: t, scopeId: s };
+      const seat = (who: PrincipalId, at: { tenantId: TenantId; scopeId: ScopeId | null } = node) =>
+        host.admin.seatScopeRoleUnlessRemoved!(staff, { principalId: who, roleKey: 'tech', node: at });
+      const holds = async (who: PrincipalId) => (await host.listScopeRoleHolders(t, s, who)).map((h) => h.roleKey);
+
+      // No record yet: seated, and the seat is itself recorded.
+      expect(await seat(fay)).toEqual({ seated: true });
+      expect(await holds(fay)).toEqual(['tech']);
+      expect((await recorded(fay)).writes).toEqual([{ principal: fay, door: 'seatScopeRoleUnlessRemoved', granted: ['tech'], revoked: [], take: false }]);
+
+      // Removed at the scope (a take that took nothing counts): refused at that record, nothing written.
+      await host.admin.unassignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      const { ids } = await recorded(gus);
+      expect(await seat(gus)).toEqual({ seated: false, removedAt: ids.at(-1) });
+      expect(await holds(gus)).toEqual([]);
+      expect((await recorded(gus)).ids).toEqual(ids);
+
+      // Given a role at the scope since: the latest record grants, so the seat is made.
+      await host.admin.assignRole(staff, { principalId: gus, roleKey: 'admin', node });
+      expect(await seat(gus)).toEqual({ seated: true });
+      expect((await holds(gus)).sort()).toEqual(['admin', 'tech']);
+
+      // Never the tenant node.
+      await expect(() => seat(gus, { tenantId: t, scopeId: null })).rejects.toThrow('seats at a scope node');
     });
 
     it("keeps an attributed view's person and cause on every bounded door's admin row (K-82 Q2)", async () => {

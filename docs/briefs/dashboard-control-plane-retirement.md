@@ -116,7 +116,7 @@ Code: behind a switch, off by default, the dashboard's host takes its role defin
 
 Steps: after phase 1's window, run the one-time conversion (`POST /api/internal/scope-membership-convert`, a dry run first), switch it on in the test environment, run the conversion once more as the catch-up for an invite accepted in between, and walk phase 1's matrix again; then production, in the same order.
 
-**Hold: the conversion must not run anywhere until the conditional seat is merged.** Today a pass checks a person's latest scope membership record and then seats them in a second call, so a removal at the scope that commits between the two is reseated. The fix seats only when that record is not a take, in the same task as the seat, on both hosts, in its own pull request after #4805. Until it is on `main`, the route is not called, in the test environment or in production.
+The conversion seats through the conditional seat (`HostAdmin.seatScopeRoleUnlessRemoved`): a person is seated only while their latest scope membership record is not a take, judged in the same task as the seat on both hosts, so a removal at the scope that commits while a pass runs is never undone. That lifted the hold #4805 set on running it; the route still runs only when the owner calls it.
 
 Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
