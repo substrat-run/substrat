@@ -200,6 +200,7 @@ import {
   scopesSwitchedOffFor,
   switchRecordStatesOf,
   switchRecordsOf,
+  switchedOffByOf,
   switchesBackfillSqlOf,
   switchesDdlOf,
   switchesTableExists,
@@ -9305,6 +9306,16 @@ export class ControlPlaneDO extends DurableObject {
   switchRecordsOf(kind: SwitchKind, tenantId: string, scopeId: string): [string, 'on' | 'off'][] | Promise<[string, 'on' | 'off'][]> {
     if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'records', switchKind: kind, scopeId });
     return [...switchRecordsOf(this.kernelSql, kind, tenantId, scopeId)];
+  }
+
+  /** K-70: who switched each subject of one kind off on one scope, why and when, from the record — the status read's explanation. */
+  switchedOffByOf(
+    kind: SwitchKind,
+    tenantId: string,
+    scopeId: string,
+  ): [string, { actor: string; reason: string; at: string }][] | Promise<[string, { actor: string; reason: string; at: string }][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'switchedOffBy', switchKind: kind, scopeId });
+    return [...switchedOffByOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
   /** #2045: each record row's position and fence, by subject, read together — `switchRecordStatesOf`. */
