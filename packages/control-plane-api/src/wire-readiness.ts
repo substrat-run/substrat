@@ -467,7 +467,7 @@ export async function wireReadinessReport(
     return records.held.get(script.deploymentRef);
   };
 
-  const windowOf = wireScriptWindow(admin, actor, new Date(), cutover.hours);
+  const windowOf = wireScriptWindow(admin, actor, counts, cutover.hours);
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });

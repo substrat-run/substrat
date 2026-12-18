@@ -320,15 +320,19 @@ export const WIRE_SCRIPT_WINDOW_HOLDS = {
  * directory writes with the serving record in one transaction: a row in the window that put this version
  * on this script says it is young, and none says it was there before the window began. Each tenant's rows,
  * and the platform's, are read once for the whole pass.
+ *
+ * The window is the one `counts` were read over, not the one that ends now: kept counts (`wireCountsCache`)
+ * began up to the TTL earlier, and a version served in between has not run for all of it. Counts that
+ * could not be read hold every script already, so there the window ends now.
  */
 export function wireScriptWindow(
   admin: HostAdmin,
   actor: PlatformActorId,
-  now: Date,
+  counts: Pick<WireCounts, 'since'> | { readonly unread: string },
   hours: number,
 ): (script: Pick<InventoryScript, 'vertical' | 'deploymentRef' | 'versionId' | 'kind' | 'tenantId'>) => Promise<string[]> {
   const H = WIRE_SCRIPT_WINDOW_HOLDS;
-  const began = now.getTime() - hours * 3_600_000;
+  const began = 'since' in counts ? Date.parse(counts.since) : Date.now() - hours * 3_600_000;
   const key = (ref: unknown, versionId: unknown) => JSON.stringify([ref, versionId]);
   const reads = new Map<TenantId | null, Promise<Set<string>>>();
   const servedSince = (tenantId: TenantId | null): Promise<Set<string>> => {

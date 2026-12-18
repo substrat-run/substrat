@@ -22210,7 +22210,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const counts =
       wireDownChannelOf(options.wireUpload?.downChannel) === 'signed-only' ? await fleetWireCounts(options, hours) : undefined;
     const flip = await wireDownChannelFor({ admin: c.var.admin, actor, settings: options.wireUpload, ...(counts ? { counts } : {}) });
-    const windowOf = wireScriptWindow(c.var.admin, actor, new Date(), hours);
+    const windowOf = counts ? wireScriptWindow(c.var.admin, actor, counts, hours) : undefined;
     const downChannel = {
       asked: flip.asked,
       admitted: flip.admitted,
@@ -22229,7 +22229,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           actor,
           settings: options.wireUpload,
           downChannel: flip.verdict,
-          ...(counts
+          ...(counts && windowOf
             ? { scriptHolds: async (script) => [...wireScriptCutoverHolds(counts, script, hours), ...(await windowOf(script))] }
             : {}),
           api,
