@@ -13,7 +13,12 @@ import { isTenantRoleTuple } from '@substrat-run/kernel';
  * person where they were.
  *
  * Idempotent: a second run seats nothing, and says so. The owner runs it; nothing calls it on its
- * own. `dryRun` writes nothing and answers the same table, so the before and after can be read
+ * own. It runs once before the switch goes on and once more after, as the catch-up: an invite
+ * accepted between a team's first pass and the switch wrote its role at the tenant node only, and
+ * the second pass seats it. Once the switch is on the scope speaks for itself, so a pass never
+ * seats a person whose latest scope membership record took their roles (a removal at the scope):
+ * the tenant-node row it would read is the rollback copy, which may not have caught up yet. It is
+ * asked for each person just before their seat. `dryRun` writes nothing and answers the same table, so the before and after can be read
  * before anything moves. Role definitions, entitlements and every other tenant tuple (a grant of
  * one key, an org membership) are listed and left as they are.
  */
@@ -49,6 +54,11 @@ export interface ScopeMembershipConvertDeps {
   roleDefinitions(teamId: string): Promise<readonly string[]>;
   /** The team's live entitlements, by key. */
   entitlements(teamId: string): Promise<readonly string[]>;
+  /**
+   * The id of the scope's latest membership record for `principal` when that record took their
+   * roles (a removal at the scope), or null: no record, or the latest one granted.
+   */
+  takenAt(teamId: string, scopeId: string, principal: string): Promise<string | null>;
   /** Seat `roleKey` for `principal` at the scope node. */
   seat(teamId: string, scopeId: string, principal: string, roleKey: string): Promise<void>;
 }
@@ -159,6 +169,12 @@ async function convertTeam(deps: ScopeMembershipConvertDeps, teamId: string, sco
     // A scope seat carries no expiry, so seating an expiring role would outlive it.
     if (t.expires_at !== null) {
       roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `expires at ${t.expires_at}; a scope seat would not` });
+      continue;
+    }
+    // The scope's own word stands: a removal there is not undone from a copy that has not caught up.
+    const taken = await deps.takenAt(teamId, scopeId, principal);
+    if (taken !== null) {
+      roles.push({ principal, roleKey, tenantNode: true, scopeBefore, scopeAfter: false, skipped: `removed at the scope (record ${taken}); invite again to restore` });
       continue;
     }
     if (!dryRun) await deps.seat(teamId, scopeId, principal, roleKey);

@@ -25,7 +25,7 @@ import { pricedModelCatalog } from '@substrat-run/model-providers';
 import { refuseUnlistedModels } from './model-setting.js';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { MAIL_IN_PROVIDER, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
+import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
 import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
@@ -7515,7 +7515,8 @@ app.post('/api/internal/projection-reconcile', async (c) => {
 /**
  * Step 3 of the directory's retirement (#1343, K-82): seat every person's team role in the team's
  * dashboard scope (`scope-membership-convert.ts`), the one-time conversion that must run before
- * `DASHBOARD_SCOPE_MEMBERSHIP` goes on. The owner runs it; nothing calls it on its own. Idempotent,
+ * `DASHBOARD_SCOPE_MEMBERSHIP` goes on, and once more after it as the catch-up for an invite
+ * accepted in between. A person the scope has since removed is reported, not reseated. The owner runs it; nothing calls it on its own. Idempotent,
  * and it removes nothing: the tenant-node rows stay, as K-82's rollback copy. `?dryRun=1` writes
  * nothing and answers the same before-and-after table. `?limit` (1–50) and `?cursor` page it like
  * the reconcile walk. Gated on a credential of its own: unset or wrong, it answers 404.
@@ -7544,6 +7545,20 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
         return (await host.admin.listEntitlements(STAFF, tenantId.parse(teamId)))
           .filter((e) => e.expiresAt === null || e.expiresAt > at)
           .map((e) => e.entitlementKey);
+      },
+      takenAt: async (teamId, scope, principal) => {
+        let last: { id: string; payload: unknown } | undefined;
+        let cursor: string | undefined;
+        do {
+          const page = await host.admin.entityHistory(STAFF, tenantId.parse(teamId), scopeId.parse(scope), {
+            entityType: 'membership',
+            entityId: principal,
+            ...(cursor ? { cursor } : {}),
+          });
+          last = page.entries.filter((e) => e.type === MEMBERSHIP_ROLES_CHANGED).at(-1) ?? last;
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
       },
       seat: (teamId, scope, principal, roleKey) =>
         host.admin.assignRole(STAFF, {

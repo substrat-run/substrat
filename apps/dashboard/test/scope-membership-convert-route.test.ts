@@ -157,6 +157,29 @@ describe('POST /api/internal/scope-membership-convert (#1343 step 3)', () => {
     await expect(listMembers(host)).resolves.toBeDefined();
   });
 
+  it('catches up, with the switch on, a role written at the tenant node only, and never reseats a person the scope removed', async () => {
+    await host.close();
+    host = open(true);
+    const { id, scope } = await team();
+    const [late, removed] = [principalId.parse(ulid()), principalId.parse(ulid())];
+    const at = (scopeAt: ScopeId | null) => ({ tenantId: id, scopeId: scopeAt });
+    // An invite accepted after the team's first pass and before the switch: its role is at the tenant node only.
+    await host.admin.assignRole(staff, { principalId: late, roleKey: 'member', node: at(null) });
+    // A person seated, then removed at the scope while the tenant-node copy still names the role.
+    await host.admin.assignRole(staff, { principalId: removed, roleKey: 'member', node: at(null) });
+    await host.admin.assignRole(staff, { principalId: removed, roleKey: 'member', node: at(scope) });
+    await host.admin.unassignRole(staff, { principalId: removed, roleKey: 'member', node: at(scope) });
+
+    const run = (await (await convert({ ...ENV, DASHBOARD_SCOPE_MEMBERSHIP: 'on' })).json()) as { switchOn: boolean; teams: { roles: unknown[]; seated: number }[] };
+    expect(run.switchOn).toBe(true);
+    expect(run.teams[0]!.roles).toEqual(expect.arrayContaining([
+      { principal: late, roleKey: 'member', tenantNode: true, scopeBefore: false, scopeAfter: true },
+      { principal: removed, roleKey: 'member', tenantNode: true, scopeBefore: false, scopeAfter: false, skipped: expect.stringMatching(/^removed at the scope \(record \w+\); invite again to restore$/) },
+    ]));
+    const holders = (await host.listScopeRoleHolders(id, scope)).map((h) => h.principal);
+    expect([holders.includes(late), holders.includes(removed)]).toEqual([true, false]);
+  });
+
   it('seats the owner in the scope at provisioning where the scope’s roles are its own', async () => {
     await host.close();
     host = open(true);
@@ -175,6 +198,7 @@ describe('convertScopeMembership', () => {
     scopeRoles: async () => [{ principal: 'p3', roleKey: 'member' }],
     roleDefinitions: async () => ['owner', 'member'],
     entitlements: async () => ['invites', 'dashboard'],
+    takenAt: async () => null,
     seat,
   });
 
