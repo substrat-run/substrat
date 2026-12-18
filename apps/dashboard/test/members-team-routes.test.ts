@@ -26,6 +26,14 @@ const shared = vi.hoisted(() => ({
   scopesOpened: [] as string[],
   /** Fail the dashboard-scope role read a removal or a leave takes the seats with. */
   failScopeTake: false,
+  /** Every `<tenant>/<scope>` the worker put on the sweeper's roster, in order. */
+  enrolled: [] as string[],
+  /**
+   * Answer the scope-level executor's mount check as a host whose scopes declare their roles their
+   * own would (K-82), so a route that mounts it with `DASHBOARD_SCOPE_MEMBERSHIP` on can run here.
+   * Registration itself is swallowed below.
+   */
+  ownRoles: false,
 }));
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
@@ -42,6 +50,7 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
           // The SQLite host underneath is shared across requests: modules and the membership
           // executor are registered on it once, in `beforeEach`.
           if (key === 'registerModule' || key === 'registerExecutor') return () => undefined;
+          if (key === 'declaresOwnRoles' && shared.ownRoles) return () => true;
           if (key === 'getScope') {
             return (...a: Parameters<SqliteScopeHost['getScope']>) => {
               shared.scopesOpened.push(a[1]);
@@ -122,6 +131,8 @@ beforeEach(async () => {
   shared.sessions.clear();
   shared.scopesOpened.length = 0;
   shared.failScopeTake = false;
+  shared.enrolled.length = 0;
+  shared.ownRoles = false;
   for (const m of MODULES) host.registerModule(m);
   removeMode = 'apply';
   registerDashboardMembership(removeSeam(host));
@@ -131,7 +142,15 @@ beforeEach(async () => {
     CONTROL_PLANE: {},
     SESSION_SECRET: 'test-session-secret',
     EMAIL: { send },
-    SWEEPER: { idFromName: (name: string) => name, get: () => ({ noteScope: async () => ({ scopes: 1 }) }) },
+    SWEEPER: {
+      idFromName: (name: string) => name,
+      get: () => ({
+        noteScope: async (tenant: string, scope: string) => {
+          shared.enrolled.push(`${tenant}/${scope}`);
+          return { scopes: 1 };
+        },
+      }),
+    },
     // Removing or leaving severs the shared plane's mirrored link best-effort; a plane that
     // answers nothing useful is enough for that, and nothing here reads it.
     CONTROL_PLANE_SVC: { fetch: async () => new Response('unavailable', { status: 503 }) },
@@ -550,6 +569,25 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       removeMode = 'fail';
       expect(await (await req('DELETE', inTeam(t, `/members/${(await rowOf(t, 'sub-sam@team.test'))!.id}`))).json()).toEqual({ removed: true, pending: true });
       expect(await seats(sam)).toEqual(['member']);
+    });
+
+    it('with the switch on, creating a team and leaving one put the team scope on the sweeper\'s roster first', async () => {
+      // The owner's seat and a leave's take each record a membership event whose rollback copy only
+      // the sweeper delivers, and K-82's switch-off step waits until none is owed.
+      env.DASHBOARD_SCOPE_MEMBERSHIP = 'on';
+      shared.ownRoles = true;
+      signIn('sub-new', 'sub-new@team.test');
+      const created = await req('POST', '/api/teams', { sub: 'sub-new', body: { name: 'New' } });
+      expect(created.status, await created.clone().text()).toBe(201);
+      const teamId = tenantId.parse(((await created.json()) as { teamId: string }).teamId);
+      const link = (await host.admin.resolveIdentity(teamId, PROVIDER, 'sub-new'))!;
+      expect(shared.enrolled).toEqual([`${teamId}/${link.scopeId}`]);
+
+      const t = await team('sub-owner');
+      await join_(t, 'sub-sam', 'member');
+      shared.enrolled.length = 0;
+      expect((await req('POST', inTeam(t, '/leave'), { sub: 'sub-sam' })).status).toBe(200);
+      expect(shared.enrolled).toEqual([`${t.tenant}/${t.dashScope}`]);
     });
 
     it('a take that fails still leaves the person unlinked, after a removal and after a leave', async () => {
