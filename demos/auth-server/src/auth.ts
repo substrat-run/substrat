@@ -745,6 +745,29 @@ export function selectAccountAsLogin(
   return { ...query, prompt: ['login', ...rest].join(' ') };
 }
 
+/** The built-in upstreams, all of which show an account chooser for `select_account`. */
+const ACCOUNT_CHOOSERS: ReadonlySet<string> = new Set(['github', 'google', 'microsoft']);
+
+/**
+ * An application that asked for a fresh sign-in (`prompt=login`, or the `select_account` and
+ * `create` that became it above) is asking the PERSON, and this issuer is only half of the
+ * answer: an upstream with a session of its own signs the same person back in without a screen.
+ * So the ask goes on to the upstream, in the word it honours. An operator's own OIDC provider
+ * gets `login`, which OpenID Connect Core obliges it to honour.
+ *
+ * Judged on `/sign-in/social`, the one endpoint both ways out of here go through: the login
+ * screen's button, and `straightToUpstream` with no screen at all. A request that asked for
+ * nothing gets nothing, so an ordinary sign-in is as quiet as it was. The query's signature is
+ * the plugin's to check, on this same request, before anything is started.
+ */
+function upstreamAsksAgain(body: Record<string, unknown> | undefined): { context: { body: Record<string, unknown> } } | undefined {
+  if (typeof body?.provider !== 'string' || typeof body.oauth_query !== 'string') return undefined;
+  const prompts = (new URLSearchParams(body.oauth_query).get('prompt') ?? '').split(' ');
+  if (!prompts.includes('login')) return undefined;
+  const prompt = ACCOUNT_CHOOSERS.has(body.provider) ? 'select_account' : 'login';
+  return { context: { body: { ...body, additionalParams: { prompt, ...(body.additionalParams as Record<string, string> | undefined) } } } };
+}
+
 async function verificationReturnsToClient(ctx: {
   path: string;
   body?: Record<string, unknown>;
@@ -1153,6 +1176,7 @@ function betterAuthFor(deps: AuthDeps) {
         if (deps.requireEmailVerification && (ctx.path === '/sign-up/email' || ctx.path === '/sign-in/email')) {
           return verificationReturnsToClient(ctx);
         }
+        if (ctx.path === '/sign-in/social') return upstreamAsksAgain(ctx.body as Record<string, unknown> | undefined);
         if (ctx.path !== '/oauth2/authorize') return;
         const asked = ctx.query as Record<string, string | undefined> | undefined;
         const clientId = asked?.client_id;
