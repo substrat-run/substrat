@@ -1338,13 +1338,14 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         { groupBys: WIRE_FAULT_GROUPS.map((value) => ({ type: 'string', value })), granularity: buckets, chartType: 'timeseries', limit: GROUP_PAGE },
       );
       const points: WireFaultPoint[] = [];
-      let answered = 0;
+      // The store's `limit` is a number of groups, however many buckets each is in.
+      const answered = new Set<string>();
       let estimated = (calc.abrLevel ?? 1) > 1;
       for (const { time, data } of calc.series ?? []) {
         const ms = time ? Date.parse(time) : NaN;
         const at = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
         for (const d of data ?? []) {
-          answered += 1;
+          answered.add(JSON.stringify(d.groups));
           const count = countOf(d);
           if (count === 0) continue;
           estimated ||= sampled(d);
@@ -1356,7 +1357,7 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
           points.push({ at, deploymentRef: text('$metadata.service'), versionId: text('versionId'), state: text('state'), fault: text('fault'), legacy: text('legacy'), count });
         }
       }
-      return { points, sampled: estimated, complete: answered < GROUP_PAGE };
+      return { points, sampled: estimated, complete: answered.size < GROUP_PAGE };
     },
     /**
      * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that

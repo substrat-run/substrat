@@ -30,9 +30,10 @@ export const WIRE_FAULT_NOTE =
   'the platform may send a call that got a 503 once more, so a 503 is not always a failed call; a line naming no version may not be counted';
 
 /**
- * What a fault did to its call: `handed-on` to the app as it would have been with no envelope (the app's
- * own checks still judge it), or `503`, answered by the entry before the app ran. `unknown` for a kind or
- * a state this control plane does not know.
+ * What a fault did to its call: `handed-on` to the app, or `503`, answered by the entry before the app
+ * ran. `unknown` for a kind or a state this control plane does not know. A call handed on goes as it
+ * came, for the app's own checks to judge, except a `no-nonce-store` or `unscoped` one beside no valid
+ * legacy credential: its envelope proved everything but its nonce, so it goes as a proven call.
  */
 export type WireFaultAnswer = 'handed-on' | '503' | 'unknown';
 
@@ -97,11 +98,12 @@ export interface WireFaultRow {
 export interface WireFaultReport {
   readonly since: string;
   readonly until: string;
+  /** The bucket width asked for. Each `at` is the log store's own. */
   readonly bucketMinutes: number;
   readonly note: string;
   /** `true`: every number here is an estimate, a missing group or bucket included. */
   readonly sampled: boolean;
-  /** `false`: the log store cut the answer short, so a group may be missing and a count low. */
+  /** `false`: the log store cut the answer short, so a group may be missing and the totals low. Says nothing of `unlisted`. */
   readonly complete: boolean;
   /** How many groups were read and are not listed, past {@link WIRE_FAULT_ROWS_MAX}. The totals count them. */
   readonly unlisted: number;

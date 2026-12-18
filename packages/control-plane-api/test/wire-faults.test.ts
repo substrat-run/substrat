@@ -120,6 +120,13 @@ describe('the one query the log store is asked', () => {
     expect(asked).toHaveLength(1);
   });
 
+  it('a page is full by its groups, however many buckets each is in', async () => {
+    const limit = 2000;
+    const groups = Array.from({ length: limit / 20 }, (_, i) => datum({ versionId: `v${i}` }, 1));
+    const { read } = store(ok({ calculations: [{ series: Array.from({ length: 24 }, (_, h) => ({ time: new Date(UNTIL.getTime() - (24 - h) * 3_600_000).toISOString(), data: groups })) }] }));
+    expect(await read()).toMatchObject({ complete: true, totals: { answered503: groups.length * 24 } });
+  });
+
   it('a full page is marked cut short, and not asked again', async () => {
     const { asked, read } = store(() => ok({ calculations: series(...Array.from({ length: asked[0]!.parameters.limit }, (_, i) => datum({ versionId: `v${i}` }, 1))) })());
     expect(await read()).toMatchObject({ complete: false });
