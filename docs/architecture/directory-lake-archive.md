@@ -186,7 +186,8 @@ has not run takes it from a release before that one.
   add nothing for them. No ledger names the three, so a reap or an erasure of their scopes does not reach
   them, as before the run. The script names are in the run's `scope.copy-backfill` ops records (kept 90
   days) and in the admin rows.
-- **TEST:** not confirmed.
+- **TEST:** it walked the whole log on 2026-12-18 and had nothing to record: that directory begins on
+  2026-12-05, after the copy ledger did. The 120 rows it could not place name scopes since deleted.
 
 1. **The list of readers is empty.** Until `ADMIN_LOG_RECORD_READERS` is, the pass logs
    `not pruning admin_log: decisions still read it as their own record` and the steps below change
