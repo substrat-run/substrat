@@ -416,6 +416,11 @@ async function bounded(
     refusal = bound.covered ? null : { applied: false, missing: bound.missing };
   } catch (err) {
     if (!isUnknownRoleError(err, roleKey)) throw err;
+    // A scope-level removal takes every role the person holds, not the one it names, and the
+    // unit judges each of those against its own bound. A named role the tenant does not define
+    // is then no bound to ask: refusing on it would leave the person holding every other role,
+    // with no fence raised, for good.
+    if (level === 'scope' && as === 'remover') return null;
     refusal = { applied: false, unknownRole: roleKey };
   }
   return refusal && { refused: refusalOf(refusal, { principal: who, roleKey }, as, who) };
