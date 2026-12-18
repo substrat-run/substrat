@@ -464,6 +464,65 @@ describe('a session established through the provider the client names', () => {
     expect(landedOn(back)).toBe('/consent');
   });
 
+  /** A GitHub client of the issuer's own: no relay in between to add a prompt. */
+  function saveGithub(): void {
+    db.prepare(
+      `INSERT INTO identity_provider (provider_id, client_id, client_secret, allow_signup, trust_email, disabled, updated_at)
+       VALUES ('github', 'github-client-id', 'github-secret', 1, 1, 0, 1)`,
+    ).run();
+    auth = rebuild();
+  }
+
+  it.each([
+    // What an ordinary sign-in sends. It must stay without a question.
+    ['nothing', {}, null, null],
+    ['select_account', { prompt: 'select_account' }, 'select_account', 'login'],
+    ['login', { prompt: 'login' }, 'select_account', 'login'],
+  ])('carries a prompt of %s to the only upstream', async (_name, asked: Record<string, string>, github, acme) => {
+    const adminCookie = await signInAs(ADMIN);
+    const githubOnly = await register('GitHub RP', adminCookie, { signIn: { providers: ['github'], password: false } });
+    const acmeOnly = await register('Directory RP', adminCookie, { signIn: { providers: ['acme'], password: false } });
+    saveGithub();
+    saveAcme();
+    const promptAt = async (clientId: string, upstream: string) => {
+      const sent = await authorize(clientId, '', asked);
+      expect(landedOn(sent)).toBe(upstream);
+      return new URL(sent.headers.get('location') ?? '').searchParams.get('prompt');
+    };
+    expect(await promptAt(githubOnly, 'https://github.com/login/oauth/authorize')).toBe(github);
+    expect(await promptAt(acmeOnly, ACME_DISCOVERY.authorization_endpoint)).toBe(acme);
+  });
+
+  it('carries it from the login screen button too', async () => {
+    const adminCookie = await signInAs(ADMIN);
+    const either = await register('Two ways RP', adminCookie, { signIn: { providers: ['acme', 'github'] } });
+    saveGithub();
+    saveAcme();
+    const screen = await authorize(either, '', { prompt: 'select_account' });
+    expect(landedOn(screen)).toBe('/login');
+    const pressed = await call('/api/auth/sign-in/social', {
+      method: 'POST',
+      headers: { ...FROM_FETCH, cookie: cookiesFrom(screen) },
+      body: JSON.stringify({ provider: 'github', callbackURL: '/', oauth_query: (screen.headers.get('location') ?? '').split('?')[1] }),
+    });
+    expect(new URL(((await pressed.json()) as { url: string }).url).searchParams.get('prompt')).toBe('select_account');
+  });
+
+  it('resumes a prompted request after the callback, without asking again', async () => {
+    const adminCookie = await signInAs(ADMIN);
+    const acmeOnly = await register('Directory RP', adminCookie, { signIn: { providers: ['acme'], password: false } });
+    saveAcme();
+    const earlier = await signInThroughAcme();
+    // Someone already signed in here who asks for another account is sent out, and comes back in.
+    const sent = await authorize(acmeOnly, earlier, { prompt: 'select_account' });
+    expect(landedOn(sent)).toBe(ACME_DISCOVERY.authorization_endpoint);
+    const state = new URL(sent.headers.get('location') ?? '').searchParams.get('state');
+    const back = await call(`/api/auth/callback/acme?code=an-authorization-code&state=${state}`, {
+      headers: { ...NAVIGATE, cookie: [earlier, cookiesFrom(sent)].join('; ') },
+    });
+    expect(landedOn(back)).toBe('/consent');
+  });
+
   it('starts nothing for a fetch that is not a navigation', async () => {
     const adminCookie = await signInAs(ADMIN);
     const acmeOnly = await register('Scanned RP', adminCookie, { signIn: { providers: ['acme'], password: false } });

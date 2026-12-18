@@ -23,7 +23,7 @@ import {
   machineScopesValue,
   putDeliveredConfig,
 } from './settings.js';
-import { PASSWORD_METHOD, assertSignInPolicy, isReservedMethodId, sanitizeSignInPolicy } from './sign-in-policy.js';
+import { BANKID_METHOD, PASSWORD_METHOD, assertSignInPolicy, clientsLosingSignIn, hasSignInMethod, isReservedMethodId, policyOfRow, sanitizeSignInPolicy } from './sign-in-policy.js';
 import { databaseConnectionSettings, putDatabaseConnection } from './database-connection.js';
 import {
   CONSOLE_CLIENT_ID,
@@ -244,14 +244,16 @@ function readClientRow(sql: SqlExec, clientId: string): ClientRow | undefined {
     .toArray()[0] as unknown as ClientRow | undefined;
 }
 
-function readClient(sql: SqlExec, clientId: string): WireClient {
+function readClient(sql: SqlExec, clientId: string, offered: OfferedProviders): WireClient {
   const row = readClientRow(sql, clientId);
   if (!row) throw new HTTPException(404, { message: `unknown client '${clientId}'` });
-  return toWireClient(row);
+  return toWireClient(row, offered);
 }
 
+type OfferedProviders = readonly { id: string; label: string }[];
+
 /** One row, in the RFC 7591-shaped object `schemaToOAuth` emits, minus anything secret. */
-function toWireClient(row: ClientRow) {
+function toWireClient(row: ClientRow, offered: OfferedProviders) {
   return {
     client_id: row.client_id,
     client_name: row.name ?? undefined,
@@ -285,6 +287,12 @@ function toWireClient(row: ClientRow) {
      * hardcoded id in the browser would put the same fact in two places.
      */
     builtin: isConsoleClient(row.client_id),
+    /**
+     * Nobody can sign in to this application: its policy accepts no method this issuer offers
+     * now. The delete and switch-off doors below refuse to cause it; a policy may still be
+     * written into it, and the platform switching a relay provider off can still cause it.
+     */
+    no_sign_in_method: !hasSignInMethod(policyOfRow(row), offered),
   };
 }
 
@@ -722,6 +730,29 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    * asked for: it is a live credential this issuer presents to the upstream, so `clientSecretSet`
    * is the only thing said about it, exactly as `client_secret_set` is for a relying party.
    */
+  /**
+   * Refuse to take a sign-in method away from an application that has no other one. Called
+   * synchronously right before the write, so what it judged is what is written.
+   *
+   * Only applications that have a way in NOW and would lose it are counted, so one that is
+   * already shut out never blocks the change that repairs it. Swapping one provider for
+   * another works in the order the message gives: the new one on, the applications given it,
+   * then the old one off. An application that is itself off is not counted either, which is
+   * what leaves a way to drop a provider at once.
+   */
+  const assertNobodyLockedOut = (providerId: string, verb: string) => {
+    const offered = deps.offeredProviders();
+    const losing = clientsLosingSignIn(deps.sql, offered, offered.filter((p) => p.id !== providerId));
+    if (!losing.length) return;
+    const named = losing.slice(0, 5).map((client) => `'${client.name}'`).join(', ');
+    throw new HTTPException(409, {
+      message:
+        `'${providerId}' cannot be ${verb}: nobody could sign in to ${named}` +
+        `${losing.length > 5 ? ` and ${losing.length - 5} more` : ''} without it. ` +
+        'Give them another sign-in method first (or turn those applications off), then try again',
+    });
+  };
+
   app.get('/providers', (c) =>
     c.json({
       catalogue: PROVIDER_CATALOGUE,
@@ -772,6 +803,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     // without a word. The operator's three decisions are the whole of what a save changes.
     const platformRow = readProvider(deps.sql, providerId);
     if (platformRow && isPlatformRow(platformRow, relayClientId(deps.sql))) {
+      if (input.disabled) assertNobodyLockedOut(providerId, 'switched off');
       upsertProvider(
         deps.sql,
         providerId,
@@ -865,6 +897,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
         endpoints = JSON.parse(existing.endpoints) as ProviderEndpoints;
       }
     }
+    if (input.disabled) assertNobodyLockedOut(providerId, 'switched off');
     upsertProvider(deps.sql, providerId, { ...input, endpoints }, existing);
     return c.json(toWireProvider(readProvider(deps.sql, providerId)!), existing ? 200 : 201);
   });
@@ -886,6 +919,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     if (isPlatformRow(row, relayClientId(deps.sql))) {
       throw new HTTPException(409, { message: `'${providerId}' is provided by the platform — switch it off instead of removing it` });
     }
+    assertNobodyLockedOut(providerId, 'removed');
     deleteProvider(deps.sql, providerId);
     return c.json({ deleted: providerId });
   });
@@ -933,6 +967,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     if (!input.clientCert && !existing) {
       throw new HTTPException(400, { message: 'a client certificate and key are required to enable BankID' });
     }
+    if (input.disabled) assertNobodyLockedOut(BANKID_METHOD, 'switched off');
     let saved = putBankIdConfig(deps.sql, input, existing);
     // A changed connection — certificate, key, root or environment — is tested as it is saved:
     // the answer shows on the page now rather than at the first person's sign-in, and through
@@ -950,6 +985,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
 
   app.delete('/bankid', (c) => {
     if (!readBankIdConfig(deps.sql)) throw new HTTPException(404, { message: 'BankID is not configured' });
+    assertNobodyLockedOut(BANKID_METHOD, 'removed');
     deleteBankIdConfig(deps.sql);
     return c.json({ deleted: 'bankid' });
   });
@@ -1025,7 +1061,8 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     const rows = deps.sql
       .exec(`SELECT ${CLIENT_COLUMNS} FROM oauth_client ORDER BY created_at DESC`)
       .toArray() as unknown as ClientRow[];
-    return c.json({ clients: rows.map(toWireClient) });
+    const offered = deps.offeredProviders();
+    return c.json({ clients: rows.map((row) => toWireClient(row, offered)) });
   });
 
   /**
@@ -1193,7 +1230,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
       ...values,
       clientId,
     );
-    return c.json(readClient(deps.sql, clientId));
+    return c.json(readClient(deps.sql, clientId, deps.offeredProviders()));
   });
 
   /**
