@@ -270,6 +270,25 @@ describe('federated logout', () => {
     expect(setCookieFor(back, LOGOUT_RETURN_COOKIE)).toContain('Max-Age=0');
   });
 
+  it('keeps a query string on the way back, which is how a page learns it was a switch of account', async () => {
+    // The dashboard's "Use another account" returns to `<path>?switch-account=1`, and the sign-in
+    // it then starts asks for the account chooser; the marker has to arrive whole.
+    const a = app();
+    const jar = await signIn(a);
+    const path = '/acme/apps?view=logs&switch-account=1#x';
+    const res = await a.request(
+      `${APP}/api/auth/logout?federated&returnTo=${encodeURIComponent(path)}`,
+      { headers: { cookie: `${LOGOUT_HINT_COOKIE}=${jar.get(LOGOUT_HINT_COOKIE)}` } },
+      env,
+    );
+    const back = await a.request(
+      `${APP}/api/auth/logged-out`,
+      { headers: { cookie: `${LOGOUT_RETURN_COOKIE}=${cookiesOf(res).get(LOGOUT_RETURN_COOKIE)}` } },
+      env,
+    );
+    expect(back.headers.get('location')).toBe(path);
+  });
+
   it('never resumes at another origin from the return cookie', async () => {
     const a = app();
     const back = await a.request(
