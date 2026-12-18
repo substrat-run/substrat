@@ -283,6 +283,21 @@ export function scopeMembershipContractSuite(
       expect((await lastRecord(joe))?.payload).toMatchObject({ revoked: ['lead', 'member'], take: true });
     });
 
+    it('takes every held role and raises the fence when the removal names a role the tenant does not define', async () => {
+      const joe = principalId.parse(ulid());
+      await join(joe);
+      await w.host.admin.assignRole(staff, { principalId: joe, roleKey: 'lead', node: { tenantId: w.t, scopeId: w.s } });
+      const outcomes: ExecutorOutcome[] = [];
+      await (await w.host.getScope(w.alice, w.t, w.s)).invoke(
+        'invitefix/remove',
+        { principal: joe, orgId: w.org, roleKey: 'retired-role' },
+        { onExecutorOutcomes: (o) => outcomes.push(...o) },
+      );
+      expect(outcomes.filter((o) => o.eventType === 'member.remove-requested').map((o) => o.outcome)).toEqual(['delivered']);
+      expect([await holds(joe), await holds(joe, INVITEFIX_B)]).toEqual([false, false]);
+      expect((await lastRecord(joe))?.payload).toMatchObject({ revoked: ['lead', 'member'], take: true });
+    });
+
     it('writes nothing new when a removal whose unit committed is retried, its one record still the position', async () => {
       const joe = principalId.parse(ulid());
       await join(joe);
