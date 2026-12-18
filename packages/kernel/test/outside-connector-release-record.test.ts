@@ -5,6 +5,7 @@ import {
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
   WIRE_WALK_PASSES_DDL,
   adminRecordCatchUpsOf,
   readOutsideConnectorReleases,
@@ -29,6 +30,7 @@ describe('the outside connector release record (K-70)', () => {
     db.exec(SCOPE_STUDIO_ADMISSIONS_DDL);
     db.exec(STORE_DRIVER_DEPLOY_RECORDS_DDL);
     db.exec(WIRE_WALK_PASSES_DDL);
+    db.exec(PASS_RECEIPT_RECORDS_DDL);
     const sql: SwitchSql = {
       all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],
       run: (q, ...p) => void db.prepare(q).run(...p),

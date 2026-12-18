@@ -1125,7 +1125,7 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',

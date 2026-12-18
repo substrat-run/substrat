@@ -110,6 +110,9 @@ import {
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
   SCOPE_STUDIO_ADMISSIONS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
   readStudioAdmission,
   type StudioAdmissionRecord,
   STORE_DRIVER_DEPLOY_RECORDS_DDL,
@@ -1777,6 +1780,8 @@ const DIRECTORY_DDL = `
   ${OUTSIDE_CONNECTOR_RELEASES_DDL}
   -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
   ${SCOPE_STUDIO_ADMISSIONS_DDL}
+  -- K-70: the row before each provision receipt, and each scope's newest receipt or switch.
+  ${PASS_RECEIPT_RECORDS_DDL}
   -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
   ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
   -- K-70: the fleet walk's passes the last confirming walk is judged from.
@@ -9862,6 +9867,11 @@ export class ControlPlaneDO extends DurableObject {
   /** A scope's newest studio admission, from its own record (K-70). */
   studioAdmission(tenantId: string, scopeId: string): StudioAdmissionRecord | null {
     return readStudioAdmission(this.kernelSql, tenantId, scopeId);
+  }
+
+  /** The row before a provision receipt on its install, from its own record (K-70). */
+  passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): PassReceiptPriorRecord | null {
+    return readPassReceiptPrior(this.kernelSql, tenantId, scopeId, receiptAdminId);
   }
 
   /** Outside connector releases' own records, as the filter confines them (K-70). */

@@ -1264,6 +1264,12 @@ export {
   type WireWalkPassRecord,
 } from './wire-walk-passes-record.js';
 export {
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
+  type ReconcileMark,
+} from './pass-receipt-record.js';
+export {
   SCOPE_STUDIO_ADMISSIONS_DDL,
   readStudioAdmission,
   type StudioAdmissionRecord,
