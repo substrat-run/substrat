@@ -825,7 +825,7 @@ function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local' } =
 
 /** K-82, #1343 step 3: whether the dashboard scope's roles are its own (`DASHBOARD_SCOPE_MEMBERSHIP`). */
 function scopeMembershipOn(env: { DASHBOARD_SCOPE_MEMBERSHIP?: string }): boolean {
-  return env.DASHBOARD_SCOPE_MEMBERSHIP?.trim() === 'on';
+  return env.DASHBOARD_SCOPE_MEMBERSHIP === 'on';
 }
 
 /** `LOGIN_TEAMS_FROM_KV` is on and has a namespace to work with. */
@@ -891,8 +891,12 @@ export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: 
 /**
  * Put a team scope on the sweeper's roster. Idempotent, and best-effort: a missed enroll
  * costs only the backstop for that scope until the next enroll, never the request. Called by
- * the accept, the one route that emits what the executor effects. Team scopes are never
- * forked, so enrolling from a request cannot enroll a copy.
+ * the accept and a removal, which emit what the executor effects, and, with
+ * `DASHBOARD_SCOPE_MEMBERSHIP` on, before every other scope-role write made on a host with no
+ * executor (a new team's owner seat, a leave's take, the conversion's seat): each records a
+ * membership event whose rollback copy (K-82) only the sweeper delivers there, and K-82's
+ * switch-off step waits until none is owed. Team scopes are never forked, so enrolling from a
+ * request cannot enroll a copy.
  */
 async function enrollTeamScope(env: Env, tenant: TenantId, scope: ScopeId): Promise<void> {
   if (!env.SWEEPER) return;
@@ -1029,6 +1033,8 @@ async function createTeam(host: ScopeHost, env: Env, user: SessionUser, name: st
   const t = tenantId.parse(ulid());
   const s = scopeId.parse(ulid());
   const owner = principalId.parse(ulid());
+  // The owner's seat at the scope node records a membership event whose rollback copy is owed.
+  if (scopeMembershipOn(env)) await enrollTeamScope(env, t, s);
   await provisionDashboard(host, { tenantId: t, scopeId: s, owner, slug: teamSlug(name, t), name });
   await host.admin.linkIdentity(STAFF, {
     provider: PROVIDER,
@@ -6282,6 +6288,7 @@ async function leaveTeamIn(ctx: TeamContext): Promise<{ left: true }> {
     log: (line) => console.error(JSON.stringify(line)),
   });
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
+  if (scopeMembershipOn(c.env)) await enrollTeamScope(c.env, node.tenantId, node.scopeId);
   await takeDashboardScopeRoles(host, node.tenantId, node.scopeId, node.principal);
   if (getCookie(c, TEAM_COOKIE) === node.tenantId) deleteCookie(c, TEAM_COOKIE, { path: '/' });
   return { left: true };
@@ -7579,9 +7586,11 @@ app.post('/api/internal/scope-membership-convert', async (c) => {
         } while (cursor);
         return last && (last.payload as { take?: unknown }).take === true ? last.id : null;
       },
-      seat: (teamId, scope, principal, roleKey) => {
+      seat: async (teamId, scope, principal, roleKey) => {
         // A host without the conditional seat cannot keep a removal from being undone: it seats nothing.
         if (!host.admin.seatScopeRoleUnlessRemoved) throw new Error('this host has no conditional seat (seatScopeRoleUnlessRemoved)');
+        // With the switch on, the seat records a membership event only the sweeper delivers here.
+        if (scopeMembershipOn(c.env)) await enrollTeamScope(c.env, tenantId.parse(teamId), scopeId.parse(scope));
         return host.admin.seatScopeRoleUnlessRemoved(STAFF, {
           principalId: principalId.parse(principal),
           roleKey,
