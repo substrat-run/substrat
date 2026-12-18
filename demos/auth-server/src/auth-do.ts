@@ -28,7 +28,7 @@ import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
 import { clientIdOrConsole, ensureConsoleClient } from './console-client.js';
-import { clientSignIn, clientSignInRoute, clientStraightThrough, readSignInPolicy } from './sign-in-policy.js';
+import { clientSignIn, clientSignInRoute, clientStraightThrough, clientsLosingSignIn, readSignInPolicy } from './sign-in-policy.js';
 import { readSignInLog, signInLoggerFor, type SignInLogQuery } from './sign-in-log.js';
 import { PARTITION_PRUNE_KINDS, PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
 import { optionalTwilioFrom } from './twilio.js';
@@ -968,6 +968,16 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       putDeliveredConfig(this.ctx.storage.sql, config.filter((e) => e.key !== 'ADMIN_PASSWORD'));
       return { results, placeResults, delegationResults, socialRelayResults, redirectResults };
     });
+    // The platform's switch-off is not refused: the relay has already stopped serving the
+    // provider. What it left nobody able to sign in to is said here and in the client list.
+    // Before the drain, which can fail: the delivery sent again finds the provider already off
+    // and has nothing left to report.
+    for (const { switchedOff } of synced.socialRelayResults) {
+      if (!switchedOff.length) continue;
+      const offered = this.offeredProviders();
+      const lost = clientsLosingSignIn(this.ctx.storage.sql, [...offered, ...switchedOff.map((id) => ({ id, label: id }))], offered);
+      if (lost.length) log.warn('applications left with no sign-in method', { switchedOff, clients: lost.map((l) => l.clientId) });
+    }
     await this.drainPlaceDrops();
     for (const sync of synced.redirectResults) {
       if (sync.added.length || sync.removed.length) log.info('client redirects synced', { sync });
