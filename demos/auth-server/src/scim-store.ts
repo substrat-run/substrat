@@ -1,4 +1,5 @@
 import type { SqlExec } from './introspect.js';
+import { claimKey } from './partition-claims.js';
 import { randomAlphanumeric } from './partitioned-adapter.js';
 import { carryingBucket, hashedBucket, type Claim } from './partition-route.js';
 import type { People } from './people.js';
@@ -89,11 +90,21 @@ export function scimPerson(sql: SqlExec, id: string): ScimPerson | undefined {
   return { ...row, bankid };
 }
 
+/** What a change of a person overwrote, read in the transaction that overwrote it. */
+export interface ScimReplaced {
+  email: string;
+  user_name: string | null;
+}
+
 /**
  * Apply a judged write to the store holding the person, as `id` (minted by the caller for a
- * create). Synchronous; the caller owns the transaction.
+ * create). Synchronous; the caller owns the transaction. A change answers what it overwrote, read
+ * here rather than when it was judged: another write on the same person may have landed between,
+ * and the claims given back after must be the values this write replaced. A change of a person
+ * who is gone (erased since it was judged) throws `ScimGone` and writes nothing.
  */
-export function scimApply(sql: SqlExec, write: ScimWrite, id: string): void {
+export function scimApply(sql: SqlExec, write: ScimWrite, id: string): ScimReplaced | undefined {
+  let replaced: ScimReplaced | undefined;
   if (write.id === undefined) {
     sql.exec(
       `INSERT INTO user (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, 'user')`,
@@ -113,6 +124,10 @@ export function scimApply(sql: SqlExec, write: ScimWrite, id: string): void {
       write.client_id,
     );
   } else {
+    replaced = sql
+      .exec('SELECT u.email, s.user_name FROM user u LEFT JOIN scim_user s ON s.user_id = u.id WHERE u.id = ?', id)
+      .toArray()[0] as ScimReplaced | undefined;
+    if (!replaced) throw new ScimGone(`user ${id} is gone`);
     if (write.emailChanged) sql.exec('UPDATE user SET email = ?, email_verified = 0 WHERE id = ?', write.email, id);
     sql.exec('UPDATE user SET name = ?, updated_at = ? WHERE id = ?', write.name, write.now, id);
     sql.exec(
@@ -141,6 +156,7 @@ export function scimApply(sql: SqlExec, write: ScimWrite, id: string): void {
   } else if (write.active === 'lift') {
     sql.exec('UPDATE user SET banned = 0, ban_reason = NULL, ban_expires = NULL WHERE id = ?', id);
   }
+  return replaced;
 }
 
 /**
@@ -182,6 +198,9 @@ export const scimPage = (sql: SqlExec, n: number): { id: string; created_at: num
 
 /** A write lost a race: between its judging and its applying, somebody else took one of its values. */
 export class ScimConflict extends Error {}
+
+/** A change lost a race to an erasure: the person was there when it was judged and is gone now. */
+export class ScimGone extends Error {}
 
 const byCreation = (a: { id: string; created_at: number }, b: { id: string; created_at: number }) =>
   a.created_at - b.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -227,13 +246,14 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
       // Only a claim this write wrote is its to give back: one this person already held stays
       // theirs, and one another person holds is refused, in their partition or this one.
       const taken: [Claim, string][] = [];
+      let replaced: ScimReplaced | undefined;
       try {
         for (const [kind, value] of wanted) {
           const answer = await people.claim(kind, value, id);
           if (!answer) throw new ScimConflict(`${kind} is held by another account`);
           if (answer === 'taken') taken.push([kind, value]);
         }
-        await people.ofUser(id, 'scimApply', write, id);
+        replaced = await people.ofUser(id, 'scimApply', write, id);
       } catch (error) {
         for (const [kind, value] of taken) await people.release(kind, value, id);
         // The partition's own unique index refused a value a concurrent write took after both judged it free.
@@ -242,8 +262,12 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
         }
         throw error;
       }
-      if (before && write.emailChanged) await people.release('email', before.email, id);
-      if (before?.user_name && before.user_name !== write.user_name) await people.release('scim-user-name', before.user_name, id);
+      // What this write overwrote, as it found it: another change of the same person may have landed
+      // since `before` was read, and the value it left is the one this write replaced.
+      if (replaced && write.emailChanged && claimKey('email', replaced.email) !== claimKey('email', write.email)) {
+        await people.release('email', replaced.email, id);
+      }
+      if (replaced?.user_name && replaced.user_name !== write.user_name) await people.release('scim-user-name', replaced.user_name, id);
       return id;
     },
     async erase(id) {

@@ -10,7 +10,7 @@ import { managementApiApp } from '../src/management-api.js';
 import { claimsOver, findClaim } from '../src/partition-claims.js';
 import { partitionedAdapter } from '../src/partitioned-adapter.js';
 import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../src/partition-route.js';
-import { peopleScimStore, ScimConflict } from '../src/scim-store.js';
+import { peopleScimStore, ScimConflict, ScimGone } from '../src/scim-store.js';
 import { CONFIG_STATEMENTS, PARTITION_STATEMENTS } from '../src/partition-schema.js';
 import { forgetThenRemove, localPeople, partitionedPeople, type People } from '../src/people.js';
 import { runPersonOp } from '../src/person-ops.js';
@@ -526,6 +526,59 @@ describe('SCIM on a partitioned issuer', () => {
    * first's claims already naming it. Its write then fails on the partition's own unique index, and
    * it must give back nothing it did not take, or the first person is no longer found by either.
    */
+  /**
+   * A change judged from a read another write overtook (`before` is read before the claims and the
+   * apply, outside the partition's transaction): the claims given back are what the apply replaced.
+   */
+  describe('a change that another write overtook', () => {
+    const changeOf = (id: string, over: { user_name?: string; email?: string }) => ({
+      id,
+      name: 'Kai',
+      email: over.email ?? 'kai@people.test',
+      emailChanged: over.email !== undefined,
+      user_name: over.user_name ?? 'kai',
+      external_id: null,
+      given_name: null,
+      family_name: null,
+      client_id: PROVISIONER,
+      active: 'keep' as const,
+      now: Date.now(),
+    });
+    const issuer = { sql: sqlOver(configDb), transaction: <T,>(fn: () => T) => configDb.transaction(fn)() };
+    /** `people`, answering a read of the person with what it was before. */
+    const staleFor = (before: unknown): People => ({
+      ...people,
+      ofUser: ((userId: string, op: string, ...args: never[]) =>
+        op === 'scimPerson' ? Promise.resolve(before) : (people.ofUser as (...a: unknown[]) => unknown)(userId, op, ...args)) as People['ofUser'],
+    });
+    let kai: string;
+
+    beforeAll(async () => {
+      const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'kai', emails: [{ value: 'kai@people.test' }] } });
+      expect(created.status).toBe(201);
+      kai = created.body.id as string;
+    });
+
+    it('gives back the userName the apply replaced, not the one it was judged against', async () => {
+      const before = await people.ofUser(kai, 'scimPerson', kai);
+      await peopleScimStore(people, issuer).apply(changeOf(kai, { user_name: 'kai-x' }));
+      await peopleScimStore(staleFor(before), issuer).apply(changeOf(kai, { user_name: 'kai-y' }));
+
+      expect(await claimOf('scim-user-name', 'kai-y')).toBe(carriedBucket(kai));
+      expect(await claimOf('scim-user-name', 'kai-x')).toBeUndefined();
+      expect(await claimOf('scim-user-name', 'kai')).toBeUndefined();
+    });
+
+    it('refuses a change of a person erased since it was judged, and gives back what it claimed', async () => {
+      const before = await people.ofUser(kai, 'scimPerson', kai);
+      await peopleScimStore(people, issuer).erase(kai);
+
+      await expect(peopleScimStore(staleFor(before), issuer).apply(changeOf(kai, { user_name: 'kai-z', email: 'kai-new@people.test' }))).rejects.toBeInstanceOf(ScimGone);
+      expect(await claimOf('email', 'kai-new@people.test')).toBeUndefined();
+      expect(await claimOf('scim-user-name', 'kai-z')).toBeUndefined();
+    });
+  });
+
   it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {
     const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'gus', emails: [{ value: 'gus@people.test' }] } });
     expect(created.status).toBe(201);

@@ -7,7 +7,7 @@ import { looksLikePersonalNumber, normalizePersonalNumber } from './personal-num
 import { bankidPlaceholderAddress, isPlaceholderAddress } from './placeholder-address.js';
 import { wallClock } from './user-import.js';
 import { localPeople, type People } from './people.js';
-import { dryRunStore, peopleScimStore, SCIM_BAN_REASON, ScimConflict, type ScimPerson, type ScimStore, type ScimWrite } from './scim-store.js';
+import { dryRunStore, peopleScimStore, SCIM_BAN_REASON, ScimConflict, ScimGone, type ScimPerson, type ScimStore, type ScimWrite } from './scim-store.js';
 
 /**
  * A SCIM 2.0 server (RFC 7643, RFC 7644) for provisioning people ahead of their first sign-in
@@ -533,6 +533,7 @@ async function applied(ctx: OpContext, write: ScimWrite): Promise<string> {
     return await ctx.store.apply(write);
   } catch (e) {
     if (e instanceof ScimConflict) throw new ScimError(409, 'A value in this request belongs to another account', 'uniqueness');
+    if (e instanceof ScimGone) throw new ScimError(404, `User ${write.id} not found`);
     throw e;
   }
 }
