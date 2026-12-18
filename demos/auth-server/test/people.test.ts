@@ -85,7 +85,7 @@ beforeAll(async () => {
     database: partitionedAdapter({
       count: COUNT,
       config: byDb(configDb),
-      partition: (i) => ({ adapter: byDb(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)) }),
+      partition: (i) => ({ adapter: byDb(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)), locks: partitionLocks[i]! }),
     }),
     secret: 'test-secret-000000000000000000000000',
     baseURL: ORIGIN,
@@ -688,6 +688,47 @@ describe('SCIM on a partitioned issuer', () => {
       expect(await claimOf('email', 'nia-x@people.test')).toBeUndefined();
       expect(await claimOf('email', 'nia@people.test')).toBeUndefined();
     });
+  });
+
+  /**
+   * A person changing their own address through Better Auth (`partitionedAdapter`'s user update),
+   * with a SCIM change of them slipping in while the partition writes it. Interleaved, the SCIM
+   * change's address is left claimed while the row holds the person's own; in turn, each change
+   * gives back what the other replaced.
+   */
+  it("runs a person's own change of address and a SCIM change of them in turn, so only the address the row holds is claimed", async () => {
+    const created = await scim('/Users', { method: 'POST', body: { schemas: [USER], userName: 'ola', emails: [{ value: 'ola@people.test' }] } });
+    const id = created.body.id as string;
+    const moved = { schemas: [PATCH], Operations: [{ op: 'replace', path: 'emails', value: [{ value: 'ola-scim@people.test' }] }] };
+    let slipped: Promise<{ status: number }> | undefined;
+    const byDb = (db: Database.Database) => drizzleAdapter(drizzle(db, { schema }), { provider: 'sqlite', schema });
+    /** The partition's own adapter, pausing as it writes the person's new address: the SCIM change slips in, or waits. */
+    const pausing = (db: Database.Database) =>
+      ((options: never) => {
+        const inner = byDb(db)(options);
+        return {
+          ...inner,
+          update: async (args: { model: string; update: { email?: string } }) => {
+            if (args.model === 'user' && args.update.email === 'ola-own@people.test' && !slipped) {
+              slipped = patchWith(people, id, moved);
+              await Promise.race([slipped, new Promise((r) => setTimeout(r, 50))]);
+            }
+            return inner.update(args as never);
+          },
+        };
+      }) as never;
+    const own = partitionedAdapter({
+      count: COUNT,
+      config: byDb(configDb),
+      partition: (i) => ({ adapter: pausing(partitionDbs[i]!), claims: claimsOver(sqlOver(partitionDbs[i]!)), locks: partitionLocks[i]! }),
+    })((await auth.$context).options);
+
+    await own.update({ model: 'user', where: [{ field: 'id', value: id }], update: { email: 'ola-own@people.test' } });
+    expect((await slipped!).status).toBe(200);
+    expect(((await people.ofUser(id, 'scimPerson', id)) as { email: string }).email).toBe('ola-scim@people.test');
+    expect(await claimOf('email', 'ola-scim@people.test')).toBe(carriedBucket(id));
+    expect(await claimOf('email', 'ola-own@people.test')).toBeUndefined();
+    expect(await claimOf('email', 'ola@people.test')).toBeUndefined();
   });
 
   it("answers a racing duplicate create 409, and leaves the winner's claims where they were", async () => {
