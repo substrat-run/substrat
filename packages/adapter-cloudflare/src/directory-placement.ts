@@ -68,6 +68,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
       'The release stamped on each outside connector delivery still owed, read by a revoke across every tenant by (provider, digest), ' +
       'as it reads the connections that select a release. Deleted when the delivery settles. Assumed: G, and never mirrored.',
   },
+  // K-70: each outside connector release's own record, where its approvals were read from: platform-wide, as its admin rows are.
+  outside_connector_releases: { to: 'registry', rfc: 'G' },
   scope_sign_in_detached: {
     to: 'tenant',
     rfc: 'not covered (#4134, after the RFC)',

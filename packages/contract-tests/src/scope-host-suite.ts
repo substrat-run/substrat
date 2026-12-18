@@ -12290,6 +12290,40 @@ export function scopeHostContractSuite(
         }
       });
 
+      it("keeps each release's newest upload and decision in its own record, written with the row (K-70)", async () => {
+        const provider = `docbox-${ulid().slice(-10).toLowerCase()}`;
+        const digest = 'c'.repeat(64);
+        const manifest = {
+          provider, packageName: '@acme/docbox-connector', packageVersion: '1.2.0', protocolMajor: 1, entry: 'index.js',
+          roles: ['probe'] as 'probe'[], grants: [], outbound: [], credentialFields: [],
+        } as OutsideConnectorManifest;
+        const met = { met: true, evidence: 'reviewed' };
+        const approve: OutsideConnectorReleaseAudit = {
+          action: 'approve', provider, digest, approvalId: 'A1', reason: 'reviewed', manifest, sourceReferences: [],
+          isolationReview: { egressLimitedToDeclaredHosts: met, credentialBehindRelay: met, resourceLimitsEnforced: met },
+        };
+        const records = () => host.admin.outsideConnectorReleases!(staff, { provider, limit: 10 });
+        const rowOf = async (action: 'uploadOutsideConnectorRelease' | 'approveOutsideConnectorRelease' | 'revokeOutsideConnectorRelease') =>
+          (await host.admin.auditLog(staff, { action })).find((r) => (r.after as { provider?: string }).provider === provider)!;
+        expect(await records()).toEqual([]);
+
+        await host.admin.recordOutsideConnectorRelease!(staff, { action: 'upload', provider, digest, manifest, sourceReferences: [] });
+        const uploaded = await rowOf('uploadOutsideConnectorRelease');
+        expect(await records()).toEqual([{ provider, digest, upload: { adminId: uploaded.id, at: uploaded.at }, decision: null }]);
+
+        await host.admin.recordOutsideConnectorRelease!(staff, approve);
+        const approved = await rowOf('approveOutsideConnectorRelease');
+        expect((await records())[0]!.decision).toEqual({ adminId: approved.id, actor: staff, at: approved.at, entry: approve });
+
+        // A normal revoke nothing holds is written, and its record moves with it.
+        expect((await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        })).connections).toEqual([]);
+        const revoked = await rowOf('revokeOutsideConnectorRelease');
+        expect((await records())[0]).toMatchObject({ upload: { adminId: uploaded.id }, decision: { adminId: revoked.id, entry: { action: 'revoke' } } });
+        expect(await host.admin.outsideConnectorReleases!(staff, { provider, decided: true, digest: 'd'.repeat(64), limit: 1 })).toEqual([]);
+      });
+
       it('moves a connection between releases by compare-and-set, and revokes one only while no live connection holds it', async () => {
         const tenant = ulid() as TenantId;
         const id = ulid() as ConnectionId;

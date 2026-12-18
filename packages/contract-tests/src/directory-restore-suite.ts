@@ -64,6 +64,8 @@ const valueFor = (table: string, column: string): unknown => {
   if (column === 'manifest_json') return '{"version":"1.0.0"}';
   // The revoke walk refers to the approval whose row this all-tables fixture also crafts.
   if (column === 'approval_id' && (table === 'store_driver_approvals' || table === 'store_driver_revoke_walks')) return 'approval-1';
+  // K-70: a release record's decision is one of the two its CHECK admits.
+  if (table === 'outside_connector_releases' && column === 'decision') return 'approve';
   return INTEGER_COLUMNS.has(column) ? 1 : `${table}.${column}`;
 };
 
