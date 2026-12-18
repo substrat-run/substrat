@@ -534,6 +534,24 @@ describe('members & invites under /api/teams/:teamId (#2170)', () => {
       expect((await req('POST', inTeam(t, '/members/invites'), { sub: 'sub-rae', body: { email: 'x@team.test', roleKey: 'member' } })).status).toBe(403);
     });
 
+    it('a removal the directory refuses or leaves pending takes no seat', async () => {
+      const t = await team('sub-owner');
+      await join_(t, 'sub-rae', 'member');
+      await join_(t, 'sub-sam', 'member');
+      const principalOf = async (sub: string) => (await host.admin.resolveIdentity(t.tenant, PROVIDER, sub))!.principal;
+      const [rae, sam] = [await principalOf('sub-rae'), await principalOf('sub-sam')];
+      for (const who of [rae, sam]) {
+        await host.admin.assignRole(staff, { principalId: who, roleKey: 'member', node: { tenantId: t.tenant, scopeId: t.dashScope } });
+      }
+      const seats = async (who: typeof rae) => (await host.listScopeRoleHolders(t.tenant, t.dashScope, who)).map((h) => h.roleKey);
+      removeMode = 'refuse';
+      expect((await req('DELETE', inTeam(t, `/members/${(await rowOf(t, 'sub-rae@team.test'))!.id}`))).status).toBe(409);
+      expect(await seats(rae)).toEqual(['member']);
+      removeMode = 'fail';
+      expect(await (await req('DELETE', inTeam(t, `/members/${(await rowOf(t, 'sub-sam@team.test'))!.id}`))).json()).toEqual({ removed: true, pending: true });
+      expect(await seats(sam)).toEqual(['member']);
+    });
+
     it('a take that fails still leaves the person unlinked, after a removal and after a leave', async () => {
       const t = await team('sub-owner');
       await join_(t, 'sub-rae', 'member');
