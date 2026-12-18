@@ -28,7 +28,7 @@ import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
 import { clientIdOrConsole, ensureConsoleClient } from './console-client.js';
-import { clientSignIn, clientSignInRoute, clientStraightThrough, readSignInPolicy } from './sign-in-policy.js';
+import { clientSignIn, clientSignInRoute, clientStraightThrough, clientsLosingSignIn, readSignInPolicy } from './sign-in-policy.js';
 import { readSignInLog, signInLoggerFor, type SignInLogQuery } from './sign-in-log.js';
 import { PARTITION_PRUNE_KINDS, PRUNE_DEFAULTS, nextPruneAlarm, pruneExpired, pruneSettingsOf } from './expiry-prune.js';
 import { optionalTwilioFrom } from './twilio.js';
@@ -991,6 +991,13 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     for (const sync of synced.socialRelayResults) {
       if (sync.refused || sync.created.length || sync.switchedOff.length || sync.operatorOwned.length) {
         log.info('social relay providers synced', { sync });
+      }
+      // The platform's switch-off is not refused: the relay has already stopped serving the
+      // provider. What it left nobody able to sign in to is said here and in the client list.
+      if (sync.switchedOff.length) {
+        const offered = this.offeredProviders();
+        const lost = clientsLosingSignIn(this.ctx.storage.sql, [...offered, ...sync.switchedOff.map((id) => ({ id, label: id }))], offered);
+        if (lost.length) log.warn('applications left with no sign-in method', { switchedOff: sync.switchedOff, clients: lost.map((l) => l.clientId) });
       }
     }
     return { socialRelayRefused: synced.socialRelayResults.find((sync) => sync.refused)?.refused ?? null };
