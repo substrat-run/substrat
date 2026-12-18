@@ -450,4 +450,5 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   verticalScopeStores: FILTER,
   verticalServing: FILTER,
   wireDownChannel: FILTER,
+  wireWalkPasses: FILTER,
 };

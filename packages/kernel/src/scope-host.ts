@@ -10,6 +10,7 @@ import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
 import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
+import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
 import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
 import type { StudioAdmissionRecord } from './studio-admission-record.js';
 import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
@@ -3207,6 +3208,13 @@ export interface HostAdmin {
    * its own record, never from the admin log, which may keep only a window (K-70). Access-logged (K-24).
    */
   wireDownChannel?(actor: PlatformActorId): Promise<WireDownChannelRecord | null>;
+  /**
+   * K-70: the fleet walk's rows that the last confirming walk is judged from (`WireWalkPassRecord`),
+   * newest first, at most `limit` (1 to `WIRE_WALK_PASSES_READ_MAX`, else a `RangeError`). Read from
+   * their own record, which keeps every pass that is not a dry run since the newest row the judgement
+   * stops at, never from the admin log, which may keep only a window. Access-logged (K-24).
+   */
+  wireWalkPasses?(actor: PlatformActorId, limit: number): Promise<WireWalkPassRecord[]>;
   /**
    * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
    * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
