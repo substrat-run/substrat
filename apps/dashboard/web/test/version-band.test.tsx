@@ -190,6 +190,24 @@ describe('the version band', () => {
     expect(window.location.pathname).toMatch(/\/apps\/app-a\/overview$/);
   });
 
+  it('does not carry one app’s unconfirmed versions over to the next, whose read fails', async () => {
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockImplementation(async ({ scopeId }) => {
+      if (scopeId !== 'app-a') throw new Error('unreachable');
+      return { ...series, runsProdHead: false, liveAtStart: undefined };
+    });
+    const apps = requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow, { app_scope_id: 'app-b', name: 'App B' } as AppRow]);
+    const show = (scopeId: string) =>
+      act(async () =>
+        root.render(
+          <Pulse teamId="team-a" apps={apps} scopeId={scopeId} hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
+        ),
+      );
+    await show('app-a');
+    expect(container.textContent).toContain('No versions named');
+    await show('app-b');
+    expect(container.textContent).not.toContain('No versions named');
+  });
+
   it('leaves out what was over before the overview window opened', async () => {
     // A preset window starts at now − hours; the read collects markers from the bucket
     // boundary before that, so both go-lives and the push here are older than the window.

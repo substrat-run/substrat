@@ -152,6 +152,7 @@ export function Pulse({
     setSeries(null);
     setMarkers([]);
     setLiveAtStart(undefined);
+    setRunsProdHead(undefined);
     setPicked(null);
     setOverlays(undefined);
     setChartError(false);
