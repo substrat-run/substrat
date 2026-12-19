@@ -110,7 +110,8 @@ describe('the credential form', () => {
       'a refusal',
       { kind: 'refused', refusal: 'connect_credential_refused', status: 422, location: 'https://files.acme.example/settings?error=connect_credential_refused' },
       422,
-      'did not accept this key',
+      // #4846: the provider may never have been asked, so the page blames neither it nor the key.
+      'The check of what you typed did not pass',
     ],
   ] as const)('answers %s with a page linking back to the app, never a redirect, and no referrer', async (_what, answer, status, says) => {
     const res = connectCredentialResponse(answer, { requestId, token });
