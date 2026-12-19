@@ -59,6 +59,19 @@ export interface FortnoxMockSupplierInvoice {
   attested?: boolean;
 }
 
+/** A file connected directly to a voucher, as `voucherfileconnections` lists it, with its archive bytes. */
+export interface FortnoxMockVoucherFile {
+  FileId: string;
+  Name: string;
+  VoucherSeries: string;
+  VoucherNumber: string;
+  /** The financial year's `Id`, as Fortnox numbers it. */
+  VoucherYear: number;
+  VoucherDescription?: string;
+  bytes: Uint8Array;
+  contentType?: string;
+}
+
 /** Fortnox's error envelope, with the code a real answer carries. */
 const fortnoxError = (message: string, code: number) => ({ ErrorInformation: { error: 1, message, code } });
 
@@ -150,6 +163,29 @@ export class FortnoxMock {
   }
 
   private readonly supplierInvoices = new Map<string, FortnoxMockSupplierInvoice>();
+  /** Files connected to vouchers, by `FileId`. */
+  private readonly voucherFiles = new Map<string, FortnoxMockVoucherFile>();
+  /** Files once connected to a voucher and disconnected since: still in the company's archive. */
+  private readonly archivedVoucherFiles = new Map<string, FortnoxMockVoucherFile>();
+  /** Voucher files per page of `voucherfileconnections`, so a test can make the list span pages. */
+  voucherFilePageSize = 500;
+
+  /** Connect a file to a voucher, or move it to another, as attaching a scan in Fortnox does. */
+  setVoucherFile(file: FortnoxMockVoucherFile): void {
+    this.voucherFiles.set(file.FileId, file);
+    this.archivedVoucherFiles.delete(file.FileId);
+  }
+
+  /**
+   * Disconnect a file from its voucher. It stays in the archive, as Fortnox keeps it, unless
+   * `fromArchive` says it was deleted there too, which a read then answers 404 for.
+   */
+  removeVoucherFile(fileId: string, fromArchive = false): void {
+    const file = this.voucherFiles.get(fileId);
+    this.voucherFiles.delete(fileId);
+    if (file && !fromArchive) this.archivedVoucherFiles.set(fileId, file);
+    if (fromArchive) this.archivedVoucherFiles.delete(fileId);
+  }
 
   /** REST requests still to be answered 429 with `Retry-After: 2`, counting down. */
   rateLimitNext = 0;
@@ -304,11 +340,34 @@ export class FortnoxMock {
         SupplierInvoiceFileConnections: files.map((f) => ({ FileId: f.FileId, Name: f.Name, SupplierInvoiceNumber: number })),
       });
     }
+    if (url.pathname.endsWith('/voucherfileconnections')) {
+      if (this.deniedScopes.includes('connectfile')) return this.json({ ErrorInformation: { message: 'no access to scope' } }, 403);
+      const query = new URLSearchParams(url.search.slice(1));
+      const year = query.get('voucheryear');
+      const page = Number(query.get('page') ?? 1);
+      const size = Math.min(Number(query.get('limit') ?? 100), this.voucherFilePageSize);
+      const matching = [...this.voucherFiles.values()].filter((f) => year === null || String(f.VoucherYear) === year);
+      return this.json({
+        MetaInformation: { '@TotalPages': Math.max(1, Math.ceil(matching.length / size)), '@CurrentPage': page },
+        VoucherFileConnections: matching.slice((page - 1) * size, page * size).map((f) => ({
+          '@url': `${this.apiBase}/voucherfileconnections/${f.FileId}`,
+          FileId: f.FileId,
+          Name: f.Name,
+          VoucherDescription: f.VoucherDescription ?? '',
+          VoucherNumber: f.VoucherNumber,
+          VoucherSeries: f.VoucherSeries,
+          VoucherYear: f.VoucherYear,
+        })),
+      });
+    }
     const archiveMatch = /\/archive\/([^/?]+)$/.exec(url.pathname);
     if (archiveMatch) {
       if (this.deniedScopes.includes('archive')) return this.json({ ErrorInformation: { message: 'no access to scope' } }, 403);
       const fileId = decodeURIComponent(archiveMatch[1]!);
-      const file = [...this.supplierInvoices.values()].flatMap((e) => e.files ?? []).find((f) => f.FileId === fileId);
+      const file =
+        [...this.supplierInvoices.values()].flatMap((e) => e.files ?? []).find((f) => f.FileId === fileId) ??
+        this.voucherFiles.get(fileId) ??
+        this.archivedVoucherFiles.get(fileId);
       if (!file) return this.json({ ErrorInformation: { message: 'no such file' } }, 404);
       return {
         ok: true,

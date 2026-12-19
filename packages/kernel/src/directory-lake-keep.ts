@@ -262,7 +262,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   revokeConnection: both(['status'], ['id', 'provider', 'status', 'revokedAt']),
   bindConnectionScope: after(
     ...PHASE, 'connectionId', 'provider', 'operation', 'permission', 'kind', 'form', 'years', 'firstPass', 'writeback.read',
-    'writeback.record', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
+    'writeback.record', 'voucherFiles.operation', 'currency', 'window.fromYear', 'window.toYear', 'horizonYears', 'requestedBy',
   ),
   mintConnectLink: after('id', 'provider', 'createdBy', 'expiresAt'),
   revokeConnectLink: both(['status'], LINK),

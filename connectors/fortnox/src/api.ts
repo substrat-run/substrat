@@ -243,6 +243,22 @@ const fortnoxSupplierInvoiceFile = z.object({
 });
 export type FortnoxSupplierInvoiceFile = z.infer<typeof fortnoxSupplierInvoiceFile>;
 
+/**
+ * One file connected directly to a voucher, as `GET /3/voucherfileconnections` lists it: a scanned
+ * receipt on a manual voucher, which no supplier invoice carries. The fields are the published
+ * spec's (read 2026-12-14). Its `VoucherYear` is Fortnox's number for the financial year, which the
+ * caller already knows, since it asked for one year.
+ */
+const fortnoxVoucherFileConnection = z.object({
+  /** The id `GET /3/archive/{id}` reads the bytes by. */
+  FileId: z.string().min(1),
+  Name: fortnoxText(),
+  VoucherDescription: fortnoxText(),
+  VoucherNumber: fortnoxNumber,
+  VoucherSeries: z.string().min(1),
+});
+export type FortnoxVoucherFileConnection = z.infer<typeof fortnoxVoucherFileConnection>;
+
 /** How many list entries one `GET /3/supplierinvoices` page asks for — Fortnox's maximum. */
 const LIST_LIMIT = 500;
 
@@ -659,6 +675,26 @@ export class FortnoxApi {
       `/supplierinvoicefileconnections?supplierinvoicenumber=${encodeURIComponent(givenNumber)}`,
     )) as { SupplierInvoiceFileConnections?: unknown };
     return z.array(fortnoxSupplierInvoiceFile).parse(raw.SupplierInvoiceFileConnections ?? []);
+  }
+
+  /**
+   * Every file connected directly to a voucher of one financial year, by Fortnox's number for the
+   * year. Needs the `connectfile` scope. The spec names no paging for this list, so a page count is
+   * followed when Fortnox states one, and one page is read when it does not.
+   */
+  async voucherFileConnections(financialYearId: number): Promise<FortnoxVoucherFileConnection[]> {
+    const page = z.object({
+      MetaInformation: z.object({ '@TotalPages': z.number() }).optional(),
+      VoucherFileConnections: z.array(fortnoxVoucherFileConnection).default([]),
+    });
+    const files: FortnoxVoucherFileConnection[] = [];
+    for (let current = 1, total = 1; current <= total; current += 1) {
+      const query = `voucheryear=${financialYearId}&limit=${LIST_LIMIT}&page=${current}`;
+      const parsed = page.parse(await this.getJson(`/voucherfileconnections?${query}`));
+      files.push(...parsed.VoucherFileConnections);
+      total = parsed.MetaInformation?.['@TotalPages'] ?? 1;
+    }
+    return files;
   }
 
   /**

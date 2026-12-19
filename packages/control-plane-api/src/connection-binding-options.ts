@@ -33,6 +33,8 @@ export function connectionBindingOptions(provider: string, connection?: { releas
             .object({ read: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/), record: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/) })
             .strict()
             .optional(),
+          // The vertical's operation the files connected directly to vouchers land through. Absent, none are read.
+          voucherFiles: z.object({ operation: z.string().regex(/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_-]+$/) }).strict().optional(),
         })
         .strict();
     case 'planima':
@@ -64,12 +66,13 @@ export function connectionBindingOptions(provider: string, connection?: { releas
  * row before anything is granted. Kept apart from the schema because the doors `extend` and
  * `strip` it, which a refinement would not survive.
  */
-export function bindingOptionsRefusal(provider: string, options: { kind?: string | null; form?: string | null; years?: unknown; firstPass?: unknown; writeback?: unknown }): string | undefined {
+export function bindingOptionsRefusal(provider: string, options: { kind?: string | null; form?: string | null; years?: unknown; firstPass?: unknown; writeback?: unknown; voucherFiles?: unknown }): string | undefined {
   if (provider !== 'fortnox') return undefined;
   if (options.form != null && (options.kind ?? 'ledger') !== 'ledger') return `form applies to a ledger binding, not to '${options.kind}'`;
   if (options.years != null && options.form !== 'sie') return "years applies to a binding with form 'sie': the summary form lands the current year";
   if (options.firstPass != null && options.kind !== 'supplier-invoice') return `firstPass applies to a supplier-invoice binding, not to '${options.kind ?? 'ledger'}'`;
   if (options.writeback != null && options.kind !== 'supplier-invoice') return `writeback applies to a supplier-invoice binding, not to '${options.kind ?? 'ledger'}'`;
+  if (options.voucherFiles != null && options.kind !== 'supplier-invoice') return `voucherFiles applies to a supplier-invoice binding, not to '${options.kind ?? 'ledger'}'`;
   return undefined;
 }
 

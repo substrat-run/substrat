@@ -96,6 +96,14 @@ describe('connector registry', () => {
     // What the binding holds and the call leaves out is kept, for an invoice binding and a SIE one.
     const configured = { ...invoice, firstPass: 'all', writeback };
     expect(options({ kind: 'supplier-invoice' }, configured)).toEqual({ kind: 'supplier-invoice', firstPass: 'all', writeback });
+    // A voucher's own files: an invoice binding's alone, named by one operation, and kept like the others.
+    const voucherFiles = { operation: 'vouchers/record-files' };
+    expect(options({ kind: 'supplier-invoice', voucherFiles })).toEqual({ kind: 'supplier-invoice', voucherFiles });
+    expect(() => options({ voucherFiles })).toThrow("voucherFiles applies to a supplier-invoice binding, not to 'ledger'");
+    expect(() => options({ kind: 'supplier-invoice', voucherFiles: { operation: 'not an operation' } })).toThrow();
+    expect(() => options({ kind: 'supplier-invoice', voucherFiles: { operation: 'vouchers/record-files', extra: 1 } })).toThrow();
+    const withVoucherFiles = { ...invoice, voucherFiles };
+    expect(options({ kind: 'supplier-invoice' }, withVoucherFiles)).toEqual({ kind: 'supplier-invoice', voucherFiles });
     const sie = { scopeId: 'scope', operation: 'ledger/record-file', permission: 'ledger:record', form: 'sie', years: 3 };
     expect(options(undefined, sie)).toEqual({ form: 'sie', years: 3 });
     expect(options({ years: 'all' }, sie)).toEqual({ form: 'sie', years: 'all' });

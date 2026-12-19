@@ -1783,11 +1783,18 @@ export function connectionBindersFor(env: ConnectorEnv): Record<string, Connecti
               years?: 'all' | number;
               firstPass?: 'all' | number;
               writeback?: { read: string; record: string };
+              voucherFiles?: { operation: string };
             };
             // An option the binding holds and the call leaves out is kept, as every other provider's
             // merge keeps it. Kind is not: a kind left out is `ledger`, and a change of kind is refused.
             const held = current as
-              | { form?: 'summary' | 'sie'; years?: 'all' | number; firstPass?: 'all' | number; writeback?: { read: string; record: string } }
+              | {
+                  form?: 'summary' | 'sie';
+                  years?: 'all' | number;
+                  firstPass?: 'all' | number;
+                  writeback?: { read: string; record: string };
+                  voucherFiles?: { operation: string };
+                }
               | undefined;
             const ledger = (parsed.kind ?? 'ledger') === 'ledger';
             const form = parsed.form ?? (ledger ? held?.form : undefined);
@@ -1797,6 +1804,7 @@ export function connectionBindersFor(env: ConnectorEnv): Record<string, Connecti
               years: parsed.years ?? (form === 'sie' ? held?.years : undefined),
               firstPass: parsed.firstPass ?? (ledger ? undefined : held?.firstPass),
               writeback: parsed.writeback ?? (ledger ? undefined : held?.writeback),
+              voucherFiles: parsed.voucherFiles ?? (ledger ? undefined : held?.voucherFiles),
             };
             const refusal = bindingOptionsRefusal(c.provider, next) ?? bindingChangeRefusal(c.provider, current as { kind?: string } | undefined, parsed);
             if (refusal) throw new Error(refusal);
