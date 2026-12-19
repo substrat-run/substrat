@@ -814,8 +814,11 @@ tenant-facing surface (the dashboard's permissions view) display the declared su
 without a hardcoded copy. Deliberately *not* a mutable "current permissions" table (a
 second source of truth for a code-declared fact) and *not* a self-describe endpoint on
 running apps (a build-time fact should not be a runtime question). On an
-opaque-bundle push the registry is pusher-claimed exactly as the digest is
-(self-serve-deploy.md §3) — verified only under the controlled build.
+opaque-bundle push the registry is pusher-claimed (self-serve-deploy.md §3) — verified only
+under the controlled build. The digest is not: the control plane computes it from the registry it
+was sent and stores that one, so the digest a promote compares and the registry a review shows are
+of the same surface. A digest sent with another value is replaced, and the push answers a warning.
+A version published with no registry gets a digest no other version has, so its promote always asks.
 
 That leaves the console the **runtime half**, which the artifact structurally cannot cover:
 capability **grants** (per-principal, per-entity, minted with random ULIDs — only their

@@ -1,4 +1,4 @@
-import { migrationDigestOf } from '@substrat-run/contracts';
+import { migrationDigestOf, permissionDigestOf } from '@substrat-run/contracts';
 
 /**
  * #2339: the control plane derives a version's migration digest from the migrations it stores,
@@ -19,12 +19,13 @@ async function derived(manifest: Record<string, unknown>, tag: string): Promise<
   return { migrations, digest: await migrationDigestOf({ doClasses, migrations }) };
 }
 
-/** A deploy manifest whose `digests.migration` tag is turned into a held migration set. */
+/** A deploy manifest whose `digests.migration` tag is turned into a held migration set, sent with the permission digest its registry has. */
 export async function heldManifest<M extends Record<string, unknown>>(manifest: M): Promise<M> {
   const digests = manifest.digests as Record<string, unknown> | undefined;
   if (typeof digests?.migration !== 'string') return manifest;
   const { migrations, digest } = await derived(manifest, digests.migration);
-  return { ...manifest, migrations, digests: { ...digests, migration: digest } };
+  const permission = manifest.registry ? await permissionDigestOf(manifest.registry) : digests.permission;
+  return { ...manifest, migrations, digests: { ...digests, permission, migration: digest } };
 }
 
 /** A `publishVersion` input whose `migrationDigest` tag is turned into a held migration set. */

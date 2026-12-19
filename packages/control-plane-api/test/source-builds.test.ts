@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { submittedSourceBytes } from '../src/source-builds.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
@@ -35,7 +35,7 @@ describe('platform source releases', () => {
         version: input.version, entry: 'worker.js', compatibilityDate: '2026-06-01',
         doClasses: [], bindings: [], migrations: [],
         registry: { permissions: [], roles: [], entityGrants: [] },
-        digests: { manifest: 'manifest', permission: 'permission', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
+        digests: { manifest: 'manifest', permission: await permissionDigestOf({ permissions: [], roles: [], entityGrants: [] }), migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
         build: { id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' },
       }));
       form.set('worker.js', new Blob(['export default {fetch(){return new Response("built")}}'], { type: 'application/javascript+module' }), 'worker.js');

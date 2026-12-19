@@ -101,6 +101,7 @@ import {
   bindAcknowledgement,
   rebindAcknowledgement,
   provisionableJurisdiction,
+  permissionDigestOf,
   publishVersionInput,
   queryScopeInput,
   readScopeTableInput,
@@ -417,6 +418,7 @@ import {
   assertSandboxContract,
   verticalUploadBindings,
   migrationsDigestBindings,
+  storedPermissionDigest,
   scopeWorkBindings,
   servedOutboundBindings,
   relayImportsBindings,
@@ -14144,6 +14146,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
     input.verticalSlug = slug;
+    let sentRegistry: unknown;
     let scopeStores: readonly ScopeStoreNeed[] = [];
     // `manifestJson` is a string the schema cannot look inside, and every reader parses it
     // with `storedDeployManifest` and 500s on a row it refuses: the per-version reads below
@@ -14203,9 +14206,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
       scopeStores = checked.data.scopeStores;
+      sentRegistry = (raw as { registry?: unknown }).registry;
       const broken = await boundUseRefusal(c, slug, input.manifestJson);
       if (broken) return broken;
     }
+    input.permissionDigest = await storedPermissionDigest(input.id, sentRegistry);
     // #2210: publishing records the version's store bindings for the whole vertical's lifecycle
     // (backup, wipe, erasure, the meter), so its store scripts are put in place first, as a push
     // does: a driver with no approved release refuses here, and nothing is published. The publish is
@@ -16568,6 +16573,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       id: 'push', migrationDigest: manifest.digests.migration, manifestJson: JSON.stringify(manifest),
       migrations: manifest.migrations ?? null,
     });
+    const permissionDigest = await permissionDigestOf((parsed as { registry: unknown }).registry);
 
     // The workspace this push is FOR — the project's pin (package.json `substrat.tenant`),
     // sent by the CLI alongside the bundle. The pin is intent, and intent is honored or
@@ -17001,7 +17007,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         verticalSlug: slug,
         version: manifest.version,
         manifestDigest: manifest.digests.manifest,
-        permissionDigest: manifest.digests.permission,
+        permissionDigest,
         migrationDigest: manifest.digests.migration,
         deploymentRef,
         bundleDigest,
@@ -17009,7 +17015,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
         // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...stored, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
+        manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
           platformBrokerSweepHandOff: sweepHandOff.supply }),
       });
       return { wire };
@@ -17030,6 +17036,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (importSpelling) warnings.push(importSpelling);
     const startup = startupHeapWarning(built?.startupHeapMB);
     if (startup) warnings.push(startup);
+    if (manifest.digests.permission !== permissionDigest) {
+      warnings.push(
+        `the permission digest this push sent (${manifest.digests.permission}) is not the digest of the permission registry it carries; ` +
+          `the version is stored with the registry's own (${permissionDigest}), which a promote compares`,
+      );
+    }
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
