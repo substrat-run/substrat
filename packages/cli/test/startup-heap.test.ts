@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installFakeWrangler } from './fake-wrangler.js';
 import { pushRun, vertical } from './push-harness.js';
@@ -35,6 +36,23 @@ describe.skipIf(!existsSync(childPath))('the startup memory of a built worker', 
   it('answers no number for a bundle that throws, or that never finishes starting', async () => {
     await expect(measured(`throw new Error('no table');`)).rejects.toThrow(/did not import \(exit 1\).*no table/s);
     await expect(measured('for (;;);', 500)).rejects.toThrow('no answer in 0.5 s');
+  });
+
+  // `tools/worker-startup.mjs --bundle` takes one from a shell. A path cannot be relative across Windows drives.
+  it.skipIf(process.platform === 'win32')('reads a relative path from the caller, not from where the child runs', async () => {
+    const path = relative(process.cwd(), bundle('export default {};'));
+    await expect(measureStartupHeapMB(path, { childPath, timeoutMs: 20_000 })).resolves.toEqual(expect.any(Number));
+  });
+
+  it.skipIf(process.platform === 'win32')('rejects, and leaves the build running, on a host with no descriptor left for the child', () => {
+    const script = `
+      import { openSync, writeSync } from 'node:fs';
+      const { measureStartupHeapMB } = await import(${JSON.stringify(new URL('../dist/startup-heap.js', import.meta.url).href)});
+      try { for (;;) openSync('/dev/null'); } catch {}
+      await measureStartupHeapMB('/worker.js').catch((e) => writeSync(1, 'rejected ' + e.code));
+      setTimeout(() => writeSync(1, ', still running'), 50);`;
+    const run = spawnSync('/bin/sh', ['-c', 'ulimit -n 64; exec "$0" --input-type=module -e "$1"', process.execPath, script], { encoding: 'utf8', env: {} });
+    expect(run.stdout, run.stderr).toBe('rejected EMFILE, still running');
   });
 
   it('is part of a release whose build asks for it, and a bundle it cannot import still builds', () => {

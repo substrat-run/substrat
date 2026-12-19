@@ -21135,7 +21135,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'conflict', `version '${taken.version.version}' of '${slug}' is already published, by another build (version id ${taken.version.id}); push again under another version, or bind that one`);
     }
     if (taken) {
-      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+      // The first answer may be what was lost, so what the build itself measured is said again.
+      const startup = startupHeapWarning(built.startupHeapMB);
+      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, ...(startup ? { warnings: [startup] } : {}), replayed: true }, 200);
     }
     return publishRelease(c, form, { bare: slug, built, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });

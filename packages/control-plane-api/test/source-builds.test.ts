@@ -427,7 +427,7 @@ describe('platform source releases', () => {
         form.set('manifest', JSON.stringify({ ...manifest, build: { ...manifest.build, id: opts.builtBy } }));
         result.usage = { ...result.usage!, buildId: opts.builtBy };
       }
-      form.set('buildResult', JSON.stringify(result));
+      form.set('buildResult', JSON.stringify({ ...result, startupHeapMB: 77.4 }));
       form.set('tenant', opts.tenant ?? tenant);
       form.set('requestedVersion', '1.0.0');
       return app.request(`/verticals/${encodeURIComponent('acme/demo')}/builds/${opts.buildId ?? 'build-1'}/release`, { method: 'POST', headers: opts.headers ?? asStaff, body: form });
@@ -440,10 +440,12 @@ describe('platform source releases', () => {
     expect(deploy).toHaveBeenCalledOnce();
     expect(JSON.parse((await host.admin.versionManifest(staff, 'acme/demo', published.id))!).build.id).toBe('build-1');
 
-    // The builder repeats a hand-over whose answer it lost: the same version, no second upload or bill.
+    expect(published.warnings).toEqual([expect.stringMatching(/holds 77 MB/)]);
+
+    // The builder repeats a hand-over whose answer it lost: the same version and startup warning, no second upload or bill.
     const again = await handOver();
     expect(again.status).toBe(200);
-    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true });
+    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true, warnings: published.warnings });
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
 
