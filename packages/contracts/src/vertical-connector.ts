@@ -201,6 +201,16 @@ export const VERTICAL_CONNECTOR_BINDING_PREFIX = 'vc:binding:';
 /** The connector-state prefix the vertical's own state lives under (§6.2). */
 export const VERTICAL_CONNECTOR_STATE_PREFIX = 'vc:state:';
 
+/**
+ * The connector-state key holding the host a person typed in for this connection on one of the platform's
+ * own surfaces (D-98, #4846). A call is opened for the address in the credential only while the two name
+ * one host, so an address an app stored itself, before its version declared the field, opens nothing. The
+ * platform's alone, as a binding is: no call carries it and no answer writes it.
+ */
+export const VERTICAL_CONNECTOR_HOST_KEY = 'vc:host';
+export const verticalConnectorHost = z.object({ host: z.string().min(1), typedAt: z.string().min(1) }).strict();
+export type VerticalConnectorHost = z.infer<typeof verticalConnectorHost>;
+
 export function verticalConnectorBindingKey(scopeId: string): string {
   return `${VERTICAL_CONNECTOR_BINDING_PREFIX}${scopeId}`;
 }

@@ -94,6 +94,14 @@ describe('the credential form', () => {
     expect(namespaced).toContain('own connector');
   });
 
+  it.each([['missing', 'not marked optional'], ['address', 'starting with https://']] as const)('says what to type again for a form sent back as %s', async (error, says) => {
+    const form = { kind: 'form' as const, provider: 'files.store', label: 'Files', fields: [{ key: 'endpoint', label: 'Address', secret: false }] };
+    const res = connectCredentialResponse({ ...form, error }, { requestId, token });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(says);
+    expect(await connectCredentialResponse(form, { requestId, token }).text()).not.toContain(says);
+  });
+
   it('answers an unexpected submission failure as unconfirmed, never as nothing stored', async () => {
     const res = connectCredentialUnconfirmed();
     expect(res.status).toBe(503);

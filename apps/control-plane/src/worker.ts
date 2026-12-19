@@ -474,6 +474,7 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
+import { typedHostDoorFor } from './typed-hosts.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -2073,6 +2074,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
+  /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
+  SUBSTRAT_PLATFORM_DOMAINS?: string;
+  CONNECTION_TYPED_HOSTS?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -7651,7 +7655,12 @@ export default {
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
         declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
         // Proven: the request was read out of the scope's own journal.
-        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, connectionUpsertOptionsFor(env, waitUntil, true)),
+        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
+          ...connectionUpsertOptionsFor(env, waitUntil, true),
+          // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
+          // server calls, is given none, so it is refused for a connector that declares such an address.
+          typedHosts: typedHostDoorFor(env),
+        }),
       };
     };
     const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
@@ -8295,6 +8304,8 @@ export default {
         verticalConnectorInspector: (provider, context) =>
           verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR), provider, context),
         verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+        // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
+        typedHosts: typedHostDoorFor(env),
         // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.

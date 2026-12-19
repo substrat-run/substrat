@@ -134,6 +134,38 @@ await ctx.fetch('https://api.docbox.example/v1/documents', {
 The platform takes the reference off, adds the credential in place of any header of that name you set
 yourself, and sends the request without following a redirect.
 
+## Reaching a server only your customer can name
+
+Some customers run the server themselves, such as their own file storage, so you cannot list its host in
+`substrat.outbound`. Say `reaches: true` on the field that holds its address:
+
+```ts
+{ key: 'endpoint', label: 'Address', secret: false, reaches: true, placeholder: 'https://files.example.com' },
+{ key: 'secretKey', label: 'Secret key', secret: true, sentTo: { hosts: [] } },
+```
+
+A call for that connection may then reach that one host, beside the hosts your version declares. No other
+connection and no other request your app makes gets it.
+
+::: warning Not switched on yet
+On the hosted platform the address is checked and saved, but no call reaches it yet. A local run with
+`devConnectorPlatform` does reach it.
+:::
+
+- **One field, required and not secret.** A push refuses anything else.
+- **The address is `https://`, on port 443, with a public name.** An IP address, a private name and the
+  platform's own hosts are refused, also in a local run.
+- **A person types it in**, on the dashboard or on the form a `connect-credential` request opens. Your own
+  server may not send a connection for such a connector: `/internal/connections/upsert` answers `403`.
+- **Changing it means typing everything in again.** Nothing of the old credential is kept.
+- **A connection made before you added `reaches`** works as it did, and reaches the address only after a
+  person has typed it in again.
+- **20 new addresses an hour** for one team, all its apps together.
+- **Your secret is not sent there.** `sentTo` names hosts you declare, so this fits a connector that signs
+  its requests with the key, as S3 storage does, and not one that sends the key itself.
+
+Adding `reaches` is a change of permissions, so a promote stops until a person has approved it.
+
 A field without `injectAs` is handed to your code as before. That is the right choice for a value you
 sign with, put in a URL or a body, or trade for a token, and the install review then says that your app
 sees this credential. One connector can have both kinds of field.

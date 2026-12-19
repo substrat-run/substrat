@@ -393,7 +393,7 @@ import { chooseScopeConnection, readScopeConnectionChoice } from './connection-c
 import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
-import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
@@ -1524,6 +1524,11 @@ export interface ControlPlaneApiOptions {
    * from (`VerticalConnectorDeclarationOf`). Absent, that route refuses a dotted provider.
    */
   verticalConnectorDeclaration?: VerticalConnectorDeclarationOf;
+  /**
+   * D-98 (#4846): what lets the tenant connection route, which a person types into, save the address of a
+   * customer's own server. Absent, a connector that declares one is refused there.
+   */
+  typedHosts?: TypedHostDoor;
   /**
    * D-81 (#3640): the connectors a version's STORED manifest declares, for the read that names the
    * running versions whose connectors bind a secret to no host. Absent, that read answers 501.
@@ -5780,6 +5785,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           accountFromProbe,
           ...withOutsideRelease(c.var.admin, c.get('actor')),
           ...(options.verticalConnectorDeclaration ? { declarationOf: options.verticalConnectorDeclaration } : {}),
+          ...(options.typedHosts ? { typedHosts: options.typedHosts } : {}),
           ...(options.onConnectionUpserted
             ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
             : {}),

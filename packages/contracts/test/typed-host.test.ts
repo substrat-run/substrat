@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { typedHostRefusal } from '../src/index.js';
+import { typedAddressHost, typedHostRefusal } from '../src/index.js';
 
 /** The rule for a host a connection's customer typed in (#4846), as the save and the exit both hold it. */
 const OWN = ['substrat.run', 'substrat.net'];
@@ -29,5 +29,24 @@ describe('typedHostRefusal', () => {
 
   it("refuses every host where the platform's own domains are not named", () => {
     expect(refusal('https://storage.example.com/', [])).toMatch(/does not name the platform's own domains/);
+  });
+});
+
+describe('typedAddressHost', () => {
+  it('answers the host of an address, whatever its path, its case or a port written out', () => {
+    expect(typedAddressHost('https://Storage.Example.com:443/bucket', OWN)).toEqual({ host: 'storage.example.com' });
+  });
+
+  it.each([
+    ['what is no address', 'storage.example.com', /write it in full/],
+    ['what the host rule refuses', 'https://console.substrat.net/', /the platform's own$/],
+    ['a user name', 'https://me@storage.example.com/', /user name or a password/],
+    ['a password', 'https://:hunter2@storage.example.com/', /user name or a password/],
+    ['a query', 'https://storage.example.com/?sig=hunter2', /'\?' or a '#'/],
+    ['a fragment', 'https://storage.example.com/#hunter2', /'\?' or a '#'/],
+  ])('refuses %s, repeating nothing but the host', (_, address, message) => {
+    const refused = typedAddressHost(address, OWN);
+    expect(refused).toEqual({ refused: expect.stringMatching(message) });
+    expect(JSON.stringify(refused)).not.toContain('hunter2');
   });
 });

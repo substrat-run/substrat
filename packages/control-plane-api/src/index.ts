@@ -25,7 +25,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -51,7 +51,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
-export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, VerticalConnectorDeclarationOf } from './connection-relay.js';
+export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
   verifyConnectState,

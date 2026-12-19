@@ -31,8 +31,13 @@ export const MAIL_QUOTA_ALERT_SHARE = APP_MAIL_SHARE;
 const HOUR_MS = 60 * 60_000;
 const HOURS_KEY = 'hours';
 const ALERTED_KEY = 'alerted';
+const ATTEMPTS_KEY = 'attempts';
 
-/** One object for the deployment: mails taken per hour, a day back and no further. */
+/**
+ * One object for the deployment: mails taken per hour, a day back and no further. An object of its own
+ * also counts one team's tries of new addresses ({@link MailQuotaDO.attempt}, `typed-hosts.ts`): the
+ * class is the platform's small counter by name, and a second one would be a second class to migrate.
+ */
 export class MailQuotaDO extends DurableObject {
   /** Takes a place unless `line` are taken already, and answers the hour it was taken in, or null. */
   async take(line: number | null, now: number = Date.now()): Promise<number | null> {
@@ -61,6 +66,14 @@ export class MailQuotaDO extends DurableObject {
   async release(hour: number): Promise<void> {
     const hours = await this.#hours();
     if (hours[hour]) await this.ctx.storage.put(HOURS_KEY, { ...hours, [hour]: hours[hour] - 1 });
+  }
+
+  /** D-98 (#4846): counts an attempt unless `line` were made in the last `windowMs`. False: not counted, and not to be made. */
+  async attempt(line: number, windowMs: number, now: number = Date.now()): Promise<boolean> {
+    const made = ((await this.ctx.storage.get<number[]>(ATTEMPTS_KEY)) ?? []).filter((at) => at > now - windowMs);
+    if (made.length >= line) return false;
+    await this.ctx.storage.put(ATTEMPTS_KEY, [...made, now]);
+    return true;
   }
 
   async #hours(): Promise<Record<string, number>> {

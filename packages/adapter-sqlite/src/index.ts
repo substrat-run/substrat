@@ -16519,6 +16519,7 @@ export class SqliteScopeHost implements ScopeHost {
             externalAccountRef: input.externalAccountRef ?? null,
             createdBy: input.createdBy ?? actor,
             ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
+            ...(input.typedHost ? { typedHost: input.typedHost } : {}),
           },
         );
         });
@@ -16617,7 +16618,7 @@ export class SqliteScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string },
+        opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } },
       ) => {
         const row = this.connectionRow(id);
         const sealed = await this.secretBox.seal(JSON.stringify(connectionSecret.parse(secret)));
@@ -16646,13 +16647,14 @@ export class SqliteScopeHost implements ScopeHost {
           actor,
           'updateConnectionSecret',
           { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
-          null,
+          opts?.typedHost ? { typedHost: opts.typedHost.from } : null,
           {
             id,
             provider: row.provider,
             rotatedAt: now,
             expiresAt: expiresAt === undefined ? row.expires_at : expiresAt,
             ...(opts?.rotatedBy ? { rotatedBy: opts.rotatedBy } : {}),
+            ...(opts?.typedHost ? { typedHost: opts.typedHost.to } : {}),
           },
         );
         });

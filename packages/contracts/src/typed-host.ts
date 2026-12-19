@@ -35,3 +35,22 @@ export function typedHostRefusal(url: TypedHostUrl, platformDomains: readonly st
   if (host.startsWith('*.') || !outboundHost.safeParse(host).success) return `'${host}' is not a public host name`;
   return null;
 }
+
+/**
+ * The host of an address as it was typed, or why it may not be saved: {@link typedHostRefusal}, and an
+ * address holding no sign-in, query or fragment, which an address of a server has no use for and a
+ * pasted one can hide a secret in. The refusal never repeats what was typed but its host.
+ */
+export function typedAddressHost(address: string, platformDomains: readonly string[]): { host: string } | { refused: string } {
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    return { refused: 'this is not an address: write it in full, such as https://files.example.com' };
+  }
+  const refused = typedHostRefusal(url, platformDomains);
+  if (refused !== null) return { refused };
+  if (url.username !== '' || url.password !== '') return { refused: 'the address may not hold a user name or a password' };
+  if (url.search !== '' || url.hash !== '') return { refused: "the address may not hold a '?' or a '#'" };
+  return { host: url.hostname };
+}

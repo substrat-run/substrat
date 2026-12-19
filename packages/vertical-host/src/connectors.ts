@@ -538,6 +538,8 @@ export interface OutboundHold {
   hosts: readonly string[];
   /** The vertical's slug, named in the refusal as the egress worker names it. */
   slug: string | null;
+  /** D-98 (#4846): the host this one call's customer typed in, admitted beside `hosts` over https on its own port. */
+  connectionHost?: string;
 }
 
 /**
@@ -553,8 +555,10 @@ export interface OutboundHold {
 export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike {
   return async (input, init) => {
     // A URL that does not parse cannot be sent: the runtime's fetch throws before any egress.
-    const hostname = new URL(input).hostname.toLowerCase();
+    const { hostname: named, protocol, port } = new URL(input);
+    const hostname = named.toLowerCase();
     if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
+    if (hostname === hold.connectionHost && protocol === 'https:' && port === '') return fetch(input, init);
     return undeclaredOutboundRefusal(hostname, hold.slug) as unknown as ConnectorResponse;
   };
 }
@@ -584,6 +588,8 @@ export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['hos
 export interface LocalConnectorTarget {
   slug: string;
   hosts: readonly string[];
+  /** D-98 (#4846): the host this connection's customer typed in, as the platform's target carries it. */
+  connectionHost?: string;
   /** The tenant the call is for, as the platform's target carries it: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
   tenantId?: string;
   /** The scope a scoped call is for, `null` for a connection-level one: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
@@ -624,7 +630,7 @@ export function localConnectorCalls(options: LocalConnectorCallsOptions): LocalC
   return async (target, request) => {
     const path = isConnectionLevelConnectorRole(request.role) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
     const sent = options.fetchFor ? options.fetchFor(target) : network;
-    const env: LocalEnv = { fetch: heldToOutbound(sent, { hosts: target.hosts, slug: target.slug }) };
+    const env: LocalEnv = { fetch: heldToOutbound(sent, { hosts: target.hosts, slug: target.slug, ...(target.connectionHost === undefined ? {} : { connectionHost: target.connectionHost }) }) };
     const response = await app.request(
       path,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },

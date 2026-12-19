@@ -138,6 +138,8 @@ export const createConnectionInput = z.object({
   createdBy: z.string().min(1).optional(),
   /** The owning scope (#2732, {@link connection}). Omitted ⇒ tenant-owned, as before. */
   ownerScopeId: scopeId.optional(),
+  /** The host of the address its customer typed in (D-98, #4846), for the audit entry alone: never the address. */
+  typedHost: z.string().min(1).optional(),
 });
 export type CreateConnectionInput = z.input<typeof createConnectionInput>;
 
