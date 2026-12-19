@@ -15429,6 +15429,9 @@
                         "versionId"
                       ],
                       "additionalProperties": false
+                    },
+                    "runsProdHead": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -15863,6 +15866,9 @@
                         "versionId"
                       ],
                       "additionalProperties": false
+                    },
+                    "runsProdHead": {
+                      "type": "boolean"
                     }
                   },
                   "required": [

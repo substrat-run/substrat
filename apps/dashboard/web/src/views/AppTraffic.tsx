@@ -147,7 +147,8 @@ export function AppTraffic({
   };
   const whole = window ? { from: window.since, to: window.until } : null;
   // Each link to the logs names the version that was live for the whole of its period, if one was.
-  const spans = ready && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
+  const spans = ready?.runsProdHead && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
+  const unconfirmed = prefs.live && ready?.runsProdHead === false;
   const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(prefs.live ? spans : [], whole);
   const chosen = boxAt(boxes, picked);
   const pushes = shown ? shown.markers.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
@@ -356,7 +357,7 @@ export function AppTraffic({
                   <div ref={bandRef}>
                     {!narrow && (
                       <>
-                        <BandCaption boxes={boxes} pushes={pushes.length > 0} />
+                        <BandCaption boxes={boxes} pushes={pushes.length > 0} unconfirmed={unconfirmed} />
                         <VersionBand boxes={boxes} width={bandWidth} window={whole!} selected={chosen} onPick={setPicked} />
                       </>
                     )}
@@ -443,6 +444,7 @@ export function AppTraffic({
                 window={whole}
                 measured
                 spans={prefs.live ? spans : null}
+                unconfirmed={unconfirmed}
                 pushes={pushes}
                 migrations={migrations}
               />

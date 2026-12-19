@@ -711,6 +711,8 @@ export const trafficSeries = z.object({
   available: z.boolean(),
   /** The version prod was running when the window opened. */
   liveAtStart: z.object({ version: z.string(), versionId: z.string() }).optional(),
+  /** True = the app runs prod's newest version; only then may the history name what it ran. */
+  runsProdHead: z.boolean().optional(),
 });
 
 const flowNode = z.object({

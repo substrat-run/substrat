@@ -551,6 +551,7 @@ export interface TrafficSeries {
   bucketMinutes: number;
   available: boolean;
   liveAtStart?: { version: string; versionId: string };
+  runsProdHead?: boolean;
 }
 
 /** Every operation this app binds to HTTP, one method each. */

@@ -21,7 +21,7 @@ import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { liveSpans, logsPath } from '../lib/log-links';
 import { boxAt, within, type BandBox } from '../lib/version-band';
 import { bucketWindow } from '../lib/app-traffic';
-import { BarPanel, PeriodPanel, PushBars, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
+import { BarPanel, PeriodPanel, PushBars, UNCONFIRMED_VERSIONS, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
 import { dragWindow, type ObsQuery } from '../lib/observability-query';
 import { VERDICTS, compact, duration, errorRate } from '../lib/fleet-rows';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
@@ -79,6 +79,7 @@ interface ChartRead {
   series: TeamTrafficSeries;
   markers: ReleaseMarker[];
   liveAtStart?: ReleaseMarkerVersion | undefined;
+  runsProdHead?: boolean | undefined;
 }
 
 type ReleaseMarkerVersion = { version: string; versionId: string };
@@ -128,6 +129,7 @@ export function Pulse({
   const [series, setSeries] = useState<TeamTrafficSeries | null>(null);
   const [markers, setMarkers] = useState<ReleaseMarker[]>([]);
   const [liveAtStart, setLiveAtStart] = useState<ReleaseMarkerVersion | undefined>(undefined);
+  const [runsProdHead, setRunsProdHead] = useState<boolean | undefined>(undefined);
   // An instant inside the version period the reader chose.
   const [picked, setPicked] = useState<string | null>(null);
   const narrow = useNarrow();
@@ -159,6 +161,7 @@ export function Pulse({
       if (scopeId) {
         setMarkers(MOCK_PULSE_MARKERS);
         setLiveAtStart(MOCK_PULSE_LIVE_AT_START);
+        setRunsProdHead(true);
         setOverlays(MOCK_APP_OVERLAYS);
       }
       return;
@@ -170,6 +173,7 @@ export function Pulse({
           series: { window: t.window, series: [{ scopeId, buckets: t.buckets }], bucketMinutes: t.bucketMinutes, available: t.available },
           markers: t.markers,
           liveAtStart: t.liveAtStart,
+          runsProdHead: t.runsProdHead,
         }))
       : api.teamTraffic(teamId, { hours, ...requestWindow }).then((s) => ({ series: s, markers: [] }));
     // The overlays ride a second route, started beside the first and never awaited with
@@ -187,6 +191,7 @@ export function Pulse({
         setSeries(r.series);
         setMarkers(r.markers);
         setLiveAtStart(r.liveAtStart);
+        setRunsProdHead(r.runsProdHead);
       })
       .catch((e) => {
         if (!live) return;
@@ -265,7 +270,8 @@ export function Pulse({
   // The read marks from its first bucket's start, which can be earlier than the card's.
   const inWindow = shown.markers.filter((m) => xOf(m.at, window) !== null);
   const pushes = oneApp ? inWindow.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
-  const spans = oneApp && prefs.live ? liveSpans(markers, window, liveAtStart) : [];
+  const spans = oneApp && prefs.live && runsProdHead ? liveSpans(markers, window, liveAtStart) : [];
+  const unconfirmed = oneApp && prefs.live && runsProdHead === false;
   const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, window);
   const chosen = boxAt(boxes, picked);
   const appBuckets = series?.series.find((s) => s.scopeId === scopeId)?.buckets ?? [];
@@ -289,6 +295,7 @@ export function Pulse({
         window={window}
         measured={series?.available === true}
         spans={prefs.live ? spans : null}
+        unconfirmed={unconfirmed}
         pushes={pushes}
         migrations={migrations}
       />
@@ -433,6 +440,7 @@ export function Pulse({
           {oneApp && (
             <VersionStrip
               wentLive={inWindow.filter((m) => m.kind === 'went-live').length}
+              unconfirmed={unconfirmed}
               window={window}
               boxes={boxes}
               bandRef={bandRef}
@@ -798,6 +806,7 @@ function BusinessLine({ row, app, bucketMinutes, window, handle }: {
  */
 function VersionStrip({
   wentLive,
+  unconfirmed,
   window,
   boxes,
   bandRef,
@@ -812,6 +821,7 @@ function VersionStrip({
   onMarker,
 }: {
   wentLive: number;
+  unconfirmed: boolean;
   window: { from: string; to: string };
   boxes: BandBox[];
   bandRef: (node: HTMLElement | null) => void;
@@ -836,8 +846,9 @@ function VersionStrip({
       <span style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
         <span style={caps}>Versions</span>
         <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          {wentLive === 0 ? 'No release went live' : `${wentLive} ${wentLive === 1 ? 'release' : 'releases'} went live`}
+          {wentLive === 0 ? 'No release went' : `${wentLive} ${wentLive === 1 ? 'release' : 'releases'} went`} {unconfirmed ? 'to prod' : 'live'}
         </span>
+        {unconfirmed && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{UNCONFIRMED_VERSIONS}</span>}
         {pushes.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Small bars are pushes</span>}
       </span>
       <span />

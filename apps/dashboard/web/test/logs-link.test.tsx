@@ -47,6 +47,7 @@ it('the traffic card links to the logs of what it shows, and names the version o
     window: { since: at(0), until: at(24) },
     buckets: Array.from({ length: 24 }, (_, i) => ({ start: at(i), requests: 10, errors: 0, green: 10, yellow: 0 })),
     markers: [goLive(6, '1.1.0')],
+    runsProdHead: true,
     bucketMinutes: 60,
     available: true,
   };

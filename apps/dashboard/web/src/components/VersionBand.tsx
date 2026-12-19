@@ -182,8 +182,12 @@ export function PushBars({ pushes, buckets, bucketMinutes, window }: { pushes: s
 }
 
 /** What the band's marks mean, on the screen rather than in a tooltip. */
-export function BandCaption({ boxes, pushes }: { boxes: BandBox[]; pushes: boolean }) {
+/** Said where an app has a release history that may not be its own. */
+export const UNCONFIRMED_VERSIONS = 'No versions named: this app is not known to run prod’s latest';
+
+export function BandCaption({ boxes, pushes, unconfirmed }: { boxes: BandBox[]; pushes: boolean; unconfirmed: boolean }) {
   const words = [
+    ...(unconfirmed ? [UNCONFIRMED_VERSIONS] : []),
     // Nothing is claimed about versions where the band has none to show.
     ...(boxes.length ? ['Version that ran'] : []),
     ...(boxes.some((b) => b.spans.length > 1) ? ['a dashed box holds several close together'] : []),
@@ -231,6 +235,7 @@ export function BarPanel({
   window,
   measured,
   spans,
+  unconfirmed,
   pushes,
   migrations,
 }: {
@@ -245,6 +250,7 @@ export function BarPanel({
   measured: boolean;
   /** Null = the reader switched versions off. */
   spans: LiveSpan[] | null;
+  unconfirmed: boolean;
   pushes: string[];
   migrations: string[];
 }) {
@@ -284,7 +290,7 @@ export function BarPanel({
             {during.length > 1 ? `${during.length} versions ran then` : 'Version that ran then'}
           </h4>
           {during.length === 0 ? (
-            <p style={{ margin: '6px 0 0', color: 'var(--text-tertiary)' }}>No version is recorded as running then.</p>
+            <p style={{ margin: '6px 0 0', color: 'var(--text-tertiary)' }}>{unconfirmed ? `${UNCONFIRMED_VERSIONS}.` : 'No version is recorded as running then.'}</p>
           ) : (
             <ul tabIndex={during.length > 4 ? 0 : undefined} aria-label="Versions that ran during this bar" style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: 4 * TOUCH + 4, overflowY: 'auto' }}>
               {during.map((s) => (

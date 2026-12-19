@@ -55,6 +55,7 @@ const series: TrafficSeries = {
   buckets: Array.from({ length: 24 }, (_, i) => ({ start: iso(i), requests: 100, errors: 0 })),
   markers: [{ at: iso(5.5), kind: 'pushed', version: '1.0.1', versionId: 'v1' }, live(6, 1)],
   liveAtStart: before,
+  runsProdHead: true,
   bucketMinutes: 60,
   available: true,
 };
@@ -121,6 +122,15 @@ describe('the version band', () => {
     expect(container.querySelector('[data-push-bars]')).not.toBeNull();
     expect(container.querySelector('[data-version-band]')).toBeNull();
     expect(container.textContent).not.toContain('Version that ran');
+  });
+
+  it('names no version for an app that does not run what prod was last moved to', async () => {
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, runsProdHead: false, liveAtStart: undefined });
+    await card();
+    expect(container.querySelector('[data-version-band]')).toBeNull();
+    expect(container.textContent).toContain('No versions named: this app is not known to run prod’s latest · small bars are pushes');
+    const logs = new URL(container.querySelector('[data-logs-link]')!.getAttribute('href')!, 'http://x').searchParams;
+    expect(logs.get('version')).toBeNull();
   });
 
   it('gives a phone one box: the chosen bar and its logs, then the version that ran then', async () => {

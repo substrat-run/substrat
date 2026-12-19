@@ -254,6 +254,12 @@ export interface TrafficSeries {
   available: boolean;
   /** The version prod was running when the window opened. Absent when nothing had gone live. */
   liveAtStart?: { version: string; versionId: string };
+  /**
+   * True = the app runs what `prod` was last moved to, so prod's history may be read as this
+   * app's. False = it runs something else, or that could not be read: no version may be
+   * named for it. Absent where there is no history at all.
+   */
+  runsProdHead?: boolean;
 }
 
 /** The grid a series is drawn on: the bucket width, and the window's two ends. */
@@ -391,6 +397,8 @@ export function deriveTrafficSeries(input: {
    * and the chart would not draw the line that explains the rollback.
    */
   prodHistory: Array<{ versionId: string; at: string }>;
+  /** What the app's own scope runs today. Absent or null = unread, which claims nothing. */
+  runningVersionId?: string | null;
   hours: number;
   window?: { since: string; until: string };
   /** The window's end — the caller's clock, so the series and its markers agree. */
@@ -430,7 +438,12 @@ export function deriveTrafficSeries(input: {
     const at = Date.parse(h.at);
     if (at < from && (!before || at > before.at)) before = { versionId: h.versionId, at };
   }
-  const liveAtStart = before && { version: labels.get(before.versionId) ?? '—', versionId: before.versionId };
+  // The channel says what `prod` ran, not what this app did: one bound to an older version,
+  // or held on an earlier major, runs something else.
+  let head: { versionId: string; at: string } | null = null;
+  for (const h of prodHistory) if (!head || Date.parse(h.at) > Date.parse(head.at)) head = h;
+  const runsProdHead = head ? head.versionId === input.runningVersionId : undefined;
+  const liveAtStart = runsProdHead && before ? { version: labels.get(before.versionId) ?? '—', versionId: before.versionId } : null;
 
   return {
     ...(input.window ? { window: input.window } : {}),
@@ -439,6 +452,7 @@ export function deriveTrafficSeries(input: {
     bucketMinutes,
     available: buckets !== null,
     ...(liveAtStart ? { liveAtStart } : {}),
+    ...(runsProdHead === undefined ? {} : { runsProdHead }),
   };
 }
 
