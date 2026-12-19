@@ -156,7 +156,7 @@
     "test:problem-codes": "tsx --test tools/problem-codes-emit.test.mts"
   },
   "devDependencies": {
-    "@babel/parser": "^7.29.15",
+    "@babel/parser": "^7.29.20",
     "@babel/types": "^7.29.7",
     "@changesets/cli": "^2.31.0",
     "@substrat-run/contracts": "workspace:*",
@@ -172,11 +172,11 @@
     "concurrently": "^9.0.0",
     "esbuild": "^0.28.2",
     "npm-package-arg": "^13.0.2",
-    "oxlint": "1.96.0",
+    "oxlint": "1.98.0",
     "oxlint-tsgolint": "7.0.2009",
     "tsx": "^4.19.0",
     "turbo": "^2.11.14",
     "typescript": "^7.0.0",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.173.1"
   }
 }
