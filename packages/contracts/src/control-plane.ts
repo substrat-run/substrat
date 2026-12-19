@@ -1107,7 +1107,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
@@ -1312,6 +1312,16 @@ export const delegatedReadRecord = z.union([
     scopeId: scopeId.nullable(),
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
+  }),
+  // A question to the console's assistant, written before the model is asked. It names no tenant: the
+  // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
+  // question's own words are not in it: how many characters and turns, and the id its usage line has.
+  z.object({
+    method: z.literal('assistantAsk'),
+    tenantId: z.null(),
+    scopeId: z.null(),
+    params: z.object({ askId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/), chars: z.number().int().positive(), turns: z.number().int().positive() }).strict(),
+    resultCount: z.literal(0),
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;

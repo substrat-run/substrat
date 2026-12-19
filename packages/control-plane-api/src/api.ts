@@ -243,6 +243,8 @@ import type { CopyRestoreFence, CrossVerticalOptions, HostAdmin, LoadMarker, Mai
 import { DIRECTORY_LAKE_DATASET_NAMES, PAYER_ANCESTORS_MAX, holdDependents, payerOf, previewScopeSlug, reachDependents, type DirectoryLakeSink, type DirectoryLakeWindows } from '@substrat-run/kernel';
 import { SCOPE_COPY_LEASE_MS, copyRestoreFence, publishedMigrationDigest, replayStoreErasures, storesFencedRefusal, type StoreErasureReplay } from '@substrat-run/kernel';
 import { attributeFailure } from './failure-attribution.js';
+import { endedTurn } from '@substrat-run/contracts/assistant-turn';
+import { answerQuestion, assistantAskInput, type StaffAssistant } from './assistant.js';
 import { auditedChange, withAuditedOutcomes, type AuditedChange } from './audited-change.js';
 import {
   BIND_EXPORT_BREAK_REFUSAL,
@@ -311,7 +313,7 @@ import {
   samePeerVertical,
   type KeptCopy,
 } from '@substrat-run/kernel';
-import { TENANT_HEADER, confinedTenant } from './auth.js';
+import { DEV_ACTOR_HEADER, TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
 import { TenantPlane } from './tenant-plane.js';
@@ -789,6 +791,13 @@ export interface DirectoryRegistryReads {
 }
 
 export interface ControlPlaneApiOptions {
+  /**
+   * The console's assistant (`assistant.ts`): the model behind `POST /assistant/ask` and its daily
+   * limit, which the host builds because the AI SDK stays out of this package. Absent ⇒ 501.
+   */
+  assistant?: StaffAssistant | undefined;
+  /** The longest one question may take. `ASSISTANT_TIMEOUT_MS` unless a test needs a shorter one. */
+  assistantTimeoutMs?: number;
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
   meteredUsageNow?: () => number;
   /**
@@ -21450,6 +21459,61 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       days,
     );
     return c.json(modelReconciliation.parse({ since, until, days: result }));
+  });
+
+  // -- the console's assistant (`assistant.ts`) -------------------------------------
+  // Staff only: neither route is on the builder or the tenant allowlist.
+  // Whether the console offers an Ask at all, and which model answers.
+  app.get('/assistant/status', (c) => c.json({ available: options.assistant !== undefined, model: options.assistant?.model ?? null }));
+
+  // One question, answered by a model reading this API through `ASSISTANT_READS`. A person's:
+  // `byAPerson` refuses the automation token and another origin. A read re-enters this app with the
+  // caller's own credential, so the route's guards and K-24 rows hold. The conversation is the browser's.
+  app.post('/assistant/ask', async (c) => {
+    await byAPerson(c, { write: 'a question to the assistant', person: 'the assistant answers a person' });
+    const assistant = options.assistant;
+    if (!assistant) return refuseStatus(c, 501, 'the assistant is not turned on for this control plane');
+    const { messages } = assistantAskInput.parse(await c.req.json());
+    const question = messages[messages.length - 1]!.text;
+    if (!(await assistant.reserve())) return c.json({ events: endedTurn(question, { budget: true }) });
+
+    const askId = ulid();
+    // Before the model is asked, and not caught: what it is shown leaves the platform.
+    await c.var.admin.recordDelegatedRead(c.get('actor'), {
+      method: 'assistantAsk',
+      tenantId: null,
+      scopeId: null,
+      params: { askId, chars: question.length, turns: messages.length },
+      resultCount: 0,
+    });
+
+    const caller = new Headers();
+    for (const name of ['cookie', 'authorization', DEV_ACTOR_HEADER]) {
+      const value = c.req.header(name);
+      if (value) caller.set(name, value);
+    }
+    // `executionCtx` throws outside a Worker (tests, node); a read then simply runs without one.
+    const executionCtx = (() => {
+      try {
+        return c.executionCtx;
+      } catch {
+        return undefined;
+      }
+    })();
+    const started = Date.now();
+    const turn = await answerQuestion({
+      assistant,
+      messages,
+      send: async (path) => app.fetch(new Request(new URL(path, c.req.url), { headers: caller }), c.env, executionCtx),
+      now: new Date(started),
+      ...(options.assistantTimeoutMs !== undefined ? { timeoutMs: options.assistantTimeoutMs } : {}),
+    });
+    // What the question cost: the platform's own, on no tenant's ledger. Never its words.
+    console.log('assistant.usage', {
+      askId, actor: c.get('actor'), outcome: turn.outcome, model: assistant.model, steps: turn.steps,
+      reads: turn.reads.made, readsRefused: turn.reads.refused, readsFailed: turn.reads.failed, ...turn.usage, elapsedMs: Date.now() - started,
+    });
+    return c.json({ events: turn.events });
   });
 
   // -- store-driver releases (D-63, #2300) ----------------------------------------

@@ -419,6 +419,7 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
+import { assistantFor } from './assistant.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -1746,6 +1747,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   /** #3420: `on` opens `substrat dev`'s model access (model-access.ts); anything else answers 501. */
   DEV_MODEL_ACCESS?: string;
+  /** `on` gives the console its assistant (assistant.ts), over the gateway pair above; anything else answers 501. */
+  AI_ASSISTANT?: string;
+  /** The assistant's model, as `provider:modelId`. Unset: `ASSISTANT_MODEL`. */
+  AI_ASSISTANT_MODEL?: string;
+  /** The assistant's questions over 24 hours, all staff together. Unset: `ASSISTANT_DAILY_LIMIT`. */
+  AI_ASSISTANT_DAILY_LIMIT?: string;
   /** Overrides for the reader half's caps (defaults 256 KiB of changed text, 120k input and 8k output tokens). */
   REVIEW_MAX_DIFF_BYTES?: string;
   REVIEW_MAX_INPUT_TOKENS?: string;
@@ -8101,6 +8108,8 @@ export default {
       createControlPlaneApi({
         host: apiHost,
         authenticate: authFor(env),
+        // The console's assistant: absent while its switch is off, and its routes say so.
+        assistant: assistantFor(env),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
         crossVertical: crossVerticalFor(env, apiHost),

@@ -8,7 +8,7 @@ next: false
 
 # Privacy policy
 
-Last updated: 25 October 2026
+Last updated: 19 December 2026
 
 Substrat is operated by **Ahlstrand Technologies SL**, NIF **B76309178**
 (“Substrat”, “we”, “us”). Ahlstrand Technologies SL is the data controller for
@@ -62,6 +62,39 @@ retain them once the answer is returned ([Workers AI data usage](https://develop
 The text the model writes is stored in your team's dashboard data for 90 days, together
 with who asked and how much it used.
 
+## AI in our operations console
+
+We are trying an AI assistant in the console our own staff use to run the platform. It
+is turned on only in our test environment. It is not turned on in production, so
+nothing about your production teams or apps is sent to it. If that changes, we will
+update this page when we turn it on.
+
+It runs only when a member of our staff asks it a question, and it can read but not
+change anything. To answer, the model is sent the question, the questions and answers
+before it in the same conversation, and the operational records the assistant looks up:
+
+- teams: name, short name, status, and when they were created or deleted
+- apps and their versions: name, owner, status, region, dates, and whether an update of
+  an app's database failed, with its error message
+- hostnames and how far their setup has come
+- recorded failures, problems the platform noticed, and the results of scheduled jobs,
+  with their error messages
+- connections to other services: the service, whether it works, and its latest error
+- changes made to the platform: which action, on what, when, with what outcome, and the
+  identifier of the person or process that made it
+- the platform's identifiers for all of these
+
+It is not sent what a change contained, which account at another service a connection
+uses, or anything about who the members of a team are. It has no way to read the data
+stored in your apps: their records, events, logs, exports, or credentials. An error
+message can quote something from an app, so text is redacted first: we remove what looks
+like a key, a token, a password, the credentials in a URL, an email address, or a phone
+number. That does not remove a person's name.
+
+The model runs on Cloudflare Workers AI, on the terms described above for the
+dashboard. We keep who asked, when, how long the question was, and how much the answer
+used. We do not store the question or the answer.
+
 ## Google sign-in
 
 When you choose Google sign-in, we request basic identity information: your
@@ -84,11 +117,11 @@ browser storage does not delete information already submitted to the service.
 ## Sharing and service providers
 
 We use service providers for hosting, authentication, email delivery, and AI
-features. These include Cloudflare for hosting and infrastructure and for the AI
-features in the dashboard (Cloudflare Workers AI), Resend for support desk email
-delivery, and AI providers such as Anthropic when selected to answer support
-messages. Google processes sign-in information when you choose
-Google sign-in. Providers process the information needed to perform those functions.
+features. These include Cloudflare for hosting and infrastructure, for the AI
+features in the dashboard, and for the AI assistant in our operations console
+(Cloudflare Workers AI), Resend for support desk email delivery, and AI providers such
+as Anthropic when selected to answer support messages. Google processes sign-in
+information when you choose Google sign-in. Providers process the information needed to perform those functions.
 Information you put in a team or application may also be available to its
 authorized members and administrators. We may disclose information when required
 by law or necessary to investigate abuse, protect the service, or protect people's
