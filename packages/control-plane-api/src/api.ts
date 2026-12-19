@@ -447,6 +447,7 @@ import type {
   InPlaceUpload,
   VerticalBundle,
 } from './deploy.js';
+import { STARTUP_TOO_SLOW, isStartupTooSlow, retryingSlowStartup } from './startup-refusal.js';
 import type { PatchScriptBindingsFn } from './wfp.js';
 
 /**
@@ -1003,6 +1004,11 @@ export interface ControlPlaneApiOptions {
    * 501s. See `deploy.ts`.
    */
   deployVertical?: DeployVerticalFn;
+  /**
+   * The waits between a promote's tries when Cloudflare refuses the script for taking too long to
+   * start: one try per entry. Default `STARTUP_RETRY_WAITS_MS`; a test injects short ones.
+   */
+  startupRetryWaitsMs?: readonly number[];
   /**
    * K-69 (rfc/tenant-scale.md §7.5): starts the warm-up of a vertical's active installs after a
    * promote served `versionId` on prod (`reconcile-warmup.ts`), injected by the host, which holds the
@@ -15017,6 +15023,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       whileServed?: true;
       /** That repair itself, which does not repair again. */
       repairing?: true;
+      /**
+       * A promote to prod: its upload is tried again when the script took too long to start
+       * (`retryingSlowStartup`). Not for the other callers, which re-serve what already runs.
+       */
+      promoting?: true;
     } = {},
   ): Promise<void> => {
     if (!options.deployVertical || !options.fetchVerticalModules) return; // not configured: pre-#286 behavior
@@ -15106,8 +15117,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const storeBindings = await ledgerStoreBindings(admin, actor, slug);
     // #2210: the store scripts first, so the vertical is never served before what it reaches.
     await ensureScopeStoresOf(admin, actor, 'serve', slug, manifest.scopeStores, async () => (await ownerOf(admin, actor, slug)) ?? null);
+    const servedBefore = prior?.versionId ?? null;
+    const deploy = !opts.promoting ? options.deployVertical : retryingSlowStartup(options.deployVertical, {
+      waits: options.startupRetryWaitsMs,
+      // On the record whatever the next try answers: an app this close to the limit is refused again.
+      onRefused: ({ error, attempt, attempts, waitMs }) => recordFailure({
+        actor, operation: 'promote.serve', stage: 'startup-retry', vertical: slug, version: versionId, status: 502,
+        message: `try ${attempt} of ${attempts} refused, trying again in ${waitMs} ms: ${messageOfThrow(error)}`,
+      }, error),
+      // Another promote may have started or finished during the wait, and its version is not replaced by
+      // this one. A promote moves the channel before it uploads; a release into an earlier major moves
+      // that major's record alone.
+      mayRetry: async () => {
+        if (((await servedOn(admin, actor, slug, ref))?.versionId ?? null) !== servedBefore) return false;
+        if (target) return true;
+        return (await admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod')?.versionId === versionId;
+      },
+    });
     const wire = await deployVerticalScript(
-      options.deployVertical,
+      deploy,
       admin,
       actor,
       slug,
@@ -16203,7 +16231,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // reads that major's declaration, after the serve moved its entry, and mints for the
         // installs on its script alone.
         if (earlierMajor !== undefined) {
-          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor });
+          await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { earlierMajor, promoting: true });
           served = true;
           const majorBackfill = await backfillFleetStores(c, slug, earlierMajor);
           await startWarmup();
@@ -16215,7 +16243,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
             ...storeBackfillAnswer(majorBackfill, confinedTenant(c.get('principal'))),
           });
         }
-        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, earlierMajorEndsAt ? { earlierMajorEndsAt } : {});
+        await serveVersionInPlace(c.var.admin, c.get('actor'), slug, versionId, { promoting: true, ...(earlierMajorEndsAt ? { earlierMajorEndsAt } : {}) });
         served = true;
         // Adopt any still-legacy owned scope onto the serving script and advance every
         // owned scope's version — the rebind the host cascade delegated to us for a
@@ -16233,6 +16261,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // what failed is withheld from a confined caller (#2540), and the tenant the backstop would
         // have filed it under reads only the sentence.
         // #2577: a serve refused after its upload already runs the new code, so a failed serve never says which code runs. Past the serve, the new code is live, and that is said.
+        // A script refused for its slow start is the owner's to fix, so its cause is said, in our words.
+        const tooSlow = !served && isStartupTooSlow(e);
         const sentence = (reference: string): string => {
           if (e instanceof ServeRecordBehindScript) {
             return (
@@ -16243,6 +16273,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // A release into an earlier major moves no install (K-65).
           if (served && earlierMajor !== undefined) return `promoted and live, but the promote did not finish — promote again to retry (reference ${reference})`;
           if (served) return `promoted and live, but moving the installed apps onto it did not finish — promote again to retry (reference ${reference})`;
+          if (tooSlow) return `promoted, but not running: ${STARTUP_TOO_SLOW}. What was running still is. Promote again to retry (reference ${reference})`;
           return `promoted, but the in-place serve failed — promote again to retry (reference ${reference})`;
         };
         const withheld = withheldFailure(
@@ -16260,7 +16291,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           sentence,
         );
         c.set('failureRecorded', true);
-        return refuseStatus(c, 502, sentence(withheld.reference), withheld);
+        // The dashboard promotes as staff and shows a team this answer, so for a slow start it carries the
+        // sentence alone: Cloudflare's own text, which names the platform's script, is on the staff row.
+        return refuseStatus(c, 502, sentence(withheld.reference), tooSlow ? { reference: withheld.reference } : withheld);
       }
       await startWarmup();
     }
@@ -16879,7 +16912,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         }, e);
         c.set('failureRecorded', true);
         return rejected
-          ? refuseStatus(c, 422, 'deploy rejected', { detail })
+          ? refuseStatus(c, 422, 'deploy rejected', { detail: isStartupTooSlow(e) ? `${STARTUP_TOO_SLOW}. Push again to retry` : detail })
           : refuseStatus(c, 502, 'deploy upload failed', { detail });
       }
 

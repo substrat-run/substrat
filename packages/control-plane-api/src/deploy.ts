@@ -205,6 +205,8 @@ export class DeployUploadError extends Error {
   constructor(
     readonly upstreamStatus: number,
     message: string,
+    /** The runtime refused the script because it takes too long to start (`saysStartupTooSlow`). */
+    readonly startupTooSlow = false,
   ) {
     super(message);
     this.name = 'DeployUploadError';
