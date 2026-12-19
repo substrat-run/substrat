@@ -387,7 +387,7 @@ import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN
 import type { PersonaIssuerSeam } from './persona-issuer.js';
 import type { PreviewAuth, SeededPersona } from '@substrat-run/contracts';
 import type { ClientScope } from './platform-wire.js';
-import { scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
+import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
 import { scopeMigrationStatus } from './scope-migration-status.js';
 import { reconcileConnectionGrants } from './connection-grants.js';
 import { reconcileOutcomeOf, reconcileThenReassert, reviewedEntityGrants, switchCarryFor } from './reconcile.js';
@@ -6850,20 +6850,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const deploymentForScope = (
     c: ReqCtx,
     scope: ClientScope & { vertical: string | null; verticalVersionId: string | null; servingRef?: string | null },
-  ): Promise<ScopeDeployment | undefined> =>
-    scopeDeployment(
-      {
-        verticals: options.verticals,
-        resolveVertical: options.resolveVertical,
-        resolveVerticalVersion: options.resolveVerticalVersion,
-        resolveVerticalRef: options.resolveVerticalRef,
-        ownerOf: (actor, slug) => ownerOf(c.var.admin, actor, slug),
-        tenantSlugOf: async (actor, tenantId) =>
-          (await c.var.admin.getTenant(actor, tenantId).catch(() => null))?.slug ?? null,
-      },
-      c.get('actor'),
-      scope,
-    );
+  ): Promise<ScopeDeployment | undefined> => scopeDeployment(deploymentLadder(c), c.get('actor'), scope);
+
+  const deploymentLadder = (c: ReqCtx) => ({
+    verticals: options.verticals,
+    resolveVertical: options.resolveVertical,
+    resolveVerticalVersion: options.resolveVerticalVersion,
+    resolveVerticalRef: options.resolveVerticalRef,
+    ownerOf: (actor: PlatformActorId, slug: string) => ownerOf(c.var.admin, actor, slug),
+    tenantSlugOf: async (actor: PlatformActorId, tenantId: TenantId) =>
+      (await c.var.admin.getTenant(actor, tenantId).catch(() => null))?.slug ?? null,
+  });
 
   /**
    * Why a scope's vertical did not resolve to a running deployment — an ACTIONABLE 501
@@ -12785,8 +12782,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return unknownScope();
+    const deployment = await deploymentForScope(c, scope);
+    // #417: the version list and the serving pointer are keyed by the registry id, which a scope
+    // naming its vertical bare does not spell.
+    const vertical = scope.vertical && (await registeredSlugOf(deploymentLadder(c), actor, tenantId, scope.vertical));
     return c.json(
-      await scopeMigrationStatus(c.var.admin, actor, scope, await deploymentForScope(c, scope), options.migrationStatusDeadlineMs),
+      await scopeMigrationStatus(c.var.admin, actor, { ...scope, vertical }, deployment, options.migrationStatusDeadlineMs),
     );
   });
 

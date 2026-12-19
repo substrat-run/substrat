@@ -51,11 +51,11 @@ describe('a scope’s migration status', () => {
     if (versionId) await host.admin.bindScopeVersion(staff, t1, s, versionId);
     return s;
   };
-  const publish = async (label: string, migrations: typeof DECLARED | null) => {
+  const publish = async (label: string, migrations: typeof DECLARED | null, slug = 'notes') => {
     const id = ulid();
     await host.admin.publishVersion(staff, {
       id,
-      verticalSlug: 'notes',
+      verticalSlug: slug,
       version: label,
       manifestDigest: `m-${label}`,
       permissionDigest: 'p',
@@ -136,6 +136,38 @@ describe('a scope’s migration status', () => {
     expect(await read(bySlug, listed)).toEqual({ known: false, reason: 'version-unnamed' });
     expect(asked.length).toBe(before);
   });
+
+  it.each(['bound version', 'serving script'])(
+    'reads the registry under the prefixed id for a scope naming it bare, reached by the %s (#417)',
+    async (rung) => {
+      const name = `todo-${rung.split(' ')[0]}`;
+      const slug = `acme/${name}`;
+      await host.admin.registerVertical(staff, { slug, name: 'Todo', source: 'cli', ownerTenant: t1 });
+      const versionId = await publish('2.0.0', DECLARED, slug);
+      const s = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t1, scopeId: s, vertical: name });
+      await host.admin.activateScope(staff, t1, s);
+      await host.admin.bindScopeVersion(staff, t1, s, versionId);
+      if (rung === 'serving script') {
+        await host.admin.setVerticalServing(staff, slug, { ref: name, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+        await host.admin.setScopeServingRef(staff, t1, s, name);
+      }
+      // A bind writes the registry id onto the row, so the bare spelling is planted: a row the
+      // resolution ladder and the export walk both still answer for.
+      (host as unknown as { directory: { prepare(q: string): { run(...args: unknown[]): void } } }).directory
+        .prepare('UPDATE scopes SET vertical = ? WHERE scope_id = ?')
+        .run(name, s);
+      // As the worker's resolver does: a version resolves under its own slug and no other.
+      const app = createControlPlaneApi({
+        host,
+        authenticate: UNSAFE_devPlatformActorAuth(),
+        resolveVerticalVersion: async (asked, id) => (asked === slug && id === versionId ? client : undefined),
+        resolveVerticalRef: async (ref) => (ref === name ? client : undefined),
+      });
+      answer = () => journalOf(DECLARED);
+      expect(await read(app, s)).toMatchObject({ known: true, versionId, version: '2.0.0', applied: 3, total: 3 });
+    },
+  );
 
   it('is read by a builder of the scope’s own tenant and nobody else’s', async () => {
     answer = () => journalOf(DECLARED);
