@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { PRE_PROMOTE_SNAPSHOT_TTL_MS, scopeNotHeldRefusal, SIBLING_OF_HOME_REASON, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
-import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
+import { PLATFORM_BROKER_SWEEP_HANDOFF_MARK, PLATFORM_DELIVERY_BROKER_KEY, PLATFORM_SWEEP_HOST_KEY, assetHash, deployManifest, migrationDigestOf, permissionDigestOf, connectionId, denialFilter, orgId, permissionKey, platformActorId, principalId, scopeId, tenantId, type EntitlementGrant, type ScopeId, type ScopeBackup, type ScopeDump, type ScopeDumpTable } from '@substrat-run/contracts';
 import { PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import { denialLogQuery } from '../src/api.js';
 import { takeNonProblemRefusals } from './setup/problem-tripwire.js';
@@ -38,6 +38,8 @@ import type { PlatformRetention } from '../src/platform-runtime.js';
  * mapping, and the one property the whole surface exists to preserve: the actor
  * is stamped from the authenticated request and cannot be supplied by the caller.
  */
+const EMPTY_REGISTRY_DIGEST = await permissionDigestOf({ permissions: [], roles: [], entityGrants: [] });
+
 describe('control-plane API', () => {
   let dir: string;
   let host: SqliteScopeHost;
@@ -4653,6 +4655,11 @@ describe('control-plane API — vertical registry', () => {
         version: id.toLowerCase(),
         entry: 'index.js',
         compatibilityDate: '2026-07-01',
+        // The digest a promote compares is this registry's own, so the tag names a key in it.
+        registry: {
+          permissions: [{ key: `${over.permissionDigest ?? 'perm-1'}:read`, description: 'Read', declaredBy: ['fsm'] }],
+          roles: [], entityGrants: [],
+        },
         digests: { manifest: 'man-1', permission: over.permissionDigest ?? 'perm-1', migration: 'mig-1' },
       }),
       ...over,
@@ -5312,7 +5319,7 @@ describe('control-plane API — deploy', () => {
     compatibilityDate: '2025-01-01',
     doClasses: ['ScopeDO'],
     bindings: [{ type: 'durable_object_namespace', name: 'SCOPE', class_name: 'ScopeDO' }],
-    digests: { manifest: 'm1', permission: 'p1', migration: 'g1' },
+    digests: { manifest: 'm1', permission: EMPTY_REGISTRY_DIGEST, migration: 'g1' },
     registry: { permissions: [], roles: [], entityGrants: [] },
     ...over,
   });
@@ -7783,7 +7790,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
       verticalSlug: slug,
       version: '0.0.9',
       manifestDigest: 'm1',
-      permissionDigest: 'p1',
+      permissionDigest: EMPTY_REGISTRY_DIGEST,
       migrationDigest: 'g1',
       deploymentRef: deploymentRefFor(slug, id),
       manifestJson: JSON.stringify(old),

@@ -47,7 +47,7 @@ describe('the relay imports binding (K-74)', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const pushed = async (version: string, imports: boolean) => {
+  const pushed = async (version: string, imports: boolean, over?: string) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string; body?: FormData }) => {
@@ -84,10 +84,12 @@ describe('the relay imports binding (K-74)', () => {
     const res = await api.request('/verticals/relay-imports/deploy', { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     const { id, verticalSlug } = (await res.json()) as { id: string; verticalSlug: string };
+    // Importing differently is a permission change, which a promote over another version acknowledges.
+    const review = over && (await (await api.request(`/verticals/${encodeURIComponent(verticalSlug)}/versions/${id}/migrations?base=${over}`, { headers: auth })).json()).review;
     const promoted = await api.request(`/verticals/${encodeURIComponent(verticalSlug)}/channels/prod/promote`, {
       method: 'POST',
       headers: { ...auth, 'content-type': 'application/json' },
-      body: JSON.stringify({ versionId: id }),
+      body: JSON.stringify({ versionId: id, ...(review ? { acknowledge: { permissionChange: true, review } } : {}) }),
     });
     expect(promoted.status, await promoted.clone().text()).toBe(200);
     return { id, verticalSlug };
@@ -102,7 +104,7 @@ describe('the relay imports binding (K-74)', () => {
     for (const script of [deploymentRefFor(v1.verticalSlug, v1.id), stableDeploymentRefFor(v1.verticalSlug)]) {
       expect(sentTo(script), script).toEqual([{ type: 'plain_text', name: RELAY_IMPORTS_BINDING, text }]);
     }
-    const v2 = await pushed('1.1.0', false);
+    const v2 = await pushed('1.1.0', false, v1.id);
     expect(sentTo(stableDeploymentRefFor(v2.verticalSlug))).toEqual([]);
   });
 });

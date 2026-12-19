@@ -3537,6 +3537,20 @@ export async function migrationDigestOf(input: {
 }
 
 /**
+ * `digests.permission` (D-39): what the promotion gate compares to say "permissions changed". A
+ * content hash of the registry, so it moves iff a key, description, role or grant shape moves.
+ *
+ * One function on both ends: `substrat push` computes it, and the control plane computes it again
+ * from the registry the push carries and stores that one. Give it the registry AS SENT, not as a
+ * schema parsed it: a parse drops a field this build does not know and fills in a default, and the
+ * digest would then differ from the one an unchanged app stored before. Hashed as JSON carries it,
+ * so a member set to `undefined` counts as absent on both ends.
+ */
+export async function permissionDigestOf(registry: unknown): Promise<string> {
+  return (await sha256Hex(stableJson(JSON.parse(JSON.stringify(registry))))).slice(0, 32);
+}
+
+/**
  * The stored migration digest of a version whose migrations the control plane does not hold
  * (#2339): pushed before manifests carried them, over the caps a manifest carries, or with no
  * manifest at all. Nothing can re-derive its digest, and the gate never trusts the pushed one,
@@ -3824,7 +3838,7 @@ export const deployManifest = z.object({
    *  vertical's `definePermissions(...)` entry. REQUIRED: a deployable vertical must declare its
    *  surface (an explicit empty registry for one that genuinely exposes nothing), so absence is a
    *  parse error at the trust boundary rather than a silent empty surface. `digests.permission` is
-   *  its content hash. */
+   *  its content hash ({@link permissionDigestOf}), which the platform computes itself. */
   registry: pushedPermissionRegistry,
   /** Computed by the builder's toolchain; what the promotion checkpoint compares. */
   digests: z.object({

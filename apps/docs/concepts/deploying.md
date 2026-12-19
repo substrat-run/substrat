@@ -212,6 +212,8 @@ Two things a promotion always respects:
   [an acknowledgement answers one review](/guide/deploying#acknowledgement-answers-one-review)). This is the same two-human-
   checkpoint discipline the kernel applies to [modules](/concepts/modules#two-human-checkpoints),
   applied at the deploy boundary — with the owner as the human at their own checkpoint.
+  The platform computes both digests itself from what the version carries, so what is compared is
+  what a review shows.
 - **Channel history.** Every promotion appends a row: what went live, what it replaced, who did
   it, and exactly when. That history is the dashboard's rollback picker, and each timestamp is
   the instant a point-in-time rewind would restore the data to.

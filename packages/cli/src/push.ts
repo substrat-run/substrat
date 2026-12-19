@@ -11,6 +11,7 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import {
   bareSlug, declarableEntitlementKey,
   migrationDigestOf,
+  permissionDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -914,10 +915,10 @@ export function resolveDeclaredEnvSpec(
  * The permission digest (D-39): a content hash of the vertical's declared permission surface —
  * what the promotion checkpoint compares to fire "permissions changed". A pure function of the
  * registry CONTENT (formatting-independent), so it moves iff a key, description, role, or grant
- * shape moves.
+ * shape moves. `permissionDigestOf`, the one function the control plane also stores by.
  */
 export async function permissionDigest(registry: PermissionRegistry): Promise<string> {
-  return sha256(Buffer.from(stableStringify(registry)));
+  return permissionDigestOf(registry);
 }
 
 /** The declared permission surface as `substrat push --check` reports it: the registry the
