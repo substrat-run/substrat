@@ -15588,80 +15588,77 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async fanOut(tenantId: TenantId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
-    await this.projecting(tenantId, () => this.projectToScopes(tenantId));
-  }
-
-  /** `fanOut`'s work: every scope of the tenant that can still evaluate a permission. */
-  private async projectToScopes(tenantId: TenantId): Promise<void> {
-    const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
-    // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
-    // into `archived` and `reaped` rows too — and a reaped scope's storage was
-    // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
-    // tenancy.ts), so writing a projection into its DO recreated storage for a scope
-    // the platform believes dead. Silent, unbounded in the number of apps a tenant
-    // has ever archived, and paid for on every membership change.
-    //
-    // `provisioning` is included: a scope mid-provision pulls the projection itself
-    // at creation, and including it costs one idempotent write while excluding it
-    // could race that pull. `suspended` is included because suspension is reversible
-    // and a suspended scope must not come back with a stale projection.
-    // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
-    // into `archived` and `reaped` rows too — and a reaped scope's storage was
-    // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
-    // tenancy.ts), so writing a projection into its DO recreated storage for a scope
-    // the platform believes dead. Silent, unbounded in the number of apps a tenant
-    // has ever archived, and paid for on every membership change.
-    //
-    // `provisioning` is included: a scope mid-provision pulls the projection itself
-    // at creation, and including it costs one idempotent write while excluding it
-    // could race that pull. `suspended` is included because suspension is reversible
-    // and a suspended scope must not come back with a stale projection.
-    const scopes = (
-      await this.cp.listScopes({
-        tenantId,
-        status: ['provisioning', 'active', 'suspended'],
-      })
-    ).filter((s) => this.projectsInto(s.vertical));
-    // #687: connection keys are per (tenant, vertical), so they are resolved per scope
-    // rather than once for the tenant — memoized, because a fan-out over twenty scopes
-    // of one vertical must not mint or re-read twenty times.
-    const keysByVertical = new Map<
-      string,
-      Promise<{ connection_id: string; provider: string; key_id: string; public_key: string }[]>
-    >();
-    // allSettled, not all (#1738): a scope that refuses (its `provisioned_for` receipt names
-    // another tenant) must not stop its siblings converging, or one bad scope would freeze every
-    // revoke for the tenant's healthy ones. The failure is still loud, after the rest have landed.
-    const settled = await Promise.allSettled(
-      scopes.map(async (s) => {
-        const vertical = s.vertical ?? '';
-        // #3530 step 6: a scope that is no install may be a named environment's, given connections of
-        // its own, which seals to those: asked for itself, never shared with the vertical's installs.
-        const primary = isPrimaryScopeRow(s as { kind: string | null; forked_from: string | null });
-        const memo = primary ? vertical : `${vertical}\u0000${s.scope_id}`;
-        if (!keysByVertical.has(memo)) {
-          keysByVertical.set(memo, this.connectionKeyRows(tenantId, s.vertical, primary ? undefined : (s.scope_id as ScopeId)));
-        }
-        unwrapReply(await this.scopeStub(s.scope_id as ScopeId).applyProjectionReply(
+    await this.projecting(tenantId, async () => {
+      const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
+      // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
+      // into `archived` and `reaped` rows too — and a reaped scope's storage was
+      // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
+      // tenancy.ts), so writing a projection into its DO recreated storage for a scope
+      // the platform believes dead. Silent, unbounded in the number of apps a tenant
+      // has ever archived, and paid for on every membership change.
+      //
+      // `provisioning` is included: a scope mid-provision pulls the projection itself
+      // at creation, and including it costs one idempotent write while excluding it
+      // could race that pull. `suspended` is included because suspension is reversible
+      // and a suspended scope must not come back with a stale projection.
+      // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
+      // into `archived` and `reaped` rows too — and a reaped scope's storage was
+      // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
+      // tenancy.ts), so writing a projection into its DO recreated storage for a scope
+      // the platform believes dead. Silent, unbounded in the number of apps a tenant
+      // has ever archived, and paid for on every membership change.
+      //
+      // `provisioning` is included: a scope mid-provision pulls the projection itself
+      // at creation, and including it costs one idempotent write while excluding it
+      // could race that pull. `suspended` is included because suspension is reversible
+      // and a suspended scope must not come back with a stale projection.
+      const scopes = (
+        await this.cp.listScopes({
           tenantId,
-          roles,
-          tuples,
-          entitlements,
-          undefined,
-          identities,
-          await keysByVertical.get(memo),
-        ));
-      }),
-    );
-    const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ scope: scopes[i]!.scope_id, reason: r.reason as unknown }] : []));
-    if (failed.length === 0) return;
-    // One aggregated error, so the caller learns which scopes did not converge and that the
-    // rest did.
-    const named = failed.map((f) => `${f.scope}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`).join('; ');
-    throw substratError(
-      'conflict',
-      `projection reached ${scopes.length - failed.length} of ${scopes.length} scopes of tenant ${tenantId}; not converged — ${named}`,
-    );
+          status: ['provisioning', 'active', 'suspended'],
+        })
+      ).filter((s) => this.projectsInto(s.vertical));
+      // #687: connection keys are per (tenant, vertical), so they are resolved per scope
+      // rather than once for the tenant — memoized, because a fan-out over twenty scopes
+      // of one vertical must not mint or re-read twenty times.
+      const keysByVertical = new Map<
+        string,
+        Promise<{ connection_id: string; provider: string; key_id: string; public_key: string }[]>
+      >();
+      // allSettled, not all (#1738): a scope that refuses (its `provisioned_for` receipt names
+      // another tenant) must not stop its siblings converging, or one bad scope would freeze every
+      // revoke for the tenant's healthy ones. The failure is still loud, after the rest have landed.
+      const settled = await Promise.allSettled(
+        scopes.map(async (s) => {
+          const vertical = s.vertical ?? '';
+          // #3530 step 6: a scope that is no install may be a named environment's, given connections of
+          // its own, which seals to those: asked for itself, never shared with the vertical's installs.
+          const primary = isPrimaryScopeRow(s as { kind: string | null; forked_from: string | null });
+          const memo = primary ? vertical : `${vertical}\u0000${s.scope_id}`;
+          if (!keysByVertical.has(memo)) {
+            keysByVertical.set(memo, this.connectionKeyRows(tenantId, s.vertical, primary ? undefined : (s.scope_id as ScopeId)));
+          }
+          unwrapReply(await this.scopeStub(s.scope_id as ScopeId).applyProjectionReply(
+            tenantId,
+            roles,
+            tuples,
+            entitlements,
+            undefined,
+            identities,
+            await keysByVertical.get(memo),
+          ));
+        }),
+      );
+      const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ scope: scopes[i]!.scope_id, reason: r.reason as unknown }] : []));
+      if (failed.length === 0) return;
+      // One aggregated error, so the caller learns which scopes did not converge and that the
+      // rest did.
+      const named = failed.map((f) => `${f.scope}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`).join('; ');
+      throw substratError(
+        'conflict',
+        `projection reached ${scopes.length - failed.length} of ${scopes.length} scopes of tenant ${tenantId}; not converged — ${named}`,
+      );
+    });
   }
 
   /**
