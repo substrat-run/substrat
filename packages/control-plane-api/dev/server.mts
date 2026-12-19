@@ -265,7 +265,7 @@ const devAssistant: StaffAssistant = {
       ['list_tenants', { limit: 25 }],
       ['list_failures', { limit: 5 }],
       ...(tenantId ? [['get_tenant', { tenantId }] as [string, Record<string, unknown>]] : []),
-      ...(app ? [['list_vertical_versions', { slug: app, limit: 5 }] as [string, Record<string, unknown>]] : []),
+      ...(app ? [['list_app_versions', { slug: app, limit: 5 }] as [string, Record<string, unknown>]] : []),
     ];
     const outputs: Array<{ entries?: Array<Record<string, string>> }> = [];
     const steps = [];

@@ -60,7 +60,7 @@ describe('the console’s assistant', () => {
 
   it('leads to the list, never to an id the directory does not hold', () => {
     const look = (tool: string, input: Record<string, unknown>) => ({ tool, input, output: {} });
-    const looks = [look('list_vertical_versions', { slug: 'made/up' }), look('get_scope', { scopeId: 'call +1 555' }), look('get_tenant', { tenantId: ACME })];
+    const looks = [look('list_app_versions', { slug: 'made/up' }), look('get_scope', { scopeId: 'call +1 555' }), look('get_tenant', { tenantId: ACME })];
     expect(placesOf(looks, 'Nothing there.', places).map((p) => [p.title, p.target])).toEqual([
       ['Apps', { view: 'verticals' }],
       ['Scopes', { view: 'scopes' }],
