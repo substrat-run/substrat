@@ -540,13 +540,23 @@ shared across a tenant's apps is §13 question 21.
   version and applies forward migrations before serving.
 - A **reconciliation sweep** walks the directory and wakes stragglers before a deadline.
 - Therefore: **schema version skew across live scopes is a normal state** (§5.2). Kernel
-  and published module code must tolerate a declared skew window; the manifest declares each
-  migration's `compatibleFrom`, and CI fails a module whose code reads a column its own
-  skew window says may not exist yet.
-- **Expand–contract is mandatory, CI-enforced.** A release may add (tables, nullable
-  columns, backfills); destructive steps (drop, rename, tighten) must land in a *later*
-  release than the code that stopped using the old shape. The sweep's completion closes
-  the skew window; only then may the next release contract.
+  and published module code must tolerate a skew window. The manifest requires a
+  `compatibleFrom`, the oldest schema the module's code says it tolerates.
+- **Expand–contract is the rule an author follows.** A release may add (tables, nullable
+  columns, backfills); destructive steps (drop, rename, tighten) belong in a *later*
+  release than the code that stopped using the old shape, once the sweep's completion has
+  closed the skew window.
+  *No gate enforces this.* Nothing reads `compatibleFrom`, nothing checks which columns
+  module code reads against it, and nothing refuses a destructive step shipped in the same
+  release as the code that stopped using the old shape. Such a gate is not built. What
+  stands instead guards the data and the review, not the skew window:
+  - the model planner will not generate a migration that drops or retypes; a rename
+    declared with `renamedFrom` it does write, in that same release;
+  - the data-loss fence refuses an undeclared loss it can detect. It counts rows, and values
+    per column and storage class, and does not compare them, so a rewrite at the same counts
+    passes, as does a declared drop (`migration-fence.ts` lists what it does not see);
+  - a promote that changes migrations is refused until the request acknowledges it. A person
+    reading the diff first is the required procedure; the gate cannot tell who acknowledged.
 - **Failure is per-scope and fails closed.** A throwing migration fails that scope's
   init — one scope down, not the fleet. The sweep retries with backoff and pages past a
   threshold; recovery is per-scope PITR + a patched forward migration. Sweep progress
