@@ -145,7 +145,7 @@ export const ASSISTANT_SYSTEM = [
   'You answer questions from a member of staff about the fleet of a hosted business-software platform, inside its operations console.',
   'You read the platform’s operational records through the tools, as the person asking, and you have no way to change anything. Look things up before answering, and say plainly when the tools do not show the answer. Never guess a name, a number or a cause.',
   'You cannot read what tenants keep in their apps: no table rows, events, logs, exports, members or credentials. When a question needs those, say that you cannot read them.',
-  'Most reads about one scope take its tenantId and scopeId: list_scopes has them. Reads about a vertical take its slug: list_verticals has them.',
+  'Most reads about one scope take its tenantId and scopeId: list_scopes has them. Reads about an app take its slug: list_apps has them. A field or input named `vertical` is an app’s slug: say app, never that word.',
   'A list is one page: when nextCursor is there, more records follow. A tool output marked "truncated" was cut to fit: say the list may be longer. A field that is missing has no value.',
   'Say whose side a problem is on when the evidence shows it: a tenant’s app or configuration, the platform, or a supplier (an upstream service).',
   'Answer in a few plain sentences, in the language of the question. No markdown, no lists, no headings, no links: the console links the pages itself.',
@@ -274,20 +274,20 @@ export const ASSISTANT_READS = {
   list_tenants: read('The fleet’s tenants, one page: id, slug, name, status.', z.object(page), (i) => at('/tenants', i), pageOf(tenantFields)),
   get_tenant: read('One tenant’s directory record.', z.object({ tenantId: tenantIdSchema }), (i) => `/tenants/${seg(i.tenantId)}`, tenantFields),
   list_scopes: read(
-    'Scopes (one running instance of a vertical), one page. Narrow by tenantId, vertical slug or status.',
+    'Scopes (one running instance of an app), one page. Narrow by tenantId, app slug or status.',
     z.object({ ...ofTenant, vertical: vertical.optional(), status: scopeStatus.optional(), ...page }),
     (i) => at('/scopes', i),
     pageOf(scopeRecord),
   ),
   get_scope: read(
-    'One scope’s directory record: status, vertical, version, and its failed migration if it has one.',
+    'One scope’s directory record: status, app, version, and its failed migration if it has one.',
     scopeRef,
     (i) => `/tenants/${seg(i.tenantId)}/scopes/${seg(i.scopeId)}`,
     scopeRecord,
   ),
-  list_verticals: read('The vertical registry, one page: slug, owner, whether it is listed.', z.object(page), (i) => at('/verticals', i), pageOf(verticalFields)),
-  list_vertical_versions: read(
-    'A vertical’s pushed versions, newest first: which are admitted, when they were pushed.',
+  list_apps: read('The app registry, one page: slug, owner, whether it is listed.', z.object(page), (i) => at('/verticals', i), pageOf(verticalFields)),
+  list_app_versions: read(
+    'An app’s pushed versions, newest first: which are admitted, when they were pushed.',
     z.object({ slug: vertical, ...page }),
     ({ slug, ...i }) => at(`/verticals/${seg(slug)}/versions`, { ...i, order: 'desc' }),
     pageOf(versionFields),
@@ -299,7 +299,7 @@ export const ASSISTANT_READS = {
     pageOf(hostnameFields),
   ),
   list_failures: read(
-    'Recorded platform failures, newest first: what could not be done, for which tenant and vertical, with what code. Narrow by any field; `since` and `until` are ISO 8601.',
+    'Recorded platform failures, newest first: what could not be done, for which tenant and app, with what code. Narrow by any field; `since` and `until` are ISO 8601.',
     z.object({ ...ofScope, vertical: vertical.optional(), operation: text(200).optional(), code: text(64).optional(), reference: text(128).optional(), ...period, ...page }),
     (i) => at('/ops-failures', { ...i, order: 'desc' }),
     pageOf(failureFields),
@@ -317,7 +317,7 @@ export const ASSISTANT_READS = {
     pageOf(findingRecord),
   ),
   list_sweep_runs: read(
-    'Scheduled sweep runs across the fleet and how each ended, newest first. Narrow by kind, outcome, tenantId, scopeId or vertical.',
+    'Scheduled sweep runs across the fleet and how each ended, newest first. Narrow by kind, outcome, tenantId, scopeId or app.',
     z.object({ kind: text(64).optional(), outcome: text(32).optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
     (i) => at('/sweep-runs', { ...i, order: 'desc' }),
     pageOf(sweepFields),
@@ -339,7 +339,7 @@ export const ASSISTANT_READS = {
     (a: PlatformRequestBacklog) => ({ ...backlogFields(a), ...(a.pending ? { pendingAtLastPass: pendingFields(a.pending) } : {}) }),
   ),
   fleet_migrations: read(
-    'Migration progress across the fleet: how many scopes are migrated, pending or failed, and which are behind. Narrow by vertical.',
+    'Migration progress across the fleet: how many scopes are migrated, pending or failed, and which are behind. Narrow by app.',
     z.object({ vertical: vertical.optional() }),
     (i) => at('/fleet/migrations', i),
     (a: MigrationProgress) => ({
