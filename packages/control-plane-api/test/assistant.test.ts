@@ -8,7 +8,7 @@ import {
   adminLogEntry, connectionHealthEntry, findingEntry, hostnameBinding, issueEntry, migrationProgress, migrationStraggler, opsFailureEntry,
   platformActorId, platformRequestBacklog, scope, scopeId, sweepRunEntry, tenant, tenantId, vertical, verticalVersion, z,
 } from '@substrat-run/contracts';
-import { lookLabel, type AskStep } from '@substrat-run/contracts/assistant-turn';
+import { lookLabel, TEXT_MAX, type AskStep } from '@substrat-run/contracts/assistant-turn';
 import {
   createControlPlaneApi, firstBuilderAuth, mintPushToken, mintTenantToken, pushActorFor, pushTokenBuilderAuth, tenantTokenAuth,
   ASSISTANT_READS, ASSISTANT_TIMEOUT_MS, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth,
@@ -45,7 +45,7 @@ function scripted(calls: ReadonlyArray<readonly [AssistantReadName, unknown]>, t
         outputs.push(output);
         steps.push({ text: '', toolCalls: [{ callId, tool, input }], toolResults: [{ callId, tool, output }], toolErrors: [] });
       }
-      return { text, at: new Date().toISOString(), steps, usage: USAGE };
+      return { text, at: new Date().toISOString(), steps, unfinished: false, usage: USAGE };
     },
   };
   return { assistant, outputs, requests };
@@ -225,6 +225,23 @@ describe('POST /assistant/ask', () => {
     expect(turn).toMatchObject({ answer: 'No answer: the console could not read tenants.', looks: [`Could not read tenants: ${ASSISTANT_READ_FAILED}`], provenance: { sources: 0 } });
   });
 
+  it('says what was not read after an answer of any length, a call whose arguments did not parse included', async () => {
+    const model = scripted([['list_tenants', {}]]);
+    const unparsed = { callId: 'x', tool: 'list_findings', input: { limit: 50 } };
+    const assistant: StaffAssistant = {
+      ...model.assistant,
+      run: async (request) => {
+        const run = await model.assistant.run(request);
+        return { ...run, text: 'No open findings. '.repeat(90), steps: [...run.steps, { text: '', toolCalls: [unparsed], toolResults: [], toolErrors: [{ ...unparsed, message: 'limit: too big' }] }] };
+      },
+    };
+    let turn!: Awaited<ReturnType<typeof turnOf>>;
+    const [usage] = await usageOf(async () => { turn = await turnOf(await ask(apiFor(assistant), 'Anything open?')); });
+    expect(turn.answer).toHaveLength(TEXT_MAX);
+    expect(turn.answer).toMatch(/… \(Not read: findings\.\)$/);
+    expect(usage).toMatchObject({ reads: 2, readsFailed: 1 });
+  });
+
   it(`stops reading after ${ASSISTANT_MAX_READS} reads`, async () => {
     const listTenants = vi.fn(async () => []);
     const model = scripted(Array.from({ length: ASSISTANT_MAX_READS + 1 }, () => ['list_tenants', {}] as const));
@@ -246,7 +263,8 @@ describe('POST /assistant/ask', () => {
 
   it.each([
     ['a model that throws', async () => { throw new Error('provider key rejected'); }, 'The assistant could not answer; try again in a while.'],
-    ['a model with nothing to say', async () => ({ text: ' ', at: new Date().toISOString(), steps: [], usage: USAGE }), 'The assistant did not get to an answer; try a narrower question.'],
+    ['a model with nothing to say', async () => ({ text: ' ', at: new Date().toISOString(), steps: [], unfinished: false, usage: USAGE }), 'The assistant did not get to an answer; try a narrower question.'],
+    ['a model cut off while it still asked for reads', async () => ({ text: 'Let me look.', at: new Date().toISOString(), steps: [], unfinished: true, usage: USAGE }), 'The assistant did not get to an answer; try a narrower question.'],
   ])('ends the turn in the person’s words on %s', async (_name, run, message) => {
     const res = await ask(apiFor({ ...scripted([]).assistant, run }), 'Anything?');
     expect(res.status).toBe(200);
@@ -260,6 +278,7 @@ describe('settledAnswer', () => {
     ['says when nothing was read', [], 'Two. (No records were read for this answer.)'],
     ['names a refused read beside one that worked', [step('list_tenants', { entries: [] }), step('list_findings', ASSISTANT_REFUSED)], 'Two. (Not read: findings.)'],
     ['keeps naming a platform failure a later read made good', [step('list_findings', { error: ASSISTANT_READ_FAILED }), step('list_findings', { entries: [] })], 'Two. (Not read: findings.)'],
+    ['lets a later read make good one whose arguments did not parse', [{ ...step('list_findings', {}), toolResults: [], toolErrors: [{ callId: 'c', tool: 'list_findings', message: 'limit: too big' }] }, step('list_findings', { entries: [] })], 'Two.'],
     ['shows no answer when every read was refused', [step('list_findings', ASSISTANT_REFUSED)], 'No answer: the console could not read findings.'],
   ])('%s', (_name, steps, expected) => expect(settledAnswer(steps, 'Two.')).toBe(expected));
 });

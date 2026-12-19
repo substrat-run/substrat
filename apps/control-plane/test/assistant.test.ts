@@ -42,17 +42,21 @@ describe('assistantFor', () => {
     const sent: Array<Record<string, unknown>> = [];
     vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => (sent.push(JSON.parse(String(init.body)) as Record<string, unknown>), replies.shift()!));
     const called: unknown[] = [];
-    const run = await assistantFor(ON)!.run({
+    const request = {
       system: 'Answer.',
-      messages: [{ role: 'user', content: 'How many?' }],
+      messages: [{ role: 'user' as const, content: 'How many?' }],
       tools: { list_tenants: { ...ASSISTANT_READS.list_tenants, execute: async (input: unknown) => (called.push(input), { entries: [{}, {}, {}] }) } },
       maxSteps: 3,
       abortSignal: new AbortController().signal,
-    });
+    };
+    const run = await assistantFor(ON)!.run(request);
 
     expect(called).toEqual([{ limit: 5 }]);
-    expect(run).toMatchObject({ text: 'Three tenants.', usage: { inputTokens: 2000, outputTokens: 200, listUsd: '0.00084' } });
+    expect(run).toMatchObject({ text: 'Three tenants.', unfinished: false, usage: { inputTokens: 2000, outputTokens: 200, listUsd: '0.00084' } });
     expect(run.steps.flatMap((s) => s.toolResults.map((r) => r.tool))).toEqual(['list_tenants']);
+    // One step allowed, and the model spent it on a read: what it said beside it is no answer.
+    replies.push(reply({ role: 'assistant', content: 'Let me look.', tool_calls: [{ id: 'c2', type: 'function', function: { name: 'list_tenants', arguments: '{}' } }] }, 'tool_calls'));
+    expect(await assistantFor(ON)!.run({ ...request, maxSteps: 1 })).toMatchObject({ text: 'Let me look.', unfinished: true });
     expect(sent[0]).toMatchObject({ model: ASSISTANT_MODEL.slice('cloudflare:'.length), max_tokens: 1500 });
   });
 });
