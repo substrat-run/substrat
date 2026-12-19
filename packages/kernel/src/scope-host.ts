@@ -5258,13 +5258,16 @@ export interface HostAdmin {
    * that had one was replaced by one that has none), and omitted keeps it.
    *
    * `opts.tenantId` names the connection's tenant, as `ConnectionOfTenant` does (K-68).
+   *
+   * `opts.typedHost` (D-98, #4846): the host of the address its customer typed in, before and after this
+   * write, for the audit entry. The host alone, never the address.
    */
   updateConnectionSecret(
     actor: PlatformActorId,
     id: ConnectionId,
     secret: ConnectionSecret,
     expiresAt?: string | null,
-    opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
+    opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } } & Partial<ConnectionOfTenant>,
   ): Promise<void>;
 
   /**

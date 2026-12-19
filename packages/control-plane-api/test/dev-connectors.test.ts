@@ -185,4 +185,35 @@ describe('a local run of a vertical-defined connector', () => {
     // The undeclared host is refused before the recording is asked, in replay as in record.
     expect(refusals.map((r) => r.egress)).toEqual(['refused', 'refused']);
   });
+
+  it('reaches the address typed at connect beside the declared hosts, over https alone, and no other (D-98)', async () => {
+    const tried: Record<string, number> = {};
+    const own = defineConnectors({
+      'acme.files': {
+        label: 'Files',
+        description: 'A file store.',
+        fields: [{ key: 'endpoint', label: 'Address', secret: false, reaches: true }],
+        grants: [],
+        events: [],
+        probeCandidate: async (secret, { fetch }) => ({ ok: (await fetch(`${secret.endpoint}/in`)).ok }),
+        async probe(ctx) {
+          const at = ctx.secret.endpoint!;
+          for (const url of [`${at}/out`, at.replace('https:', 'http:'), `${at}:9000`, 'https://other.example.com/']) tried[url] = (await ctx.fetch(url)).status;
+          return { ok: true };
+        },
+      },
+    });
+    const platform = devConnectorPlatform({
+      host, actor: staff, vertical: SLUG, declarations: own.declarations(), outbound: [],
+      call: localConnectorCalls({ connectors: own, host: connectorDoorOf(host), fetch: network }),
+      log: () => {},
+    });
+    const connect = (endpoint: string) => platform.connect({ tenantId: t, scopeId: a, provider: 'acme.files', secret: { endpoint } });
+
+    await expect(connect('http://localhost:9000')).rejects.toThrow(/Address: .*over https only/);
+    const { connectionId } = await connect('https://files.example.com');
+    await platform.probe(connectionId);
+    expect(tried).toEqual({ 'https://files.example.com/out': 200, 'http://files.example.com': 403, 'https://files.example.com:9000': 403, 'https://other.example.com/': 403 });
+    expect(sent).toEqual(['https://files.example.com/in', 'https://files.example.com/out']);
+  });
 });

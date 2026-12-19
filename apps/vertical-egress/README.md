@@ -60,7 +60,8 @@ Two decisions per subrequest, by **destination hostname**:
   the one dispatch the router makes for that connection (`connectionHost` on its policy): that exact
   host, over https on port 443, never an IP address, a private name or one of the platform's own
   domains (`SUBSTRAT_PLATFORM_DOMAINS`; none named refuses every such address). Metered as
-  `connection`. No credential is injected into it. The control plane does not send it yet.
+  `connection`. No credential is injected into it. The control plane sends it only where its
+  `CONNECTION_TYPED_HOSTS` is `on`, which no environment sets yet.
 
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
 Engine datapoint (`substrat_egress`: index = vertical slug, blobs = [hostname, verdict,

@@ -183,11 +183,14 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
       ? '<p>Paste the key here. The app’s own connector for this provider checks it, then it is stored in the platform’s connection store.</p>'
       : '<p>Paste the key here. It is checked with the provider, then stored in the platform’s connection store: the app never sees it.</p>') +
     (answer.error === 'missing' ? '<p role="alert"><strong>Fill in every field that is not marked optional.</strong></p>' : '') +
+    (answer.error === 'address'
+      ? '<p role="alert"><strong>The address of your server cannot be used. Write it in full and starting with https://, with a public name and no port, sign-in or question mark.</strong></p>'
+      : '') +
     `<form method="post" autocomplete="off">${inputs}` +
     `<input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
     '<p><button type="submit" style="padding:.5rem 1rem;font:inherit">Connect</button></p></form>';
   const cookie =
     `${connectCredentialCookieName(pairing.requestId)}=${pairing.token}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict`;
   // The form's document only: its POST must carry this origin (see `ReferrerPolicy`).
-  return page(answer.error === 'missing' ? 400 : 200, title, body, { 'set-cookie': cookie }, 'strict-origin');
+  return page(answer.error ? 400 : 200, title, body, { 'set-cookie': cookie }, 'strict-origin');
 }

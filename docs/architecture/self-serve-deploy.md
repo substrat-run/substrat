@@ -389,7 +389,14 @@ connection typed in. The router takes it from the control plane's target and ref
 credential does not name it. The egress worker admits that exact host over https on port 443, refuses
 an IP address, a private name and every domain of the platform, and meters it as `connection`. It
 belongs to the one dispatch, so no other call and no request the app serves has it. A redirect is
-judged as a new request. The control plane sends none yet, so every call runs as before.
+judged as a new request.
+
+The control plane names the host in the target only while the running version declares the field and the
+address in the credential that call carries is the one a person typed in on the dashboard or the
+platform's own form (`vc:host` in the connection's state). It does so only where
+`CONNECTION_TYPED_HOSTS=on`, which no environment sets: a router older than the field refuses a call that
+carries it, and a release deploys the control plane before the router. So turn it on once the router and
+the egress worker that take the field are live, and back off before either is rolled back past it.
 
 **Legacy is unenforced, never broken — and never invisible.** A version pushed by a
 pre-#303 CLI has no `outbound` field, resolves `hosts: null`, and passes through
