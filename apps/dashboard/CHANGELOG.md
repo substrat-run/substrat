@@ -1,5 +1,36 @@
 # @substrat-run/dashboard
 
+## 0.56.0
+
+### Minor Changes
+
+- 595b1d3: The traffic charts show which version ran when as one band instead of a line per push and release; the traffic read answers the version already live when the window opens (`liveAtStart`).
+
+### Patch Changes
+
+- 729169f: The dashboard has a Logs link on each app row and on the traffic card, for exactly the period shown; the menu's Logs opens the app you looked at last.
+- 51beb9f: A connector call that fails because the platform refused its request says so, instead of reporting the provider's 403, and a failed check of a typed credential no longer blames the provider.
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [263da43]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/kernel@0.273.0
+  - @substrat-run/control-plane-api@0.273.0
+  - @substrat-run/vertical-host@0.273.0
+  - @substrat-run/adapter-cloudflare@0.273.0
+  - @substrat-run/control-plane-client@0.21.0
+
 ## 0.55.1
 
 ### Patch Changes

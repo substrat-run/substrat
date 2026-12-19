@@ -1,5 +1,33 @@
 # @substrat-run/console
 
+## 0.16.0
+
+### Minor Changes
+
+- 14310fa: The console's ⌘K palette can ask the assistant: the last row asks what was typed, and the answer is drawn in the same box with what was read and links to the console's own pages. Shown only where the control plane offers one.
+- 124e645: The console has a search palette. ⌘K or Ctrl+K, or the search box in the top bar, opens it from any page; it finds pages (every menu entry and the tabs inside Settings, Permissions and Apps), tenants, apps, scopes and domains by name, slug or id, and an empty field offers the places you opened last. The bell next to the search box, which opened nothing, is gone.
+
+### Patch Changes
+
+- d2f45f6: Migration state that nothing records is no longer reported as success. `GET /fleet/migrations` answers `501` on a control plane that runs no app modules, so `StaffClient.migrationProgress()` now throws a `501` against the hosted control plane. `substrat scope status` says a hosted app's schema is unknown, and the console drops its Migrations tab and the `Schema 0` row.
+- 3426f20: `substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/kernel@0.273.0
+  - @substrat-run/control-plane-api@0.273.0
+
 ## 0.15.1
 
 ### Patch Changes
