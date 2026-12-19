@@ -371,17 +371,17 @@ export function readFailed(output: unknown): boolean {
 
 /**
  * What one read returned, in the reader's words: "Read members (3)", "Read team audit (20+)"
- * when the list was cut, "Could not read findings: not part of your role" for a refusal, whose
+ * when the list was cut or is a page that more may follow, "Could not read findings: not part of your role" for a refusal, whose
  * words are the host's.
  */
 export function lookLabel(tool: string, output: unknown, refused = 'not part of your role'): string {
   const name = readName(tool);
   // A bare list is a read's answer as much as a page is (`list_deployments` answers one).
   if (Array.isArray(output)) return `Read ${name} (${output.length})`;
-  const out = (output ?? {}) as { entries?: unknown[]; items?: unknown[]; truncated?: boolean; error?: unknown };
+  const out = (output ?? {}) as { entries?: unknown[]; items?: unknown[]; truncated?: boolean; nextCursor?: unknown; error?: unknown };
   if (readFailed(output)) return `Could not read ${name}: ${typeof out.error === 'string' ? out.error : refused}`;
   const list = out.entries ?? out.items;
-  return Array.isArray(list) ? `Read ${name} (${list.length}${out.truncated ? '+' : ''})` : `Read ${name}`;
+  return Array.isArray(list) ? `Read ${name} (${list.length}${out.truncated || out.nextCursor ? '+' : ''})` : `Read ${name}`;
 }
 
 /** The most turns sent back with a question: the route's bound, user and assistant together. */

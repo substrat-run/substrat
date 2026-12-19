@@ -4,7 +4,7 @@ import type { Scope, Tenant, TenantId, Vertical } from '@substrat-run/contracts'
 import type { AssistantReadName } from '@substrat-run/control-plane-api/browser';
 import type { AssistantEvent, AssistantLabels, AssistantSource } from '@substrat-run/elements';
 import { scopeHandle } from './fleet';
-import { hasAddress, NAV_SECTIONS, navPath, SUBTABS } from './nav';
+import { hasAddress, NAV_SECTIONS, navPath } from './nav';
 import type { PaletteTarget } from './palette';
 
 /**
@@ -59,7 +59,6 @@ const PAGE_OF: Record<AssistantReadName, (input: Record<string, unknown>) => Pal
   list_sweep_runs: () => ({ view: 'sweeps' }),
   connection_health: () => ({ view: 'connections' }),
   platform_request_backlog: () => ({ view: 'services' }),
-  fleet_migrations: () => ({ view: 'verticals', tab: 'migrations' }),
   admin_log: () => ({ view: 'admin-log' }),
 };
 
@@ -67,7 +66,7 @@ const PAGE_OF: Record<AssistantReadName, (input: Record<string, unknown>) => Pal
 const RECORDS_MAX = 4;
 const LINKS_MAX = 6;
 
-const keyOf = (t: PaletteTarget) => [t.view, t.detail ?? '', t.tab ?? ''].join(':');
+const keyOf = (t: PaletteTarget) => [t.view, t.detail ?? ''].join(':');
 
 /** Every string in what the reads returned: which records the answer can be about. */
 function stringsIn(value: unknown, into = new Set<string>()): Set<string> {
@@ -111,7 +110,6 @@ export function placesOf(looks: readonly Look[], answer: string, places: Assista
     const asked = Object.hasOwn(PAGE_OF, l.tool) ? PAGE_OF[l.tool as AssistantReadName](l.input) : null;
     if (!asked) return [];
     const nav = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.value === asked.view)!;
-    const tab = SUBTABS[asked.view]?.find((t) => t.value === asked.tab);
     const scope = asked.view === 'scopes' ? places.scopes.find((s) => s.id === asked.detail) : undefined;
     const record =
       asked.view === 'tenants' ? places.tenants.find((t) => t.id === asked.detail)?.name
@@ -119,8 +117,7 @@ export function placesOf(looks: readonly Look[], answer: string, places: Assista
       : scope && scopeHandle(scope, tenantMap);
     if (record !== undefined) return [{ target: asked, title: record, detail: nav.label.toLowerCase().replace(/s$/, '') }];
     // The id is the model's own input: one the directory does not hold leads to the list, and is never a title.
-    const target: PaletteTarget = asked.tab ? { view: asked.view, tab: asked.tab } : { view: asked.view };
-    return [{ target, title: tab ? `${nav.label} › ${tab.label}` : nav.label, detail: 'page' }];
+    return [{ target: { view: asked.view }, title: nav.label, detail: 'page' }];
   });
   const all = [...records, ...pages];
   return all.filter((p, i) => all.findIndex((o) => keyOf(o.target) === keyOf(p.target)) === i).slice(0, LINKS_MAX);
@@ -128,8 +125,8 @@ export function placesOf(looks: readonly Look[], answer: string, places: Assista
 
 function sourceEvent(place: Place, places: AssistantPlaces): AssistantEvent {
   const { target } = place;
-  // A tab and an unaddressed view have no URL of their own: those open here only.
-  const url = !target.tab && hasAddress(target.view) ? new URL(navPath(target.view, target.detail, places.search).url, places.origin).href : undefined;
+  // An unaddressed view has no URL of its own: it opens here only.
+  const url = hasAddress(target.view) ? new URL(navPath(target.view, target.detail, places.search).url, places.origin).href : undefined;
   return { t: 'source', sid: keyOf(target).slice(0, 64), title: place.title, detail: place.detail, kind: 'record', ref: JSON.stringify(target), ...(url ? { url } : {}) };
 }
 

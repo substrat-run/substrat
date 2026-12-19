@@ -38,17 +38,16 @@ describe('the console’s assistant', () => {
 
   it('links the records an answer names, then the pages it was read from, each to its own view', async () => {
     const turn = await answered(
-      [step('list_scopes', { entries: [{ id: places.scopes[0]!.id, tenantId: ACME, vertical: 'acme/desk' }] }), step('list_issues', { entries: [] }), step('fleet_migrations', { total: 1 })],
-      'The help desk at Acme Industries has not migrated.',
+      [step('list_scopes', { entries: [{ id: places.scopes[0]!.id, tenantId: ACME, vertical: 'acme/desk' }] }), step('list_issues', { entries: [] })],
+      'The help desk at Acme Industries is active.',
     );
     expect(turn.citations.map((c) => [c.title, c.detail, targetOf(c.ref), c.url])).toEqual([
       ['Acme Industries', 'tenant', { view: 'tenants', detail: ACME }, `https://console.test/tenants/${ACME}?actor=A`],
       ['acme/desk', 'scope', { view: 'scopes', detail: places.scopes[0]!.id }, `https://console.test/scopes/${places.scopes[0]!.id}?actor=A`],
       ['Help desk', 'app', { view: 'verticals', detail: 'acme/desk' }, 'https://console.test/verticals/acme/desk?actor=A'],
       ['Scopes', 'page', { view: 'scopes' }, 'https://console.test/scopes?actor=A'],
-      // Neither has an address, so it opens here only.
+      // It has no address, so it opens here only.
       ['Issues', 'page', { view: 'issues' }, null],
-      ['Apps › Migrations', 'page', { view: 'verticals', tab: 'migrations' }, null],
     ]);
   });
 

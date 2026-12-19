@@ -71,11 +71,11 @@ update this page when we turn it on.
 
 It runs only when a member of our staff asks it a question, and it can read but not
 change anything. To answer, the model is sent the question, the questions and answers
-before it in the same conversation, and the operational records the assistant looks up:
+before it in the same conversation, the time zone of the staff member's browser, and the
+operational records the assistant looks up:
 
 - teams: name, short name, status, and when they were created or deleted
-- apps and their versions: name, owner, status, region, dates, and whether an update of
-  an app's database failed, with its error message
+- apps and their versions: name, owner, status, region and dates
 - hostnames and how far their setup has come
 - recorded failures, problems the platform noticed, and the results of scheduled jobs,
   with their error messages

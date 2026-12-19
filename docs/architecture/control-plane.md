@@ -850,8 +850,14 @@ staff reach, and the reach is why its rules differ:
   reach a route off the list.
 - **No word the model writes is stored.** K-24 keeps what a read was narrowed by, so a word copied out
   of the question must never become a filter. An argument is an id, a number, a date or a word off a
-  closed list, or it is a slug, a provider or a cursor that an earlier read of the same question
-  returned. An error is logged by its kind, without its message.
+  closed list, or it is an app's slug, a provider or a cursor that an earlier read of the same
+  question returned as that. An error is logged by its kind, without its message.
+- **A list that may be missing something says so**, since a short or empty list is what makes a model
+  sure of something wrong. The answer itself says that more may follow, that it was cut, from when it
+  is whole (failures are kept 90 days, sweep runs 14), or that no read has shown the id it was narrowed
+  by to exist. What cannot be answered truthfully is not a read: a hosted app's migrations run in its
+  own deployment and are not in the directory, so the migration progress is left out. The person's
+  time zone goes with the question, and a time they name is read in it.
 - **It is a person's, not a token's**: the route takes a staff sign-in, as a store-driver release
   does. Every question put to the model leaves an `assistantAsk` row (§4.6) first, and no row means
   no model. A question over the daily limit reaches no model and leaves none. The row holds who

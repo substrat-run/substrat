@@ -946,7 +946,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // -- the console's assistant ----------------------------------------------
   /** Whether this plane offers the assistant, and which model answers. */
   assistantStatus = (): Promise<AssistantStatus> => this.call('/assistant/status');
-  /** One question with the conversation before it, answered as one turn's events. Takes up to 45 seconds. */
+  /**
+   * One question with the conversation before it, answered as one turn's events. Takes up to 45 seconds.
+   * The time zone goes along, since a "this morning" in it is the asker's: this runs in their browser.
+   */
   askAssistant = (messages: readonly AskMessage[], init: { signal?: AbortSignal } = {}): Promise<{ events: unknown[] }> =>
-    this.call('/assistant/ask', { method: 'POST', body: JSON.stringify({ messages }), ...init });
+    this.call('/assistant/ask', { method: 'POST', body: JSON.stringify({ messages, timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }), ...init });
 }
