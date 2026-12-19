@@ -4,6 +4,7 @@ import {
   errorCode,
   findingKind,
   findingStatus,
+  instant,
   issueStatus,
   platformActorId,
   scopeId as scopeIdSchema,
@@ -263,9 +264,13 @@ function at(path: string, params: Readonly<Record<string, string | number | unde
 
 /** A page, in a size that fits one read. Coerced, because a model hands a number back as `'5'` as often as not. */
 const page = { limit: z.coerce.number().int().min(1).max(25).default(20), cursor: z.string().min(1).max(512).optional() };
-const when = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
-/** The filters the failure, sweep and admin records share. ISO 8601. */
-const period = { since: when.optional(), until: when.optional() };
+/** A moment is sent in UTC, as `instant` writes it: the hosts compare it with `at` as text, so an offset would move the window. */
+const when = z.union([instant, z.iso.date()]);
+/** The window the failure, sweep and admin records share. `until` is exclusive, and the model is told so. */
+const period = {
+  since: when.describe('From this moment on. ISO 8601: a time with its offset, or a date, which means 00:00 UTC that day.').optional(),
+  until: when.describe('Up to this moment, which is not included. A date means 00:00 UTC that day, so to include a whole day give the day after it.').optional(),
+};
 const ofTenant = { tenantId: tenantIdSchema.optional() };
 const ofScope = { ...ofTenant, scopeId: scopeIdSchema.optional() };
 const vertical = verticalSlug.max(200);
@@ -318,7 +323,7 @@ export const ASSISTANT_READS = {
     pageOf(hostnameFields),
   ),
   list_failures: read(
-    'Recorded platform failures, newest first: what could not be done, for which tenant and app, with what code. Narrow by tenantId, scopeId, app, code or a time window; `since` and `until` are ISO 8601.',
+    'Recorded platform failures, newest first: what could not be done, for which tenant and app, with what code. Narrow by tenantId, scopeId, app, code or a time window.',
     z.object({ ...ofScope, vertical: vertical.optional(), code: errorCode.optional(), ...period, ...page }),
     (i) => at('/ops-failures', { ...i, order: 'desc' }),
     pageOf(failureFields),
@@ -336,7 +341,7 @@ export const ASSISTANT_READS = {
     pageOf(findingRecord),
   ),
   list_sweep_runs: read(
-    'Scheduled sweep runs across the fleet and how each ended, newest first. Narrow by kind, outcome, tenantId, scopeId or app.',
+    'Scheduled sweep runs across the fleet and how each ended, newest first. Narrow by kind, outcome, tenantId, scopeId, app or a time window.',
     z.object({ kind: sweepRunKind.optional(), outcome: sweepRunOutcome.optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
     (i) => at('/sweep-runs', { ...i, order: 'desc' }),
     pageOf(sweepFields),

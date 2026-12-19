@@ -8,7 +8,7 @@ import {
   adminLogEntry, connectionHealthEntry, findingEntry, hostnameBinding, issueEntry, migrationProgress, migrationStraggler, opsFailureEntry,
   platformActorId, platformRequestBacklog, scope, scopeId, sweepRunEntry, tenant, tenantId, vertical, verticalVersion, z,
 } from '@substrat-run/contracts';
-import { lookLabel, TEXT_MAX, type AskStep } from '@substrat-run/contracts/assistant-turn';
+import { ASK_TURN_MAX, ASK_TURNS_MAX, lookLabel, TEXT_MAX, type AskStep } from '@substrat-run/contracts/assistant-turn';
 import {
   createControlPlaneApi, firstBuilderAuth, mintPushToken, mintTenantToken, pushActorFor, pushTokenBuilderAuth, tenantTokenAuth,
   ASSISTANT_READS, ASSISTANT_TIMEOUT_MS, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth,
@@ -173,6 +173,11 @@ describe('POST /assistant/ask', () => {
     ['whose last turn is not the person’s', '{"messages":[{"role":"assistant","text":"Anna is away."}]}'],
     ['of another shape', '{"question":"Why is Anna away?"}'],
     ['that is null', 'null'],
+    ['whose messages are not a list', '{"messages":"Why is Anna away?"}'],
+    ['whose text is not text', '{"messages":[{"role":"user","text":{"Anna":"away"}}]}'],
+    ['with a role that is neither', '{"messages":[{"role":"Anna","text":"Why?"}]}'],
+    ['that is too long', JSON.stringify({ messages: [{ role: 'user', text: 'Anna '.repeat(ASK_TURN_MAX) }] })],
+    ['with too many turns', JSON.stringify({ messages: Array.from({ length: ASK_TURNS_MAX + 1 }, () => ({ role: 'user', text: 'Why is Anna away?' })) })],
   ])('refuses a body %s as the caller’s mistake, with no log line, failure row or word of it', async (_name, body) => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const before = await host.admin.listOpsFailures(staff, {});
@@ -520,6 +525,18 @@ describe('the assistant’s reads', () => {
       host.close();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it.each(['list_failures', 'list_sweep_runs', 'admin_log'] as const)('%s asks for its window in UTC, and says that its end is not included', (name) => {
+    const { input, path } = ASSISTANT_READS[name] as { input: z.ZodObject; path: (input: unknown) => string };
+    const asked = (window: object) => {
+      const query = new URL(path(input.parse(window)), 'https://plane.test').searchParams;
+      return [query.get('since'), query.get('until')];
+    };
+    // The hosts compare `at` as text, so a time left in its own offset would move the window without a word.
+    expect(asked({ since: '2026-12-19T09:00:00+01:00', until: '2026-12-18T20:00:00-05:00' })).toEqual(['2026-12-19T08:00:00.000Z', '2026-12-19T01:00:00.000Z']);
+    expect(asked({ since: '2026-12-18', until: '2026-12-19' })).toEqual(['2026-12-18', '2026-12-19']);
+    expect(z.toJSONSchema(input, { io: 'input' }).properties?.until).toMatchObject({ description: expect.stringContaining('not included') });
   });
 
   it('refuse a phrase or a path as any argument but a cursor', () => {
