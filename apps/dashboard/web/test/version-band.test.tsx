@@ -89,6 +89,7 @@ const boxes = () => [...container.querySelectorAll<HTMLButtonElement>('[data-ver
 const panel = () => container.querySelector('[data-period-panel]');
 const links = () => [...panel()!.querySelectorAll('a')].map((a) => new URL(a.getAttribute('href')!, 'http://x').searchParams);
 const press = (el: Element) => act(() => (el as HTMLElement).click());
+const phone = () => vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => {}, removeEventListener: () => {} }));
 
 describe('the version band', () => {
   it('shows the versions that ran, and the logs of the one chosen', async () => {
@@ -122,14 +123,59 @@ describe('the version band', () => {
     expect(container.textContent).not.toContain('Version that ran');
   });
 
-  it('gives a phone no band: the periods are stepped through under the chart', async () => {
-    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => {}, removeEventListener: () => {} }));
+  it('gives a phone one box: the chosen bar and its logs, then the version that ran then', async () => {
+    phone();
     await card();
+    const box = () => container.querySelector('[data-bar-panel]')!;
+    const heading = () => box().querySelector('h3')!.textContent;
+    const arrow = (name: 'Earlier' | 'Later') => box().querySelector<HTMLButtonElement>(`[aria-label="${name} bar"]`)!;
     expect(boxes()).toHaveLength(0);
-    const heading = () => panel()!.querySelector('h3')!.textContent;
-    expect(heading()).toBe('Version 1.0.1 · Tue 06:00–Wed 00:00 UTC');
-    press(panel()!.querySelector('[aria-label="Earlier period"]')!);
-    expect(heading()).toBe('Version 1.0.0 · Tue 00:00–06:00 UTC');
+    expect(panel()).toBeNull();
+    // It starts on the last bar, and the arrows step bars, not versions.
+    expect(heading()).toBe('Tue 23:00–Wed 00:00 UTC');
+    expect(arrow('Later').disabled).toBe(true);
+    press(arrow('Earlier'));
+    expect(heading()).toBe('Tue 22:00–23:00 UTC');
+
+    act(() => void container.querySelectorAll('[data-traffic-plot] [role=button]')[5]!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(heading()).toBe('Tue 05:00–06:00 UTC');
+    expect(box().textContent).toContain('100 requests');
+    expect(box().textContent).toContain('1 push');
+    const targets = [...box().querySelectorAll('a')];
+    expect(targets.map((a) => Object.fromEntries(new URL(a.getAttribute('href')!, 'http://x').searchParams))).toEqual([
+      { app: 'app-a', view: 'logs', from: iso(5), to: iso(6), version: '1.0.0' },
+      { app: 'app-a', view: 'logs', from: day.from, to: iso(6), version: '1.0.0' },
+    ]);
+    // The bar's logs are in the box alone: the header keeps the whole window.
+    const header = new URL(container.querySelector('[data-logs-link]')!.getAttribute('href')!, 'http://x').searchParams;
+    expect([header.get('from'), header.get('to')]).toEqual([day.from, day.to]);
+    expect(container.textContent).not.toContain('Open logs for this window');
+    for (const el of [arrow('Earlier'), arrow('Later'), ...targets]) expect(el.style.minHeight || el.style.height).toBe('44px');
+  });
+
+  it('does not let a tap on another chart swallow the next tap on an app row', async () => {
+    phone();
+    // jsdom lays nothing out, and a tap on a chart of no width chooses nothing.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
+    vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [{ provider: 'example', start: iso(3), calls: 5, errors: 0, durationP95: 10 }] } as never);
+    await act(async () =>
+      root.render(
+        <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
+      ),
+    );
+    const chart = container.querySelector('[data-pulse-axis][aria-label*="onnector"]')!;
+    await act(async () => {
+      for (const kind of ['pointerdown', 'pointerup']) {
+        const e = new MouseEvent(kind, { bubbles: true, clientX: 125, button: 0 });
+        Object.defineProperties(e, { pointerId: { value: 1 } });
+        chart.dispatchEvent(e);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    // The tap did choose the bar under the finger.
+    expect(container.querySelector('[data-bar-panel] h3')!.textContent).toBe('Tue 06:00–07:00 UTC');
+    press(container.querySelector('[data-app-row]')!);
+    expect(window.location.pathname).toMatch(/\/apps\/app-a\/overview$/);
   });
 
   it('leaves out what was over before the overview window opened', async () => {

@@ -19,8 +19,9 @@ import { DEV_MOCK, MOCK_APP_METRICS, MOCK_APP_OVERLAYS, MOCK_BUSINESS_VOLUMES, M
 import { MOCK_PULSE_LIVE_AT_START, MOCK_PULSE_MARKERS } from '../lib/mock-pulse';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { liveSpans, logsPath } from '../lib/log-links';
-import { boxAt, type BandBox } from '../lib/version-band';
-import { PeriodPanel, PushBars, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
+import { boxAt, within, type BandBox } from '../lib/version-band';
+import { bucketWindow } from '../lib/app-traffic';
+import { BarPanel, PeriodPanel, PushBars, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
 import { dragWindow, type ObsQuery } from '../lib/observability-query';
 import { VERDICTS, compact, duration, errorRate } from '../lib/fleet-rows';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
@@ -265,24 +266,47 @@ export function Pulse({
   const inWindow = shown.markers.filter((m) => xOf(m.at, window) !== null);
   const pushes = oneApp ? inWindow.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
   const spans = oneApp && prefs.live ? liveSpans(markers, window, liveAtStart) : [];
-  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, window, narrow);
+  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, window);
   const chosen = boxAt(boxes, picked);
-  // A phone has no band to press, so it starts on what ran last.
-  const periodIndex = chosen >= 0 ? chosen : narrow ? boxes.length - 1 : -1;
   const appBuckets = series?.series.find((s) => s.scopeId === scopeId)?.buckets ?? [];
-  const panel = scopeId && periodIndex >= 0 && (
-    <PeriodPanel
-      scopeId={scopeId}
-      boxes={boxes}
-      index={periodIndex}
-      window={window}
-      buckets={appBuckets}
-      bucketMinutes={series?.bucketMinutes ?? 60}
-      pushes={pushes}
-      migrations={(shown.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at)}
-      onPick={setPicked}
-      narrow={narrow}
-    />
+  const minutes = series?.bucketMinutes ?? 60;
+  const barOf = (b: (typeof appBuckets)[number]) => bucketWindow(b, minutes, { since: window.from, until: window.to });
+  // The bars on the card's clock: a read may start with one that was over before it.
+  const bars = appBuckets.filter((b) => Date.parse(barOf(b).to) > Date.parse(barOf(b).from));
+  // A phone has one detail box, on the tapped bar or else the last one.
+  const pickedBar = bars.findIndex((b) => picked !== null && within(picked, barOf(b)));
+  const barIndex = pickedBar >= 0 ? pickedBar : bars.length - 1;
+  const phoneBar = narrow ? bars[barIndex] : undefined;
+  const migrations = (shown.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at);
+  const panel = !scopeId ? null : narrow ? (
+    phoneBar && (
+      <BarPanel
+        scopeId={scopeId}
+        bars={bars}
+        index={barIndex}
+        onIndex={(i) => setPicked(barOf(bars[i]!).from)}
+        bucketMinutes={minutes}
+        window={window}
+        measured={series?.available === true}
+        spans={prefs.live ? spans : null}
+        pushes={pushes}
+        migrations={migrations}
+      />
+    )
+  ) : (
+    chosen >= 0 && (
+      <PeriodPanel
+        scopeId={scopeId}
+        boxes={boxes}
+        index={chosen}
+        window={window}
+        buckets={appBuckets}
+        bucketMinutes={minutes}
+        pushes={pushes}
+        migrations={migrations}
+        onPick={setPicked}
+      />
+    )
   );
   const loading = health === undefined || metrics === undefined;
   const stamp = pulseStamp(window.to);
@@ -321,12 +345,15 @@ export function Pulse({
       if (w) {
         dragged.current = true;
         onRange(w);
-      } else if (narrow && boxes.length > 0 && d.width > 0) {
-        // On a phone a tap on the chart chooses the period under the finger.
+      } else if (narrow && bars.length > 0 && d.width > 0) {
+        // On a phone a tap on the chart chooses the bar under the finger.
         dragged.current = true;
         const from = Date.parse(window.from);
         setPicked(new Date(from + Math.max(0, Math.min(0.999, d.x0 / d.width)) * (Date.parse(window.to) - from)).toISOString());
       }
+      // The click that follows this release is the one to swallow. Only an app's row takes
+      // one, so a flag left by another row's chart must not outlive it.
+      if (dragged.current) setTimeout(() => { dragged.current = false; });
     },
     onPointerCancel: () => {
       drag.current = null;
@@ -494,7 +521,7 @@ export function Pulse({
               />
             )}
             <AxisRow window={window} schedules={oneApp} />
-            <PeriodMark window={window} period={boxes[chosen]} brush={brush} />
+            <PeriodMark window={window} period={narrow ? phoneBar && barOf(phoneBar) : boxes[chosen]} brush={brush} />
           </div>
         </div>
       </div>
@@ -650,7 +677,7 @@ function AppLine({
         data-pulse-axis
         aria-label={spark?.latency ? `p95 per bucket: ${spark.latencyValues.join(', ')}` : 'No p95 bucket trend available'}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
         {stale.map((s) => {
           const a = Math.max(0, xOf(s.from, window) ?? (Date.parse(s.from) < Date.parse(window.from) ? 0 : 1));
@@ -664,7 +691,7 @@ function AppLine({
           ) : null;
         })}
         {spark?.paths && (
-          <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+          <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
             <path d={spark.paths.area} fill="color-mix(in srgb, var(--text-secondary) 12%, transparent)" stroke="none" />
             <path d={spark.paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
             {spark.bars && <path d={spark.bars} fill="var(--status-danger-fg)" stroke="none" />}
@@ -707,9 +734,9 @@ function ConnectorLine({ row, bucketMinutes, window, handle }: {
           ? `Connector p95 per bucket: ${row.buckets.map((b) => `${b.start}: ${b.durationP95 === null ? 'unavailable' : duration(b.durationP95)}`).join(', ')}`
           : 'No connector p95 bucket trend available'}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
-        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
           {paths && <path d={paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
           {bars && <path d={bars} fill="var(--status-danger-fg)" stroke="none" />}
           {p95 && <path d={p95} fill="none" stroke="var(--status-info-fg)" strokeWidth={1.5} strokeDasharray="3 2" vectorEffect="non-scaling-stroke"><title>Connector p95 per bucket, scaled separately from calls</title></path>}
@@ -750,9 +777,9 @@ function BusinessLine({ row, app, bucketMinutes, window, handle }: {
         data-pulse-axis
         aria-label={`${row.entityType} moved to ${row.state} per bucket: ${row.buckets.map((b) => `${b.start}: ${b.count}`).join(', ')}`}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
-        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
           {paths && <path d={paths.area} fill="var(--surface-inset)" stroke="none" />}
           {paths && <path d={paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
         </svg>
@@ -841,8 +868,8 @@ function VersionStrip({
   );
 }
 
-/** The chosen version period and the drag brush, marked down the sparkline column. */
-function PeriodMark({ window, period, brush }: { window: { from: string; to: string }; period: BandBox | undefined; brush: [number, number] | null }) {
+/** The chosen period and the drag brush, marked down the sparkline column. */
+function PeriodMark({ window, period, brush }: { window: { from: string; to: string }; period: { from: string; to: string } | undefined; brush: [number, number] | null }) {
   const mark = (left: number, right: number): CSSProperties => ({
     position: 'absolute',
     top: 0,

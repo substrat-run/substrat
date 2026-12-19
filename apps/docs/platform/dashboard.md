@@ -339,9 +339,11 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   **Logs** link for exactly the period shown: the card's window, or the bar you pinned. Over one
   app's traffic, a band shows **which version ran when**: a box per version, on the chart's clock,
   with small bars under it for pushes. Versions too close together to read share a dashed box.
-  Choosing a box marks its period and lists its versions, each with its logs; on a phone there is
-  no band, and the same list is stepped through under the chart. The band needs the app's promotion
-  history, so an app installed from another team's published app has none. The address carries the app, the
+  Choosing a box marks its period and lists its versions, each with its logs. On a phone there is
+  no band: one box under the chart shows the tapped bar, its numbers and its logs, then the version
+  that ran during it, with the logs of that version's own time. Its arrows step from bar to bar. The
+  band and the versions need the app's promotion history, so an app installed from another team's
+  published app has neither. The address carries the app, the
   period and, where one was marked, the version, so it can be shared and reloaded; logs are read by
   time, so the version names the period and does not filter it. The menu's **Logs** opens the app
   you looked at last (kept in this browser, as an id, and cleared at sign-out), with the app named

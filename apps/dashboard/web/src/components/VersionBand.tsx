@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react';
-import { bucketBox, clockOf, timeIn } from '../lib/app-traffic';
-import { logsPath, type LiveSpan } from '../lib/log-links';
+import { bucketBox, bucketWindow, clockOf, fmtCount, timeIn } from '../lib/app-traffic';
+import { logsPath, versionDuring, type LiveSpan } from '../lib/log-links';
 import { isPlainClick, navigate, teamPath } from '../lib/router';
 import { bandBoxes, countPerBucket, requestsTouched, within, type BandBox } from '../lib/version-band';
 import type { TrafficBucket } from '../lib/api';
@@ -16,7 +16,7 @@ type Window = { from: string; to: string };
 
 const PHONE = '(max-width: 767px)';
 
-/** A phone gets no band, only the periods and their details. */
+/** A phone gets no band: it steps through the chart's bars, with the versions of each. */
 export function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(() => globalThis.matchMedia?.(PHONE).matches ?? false);
   useEffect(() => {
@@ -33,11 +33,8 @@ export function useNarrow(): boolean {
 /** The narrowest box a version label fits in and a finger or pointer can hit. */
 const MIN_BOX_PX = 56;
 
-/** A phone's period, as a share of the window, for the same reason: nothing is drawn to measure. */
-const PHONE_SHARE = 1 / 16;
-
 /** The boxes for `spans`, grouped for the width the band is actually drawn at. */
-export function useBandBoxes(spans: LiveSpan[], window: Window | null, narrow: boolean) {
+export function useBandBoxes(spans: LiveSpan[], window: Window | null) {
   const [node, setNode] = useState<HTMLElement | null>(null);
   const [width, setWidth] = useState(800);
   useEffect(() => {
@@ -52,7 +49,7 @@ export function useBandBoxes(spans: LiveSpan[], window: Window | null, narrow: b
     observer.observe(node);
     return () => observer.disconnect();
   }, [node]);
-  const boxes = window ? bandBoxes(spans, window, narrow ? PHONE_SHARE : Math.min(1, MIN_BOX_PX / width)) : [];
+  const boxes = window ? bandBoxes(spans, window, Math.min(1, MIN_BOX_PX / width)) : [];
   return { ref: setNode, boxes, width };
 }
 
@@ -204,9 +201,12 @@ const logsLink = (path: string) => ({
   },
 });
 
+/** A finger's target: 44px on both sides. */
+const TOUCH = 44;
+
 const stepButton: CSSProperties = {
-  width: 40,
-  height: 36,
+  width: TOUCH,
+  height: TOUCH,
   flexShrink: 0,
   borderRadius: 8,
   border: '1px solid var(--border-default)',
@@ -215,6 +215,100 @@ const stepButton: CSSProperties = {
   fontSize: 16,
   cursor: 'pointer',
 };
+
+const touchLink: CSSProperties = { display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: TOUCH, color: 'var(--text-link)', whiteSpace: 'nowrap' };
+
+/**
+ * A phone's one detail box: the chosen bar, its numbers and its logs, then the versions that
+ * ran during it with the logs of each one's own time. The arrows step bars.
+ */
+export function BarPanel({
+  scopeId,
+  bars,
+  index,
+  onIndex,
+  bucketMinutes,
+  window,
+  measured,
+  spans,
+  pushes,
+  migrations,
+}: {
+  scopeId: string;
+  /** The chart's bars inside the window, oldest first. */
+  bars: TrafficBucket[];
+  index: number;
+  onIndex: (index: number) => void;
+  bucketMinutes: number;
+  window: Window;
+  /** False = no requests were read, so none are claimed. */
+  measured: boolean;
+  /** Null = the reader switched versions off. */
+  spans: LiveSpan[] | null;
+  pushes: string[];
+  migrations: string[];
+}) {
+  const bucket = bars[index];
+  if (!bucket) return null;
+  const bar = bucketWindow(bucket, bucketMinutes, { since: window.from, until: window.to });
+  const during = spans?.filter((s) => Date.parse(s.from) < Date.parse(bar.to) && Date.parse(s.to) > Date.parse(bar.from));
+  const pushed = pushes.filter((p) => within(p, bar)).length;
+  const facts = [
+    ...(measured
+      ? [`${bucket.requests.toLocaleString('en-US')} requests`, `${fmtCount(bucket.yellow ?? null)} refused 4xx`, `${bucket.errors.toLocaleString('en-US')} failed 5xx`]
+      : ['Requests were not measured']),
+    ...(pushed ? [`${pushed} ${pushed === 1 ? 'push' : 'pushes'}`] : []),
+    ...(migrations.some((m) => within(m, bar)) ? ['migration'] : []),
+  ];
+  const step = (to: number, label: string, glyph: string) => (
+    <button type="button" aria-label={label} disabled={!bars[to]} onClick={() => onIndex(to)} style={{ ...stepButton, opacity: bars[to] ? 1 : 0.35 }}>
+      {glyph}
+    </button>
+  );
+  return (
+    <section data-bar-panel aria-label="Chosen bar" style={{ fontSize: 13 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        {step(index - 1, 'Earlier bar', '‹')}
+        <h3 aria-live="polite" style={{ margin: 0, flex: 1, textAlign: 'center', fontSize: 14, fontWeight: 600, color: 'var(--text-primary)' }}>
+          {periodWords(bar, window)}
+        </h3>
+        {step(index + 1, 'Later bar', '›')}
+      </div>
+      <p style={{ margin: '6px 0 0', textAlign: 'center', color: 'var(--text-secondary)' }}>{facts.join(' · ')}</p>
+      <a {...logsLink(logsPath(scopeId, bar, versionDuring(spans ?? [], bar)))} aria-label={`Logs for ${periodWords(bar, window)}`} style={{ ...touchLink, fontWeight: 600 }}>
+        Logs for this bar →
+      </a>
+      {during && (
+        <div style={{ borderTop: '1px solid var(--border-default)', paddingTop: 8 }}>
+          <h4 style={{ margin: 0, fontSize: 11, fontWeight: 400, letterSpacing: '0.06em', textTransform: 'uppercase', color: 'var(--text-tertiary)' }}>
+            {during.length > 1 ? `${during.length} versions ran then` : 'Version that ran then'}
+          </h4>
+          {during.length === 0 ? (
+            <p style={{ margin: '6px 0 0', color: 'var(--text-tertiary)' }}>No version is recorded as running then.</p>
+          ) : (
+            <ul tabIndex={during.length > 4 ? 0 : undefined} aria-label="Versions that ran during this bar" style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: 4 * TOUCH + 4, overflowY: 'auto' }}>
+              {during.map((s) => (
+                <li key={s.from} style={{ display: 'flex', alignItems: 'center', gap: 10, borderTop: '1px solid var(--border-subtle)' }}>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-primary)' }}>{s.version}</span>{' '}
+                    <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{periodWords(s, window)}</span>
+                  </span>
+                  <a
+                    {...logsLink(logsPath(scopeId, s, s.version === '—' ? null : s.version))}
+                    aria-label={`Logs for version ${s.version}, ${periodWords(s, window)}`}
+                    style={{ ...touchLink, minWidth: TOUCH }}
+                  >
+                    Version logs
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 /** The chosen period: each version in it, what happened while it ran, and its logs. */
 export function PeriodPanel({
@@ -227,7 +321,6 @@ export function PeriodPanel({
   pushes,
   migrations,
   onPick,
-  narrow,
 }: {
   scopeId: string;
   boxes: BandBox[];
@@ -238,8 +331,6 @@ export function PeriodPanel({
   pushes: string[];
   migrations: string[];
   onPick: (instant: string | null) => void;
-  /** A phone steps through the periods here, having no band to press. */
-  narrow: boolean;
 }) {
   const box = boxes[index];
   if (!box) return null;
@@ -252,23 +343,12 @@ export function PeriodPanel({
   return (
     <section data-period-panel aria-label="Chosen period" style={{ fontSize: 12.5 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
-        {narrow && (
-          <button type="button" aria-label="Earlier period" disabled={index === 0} onClick={() => onPick(boxes[index - 1]!.from)} style={{ ...stepButton, opacity: index === 0 ? 0.35 : 1 }}>
-            ‹
-          </button>
-        )}
-        <h3 aria-live="polite" style={{ margin: 0, flex: 1, fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)', textAlign: narrow ? 'center' : 'left' }}>
+        <h3 aria-live="polite" style={{ margin: 0, flex: 1, fontSize: 13.5, fontWeight: 600, color: 'var(--text-primary)' }}>
           {boxName(box)} <span style={{ fontWeight: 400, color: 'var(--text-secondary)' }}>· {periodWords(box, window)}</span>
         </h3>
-        {narrow ? (
-          <button type="button" aria-label="Later period" disabled={index === boxes.length - 1} onClick={() => onPick(boxes[index + 1]!.from)} style={{ ...stepButton, opacity: index === boxes.length - 1 ? 0.35 : 1 }}>
-            ›
-          </button>
-        ) : (
-          <button type="button" onClick={() => onPick(null)} style={{ border: 0, background: 'none', padding: '4px 6px', fontSize: 12, color: 'var(--text-tertiary)', cursor: 'pointer' }}>
-            Close
-          </button>
-        )}
+        <button type="button" onClick={() => onPick(null)} style={{ border: 0, background: 'none', padding: '4px 6px', fontSize: 12, color: 'var(--text-tertiary)', cursor: 'pointer' }}>
+          Close
+        </button>
       </div>
       {/* Focusable only when it scrolls, so a keyboard can scroll it. */}
       <ul tabIndex={box.spans.length > 6 ? 0 : undefined} aria-label="Versions in this period" style={{ listStyle: 'none', margin: 0, padding: 0, maxHeight: 232, overflowY: 'auto' }}>
