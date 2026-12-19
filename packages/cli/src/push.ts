@@ -103,6 +103,7 @@ import {
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
+import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
@@ -1958,6 +1959,8 @@ export interface PushOptions {
    * --require-data-loss-check. A refusal by the fence itself refuses every push regardless.
    */
   requireDataLossCheck?: boolean;
+  /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
+  measureStartup?: boolean;
   /**
    * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
    * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
@@ -2395,7 +2398,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
 
 export async function buildRelease(
   opts: PushOptions,
-): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
+): Promise<{ form: FormData; dataLoss: DataLossCheck; startupHeapMB?: number }> {
   const concept = readPublishedConcept(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
@@ -2438,6 +2441,11 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  // In a process of its own while the surface and the migrations are read, so it adds no time of its
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on.
+  const startup = opts.measureStartup
+    ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
+    : undefined;
 
   const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
@@ -2736,7 +2744,8 @@ export async function buildRelease(
     form.set(part, new Blob([a.content], { type: a.entry.contentType }), part);
   }
 
-  return { form, dataLoss };
+  const startupHeapMB = await startup;
+  return { form, dataLoss, ...(startupHeapMB !== undefined ? { startupHeapMB } : {}) };
 }
 
 /**

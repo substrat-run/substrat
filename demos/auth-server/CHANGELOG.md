@@ -1,5 +1,22 @@
 # @substrat-run/demo-auth-server
 
+## 0.23.9
+
+### Patch Changes
+
+- f40cff6: Removing or switching off a sign-in provider (or BankID) is refused while an application would be left with no way to sign in, and the refusal names the applications. An application nobody can sign in to is marked in the list.
+- b06c167: "Switch user" reaches the provider: when an application asks for a fresh sign-in, GitHub, Google and Microsoft show their account chooser, and an OpenID Connect provider is asked to sign the person in again. An ordinary sign-in is unchanged.
+- Updated dependencies [9d2744b]
+- Updated dependencies [5e96143]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/oidc-rp@0.17.0
+  - @substrat-run/kernel@0.272.0
+  - @substrat-run/adapter-cloudflare@0.272.0
+  - @substrat-run/vertical-host@0.272.0
+
 ## 0.23.8
 
 ### Patch Changes
