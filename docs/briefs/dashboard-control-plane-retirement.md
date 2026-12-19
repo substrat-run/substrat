@@ -90,6 +90,19 @@ The invariant every phase holds: **a login that resolves today resolves to the s
 
 Every phase's code merges with its switch off, or its route answering 404, so the code alone changes nothing in an environment and reverting it is its rollback. **Running a phase, setting a switch and adding a binding are the owner's steps**, in the order below, and none starts before the previous phase's exit check is met. "Paste back" means the operator posts the named output on the tracking issue's private channel, not in a public comment.
 
+**Phases 1 and 2b end on checks, not on a number of days.** The owner decided on 2026-12-19 that the 7-day waits both had are replaced by the checks each names below, done in the test environment first and then in production. A check that fails stops the phase where it stands: nothing further is switched on in that environment or the next, the cause is found and fixed, and every check of the phase is done again from the first. Production starts only when the owner says so, whatever the test environment showed. The waits of phase 6 (14 days with no fallback) and before 7b (at least 30 days) are not changed: they watch for a person who signs in seldom, which no check can stand in for.
+
+The **matrix** is the same walk each time, by hand, against the deployed dashboard, pass or fail per row:
+
+| Person or team | Expected |
+|---|---|
+| Owner | reads the team, and may manage apps and members |
+| Invited, after accepting | in the team at once, with the invited role and no more |
+| Removed | denied on the next request, and the team is gone from their switcher |
+| Left by themselves | denied on the next request, and not back after any later step |
+| Deleted team | nobody reaches it |
+| A permission-gated action | allowed to a role that holds the key, refused to one that does not |
+
 ### Phase 0 — inventory, and an honest unlink
 
 Code (on `main`): `GET /api/internal/directory-inventory`, gated on a credential set for it alone per environment, and a 404 while that credential is unset. It answers counts only: every local directory table with its row count, local teams by status, and, a page of teams at a time, the identity comparison with the shared directory summed over the page (local, shared, missing, extra, conflicting, teams that diverge, teams whose shared side could not be read). No team, person, login or id is in the answer. A failed shared unlink on member removal and leave is logged as `dashboard.identity-unmirror.failed`.
@@ -102,9 +115,18 @@ Exit check: every table with rows has a phase below that owns it, or the explici
 
 Code (on `main`): `POST /api/internal/projection-reconcile` walks the dashboard teams a page at a time (`?limit`, `?cursor`) and runs `reconcileTenantProjection` on each active one, answering how many converged, how many were inactive and left alone, which did not converge and why, and the next cursor. It answers 404 while its own credential is unset; the inventory's credential does not open it. It flips no flag: with scope-local permissions off it answers that it is off and reaches no team, since the host projects nothing then and a count of converged teams would be false. A dashboard team's directory holds one dashboard scope, so the fan-out is one scope per team (`scope-local-permissions.md` §9 question 1); phase 0's counts confirm it.
 
-Steps: in the test environment, where the flag is already on, run the reconcile and paste back its summary. Walk the permission matrix by hand: owner, invited member after accepting, removed member (denied on the next request), a member who left, a deleted team, an entitlement-gated action. Paste pass or fail per row. Then set the production flag and do the same there, on a team staff own.
+Steps: in the test environment, where the flag is already on, run the reconcile and paste back its summary. Walk the matrix and paste it back. Then, on the owner's word, set the production flag and do the same there, on a team staff own.
 
-Exit check: every active dashboard scope reads locally, the matrix passes, and no projection failure is logged for **7 days**. Rollback: re-run the reconcile; a misbehaving scope is repaired by reconciling its tenant, and a wrong projection is fixed in code and then reconciled. Not the flag.
+Exit check, in the test environment and then in production (the owner's decision of 2026-12-19, in place of 7 days without a projection failure):
+
+| Check | When | Stops the phase |
+|---|---|---|
+| Reconcile over every page, until `nextCursor` is null: every active scope reads locally | right after the flag (production), and first in the test environment | a team in `failed`, `converged` below `reconciled`, or a page that did not answer |
+| The matrix | after that reconcile | any row that fails |
+| Reconcile over every page once more | after the matrix, whose changes are the projections under test | the same as the first |
+| The dashboard's logs since the first reconcile | last | any projection reported as `not converged` |
+
+Rollback: re-run the reconcile; a misbehaving scope is repaired by reconciling its tenant, and a wrong projection is fixed in code and then reconciled. Not the flag.
 
 ### Phase 2 — guards before any shared write
 
@@ -114,7 +136,7 @@ Code (on `main`): the catalog writes nothing to a directory; the platform's pass
 
 Code: behind a switch, off by default, the dashboard's host takes its role definitions and its members' tuples from the dashboard scope and nowhere else, and holds `dashboard` and `invites` as a constant of its own host instead of reading stored grants. Its later writes go there too: the owner seat, an invite accepted, a member removed or leaving and a role reconcile are written in the dashboard scope through its bounded role doors, by a scope-level membership executor that keeps its removal fence in the scope. That executor's shape is [K-82](../decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md), ratified on 2026-12-17 with its three questions answered. Off, the local directory decides as today. This phase is a permission checkpoint: the pull request shows where each role, tuple and entitlement is decided before and after.
 
-Steps: after phase 1's window, run the one-time conversion (`POST /api/internal/scope-membership-convert`), a dry run (`?dryRun=1`) first and then for real. A request handles one page of teams (20 unless `?limit` says otherwise, at most 50), and one without a cursor starts at the first page again, so every run, the dry run, the conversion and the catch-up alike, follows `nextCursor` until it is null. Before the switch goes on:
+Steps: after phase 1's exit check in the same environment, run the one-time conversion (`POST /api/internal/scope-membership-convert`), a dry run (`?dryRun=1`) first and then for real. A request handles one page of teams (20 unless `?limit` says otherwise, at most 50), and one without a cursor starts at the first page again, so every run, the dry run, the conversion and the catch-up alike, follows `nextCursor` until it is null. Before the switch goes on:
 
 - **No team is left in `failed`.** A failed team is reported and the pass goes on. Retry it (the conversion is idempotent) until it converts; the switch waits for every one.
 - **`unmatched` is empty, or the owner has reviewed every row.** Each pass, a dry run too, ends by comparing the roles the scope holds with the team's memberships, and names each seat (team, person, role, why) that no membership answers for: the tenant role was taken, has expired or will, was never held, or the person has no login in the team. The pass takes none of these, because the admin log does not tell a seat an earlier pass left from one somebody meant. A reviewed seat that should go is taken by name, `POST /api/internal/scope-membership-take` with `{ teamId, principal, roleKey }` on the same credential; it compares again first and refuses a member's own seat. One left in place keeps its role in the team once the switch is on.
@@ -127,7 +149,18 @@ The conversion seats through the conditional seat (`HostAdmin.seatScopeRoleUnles
 
 With the switch off, a removal takes the person's dashboard-scope seats in the membership executor (`takeScopeSeats` on the tenant-level mount), on the inline run and when the retry carries a pending removal out alike. It reads the seats before the directory unit, holding each to the remover's bound, so a removal the remover could not make whole is refused whole, and reads them again after the unit has taken the tenant role, taking what is there then. A removal at the tenant node records no take at the scope, so the conditional seat cannot see it; instead each pass ends by reading the scope's roles, the tenant roles and the team's logins again, also when one of the team's seats failed, and takes back each seat it asked for itself whose person is no longer a member. Whichever of a removal and a pass runs second sees the other's write. Leaving severs the login and leaves the tenant role in place, so the conversion seats nobody without a login in the team. Whatever is left when a pass stops short is named by the next one, in `failed` or `unmatched`, and the two lists above are what the switch waits for. That lifts the second hold. The route still runs only when the owner calls it.
 
-Exit check: the matrix passes and no refusal changes for 7 days. Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
+Exit check, in the test environment and then in production (the owner's decision of 2026-12-19, in place of 7 days with no changed refusal):
+
+| Check | When | Stops the phase |
+|---|---|---|
+| The four conditions above, from one whole pass | before the switch goes on | a team in `failed`, a page that did not answer, or a row of `unmatched` or a skipped role nobody has reviewed: the switch stays off |
+| The catch-up, every page | at once after the switch, since an invite accepted or a team made after the last pass has no access until it runs | a team in `failed`, or a person skipped who should have access: switch off, by the steps below |
+| The matrix | after the catch-up | any row that fails: switch off |
+| `GET /api/internal/scope-membership-owed`, every page: no copy waiting, retrying or given up | after the matrix, whose changes are the copies under test; a sweeper pass (two minutes) may be needed first | a copy in `gave-up`, one still there after ten minutes, or a team in `failed` |
+| Reconcile, every page, and the dashboard's logs since the switch | last, where scope-local permissions are on | a projection that did not converge |
+| Off, by the steps below, and on again from the conversion, with the matrix after each | the test environment only, before production is asked for | any row that fails, or a copy the second read still names |
+
+Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
 The switch-off step, in order:
 
@@ -227,7 +260,7 @@ Settled with the second revision, and still holding:
 
 - The plan is the staged dual-read and cutover, with the phases above. A one-shot copy and keeping login local are not pursued.
 - Historical embedded-mode rows are discarded (above).
-- The observation windows are 7 days (phase 1), 14 days with no fallback (phase 6) and at least 30 days (7a to 7b).
+- The observation windows are 14 days with no fallback (phase 6) and at least 30 days (7a to 7b). Phase 1's 7 days were replaced on 2026-12-19 (below).
 - Shadow reads are sampled as phase 3 states.
 - The privileged path is a direct Durable Object binding (Target shape).
 - **The local admin and access logs** are exported privately, before 7b, to a staff-only storage location; the export is kept 90 days and then deleted. The rows themselves go with the class in 7b.
@@ -244,5 +277,11 @@ Decided by the owner on 2026-12-17, after the questions were reopened:
 
 - **A GitHub connection stays with the dashboard scope**, sealed under the dashboard's own key, and never enters the shared directory or the tenant's object (phase 2c). The earlier answer (open with the dashboard's key, seal under the control plane's) could not be built: the connection box is symmetric, the dashboard's host opens and seals its connections itself, and a directory's canary refuses a host whose key does not open it. Having the control plane seal and open them was the other option, not taken.
 - **The dashboard's later permission writes are written in the dashboard scope itself**, through its bounded role doors, by a scope-level membership executor with the removal fence moved into the scope (phase 2b). Role definitions and the two entitlements are constants of the dashboard's code, so only the tuples need the executor. Its shape is [K-82](../decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md), ratified on 2026-12-17 with its three questions answered as recommended: no skew at scope level, the admin rows in the scope beside the role, and only a scope whose host declares its roles its own. Keeping the local directory as a store for these rows alone was the other option, not taken.
+
+Settled by the owner on 2026-12-19:
+
+- **Checks replace the 7-day waits of phases 1 and 2b**: the matrix, one whole pass with `failed` empty and `unmatched` reviewed, no rollback copy waiting or given up, and no projection failure, each with what stops it (the two exit checks above). The waits of phase 6 and before 7b stand.
+- **The test environment goes through all of phase 2b, the switch off and on again included**, before production is asked for. Production needs the owner's word each time: for phase 1's flag, for the conversion and for the switch.
+- **Runs in the test environment may be carried out by the agent building this**, on the owner's word for that run. Setting a credential there, and everything in production, stays the owner's own step.
 
 [#1343]: https://github.com/substrat-run/substrat/issues/1343
