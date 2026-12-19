@@ -252,6 +252,36 @@ describe('runConnectorCall', () => {
       const landing = harness(def({ sweep: async (ctx) => { await ctx.fetch(`https://${HOST}/`); throw Object.assign(new Error('not yours'), { code: 'permission_denied' }); } }), refusedByPlatform);
       expect(await landing.run(sweepReq())).toMatchObject({ ok: false, error: 'not yours', origin: 'platform' });
     });
+
+    it.each([
+      ['alongside it, ending first', 'provider', true],
+      ['alongside it, ending last', 'platform', true],
+      ['before it', 'provider', false],
+    ] as const)('a request the provider refused %s', async (_, first, together) => {
+      // `optional.example` is undeclared; the two answers end in the order the case names.
+      let release = (): void => {};
+      const firstEnded = new Promise<void>((resolve) => (release = resolve));
+      const fetch: FetchLike = async (url, init) => {
+        const by = new URL(url).hostname === HOST ? 'provider' : 'platform';
+        if (by !== first) await firstEnded;
+        return by === 'provider' ? refusedByProvider(url, init) : (undeclaredOutboundRefusal('optional.example', 'todo') as unknown as ConnectorResponse);
+      };
+      const sweep = async (ctx: { fetch: FetchLike }) => {
+        const one = ctx.fetch(`https://${first === 'provider' ? HOST : 'optional.example'}/`);
+        if (!together) await one;
+        const two = ctx.fetch(`https://${first === 'provider' ? 'optional.example' : HOST}/`);
+        await one;
+        release();
+        await two;
+        throw Object.assign(new ConnectorRefusal('check the keys'), { status: 403 });
+      };
+      const answer = await harness(def({ sweep: async (ctx) => void (await sweep(ctx)) }), fetch).run(sweepReq());
+      expect(answer).toMatchObject(
+        together
+          ? { ok: false, refused: true, error: 'check the keys', status: 403 }
+          : { ok: false, refused: false, error: expect.stringMatching(/the platform refused this app's request to 'optional\.example'/) },
+      );
+    });
   });
 
   it('D-93 Q4: answers the connector from the recording the call carries, sends nothing, and refuses what it has no answer for', async () => {

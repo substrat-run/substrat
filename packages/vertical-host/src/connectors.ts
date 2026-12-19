@@ -331,17 +331,26 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
   });
   // The platform's refusal, while it is the last answer the connector was given.
   let blocked: string | null = null;
+  // Requests in order of start and failure: a refusal does not explain a call where a request made
+  // alongside it failed at the provider, whichever of the two ended last.
+  let tick = 0;
+  let providerFailedAt = 0;
   const probing = req.role === 'probe' || req.role === 'probe-candidate';
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
+    const begun = ++tick;
     try {
       const response = await guarded(input, init);
       const durationMs = Math.max(0, Date.now() - started);
-      blocked = await egressRefusalOf(req.provider, input, response);
+      const refusal = await egressRefusalOf(req.provider, input, response);
       // No status: the provider gave none.
-      record(blocked !== null ? { ok: false, error: blocked, durationMs } : settleConnectionUse(req.provider, durationMs, { response }));
+      const use = refusal !== null ? ({ ok: false, error: refusal, durationMs } as const) : settleConnectionUse(req.provider, durationMs, { response });
+      if (refusal === null && !use.ok) providerFailedAt = ++tick;
+      blocked = providerFailedAt > begun ? null : refusal;
+      record(use);
       return response;
     } catch (error) {
+      providerFailedAt = ++tick;
       blocked = null;
       record(settleConnectionUse(req.provider, Math.max(0, Date.now() - started), { error }));
       throw error;
