@@ -6462,14 +6462,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- fleet migration progress (kernel-design §5.3, #49) ---------------------
-  // The ops-console view: "release N: X/Y migrated, P pending, F failed",
-  // computed from the directory listing against THIS host's registered frontier
-  // (§5.4: fleet questions never fan out — no scope is woken to answer). Staff
-  // only via the builder allowlist's default-deny. `vertical` narrows the fleet
-  // — in a multi-deployment environment each vertical has its own frontier, so
-  // an unfiltered read is meaningful only where one deployment runs everything.
+  // "release N: X/Y migrated, P pending, F failed", computed from the directory
+  // listing against THIS host's registered frontier (§5.4: fleet questions never
+  // fan out — no scope is woken to answer). Staff only via the builder
+  // allowlist's default-deny. `vertical` narrows the fleet — in a multi-deployment
+  // environment each vertical has its own frontier, so an unfiltered read is
+  // meaningful only where one deployment runs everything.
+  //
+  // A host that registers no module migrations has no answer: a hosted app
+  // migrates in its own deployment and writes nothing to this directory, so every
+  // scope would be at frontier 0 and read as migrated. Refused, never counted.
   app.get('/fleet/migrations', async (c) => {
     const filter = fleetMigrationsQuery.parse({ vertical: c.req.query('vertical') });
+    if (host.migrationFrontier().total === 0) {
+      return refuseStatus(
+        c,
+        501,
+        'migration progress is not known here: this control plane runs no app modules, and the migrations a hosted app has run are not recorded in the directory',
+      );
+    }
     const scopes = await c.var.admin.listScopes(c.get('actor'), {
       status: ['active', 'provisioning'],
       ...(filter.vertical ? { vertical: filter.vertical } : {}),

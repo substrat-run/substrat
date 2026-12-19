@@ -393,6 +393,12 @@ describe('scope tools', () => {
       [`${scopeUrl}/health`, HEADER],
     ]);
     expect(out.join('\n')).toContain(`scope     ${S}`);
+    expect(out).toContain('schema    1 migration(s) applied');
+    // '0' is what every hosted app's scope holds, whatever ran: no record, not "none applied".
+    out.length = 0;
+    plane(json({ slug: 'crm', name: 'CRM', status: 'active', schemaVersion: '0', createdAt: 'now' }), new Response('down', { status: 503 }));
+    await scopeStatus(base);
+    expect(out.find((line) => line.startsWith('schema'))).toMatch(/^schema {4}unknown \(/);
     plane(problem(404, 'unknown scope', 'not_found'));
     await expect(scopeStatus(base)).rejects.toThrow('unknown scope');
   });

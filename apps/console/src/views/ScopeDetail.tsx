@@ -304,7 +304,9 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                   ? 'Global — unconstrained'
                   : `${scope.jurisdiction.toUpperCase()} — fixed at provisioning`,
             },
-            { label: 'Schema', value: scope.schemaVersion, mono: true },
+            // Only a host that runs the app's modules writes these two. A hosted app migrates in its own
+            // deployment, so its directory row stays at '0', which says nothing and is not shown.
+            ...(scope.schemaVersion !== '0' ? [{ label: 'Schema', value: scope.schemaVersion, mono: true }] : []),
             ...(scope.migrationFailure
               ? [
                   {

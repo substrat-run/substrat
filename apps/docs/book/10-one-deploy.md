@@ -231,9 +231,12 @@ time anyone touches it after the version moved. A thousand scopes do not migrate
 each migrates when it is next used, and a scope that fails to migrate fails closed and
 serves nothing, which is what stops it from rendering as healthy.
 
-Stragglers are not left to chance: the platform sweep reconciles migrations as its first
-phase, walks scopes that are behind the frontier, and flags the ones that keep failing.
-Chapter 11 is that pass.
+There is no fleet-wide record of how far that has got. The platform sweep has a
+migration-reconciliation phase that wakes scopes behind the frontier and flags the ones that
+keep failing, but it reads the directory, which only a host that runs the app's modules
+writes: self-hosting and local development. A hosted app migrates in its own deployment, so
+the platform cannot say which of its scopes are behind or have failed, and nothing tells you
+when it is safe to ship a destructive follow-up. Chapter 11 is the sweep.
 
 ### A breaking change is a new major
 

@@ -52,10 +52,12 @@ type Scope = {
                          // against; differing from verticalVersionId means the hook is due
                          // (a few reconcile receipts ride beside it and are left out here)
   schemaVersion: string; // COUNT of applied (module, version) pairs, as a string.
-                         // '0' = provisioned, nothing applied yet. Compared against the
-                         // host's registered migration total to answer "which are behind".
+                         // Compared against the host's registered migration total to
+                         // answer "which are behind".
   // Non-null when the scope's last migration attempt FAILED. The scope fails
-  // closed and serves nothing; this is what stops it rendering as healthy.
+  // closed and serves nothing.
+  // Both are written only by a host that runs the scope's modules. A hosted app
+  // migrates in its own deployment: its scope stays '0' and null, whatever happened.
   migrationFailure: {
     version: string;        // the `module@version` that threw
     error: string;
