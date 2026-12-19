@@ -115,6 +115,15 @@ export const repositoryAssociation = z.object({
 export type RepositoryAssociation = z.infer<typeof repositoryAssociation>;
 
 /**
+ * An association as it is asked for. Without `replaces`, a project that exists is kept as it is.
+ * `replaces` is the team owner's explicit answer to that (D-66, #2953): the id of the hosted project
+ * they were shown, which then builds from the named repository instead. It says nothing about a
+ * project that already builds from a GitHub repository, which stays refused.
+ */
+export const repositoryAssociationRequest = repositoryAssociation.extend({ replaces: z.string().min(1).max(100).optional() }).strict();
+export type RepositoryAssociationRequest = z.infer<typeof repositoryAssociationRequest>;
+
+/**
  * Which repository a vertical's project builds from. `none`: the vertical has no project yet, and a
  * submitted source's first build would create a hosted one. `github`: the team's own repository.
  * `artifacts`: a hosted repository, which a connected GitHub repository does not replace.
@@ -128,11 +137,12 @@ export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
 
 /**
  * What an association did. `created`: the vertical had no project, and now has a `github` one.
- * `unchanged`: its project already builds from that repository, branch and directory. `refused`:
- * its project builds from another repository, which is kept as it is; `reason` names it.
+ * `unchanged`: its project already builds from that repository, branch and directory. `repointed`:
+ * its hosted project builds from that repository from now on, which only a request naming the project
+ * (`replaces`) does. `refused`: its project is kept as it is; `reason` says why.
  */
 export const repositoryAssociationResult = z.object({
-  outcome: z.enum(['created', 'unchanged', 'refused']),
+  outcome: z.enum(['created', 'unchanged', 'repointed', 'refused']),
   status: projectRepositoryStatus,
   reason: z.string().optional(),
 });
@@ -512,7 +522,7 @@ export interface SourceBuildService {
    * association, the `github` project created for it when there was none. An existing project is
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
-  repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  repository?(tenantId: string, slug: string, association?: RepositoryAssociationRequest): Promise<RepositoryAssociationResult>;
   /**
    * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
    * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds

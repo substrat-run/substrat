@@ -20,6 +20,7 @@ import { Page } from '../components/layout';
 import { relativeTime } from '../lib/format';
 import { TrafficChart } from '../components/TrafficChart';
 import { BoundScopes } from './BoundScopes';
+import { HostedProject, type LinkedProject } from '../components/HostedProject';
 import { PushBuildsSetting, type PushBuildsState } from '../components/PushBuildsSetting';
 import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
 import { isPlainClick, teamPath } from '../lib/router';
@@ -1102,10 +1103,10 @@ type SetupProject = { outcome: string; reason?: string };
  */
 function ProjectRepositoryLine({ project, repo, vertical }: { project: SetupProject; repo: string; vertical: string }) {
   const mono = { fontFamily: 'var(--font-mono)' } as const;
-  if (project.outcome === 'created' || project.outcome === 'unchanged') {
+  if (project.outcome === 'created' || project.outcome === 'unchanged' || project.outcome === 'repointed') {
     return (
       <span>
-        <span style={mono}>{vertical}</span> {project.outcome === 'created' ? 'now builds' : 'builds'} from{' '}
+        <span style={mono}>{vertical}</span> {project.outcome === 'unchanged' ? 'builds' : 'now builds'} from{' '}
         <span style={mono}>{repo}</span>: the platform builds each release from one of its commits.
       </span>
     );
@@ -1150,6 +1151,10 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   const [linked, setLinked] = useState(false);
   // Building on push (D-66), a setting on the repo's link, so there is none until setup made one.
   const [pushBuilds, setPushBuilds] = useState<PushBuildsState | null>(null);
+  // What the linked app builds from (#2953): asked only once there is a link, and a plane that
+  // cannot say leaves the card without the choice rather than with a wrong one.
+  const [project, setProject] = useState<LinkedProject | null>(null);
+  const [moved, setMoved] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -1185,6 +1190,19 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     // Read again once setup is done: it made the link, or wrote it for another app.
   }, [teamId, repo.fullName, done]);
 
+  useEffect(() => {
+    let live = true;
+    setProject(null);
+    if (!linked) return;
+    teamApi(teamId)
+      .githubProject({ repo: repo.fullName })
+      .then((p) => live && setProject(p))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [teamId, repo.fullName, linked, done]);
+
   const setup = async () => {
     setBusy(true);
     setError(undefined);
@@ -1208,6 +1226,23 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
       onChange={(consent) => setPushBuilds((s) => s && { ...s, consent })}
     />
   );
+
+  const hostedProject = project?.state === 'artifacts' ? (
+    <HostedProject
+      teamId={teamId}
+      repo={repo.fullName}
+      branch={branch}
+      project={project}
+      onMoved={() => {
+        setProject({ ...project, state: 'github' });
+        setMoved(true);
+      }}
+    />
+  ) : moved && project ? (
+    <div role="status" style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+      <ProjectRepositoryLine project={{ outcome: 'repointed' }} repo={repo.fullName} vertical={project.vertical} />
+    </div>
+  ) : null;
 
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1241,7 +1276,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
               <span style={{ fontFamily: 'var(--font-mono)' }}>{branch}</span> is the deploy. Roll back any time from the
               go-live history above.
             </span>
-            <ProjectRepositoryLine project={done.project} repo={repo.fullName} vertical={done.vertical} />
+            {!hostedProject && <ProjectRepositoryLine project={done.project} repo={repo.fullName} vertical={done.vertical} />}
             <span>
               {done.previews === 'every-pr' ? (
                 <>Every pull request gets a preview, and every push to it updates the preview.</>
@@ -1254,6 +1289,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
               )}
             </span>
           </div>
+          {hostedProject}
           {pushBuildsSetting}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
             <Button onClick={onDone}>Done</Button>
@@ -1302,6 +1338,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
             </div>
           </div>
 
+          {hostedProject}
           {pushBuildsSetting}
 
           {needsPermissions && (

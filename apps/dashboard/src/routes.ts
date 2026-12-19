@@ -2592,6 +2592,32 @@ export const dashboardRoutes = defineRoutes({
     output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'POST', path: '/github/push-builds' },
   },
+  'dashboard/github-project': {
+    summary: "Which repository a linked repo's app builds from, and whether the caller may move a hosted one to that repo",
+    // #2953: only for a repo this team linked (404 otherwise).
+    input: z.object({ repo: githubRepo }),
+    output: z.object({
+      /** The app, as its versions are registered. */
+      vertical: z.string(),
+      /** `none`, `github` or `artifacts` (a repository Substrat hosts). A `string`, not an enum (#2401): the plane's word. */
+      state: z.string(),
+      /** The project a re-point names; null when there is none. */
+      projectId: z.string().nullable(),
+      /** The directory setup linked, `.` for the repo root; null on a link from before it was kept. */
+      directory: z.string().nullable(),
+      /** Whether the caller is the team owner, who alone moves the project. */
+      canRepoint: z.boolean(),
+    }),
+    http: { method: 'GET', path: '/github/project' },
+  },
+  'dashboard/repoint-github-project': {
+    summary: "Build a linked app from its GitHub repository instead of the repository Substrat hosts for it: the team owner's explicit choice",
+    // D-66, #2953: only the team owner (403), only a repo this team linked (404), and only the
+    // hosted project the caller was shown, by its id. `refused` says why nothing changed.
+    input: z.object({ repo: githubRepo, branch: z.string().min(1).max(200), projectId: z.string().min(1).max(100) }),
+    output: z.object({ outcome: z.string(), reason: z.string().optional() }),
+    http: { method: 'POST', path: '/github/project' },
+  },
   'dashboard/github-preview-request': {
     summary: "One PR of a linked repo and its preview: what the Build preview page shows",
     input: z.object({ repo: githubRepo, pr: z.coerce.number().int().positive() }),

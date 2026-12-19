@@ -79,6 +79,10 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   /** Every project-repository association the plane was asked for (#2953), and its next answer. */
   let associations: Array<{ path: string; body: unknown }>;
   let association: Response | (() => Response);
+  /** What the plane says the app's project builds from (#2953). */
+  let projectStatus: object;
+  /** The files the fake repo holds, as `<path>@<branch>`, besides the workflow. */
+  let repoFiles: string[];
   let githubWrites: string[];
   /** The builds team A's builder keeps, as the plane answers them to the team. */
   let teamBuilds: Record<string, object>;
@@ -132,12 +136,14 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     githubWrites = [];
     teamBuilds = {};
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
+    projectStatus = { state: 'artifacts', projectId: 'P2', branch: 'main' };
+    repoFiles = [];
     workflowContent = null;
     storedLink = null;
     afterLinkRead = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(String(url)).pathname;
+      const { pathname: path, searchParams } = new URL(String(url));
       const token = /^\/app\/installations\/([^/]+)\/access_tokens$/.exec(path);
       if (token) {
         installations.push(token[1]!);
@@ -149,6 +155,9 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       if (path.includes('/actions/secrets/')) {
         githubWrites.push(path);
         return new Response(null, { status: 201 });
+      }
+      if (path.endsWith('/package.json')) {
+        return new Response(null, { status: repoFiles.includes(`${path.split('/contents/')[1]}@${searchParams.get('ref')}`) ? 200 : 404 });
       }
       if (path.includes('/contents/')) {
         if (init?.method === 'PUT') {
@@ -187,6 +196,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             associations.push({ path, body: JSON.parse(String(init.body)) });
             return typeof association === 'function' ? association() : association;
           }
+          if (/\/verticals\/[^/]+\/repository$/.test(path)) return Response.json({ outcome: 'unchanged', status: projectStatus });
           const asked = /^\/tenants\/([^/]+)\/builds\/([^/]+)$/.exec(path);
           if (asked) {
             const held = asked[1] === teamA ? teamBuilds[asked[2]!] : undefined;
@@ -338,6 +348,37 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(storedLink?.pushBuilds ?? null).toBeNull();
   });
 
+  it('the team owner moves an app from its hosted project to the linked repository, naming the project they were shown (D-66, #2953)', async () => {
+    await seedRoster();
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/tools', path: 'apps/helpdesk' };
+    const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`);
+    expect(await card.json()).toEqual({ vertical: 'team-a/helpdesk', state: 'artifacts', projectId: 'P2', directory: 'apps/helpdesk', canRepoint: true });
+
+    association = () => Response.json({ outcome: 'repointed', status: { state: 'github', projectId: 'P2', owner: 'acme', repo: 'tools', branch: 'release', directory: 'apps/helpdesk' } });
+    const move = () => fromTab(teamB, 'POST', `/api/teams/${teamA}/github/project`, { repo: 'acme/tools', branch: 'release', projectId: 'P2' });
+    // The app is on another branch than the one the card names: every later build would fail on it.
+    repoFiles = ['apps/helpdesk/package.json@main'];
+    const absent = await move();
+    expect(absent.status).toBe(409);
+    expect(await absent.json()).toMatchObject({ detail: expect.stringContaining('no apps/helpdesk/package.json on release') });
+    expect(associations).toEqual([]);
+
+    repoFiles = ['apps/helpdesk/package.json@release'];
+    expect(await (await move()).json()).toEqual({ outcome: 'repointed' });
+    expect(associations).toEqual([{
+      path: `/tenants/${teamA}/verticals/team-a%2Fhelpdesk/repository`,
+      body: { owner: 'acme', repo: 'tools', branch: 'release', directory: 'apps/helpdesk', replaces: 'P2' },
+    }]);
+
+    // Linked before setup kept the directory: which package to build is not guessed.
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/tools' };
+    expect((await move()).status).toBe(409);
+    storedLink = { tenantId: teamB, slug: 'helpdesk', repo: 'acme/tools', path: null };
+    expect((await move()).status).toBe(404);
+    expect((await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`)).status).toBe(404);
+    expect(associations).toHaveLength(1);
+  });
+
   it('building on push is refused without a branch, to anyone but the team owner, and on a repo this team did not link', async () => {
     await seedRoster();
     storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
@@ -356,6 +397,18 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     );
     expect(byViewer.status).toBe(403);
     expect(await byViewer.json()).toMatchObject({ detail: expect.stringContaining('team owner') });
+
+    // Nor may they move the app to the repository (#2953), which the card tells them.
+    const asViewer = { cookie: `sb_session=${viewer}; sb_team=${teamA}`, 'content-type': 'application/json' };
+    const moved = await app.request(
+      `/api/teams/${teamA}/github/project`,
+      { method: 'POST', headers: asViewer, body: JSON.stringify({ repo: 'acme/helpdesk', branch: 'main', projectId: 'P2' }) },
+      env,
+    );
+    expect(moved.status).toBe(403);
+    expect(associations).toEqual([]);
+    const card = await app.request(`/api/teams/${teamA}/github/project?repo=acme/helpdesk`, { headers: asViewer }, env);
+    expect(await card.json()).toMatchObject({ canRepoint: false, directory: null });
 
     for (const link of [null, { tenantId: teamB, slug: 'helpdesk', repo: 'acme/helpdesk' }]) {
       storedLink = link;

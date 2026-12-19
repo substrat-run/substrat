@@ -57,6 +57,25 @@ export async function listRepoBranches(
   return branches;
 }
 
+/**
+ * Whether `directory` on a branch holds a `package.json`: what a build of the app starts from. GitHub
+ * answers 404 for a repository, a branch or a file the installation cannot see, so all read as false.
+ */
+export async function hasPackageJson(
+  cfg: GithubConfig,
+  installationId: string,
+  repoFullName: string,
+  branch: string,
+  directory: string | null,
+): Promise<boolean> {
+  const token = await installationToken(cfg, installationId);
+  const path = [...(directory ? directory.split('/') : []), 'package.json'].map(encodeURIComponent).join('/');
+  const res = await gh(cfg, `/repos/${encodeRepo(repoFullName)}/contents/${path}?ref=${encodeURIComponent(branch)}`, `token ${token}`);
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(`github: read package.json failed (${res.status})`);
+  return true;
+}
+
 /** `owner/name` → path segments, each encoded (a repo name can't contain `/` beyond the one). */
 const encodeRepo = (fullName: string): string =>
   fullName.split('/').map(encodeURIComponent).join('/');
