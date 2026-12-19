@@ -124,11 +124,13 @@ describe('the version band', () => {
     expect(container.textContent).not.toContain('Version that ran');
   });
 
-  it('names no version for an app that does not run what prod was last moved to', async () => {
-    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, runsProdHead: false, liveAtStart: undefined });
+  it.each(['desktop', 'phone'])('names no version on a %s for an app that does not run what prod was last moved to, and still tells the go-lives', async (screen) => {
+    if (screen === 'phone') phone();
+    // A go-live and no push: an older push promoted, with the app pinned elsewhere.
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, markers: [live(6, 1)], runsProdHead: false, liveAtStart: undefined });
     await card();
     expect(container.querySelector('[data-version-band]')).toBeNull();
-    expect(container.textContent).toContain('No versions named: this app is not known to run prod’s latest · small bars are pushes');
+    expect(container.textContent).toContain('No versions named: this app is not known to run prod’s latest · 1 release went to prod');
     const logs = new URL(container.querySelector('[data-logs-link]')!.getAttribute('href')!, 'http://x').searchParams;
     expect(logs.get('version')).toBeNull();
   });

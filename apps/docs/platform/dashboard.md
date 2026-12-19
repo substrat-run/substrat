@@ -344,9 +344,10 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   that ran during it, with the logs of that version's own time. Its arrows step from bar to bar. The
   band and the versions need the app's promotion history, so an app installed from another team's
   published app has neither. They also show only while the app runs what `prod` was last moved to:
-  an app bound to an older version, or held on an earlier major, shows its pushes and says that no
-  versions are named. The check is against what the app runs today, so one that moved onto the
-  latest partway through the window shows `prod`'s history for the time before that too. The address carries the app, the
+  an app bound to an older version, or held on an earlier major, shows its pushes and how many
+  releases went to `prod`, and says that no versions are named. The check is against what the app
+  runs today, so one that moved onto the latest partway through the window shows `prod`'s history
+  for the time before that too. The address carries the app, the
   period and, where one was marked, the version, so it can be shared and reloaded; logs are read by
   time, so the version names the period and does not filter it. The menu's **Logs** opens the app
   you looked at last (kept in this browser, as an id, and cleared at sign-out), with the app named

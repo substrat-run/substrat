@@ -353,14 +353,18 @@ export function AppTraffic({
               // Releases are the band's to show, above; no line per push or go-live.
               markers={[]}
               above={
-                boxes.length > 0 || pushes.length > 0 ? (
+                boxes.length > 0 || pushes.length > 0 || unconfirmed ? (
                   <div ref={bandRef}>
-                    {!narrow && (
-                      <>
-                        <BandCaption boxes={boxes} pushes={pushes.length > 0} unconfirmed={unconfirmed} />
-                        <VersionBand boxes={boxes} width={bandWidth} window={whole!} selected={chosen} onPick={setPicked} />
-                      </>
+                    {/* A phone has no band to explain, but is still told why no version is named. */}
+                    {(!narrow || unconfirmed) && (
+                      <BandCaption
+                        boxes={narrow ? [] : boxes}
+                        pushes={pushes.length > 0}
+                        unconfirmed={unconfirmed}
+                        goLives={shown.markers.filter((m) => m.kind === 'went-live').length}
+                      />
                     )}
+                    {!narrow && <VersionBand boxes={boxes} width={bandWidth} window={whole!} selected={chosen} onPick={setPicked} />}
                     <PushBars pushes={pushes} buckets={ready.buckets} bucketMinutes={ready.bucketMinutes} window={whole!} />
                   </div>
                 ) : undefined

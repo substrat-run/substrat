@@ -181,13 +181,14 @@ export function PushBars({ pushes, buckets, bucketMinutes, window }: { pushes: s
   );
 }
 
-/** What the band's marks mean, on the screen rather than in a tooltip. */
 /** Said where an app has a release history that may not be its own. */
 export const UNCONFIRMED_VERSIONS = 'No versions named: this app is not known to run prod’s latest';
 
-export function BandCaption({ boxes, pushes, unconfirmed }: { boxes: BandBox[]; pushes: boolean; unconfirmed: boolean }) {
+/** What the band's marks mean, on the screen rather than in a tooltip. */
+export function BandCaption({ boxes, pushes, unconfirmed, goLives }: { boxes: BandBox[]; pushes: boolean; unconfirmed: boolean; goLives: number }) {
   const words = [
-    ...(unconfirmed ? [UNCONFIRMED_VERSIONS] : []),
+    // With no version to name, the go-lives are still told, as `prod`'s.
+    ...(unconfirmed ? [UNCONFIRMED_VERSIONS, ...(goLives ? [`${goLives} ${goLives === 1 ? 'release' : 'releases'} went to prod`] : [])] : []),
     // Nothing is claimed about versions where the band has none to show.
     ...(boxes.length ? ['Version that ran'] : []),
     ...(boxes.some((b) => b.spans.length > 1) ? ['a dashed box holds several close together'] : []),
