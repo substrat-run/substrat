@@ -86,6 +86,29 @@ afterEach(() => {
 });
 
 const card = () => act(async () => root.render(<AppTraffic teamId="team-a" scopeId="app-a" surfaces={[]} />));
+const overview = () =>
+  act(async () =>
+    root.render(
+      <Pulse
+        teamId="team-a"
+        apps={requestOk([{ app_scope_id: 'app-a', name: 'App A', vertical_slug: 'helpdesk', status: 'active' } as AppRow])}
+        scopeId="app-a"
+        hours={24}
+        window={day}
+        requestWindow={{ since: day.from, until: day.to }}
+        cursor={null}
+        nonce={0}
+        timeError=""
+        onNav={vi.fn()}
+        onRange={vi.fn()}
+        onPreset={vi.fn()}
+        onApp={vi.fn()}
+        onRefresh={vi.fn()}
+        onMarker={vi.fn()}
+      />,
+    ),
+  );
+
 const boxes = () => [...container.querySelectorAll<HTMLButtonElement>('[data-version-band] button')];
 const panel = () => container.querySelector('[data-period-panel]');
 const links = () => [...panel()!.querySelectorAll('a')].map((a) => new URL(a.getAttribute('href')!, 'http://x').searchParams);
@@ -231,32 +254,21 @@ describe('the version band', () => {
   });
 
   it('is drawn once on the overview, which only marks the chosen period down its rows', async () => {
-    await act(async () =>
-      root.render(
-        <Pulse
-          teamId="team-a"
-          apps={requestOk([{ app_scope_id: 'app-a', name: 'App A', vertical_slug: 'helpdesk', status: 'active' } as AppRow])}
-          scopeId="app-a"
-          hours={24}
-          window={day}
-          requestWindow={{ since: day.from, until: day.to }}
-          cursor={null}
-          nonce={0}
-          timeError=""
-          onNav={vi.fn()}
-          onRange={vi.fn()}
-          onPreset={vi.fn()}
-          onApp={vi.fn()}
-          onRefresh={vi.fn()}
-          onMarker={vi.fn()}
-        />,
-      ),
-    );
+    await overview();
     expect(container.querySelectorAll('[data-version-band]')).toHaveLength(1);
     expect(container.querySelector('[data-deploy-line]')).toBeNull();
     expect(container.querySelector('[data-period-mark]')).toBeNull();
     press(boxes()[1]!);
     expect(container.querySelectorAll('[data-period-mark]')).toHaveLength(1);
     expect(links()[0]!.get('version')).toBe('1.0.1');
+  });
+
+  it('counts no requests on the overview where traffic was not measured, and still names the versions', async () => {
+    // What a plane without the metrics read answers: the grid, every bucket zero.
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, available: false, buckets: series.buckets.map((b) => ({ ...b, requests: 0 })) });
+    await overview();
+    press(boxes()[1]!);
+    expect(panel()!.textContent).toContain('1.0.1');
+    expect(panel()!.textContent).not.toContain('requests in the bars');
   });
 });

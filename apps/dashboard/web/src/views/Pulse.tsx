@@ -308,7 +308,8 @@ export function Pulse({
         boxes={boxes}
         index={chosen}
         window={window}
-        buckets={appBuckets}
+        /* Unmeasured traffic is a grid of zeros, which would read as a count of none. */
+        buckets={series?.available ? appBuckets : []}
         bucketMinutes={minutes}
         pushes={pushes}
         migrations={migrations}
