@@ -29,6 +29,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type DirectoryBackupStore,
   type PlatformActorAuth,
+  type StaffAssistant,
 } from '../src/index.js';
 import {
   buildStaffAuth,
@@ -237,9 +238,46 @@ const platformRuntime = {
   accountId: cfAccount ?? 'dev-account',
   dispatchNamespace: process.env.DISPATCH_NAMESPACE ?? 'substrat-verticals',
 };
+/**
+ * The console's assistant, with `CP_DEV_ASSISTANT=1`: no model here, so this makes real reads through
+ * the tools and writes its answer from what came back. Enough to drive the route's whole path and the
+ * console's panel on a laptop. A question naming an app (`acme/desk`) also reads that app's versions,
+ * which for an app that does not exist is a read that fails.
+ */
+const devAssistant: StaffAssistant = {
+  model: 'dev/scripted',
+  reserve: async () => true,
+  run: async ({ tools, messages }) => {
+    const app = /[a-z0-9-]+\/[a-z0-9-]+/.exec(messages[messages.length - 1]!.content)?.[0];
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['list_tenants', { limit: 25 }],
+      ['list_failures', { limit: 5 }],
+      ...(app ? [['list_vertical_versions', { slug: app, limit: 5 }] as [string, Record<string, unknown>]] : []),
+    ];
+    const outputs: Array<{ entries?: Array<Record<string, string>> }> = [];
+    const steps = [];
+    for (const [tool, input] of calls) {
+      const output = (await tools[tool]!.execute(tools[tool]!.input.parse(input))) as (typeof outputs)[number];
+      outputs.push(output);
+      steps.push({ text: '', toolCalls: [{ callId: tool, tool, input }], toolResults: [{ callId: tool, tool, output }], toolErrors: [] });
+    }
+    const tenants = outputs[0]!.entries ?? [];
+    const suspended = tenants.filter((t) => t.status === 'suspended').map((t) => t.name);
+    const failure = outputs[1]!.entries?.[0];
+    const text =
+      `${tenants.length} tenants are in the directory. ${suspended.length ? `${suspended.join(' and ')} is suspended, so none of its apps open.` : 'None is suspended.'} ` +
+      (failure ? `The newest failure is ${failure.operation} on ${failure.vertical ?? 'no app'}: ${failure.message}` : 'No failure is recorded.');
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return { text, at: new Date().toISOString(), steps, usage: { inputTokens: null, outputTokens: null, listUsd: null } };
+  },
+};
+
 const cpApp = createControlPlaneApi({
   host,
   authenticate,
+  // The dev actor is a person here, so the routes that take one can be driven.
+  humanStaffActor: async (request) => authenticate(request),
+  ...(process.env.CP_DEV_ASSISTANT === '1' ? { assistant: devAssistant } : {}),
   deployVertical,
   directoryBackups,
   // In memory, like the directory copies above.

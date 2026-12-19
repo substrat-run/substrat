@@ -89,12 +89,12 @@ export function modalIsOpen(doc: { querySelector: (selector: string) => unknown 
 
 /**
  * Whether a mouse press inside the palette should be kept from moving focus. Anything that is not
- * itself a field or a button would otherwise take focus to the page body, and the keys (Escape,
+ * itself a field, a button or the assistant's answer (text to select, links to open) would otherwise take focus to the page body, and the keys (Escape,
  * the arrows, typing) are bound to what holds focus, so they would stop working.
  */
 export function holdsFocus(target: unknown): boolean {
   const el = target as { closest?: (selector: string) => unknown } | null;
-  return typeof el?.closest !== 'function' || el.closest('input, button') === null;
+  return typeof el?.closest !== 'function' || el.closest('input, button, sub-assistant') === null;
 }
 
 /** Arrow, Home and End movement through `count` rows, stopping at the ends. `null` for a key that does not move. */

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ScopeId, TenantId, Vertical } from '@substrat-run/contracts';
 import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import { AssistantModel } from '@substrat-run/elements/assistant-model';
 import { RequestError, Skeleton, SkeletonRegion } from '@substrat-run/ui/wa';
 import { Card, Input, SupportWidget, Toast, requestLoading, requestOk, settleFailure, useAutoRefresh, valueOr, type RequestState } from './components';
 import { scopeHandle, sidebarCounts, type Fleet } from './lib/fleet';
@@ -14,6 +15,7 @@ import type { Recent } from './lib/recent';
 import type { ViewKey } from './ConsoleShell';
 import type { BreadcrumbItem } from './components';
 import { createApi, walkAll } from './lib/api';
+import { askSource } from './lib/assistant';
 import type { PlatformRuntime } from './lib/cf-links';
 import { useScopeRun } from './lib/use-scope-run';
 import { getSession, justSignedOut, returnHere, signIn, signOut, type StaffSession } from './lib/auth';
@@ -106,6 +108,7 @@ const devMode = !!DEV_ACTOR;
 /** How long the apps the palette read stay good before the next open reads them again. */
 const APPS_FRESH_MS = 5 * 60_000;
 
+const NO_APPS: Vertical[] = [];
 const NO_FLEET: Fleet = { tenants: [], scopes: [], hostnames: [], entitlements: new Map() };
 
 /** The fleet views' placeholder while the directory walk is out: a list-shaped skeleton. */
@@ -360,6 +363,37 @@ export function App() {
     };
   }, [paletteOpen, authed, api, appsTry]);
 
+  // The assistant: offered only where the plane says it has one, asked when the palette first opens. A
+  // plane without one, or a read that failed, offers no row; the next opening asks again.
+  const [assistant, setAssistant] = useState(false);
+  useEffect(() => setAssistant(false), [api]);
+  useEffect(() => {
+    if (!paletteOpen || !authed || assistant) return;
+    let cancelled = false;
+    api.assistantStatus().then(
+      (s) => {
+        if (!cancelled) setAssistant(s.available);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [paletteOpen, authed, api, assistant]);
+  // Read when an answer lands, so the conversation is not started over each time the directory is.
+  const placesNow = useRef({ tenants, scopes, apps: valueOr(paletteApps, NO_APPS) });
+  placesNow.current = { tenants, scopes, apps: valueOr(paletteApps, NO_APPS) };
+  const conversation = useMemo(
+    () =>
+      new AssistantModel({
+        source: askSource(
+          (messages, signal) => api.askAssistant(messages, { signal }),
+          () => ({ ...placesNow.current, origin: window.location.origin, search: window.location.search }),
+        ),
+      }),
+    [api],
+  );
+
   const openPalette = useCallback(() => {
     setRecents(readRecents());
     setPaletteOpen(true);
@@ -519,6 +553,7 @@ export function App() {
           }}
           onGo={goFromPalette}
           onClose={() => setPaletteOpen(false)}
+          ask={assistant ? { model: conversation, onOpen: goTo } : null}
         />
       )}
 

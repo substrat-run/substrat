@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { requestFailed, requestLoading, requestOk } from '@substrat-run/ui';
 import type { Tenant, Vertical } from '@substrat-run/contracts';
+import { AssistantModel, scriptedSource } from '@substrat-run/elements/assistant-model';
 import { CommandPalette } from '../src/patterns/CommandPalette';
 import type { CommandPaletteProps } from '../src/patterns/CommandPalette';
 import type { Fleet } from '../src/lib/fleet';
@@ -57,7 +58,14 @@ describe('the search palette, drawn', () => {
     expect(out).toContain('Tenants');
   });
 
-  it('shows no Ask row until something passes the slot', () => {
-    expect(html()).not.toContain('Ask');
+  it('offers the assistant last, and only where the plane has one', () => {
+    expect(html()).not.toContain('AI, reads only');
+    const ask = { model: new AssistantModel({ source: scriptedSource([{ t: 'turn-finish', reason: 'done' }]) }), onOpen: () => {} };
+    // Nothing typed and nothing asked yet: there is nothing to ask and nothing to go back to.
+    expect(html({ ask })).not.toContain('AI, reads only');
+    ask.model.send('Who is suspended?');
+    const out = html({ ask });
+    expect(out).toContain('Back to your questions');
+    expect(out.lastIndexOf('role="option"')).toBe(out.lastIndexOf('role="option"', out.indexOf('Back to your questions')));
   });
 });
