@@ -99,3 +99,35 @@ export async function membershipCopiesOwedPage(
     nextCursor: teams.length === page.limit ? teams[teams.length - 1]!.id : null,
   };
 }
+
+export interface RedriveCopyDeps extends Pick<MembershipCopiesOwedDeps, 'switchOn' | 'dashboardScope' | 'owed'> {
+  /**
+   * Put one dead copy back as due, its attempts at zero, for the sweeper to deliver. Whether a row
+   * moved: only a dead one does, so a second ask moves nothing.
+   */
+  redrive(teamId: string, scopeId: string, eventId: string): Promise<boolean>;
+}
+
+/**
+ * Try one copy again that gave up (`state: 'gave-up'`), named by the walk above. It decides nothing
+ * about who holds a role: the copy's handler reads the person's roles in the scope when it runs, and
+ * the directory takes them only at a later position than the one it holds. So an old copy re-driven
+ * after a newer one landed is delivered and changes nothing.
+ *
+ * Refused with the switch off, when no copy is mounted and the row would wait for good, and for a copy
+ * that is still being tried, whose attempts this would start over.
+ */
+export async function redriveOwedCopy(
+  deps: RedriveCopyDeps,
+  { teamId, eventId }: { teamId: string; eventId: string },
+): Promise<{ moved: boolean; why: string }> {
+  if (!deps.switchOn) return { moved: false, why: 'the switch is off, so nothing delivers a copy: switch on first' };
+  const scopeId = await deps.dashboardScope(teamId);
+  if (scopeId === null) return { moved: false, why: 'the team has no dashboard scope' };
+  const row = (await deps.owed(teamId, scopeId)).find((r) => r.eventId === eventId);
+  if (!row) return { moved: false, why: 'the team owes no copy of that write' };
+  if (stateOf(row) !== 'gave-up') return { moved: false, why: `the copy is ${stateOf(row)}: the sweeper delivers it` };
+  return (await deps.redrive(teamId, scopeId, eventId))
+    ? { moved: true, why: 'due again: the sweeper delivers it on its next pass' }
+    : { moved: false, why: 'the copy moved while this was asked: read what is owed again' };
+}
