@@ -1,5 +1,5 @@
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import type { ConnectorCallTransportResult } from '@substrat-run/contracts';
+import type { ConnectorCallByteStream, ConnectorCallTransportResult } from '@substrat-run/contracts';
 import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from './worker.js';
 
 /**
@@ -13,9 +13,12 @@ export class ConnectorCalls extends WorkerEntrypoint<Env> {
     return handleConnectorCall(this.env, target, request, context);
   }
 
-  /** A first-party connector deployed as its own script (docs/rfc/connector-scripts.md). */
-  callScript(target: unknown, request: unknown, context?: unknown): Promise<ConnectorCallTransportResult> {
-    return handleConnectorScriptCall(this.env, target, request, context);
+  /**
+   * A first-party connector deployed as its own script (docs/rfc/connector-scripts.md). `attachments`:
+   * the bytes a dispatch declares, each a byte stream, since RPC carries no other kind.
+   */
+  callScript(target: unknown, request: unknown, context?: unknown, attachments?: readonly ConnectorCallByteStream[]): Promise<ConnectorCallTransportResult> {
+    return handleConnectorScriptCall(this.env, target, request, context, attachments);
   }
 
   /** B16: what a first-party connector script's version declares, asked before a credential is sent to it. */

@@ -41,12 +41,15 @@ import {
   servingHeldRetryAfter,
   type ConnectionLevelConnectorRole,
   connectorCallRequest,
+  CONNECTOR_CALL_FRAME_CONTENT_TYPE,
+  connectorCallFrame,
   connectorCallTarget,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
   connectorScriptDescribeTarget,
   connectorScriptName,
   type ConnectorCallRequest,
+  type ConnectorCallByteStream,
   type ConnectorCallTransportResult,
   decodeInvocationRecord,
   EXPORTED_EVENTS_HEADER,
@@ -1826,8 +1829,13 @@ export async function handleConnectorCall(
  * worker meters the connector under its own name; the empty scope gives it no identity at the
  * relay, a peer or a store. Nothing is sent but the call: no platform secret and no signed
  * envelope, because the script holds nothing a caller could reach through it. Every value it uses
- * arrives in the request, which only the control plane makes. Connection-level roles only: a
- * scoped role would hand a script a scope's binding, which phase 1 does not do.
+ * arrives in the request, which only the control plane makes.
+ *
+ * Connection-level roles, and one scoped role: a `dispatch` the platform opened everything for
+ * (`opened`, #3377), since such a call is handed no door and is answered from what it carries. Its
+ * attachments' bytes come beside it, one stream per attachment it declares and in that order, and go
+ * on to the script in the call's own body (`connectorCallFrame`), never held here. Every other scoped
+ * role needs a door into a scope, which no hop carries.
  */
 export async function handleConnectorScriptCall(
   env: Env,
@@ -1835,32 +1843,47 @@ export async function handleConnectorScriptCall(
   rawRequest: unknown,
   /** #3368: as {@link handleConnectorCall}'s. */
   rawContext?: unknown,
+  /** The bytes of each attachment a `dispatch` declares opened, in the order declared. */
+  attachments: readonly ConnectorCallByteStream[] = [],
 ): Promise<ConnectorCallTransportResult> {
+  const refused = async (answer: ConnectorCallTransportResult): Promise<ConnectorCallTransportResult> => {
+    // Nobody reads what came beside a refused call: let each sender go.
+    for (const stream of attachments) await stream.getReader().cancel().catch(() => {});
+    return answer;
+  };
   if (!env.DISPATCH) {
     console.error('router: DISPATCH is not bound — refusing every connector script call');
-    return { status: 503, body: { error: 'this router cannot dispatch connector calls' } };
+    return refused({ status: 503, body: { error: 'this router cannot dispatch connector calls' } });
   }
   const parsedTarget = connectorScriptCallTarget.safeParse(rawTarget);
-  if (!parsedTarget.success) return refusedShape('target', parsedTarget.error.issues);
+  if (!parsedTarget.success) return refused(refusedShape('target', parsedTarget.error.issues));
   const parsedRequest = connectorScriptCallRequest.safeParse(rawRequest);
-  if (!parsedRequest.success) return refusedShape('request', parsedRequest.error.issues);
+  if (!parsedRequest.success) return refused(refusedShape('request', parsedRequest.error.issues));
   const target = parsedTarget.data;
   const request = parsedRequest.data;
-  // Connection-level roles only: a probe, and (phase 2, Planima's sweep) a whole connection's sweep,
-  // whose answer the control plane lands. A scoped role needs a door into a scope, which no hop carries.
-  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection') {
-    return { status: 400, body: { error: `connector call refused: a connector script serves connection-level calls only, not ${request.role}` } };
+  // A probe, a whole connection's sweep (phase 2, Planima's), whose answer the control plane lands, and a
+  // dispatch that carries what was opened for it. Any other scoped role needs a door into a scope.
+  const opened = request.role === 'dispatch' ? request.opened : undefined;
+  if (request.role === 'dispatch' && !opened) {
+    return refused({ status: 400, body: { error: 'connector call refused: a connector script is handed no door, so a dispatch to one carries what was opened for it (opened)' } });
   }
-  if ((request.role === 'probe' || request.role === 'sweep-connection') && request.connection.tenantId !== target.tenantId) {
-    return { status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } };
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection' && request.role !== 'dispatch') {
+    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls and a dispatch only, not ${request.role}` } });
+  }
+  const declared = opened?.attachments ?? [];
+  if (attachments.length !== declared.length) {
+    return refused({ status: 400, body: { error: `connector call refused: the call declares ${declared.length} attachments and ${attachments.length} came beside it` } });
+  }
+  if (request.role !== 'probe-candidate' && request.connection.tenantId !== target.tenantId) {
+    return refused({ status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } });
   }
   // A candidate is probed before any connection exists, so it belongs to no tenant yet, and egress
   // must not meter it to one.
   if (request.role === 'probe-candidate' && target.tenantId !== null) {
-    return { status: 400, body: { error: 'connector call refused: a probe-candidate call belongs to no tenant, and its target names one' } };
+    return refused({ status: 400, body: { error: 'connector call refused: a probe-candidate call belongs to no tenant, and its target names one' } });
   }
   if (target.script !== connectorScriptName(request.provider)) {
-    return { status: 400, body: { error: `connector call refused: ${target.script} is not the script of ${request.provider}` } };
+    return refused({ status: 400, body: { error: `connector call refused: ${target.script} is not the script of ${request.provider}` } });
   }
   const policy: OutboundPolicy = {
     slug: target.script,
@@ -1874,20 +1897,40 @@ export async function handleConnectorScriptCall(
   };
   const script = env.DISPATCH.get(target.script, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(request);
-  const headers = { 'content-type': 'application/json', [TRACEPARENT_HEADER]: traceparentFor(rawContext) };
-  const call = () => script.fetch(new Request(`https://connector${CONNECTOR_PROBE_PATH}`, { method: 'POST', headers, body }));
-  // The one retry the vertical path takes, for the same reason: a script not found ran nothing.
+  const framed = attachments.length > 0;
+  const headers = {
+    'content-type': framed ? CONNECTOR_CALL_FRAME_CONTENT_TYPE : 'application/json',
+    [TRACEPARENT_HEADER]: traceparentFor(rawContext),
+  };
+  // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
+  const path = request.role === 'dispatch' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
+  const call = () =>
+    script.fetch(
+      new Request(`https://connector${path}`, {
+        method: 'POST',
+        headers,
+        body: framed ? (connectorCallFrame(body, attachments.map((stream, i) => ({ stream, length: declared[i]!.length }))) as ReadableStream<Uint8Array>) : body,
+        // Node's `Request` takes a streamed body only with this; workerd reads past it.
+        ...(framed ? { duplex: 'half' } : {}),
+      }),
+    );
+  const notFound = (): ConnectorCallTransportResult => {
+    console.error(`router: connector script '${target.script}' not found`);
+    return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+  };
+  // The one retry the vertical path takes, for the same reason: a script not found ran nothing. A framed
+  // call is not repeated here, because its streams are read once: the delivery it serves is.
   let response: Response;
   try {
     response = await call();
   } catch (e) {
     if (!isTransientDispatchFailure(e)) throw e;
+    if (framed) return notFound();
     try {
       response = await call();
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
-      console.error(`router: connector script '${target.script}' not found on retry`);
-      return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+      return notFound();
     }
   }
   const answered: unknown = await response.json().catch(() => null);
