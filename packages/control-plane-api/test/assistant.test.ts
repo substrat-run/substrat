@@ -313,8 +313,8 @@ describe('the assistant’s reads', () => {
         'archivedAt', 'createdAt',
       ],
     },
-    list_verticals: { input: {}, answer: pageWith(full(vertical)), fields: ['slug', 'name', 'source', 'ownerTenant', 'listed', 'installsBlocked', 'servingVersionId', 'createdAt'] },
-    list_vertical_versions: { input: { slug: 'acme/desk' }, answer: pageWith(full(verticalVersion)), fields: ['id', 'verticalSlug', 'version', 'admission', 'createdAt', 'retiresAt'] },
+    list_apps: { input: {}, answer: pageWith(full(vertical)), fields: ['slug', 'name', 'source', 'ownerTenant', 'listed', 'installsBlocked', 'servingVersionId', 'createdAt'] },
+    list_app_versions: { input: { slug: 'acme/desk' }, answer: pageWith(full(verticalVersion)), fields: ['id', 'verticalSlug', 'version', 'admission', 'createdAt', 'retiresAt'] },
     list_hostnames: {
       input: { tenantId: T },
       answer: pageWith(full(hostnameBinding)),
@@ -415,7 +415,7 @@ describe('the assistant’s reads', () => {
 
   it('keep a hostile argument inside the segment it was given', () => {
     const away = `../../tenants/${T}/scopes/${S}/tables/users`;
-    const url = new URL(pathOf('list_vertical_versions', { slug: away }), 'http://cp.local');
+    const url = new URL(pathOf('list_app_versions', { slug: away }), 'http://cp.local');
     expect(url.pathname.split('/').filter(Boolean)).toEqual(['verticals', encodeURIComponent(away), 'versions']);
 
     const query = new URL(pathOf('list_failures', { vertical: 'x&tenantId=someone-else' }), 'http://cp.local');
