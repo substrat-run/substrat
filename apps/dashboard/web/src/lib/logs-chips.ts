@@ -27,6 +27,12 @@ export function shortId(id: string): string {
 }
 
 export function logChips(q: ObsQuery, mode: LogMode): LogChip[] {
+  // The release the window was chosen for comes first, in every mode: it captions the time.
+  const version: LogChip[] = q.version ? [{ key: 'version', value: q.version, clears: ['version'] }] : [];
+  return [...version, ...modeChips(q, mode)];
+}
+
+function modeChips(q: ObsQuery, mode: LogMode): LogChip[] {
   // #1746: the Requests mode's filters are its facets, one chip per facet.
   if (mode === 'requests') return requestChips(q);
   // #1747: Patterns is narrowed by the window alone; its click opens Lines, which is where

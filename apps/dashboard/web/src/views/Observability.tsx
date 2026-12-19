@@ -22,6 +22,7 @@ import { EventExplorer, TenantLogs } from './ObservabilityPanels';
 import { RequestsMode } from './RequestsMode';
 import { LinesCounts } from './LinesCounts';
 import { PatternsMode } from './PatternsMode';
+import { AppLogsGate } from './AppLogsGate';
 import { LogStream } from '../components/LogStream';
 import { sectionOf, type ObsSection } from '../lib/obs-sections';
 import { Findings } from './Findings';
@@ -76,6 +77,8 @@ export function Observability({
   onNav: navigateQuery,
   teamId,
   canManageFindings = true,
+  appsComplete = false,
+  teamName,
 }: {
   /** A request, not an array (#3244): the picker's "no apps yet" waits for an answer. */
   apps: RequestState<AppRow[]>;
@@ -92,12 +95,19 @@ export function Observability({
   teamId: string;
   /** A hint from the caller's role for drawing the Findings actions; the plane is the gate. */
   canManageFindings?: boolean;
+  /** True once every page of `apps` is read, so an app it lacks is one the team does not list. */
+  appsComplete?: boolean;
+  teamName?: string;
 }) {
   const apps = useMemo(() => valueOr(appsReq, NO_APPS), [appsReq]);
   const q = readObsQuery(query);
   const hours = Number(q.hours ?? 24);
+  // A version captions one app's window, so it travels with both and is dropped when either changes.
+  const keepsVersion = (next: ObsQuery) =>
+    next.app === q.app && !('from' in next && next.from !== q.from) && !('to' in next && next.to !== q.to);
   const onNav = (next: ObsQuery) =>
     navigateQuery({
+      version: keepsVersion(next) ? q.version : undefined,
       from: q.from, to: q.to, hours: q.hours, type: q.type, level: q.level, search: q.search, invocationId: q.invocationId, groupBy: q.groupBy, field: q.field,
       // #1746: the Requests mode's facet filters travel like the other modes' filters, so a
       // tab switch and back finds them where they were.
@@ -106,13 +116,13 @@ export function Observability({
     });
   const [timeError, setTimeError] = useState('');
   const applyWindow = (w: { from: string; to: string }) => {
-    try { queryWindow({ ...q, ...w }); setTimeError(''); navigateQuery({ ...q, ...w }); }
+    try { queryWindow({ ...q, ...w }); setTimeError(''); navigateQuery({ ...q, ...w, version: undefined }); }
     catch (e) { setTimeError((e as Error).message); }
   };
   /** A range preset, or null for "back to the range the window was cut from". */
   const preset = (h: number | null) => {
     setTimeError('');
-    navigateQuery({ ...q, ...(h === null ? {} : { hours: String(h) }), from: undefined, to: undefined });
+    navigateQuery({ ...q, ...(h === null ? {} : { hours: String(h) }), from: undefined, to: undefined, version: undefined });
   };
   // One nonce for the whole page: Refresh re-asks every question on it.
   const [nonce, setNonce] = useState(0);
@@ -325,18 +335,15 @@ export function Observability({
     );
   }
 
-  return (
-    <Page>
-      {/* The design gives Logs no visible heading — the query bar is the top of the page —
-          but the page still needs one for anything that navigates by headings. */}
-      <h1 style={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap', margin: 0 }}>Logs</h1>
+  // The query bar and what is under it, gated as one: an app that cannot be read gets neither.
+  const reads = (
+    <>
       <LogQueryBar
         query={q}
         mode={logMode}
         cursor={cursor}
         onQuery={(next) => navigateQuery({ ...next, ...(scopeId ? { app: scopeId } : {}), ...(view ? { view } : {}) })}
       >
-        <AppFilter apps={apps} value={scopeId} onChange={pickApp} />
         <Select
           ariaLabel="Time range"
           size="sm"
@@ -456,6 +463,31 @@ export function Observability({
         </LogStream>
       ) : (
         <PickApp section={section} apps={appsReq} onRetry={onRetryApps} onPick={(s) => onNav({ app: s, view: logMode, ...(cursor ?? {}) })} />
+      )}
+    </>
+  );
+
+  return (
+    <Page>
+      {/* The app being read, named at the top with the way to another beside it: the menu
+          opens Logs on the last app looked at, so which one it is must not be guessed. */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+        <h1 style={{ margin: 0, fontSize: 18, lineHeight: '24px', fontWeight: 600, color: 'var(--text-primary)' }}>Logs</h1>
+        <span style={{ fontSize: 13, color: 'var(--text-tertiary)' }}>App</span>
+        <AppFilter apps={apps} value={scopeId} onChange={pickApp} />
+      </div>
+      {scopeId ? (
+        <AppLogsGate
+          teamId={teamId}
+          team={teamName}
+          scopeId={scopeId}
+          unlisted={appsComplete && !app}
+          picker={<PickApp section={section} apps={appsReq} onRetry={onRetryApps} onPick={(s) => onNav({ app: s, view: logMode, ...(cursor ?? {}) })} />}
+        >
+          {reads}
+        </AppLogsGate>
+      ) : (
+        reads
       )}
       {slideOver}
     </Page>

@@ -71,7 +71,7 @@ const GROUPS: NavGroup[] = [
  * of them is open. The group row itself opens Pulse, so a reader who never expands it
  * still lands somewhere — the children are where they go next, not a gate in front.
  */
-function ObsChildren({ active, onNav }: { active: ObsSection; onNav: (s: ObsSection) => void }) {
+function ObsChildren({ active, logsApp, onNav }: { active: ObsSection; logsApp?: string | null; onNav: (s: ObsSection) => void }) {
   return (
     <div
       role="group"
@@ -79,7 +79,7 @@ function ObsChildren({ active, onNav }: { active: ObsSection; onNav: (s: ObsSect
       style={{ display: 'flex', flexDirection: 'column', gap: 1, margin: '1px 0 4px 17px', paddingLeft: 9, borderLeft: '1px solid var(--border-default)' }}
     >
       {OBS_SECTIONS.map((s) => (
-        <AppShellChildRow key={s.key} label={s.label} href={teamPath(obsPath({ view: defaultView(s.key) }))} active={active === s.key} onClick={() => onNav(s.key)} />
+        <AppShellChildRow key={s.key} label={s.label} href={teamPath(obsPath({ view: defaultView(s.key), ...(s.key === 'logs' && logsApp ? { app: logsApp } : {}) }))} active={active === s.key} onClick={() => onNav(s.key)} />
       ))}
     </div>
   );
@@ -96,6 +96,8 @@ export interface DashShellProps {
   /** Which Observability child is open; only read while `active` is `observability`. */
   obsSection: ObsSection;
   onObsNav: (s: ObsSection) => void;
+  /** The app the Logs child opens on: the one looked at last. */
+  logsApp?: string | null;
   org: string;
   /** Every team the signed-in user belongs to — drives the sidebar switcher. */
   teams: Team[];
