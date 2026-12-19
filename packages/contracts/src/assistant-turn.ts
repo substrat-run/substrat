@@ -166,6 +166,12 @@ export function answeredTurn(input: {
   question: string;
   steps: readonly AskStep[];
   text: string;
+  /**
+   * The text is as it is to be shown, so it is not cleaned here. For a caller that has cleaned the
+   * model's part and added words of its own: cleaned together, a markup the model left open (`[x](`)
+   * takes those words with it.
+   */
+  cleaned?: boolean;
   producedAt: string;
   model: string;
   budgetExhausted: boolean;
@@ -197,7 +203,7 @@ export function answeredTurn(input: {
     }
     events.push({ t: 'step-end', step: name });
   });
-  const text = cleanText(input.text);
+  const text = input.cleaned ? input.text : cleanText(input.text);
   events.push(
     { t: 'text-start', pid: 'answer' },
     { t: 'text-delta', pid: 'answer', delta: text },

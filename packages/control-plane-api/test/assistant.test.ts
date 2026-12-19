@@ -283,21 +283,51 @@ describe('POST /assistant/ask', () => {
     expect(turn).toMatchObject({ answer: 'No answer: the console could not read tenants.', looks: [`Could not read tenants: ${ASSISTANT_READ_FAILED}`], provenance: { sources: 0 } });
   });
 
-  it('says what was not read after an answer of any length, a call whose arguments did not parse included', async () => {
+  it.each([
+    ['of any length', 'No open findings. '.repeat(90), /^No open findings\..*… \(Not read: findings\.\)$/],
+    ['that leaves a link open', 'Two tenants. [details](', /^Two tenants\. \[details\]\( \(Not read: findings\.\)$/],
+    ['whose first cleaning leaves a heading', '- ## Two tenants.', /^## Two tenants\. \(Not read: findings\.\)$/],
+  ])('says what was not read after an answer %s, a call whose arguments did not parse included', async (_name, text, expected) => {
     const model = scripted([['list_tenants', {}]]);
     const unparsed = { callId: 'x', tool: 'list_findings', input: { limit: 50 } };
     const assistant: StaffAssistant = {
       ...model.assistant,
       run: async (request) => {
         const run = await model.assistant.run(request);
-        return { ...run, text: 'No open findings. '.repeat(90), steps: [...run.steps, { text: '', toolCalls: [unparsed], toolResults: [], toolErrors: [{ ...unparsed, message: 'limit: too big' }] }] };
+        return { ...run, text, steps: [...run.steps, { text: '', toolCalls: [unparsed], toolResults: [], toolErrors: [{ ...unparsed, message: 'limit: too big' }] }] };
       },
     };
     let turn!: Awaited<ReturnType<typeof turnOf>>;
     const [usage] = await usageOf(async () => { turn = await turnOf(await ask(apiFor(assistant), 'Anything open?')); });
-    expect(turn.answer).toHaveLength(TEXT_MAX);
-    expect(turn.answer).toMatch(/… \(Not read: findings\.\)$/);
+    expect(turn.answer).toMatch(expected);
+    expect(turn.answer.length).toBeLessThanOrEqual(TEXT_MAX);
     expect(usage).toMatchObject({ reads: 2, readsFailed: 1 });
+  });
+
+  it('keeps the note whole whatever the answer ends with, and never ends a turn as done with no answer', async () => {
+    const rtl = String.fromCodePoint(0x202e);
+    const endings = [
+      '[details](', '![x](', '[a](b)[c](', '<https://', '<mailto:', 'https://evil.test/(', '```', '```\n', '`', '**', '_', '\n# ', '\n- ', '\n> ', '<!--', '[', '(Not read: nothing.', '…', rtl,
+    ];
+    const texts = [...endings.map((end) => `Two tenants. ${end}`), ...endings, '- ## Two tenants.', '# Two tenants.', '- - # x', 'x'.repeat(5000), `${'x'.repeat(TEXT_MAX)}[a](`, ' \n '];
+    const reads: Array<[ReadonlyArray<readonly [AssistantReadName, unknown]>, string]> = [
+      // A tenant that does not exist beside a read that worked, and no read at all.
+      [[['list_tenants', {}], ['get_tenant', { tenantId: tenantId.parse(ulid()) }]], ' (Not read: tenant.)'],
+      [[], ' (No records were read for this answer.)'],
+    ];
+    for (const [calls, note] of reads) {
+      for (const text of texts) {
+        const turn = await turnOf(await ask(apiFor(scripted(calls, text).assistant), 'Anything?'));
+        if (turn.end === 'done') {
+          expect([text, turn.answer.endsWith(note), turn.answer.length > note.length, turn.answer.length <= TEXT_MAX, turn.answer.includes(rtl)]).toEqual([text, true, true, true, false]);
+        } else {
+          // Nothing but markup: no answer, and the turn says so.
+          expect([text, turn.answer, turn.error]).toEqual([text, '', 'The assistant did not get to an answer; try a narrower question.']);
+        }
+      }
+      const plain = await turnOf(await ask(apiFor(scripted(calls, 'Two tenants. [details](').assistant), 'Anything?'));
+      expect(plain).toMatchObject({ end: 'done', answer: `Two tenants. [details](${note}` });
+    }
   });
 
   it(`stops reading after ${ASSISTANT_MAX_READS} reads`, async () => {

@@ -441,10 +441,11 @@ export function settledAnswer(steps: readonly AskStep[], modelText: string): { r
   });
   const read = asked.some((r) => !r.failed);
   if (!read && missing.size > 0) return { text: `No answer: the console could not read ${[...missing].join(', ')}.`, answered: false };
-  const text = cleanText(modelText).replace(ADDRESS, '[link removed]');
+  // The one cleaning. A direction mark goes first: left open, it would draw the note backwards.
+  const text = cleanText(modelText.replace(/\p{Bidi_Control}/gu, '')).replace(ADDRESS, '[link removed]');
   if (!text) return { text, answered: false };
   const note = !read ? ' (No records were read for this answer.)' : missing.size > 0 ? ` (Not read: ${[...missing].join(', ')}.)` : '';
-  // Room is kept for the note: the turn is cut at TEXT_MAX again, and the note is last.
+  // The note is kept whole: it has its room, and the turn is told not to clean the two together.
   const room = TEXT_MAX - note.length;
   return { text: `${text.length > room ? `${text.slice(0, room - 1)}…` : text}${note}`, answered: true };
 }
@@ -561,7 +562,7 @@ export async function answerQuestion(deps: {
   if (!text) return nothing();
   try {
     return {
-      events: answeredTurn({ question, steps: run.steps, text, producedAt: run.at, model: assistant.model, budgetExhausted: false }),
+      events: answeredTurn({ question, steps: run.steps, text, cleaned: true, producedAt: run.at, model: assistant.model, budgetExhausted: false }),
       outcome: answered ? 'answered' : 'no_answer',
       reads: { ...reads },
       steps: run.steps.length,
