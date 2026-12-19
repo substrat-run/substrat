@@ -372,6 +372,24 @@ same declaration real Workers AI through your `substrat login`, so a local serve
 `env: process.env` and needs no Cloudflare token either. Reference:
 <https://substrat.net/reference/vertical-host> (the `createModelHost` section).
 
+**Send the usage line with the answer.** Every `models.run` and `models.transcribe` returns a
+`line` saying what the call used. The platform does not see it until your app sends it, so pass
+it to the operation that stores the answer and raise it there, in the same transaction:
+
+```ts
+// the route: the call first, then one operation with the answer and its line
+const run = await models.run({ spec, attribution, prompt });
+await (await stub(c)).invoke('notes/save-answer', { text: run.text, usage: run.line });
+
+// the operation: `usage` is declared as `modelUsageLine` in its input
+ctx.sql.exec('INSERT INTO notes_answers (id, text) VALUES (?, ?)', [ulid(), input.text]);
+ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
+```
+
+`modelUsageLine` and `MODEL_USAGE_KIND` come from `@substrat-run/contracts`. An app that leaves
+this out works, but its model calls are missing from the team's usage. The `tenant` and `scope` in
+`attribution` must be the ones the request is for, or the platform refuses the line.
+
 ## The gates — run them, believe them
 
 ```sh

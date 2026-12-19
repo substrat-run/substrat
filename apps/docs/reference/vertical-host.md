@@ -849,7 +849,7 @@ const models = createModelHost({
   guard: async ({ spec, attribution }) => {   // policy, before the bytes go out — throw to refuse
     if (await spentToday(attribution.tenant) > budget) throw new Error('daily budget exhausted');
   },
-  record: (line) => ledger.write(line),       // the one fact every call produces
+  record: (line) => console.log(line.model),  // optional: sees each line; it does not send it to the platform
 });
 
 const run = await models.run({
@@ -858,8 +858,50 @@ const run = await models.run({
   system, prompt, maxOutputTokens: 400,
 });
 run.text;        // the answer
-run.line;        // the ModelUsageLine, already handed to `record`
+run.line;        // the ModelUsageLine: your app sends it to the platform, see below
 ```
+
+**Your app must send the usage line.** The model host builds the line and hands it back; nothing
+sends it to the platform for you. Pass it to the operation that stores the answer, and raise it
+there as a `model-usage` request, so the answer and its usage are saved in one transaction or not
+at all:
+
+```ts
+// src/entry-routes.ts: the model call runs outside any operation, then one operation stores it
+const run = await models.run({ spec, attribution, prompt });
+await (await stub(c)).invoke('notes/save-answer', { text: run.text, usage: run.line });
+```
+
+```ts
+// spec/model.ts: the operation takes the line
+import { modelUsageLine } from '@substrat-run/contracts';
+input: z.object({ text: z.string(), usage: modelUsageLine }),
+```
+
+```ts
+// src/module.ts
+import { MODEL_USAGE_KIND } from '@substrat-run/contracts';
+import { assertAllowed, ulid } from '@substrat-run/kernel';
+
+'notes/save-answer': async (ctx, input) => {
+  assertAllowed(await ctx.check(PERM.write));
+  ctx.sql.exec('INSERT INTO notes_answers (id, text) VALUES (?, ?)', [ulid(), input.text]);
+  ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
+},
+```
+
+- **Left out, the app still works, but its calls are missing from the team's usage.** The platform
+  compares each day with what Cloudflare saw and flags calls with no line. It does not add them.
+- **Send every line once.** That includes `transcribe`, and a call whose answer you throw away. An
+  operation that can run twice for one answer must raise the line only the first time, since each
+  request is recorded as its own use.
+- **`tenant` and `scope` in `attribution` are the ones the request is for.** The platform refuses a
+  line that names another scope.
+- **A `record` option alone is not enough.** It is called with each line, which is useful for a log
+  or a budget of your own. A `record` that only logs sends nothing.
+
+[`demos/ticket0`](https://github.com/substrat-run/substrat/tree/main/demos/ticket0) does this in
+`ticket0/record-answer` (`src/module.ts`).
 
 **No provider key.** An app that answers with a model declares `"usesModels": true` under
 `substrat` in its `package.json`. A push then binds the platform's model runtime to the
