@@ -17,7 +17,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe('assistantFor', () => {
   it('offers nothing unless the switch is on and there is a gateway, a counter and a model that can run', () => {
     expect(assistantFor(ON)?.model).toBe(ASSISTANT_MODEL.replace(':', '/'));
-    for (const off of [{ AI_ASSISTANT: 'off' }, { AI_ASSISTANT: '1' }, { CLOUDFLARE_AI_API_TOKEN: undefined }, { MAIL_QUOTA: undefined }, { AI_ASSISTANT_MODEL: 'nobody:nothing' }]) {
+    for (const off of [{ AI_ASSISTANT: 'off' }, { AI_ASSISTANT: '1' }, { CLOUDFLARE_AI_API_TOKEN: undefined }, { MAIL_QUOTA: undefined }, { AI_ASSISTANT_MODEL: 'nobody:nothing' }, { AI_ASSISTANT_MODEL: 'ollama:qwen3-coder' }, { AI_ASSISTANT_MODEL: 'cloudflare:openai/gpt-4.1-mini' }]) {
       expect(assistantFor({ ...ON, ...off } as AssistantEnv)).toBeUndefined();
     }
   });

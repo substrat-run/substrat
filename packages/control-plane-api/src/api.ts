@@ -21473,7 +21473,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     await byAPerson(c, { write: 'a question to the assistant', person: 'the assistant answers a person' });
     const assistant = options.assistant;
     if (!assistant) return refuseStatus(c, 501, 'the assistant is not turned on for this control plane');
-    const { messages } = assistantAskInput.parse(await c.req.json());
+    // Caught here: the parser's own message quotes the body, and an unmapped throw is logged and stored.
+    const { messages } = assistantAskInput.parse(await c.req.json().catch(() => { throw new ControlPlaneError(400, 'the question is not JSON'); }));
     const question = messages[messages.length - 1]!.text;
     if (!(await assistant.reserve())) return c.json({ events: endedTurn(question, { budget: true }) });
 

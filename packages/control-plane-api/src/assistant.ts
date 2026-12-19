@@ -1,8 +1,17 @@
 import {
   connectionHealthState,
+  connectionProvider,
+  errorCode,
+  findingKind,
+  findingStatus,
+  issueStatus,
+  platformActorId,
   scopeId as scopeIdSchema,
   scopeStatus,
+  sweepRunKind,
+  sweepRunOutcome,
   tenantId as tenantIdSchema,
+  verticalSlug,
   z,
   type AdminLogEntry,
   type ConnectionHealthEntry,
@@ -59,6 +68,10 @@ import {
  * - **Only a path comes out of a tool's input**, as `encodeURIComponent`'d segments and query values
  *   of a path this file wrote. An argument is text the model may have read out of a tenant's failure
  *   message, so it must not be able to reach a route that is not on the list.
+ * - **No word the model writes is stored.** The access log keeps what a read was narrowed by, and the
+ *   question's words are kept nowhere. So an argument is an id, a number, a date or a word off a closed
+ *   list, or it is a value an earlier read of the same question returned (`LOOKED_UP`): a slug's shape
+ *   admits any word. An error is logged by its kind, since its message may quote what was sent.
  * - **A read that failed is told by this code, not by the model** (`settledAnswer`): an answer with
  *   no read behind it, or with one that failed, says so whatever the model wrote.
  *
@@ -70,13 +83,16 @@ import {
 // The limits of one question
 // ---------------------------------------------------------------------------
 
-/** The most model calls one question may make: find the tenant, look, look closer, answer. */
+/**
+ * The most model calls one question may make: find the tenant, look, look closer, answer. Calls that
+ * answered: a host may try one again that the provider failed.
+ */
 export const ASSISTANT_MAX_STEPS = 6;
 /** The most reads one question may make, over all its steps. */
 export const ASSISTANT_MAX_READS = 12;
 /** The most one read may hand the model, in bytes: a full page of the widest record. */
 export const ASSISTANT_READ_MAX_BYTES = 12 * 1024;
-/** The longest a question may take. Past it the turn ends as an error. */
+/** The longest the model and its reads may take. Past it the turn ends as an error. */
 export const ASSISTANT_TIMEOUT_MS = 45_000;
 
 /** The longest free text (a failure's message, say) one record carries to the model. */
@@ -146,6 +162,7 @@ export const ASSISTANT_SYSTEM = [
   'You read the platform’s operational records through the tools, as the person asking, and you have no way to change anything. Look things up before answering, and say plainly when the tools do not show the answer. Never guess a name, a number or a cause.',
   'You cannot read what tenants keep in their apps: no table rows, events, logs, exports, members or credentials. When a question needs those, say that you cannot read them.',
   'Most reads about one scope take its tenantId and scopeId: list_scopes has them. Reads about an app take its slug: list_apps has them. A field or input named `vertical` is an app’s slug: say app, never that word.',
+  'An app’s slug, a provider or a cursor you pass must be one a tool has returned for this question, so look it up first: list_apps has the slugs, connection_health the providers.',
   'A list is one page: when nextCursor is there, more records follow. A tool output marked "truncated" was cut to fit: say the list may be longer. A field that is missing has no value.',
   'Say whose side a problem is on when the evidence shows it: a tenant’s app or configuration, the platform, or a supplier (an upstream service).',
   'Answer in a few plain sentences, in the language of the question. No markdown, no lists, no headings, no links: the console links the pages itself.',
@@ -244,15 +261,17 @@ function at(path: string, params: Readonly<Record<string, string | number | unde
   return text ? `${path}?${text}` : path;
 }
 
-const text = (max: number) => z.string().min(1).max(max);
 /** A page, in a size that fits one read. Coerced, because a model hands a number back as `'5'` as often as not. */
-const page = { limit: z.coerce.number().int().min(1).max(25).default(20), cursor: text(512).optional() };
+const page = { limit: z.coerce.number().int().min(1).max(25).default(20), cursor: z.string().min(1).max(512).optional() };
+const when = z.union([z.iso.datetime({ offset: true }), z.iso.date()]);
 /** The filters the failure, sweep and admin records share. ISO 8601. */
-const period = { since: text(40).optional(), until: text(40).optional() };
+const period = { since: when.optional(), until: when.optional() };
 const ofTenant = { tenantId: tenantIdSchema.optional() };
 const ofScope = { ...ofTenant, scopeId: scopeIdSchema.optional() };
-const vertical = text(200);
+const vertical = verticalSlug.max(200);
 const scopeRef = z.object({ tenantId: tenantIdSchema, scopeId: scopeIdSchema });
+/** The arguments whose shape admits any word, so each must be a value this question's reads returned. */
+const LOOKED_UP = ['slug', 'vertical', 'provider', 'cursor'] as const;
 
 interface AssistantRead<S extends z.ZodType> {
   readonly description: string;
@@ -299,32 +318,32 @@ export const ASSISTANT_READS = {
     pageOf(hostnameFields),
   ),
   list_failures: read(
-    'Recorded platform failures, newest first: what could not be done, for which tenant and app, with what code. Narrow by any field; `since` and `until` are ISO 8601.',
-    z.object({ ...ofScope, vertical: vertical.optional(), operation: text(200).optional(), code: text(64).optional(), reference: text(128).optional(), ...period, ...page }),
+    'Recorded platform failures, newest first: what could not be done, for which tenant and app, with what code. Narrow by tenantId, scopeId, app, code or a time window; `since` and `until` are ISO 8601.',
+    z.object({ ...ofScope, vertical: vertical.optional(), code: errorCode.optional(), ...period, ...page }),
     (i) => at('/ops-failures', { ...i, order: 'desc' }),
     pageOf(failureFields),
   ),
   list_issues: read(
-    'Failures grouped into counted issues, with first and last seen. Narrow by status, operation or code.',
-    z.object({ status: text(32).optional(), operation: text(200).optional(), code: text(64).optional(), limit: page.limit }),
+    'Failures grouped into counted issues, with first and last seen. Narrow by status or code.',
+    z.object({ status: issueStatus.optional(), code: errorCode.optional(), limit: page.limit }),
     (i) => at('/issues', i),
     pageOf(issueFields),
   ),
   list_findings: read(
     'Tenants’ findings: problems the platform noticed about a tenant’s apps. Narrow by tenantId, status or kind.',
-    z.object({ ...ofTenant, status: text(32).optional(), kind: text(64).optional(), ...page }),
+    z.object({ ...ofTenant, status: findingStatus.optional(), kind: findingKind.optional(), ...page }),
     (i) => at('/findings', i),
     pageOf(findingRecord),
   ),
   list_sweep_runs: read(
     'Scheduled sweep runs across the fleet and how each ended, newest first. Narrow by kind, outcome, tenantId, scopeId or app.',
-    z.object({ kind: text(64).optional(), outcome: text(32).optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
+    z.object({ kind: sweepRunKind.optional(), outcome: sweepRunOutcome.optional(), ...ofScope, vertical: vertical.optional(), ...period, ...page }),
     (i) => at('/sweep-runs', { ...i, order: 'desc' }),
     pageOf(sweepFields),
   ),
   connection_health: read(
     'Tenants’ third-party connections with their health, a count per health, and undelivered work per provider. Narrow by status (a health), provider or tenantId.',
-    z.object({ status: connectionHealthState.optional(), provider: text(64).optional(), ...ofTenant, ...page }),
+    z.object({ status: connectionHealthState.optional(), provider: connectionProvider.optional(), ...ofTenant, ...page }),
     (i) => at('/connections/health', i),
     (a: ConnectionHealthPage) => ({
       ...(pageOf(connectionFields)(a) as object),
@@ -349,7 +368,7 @@ export const ASSISTANT_READS = {
   ),
   admin_log: read(
     'What staff and automation changed, newest first: which actor, which action, on what, and the outcome. What exactly changed is not shown. Narrow by tenantId, scopeId, actor or a time window.',
-    z.object({ ...ofScope, actor: text(64).optional(), ...period, ...page }),
+    z.object({ ...ofScope, actor: platformActorId.optional(), ...period, ...page }),
     (i) => at('/admin-log', { ...i, order: 'desc' }),
     pageOf(adminLogRecord),
   ),
@@ -378,35 +397,60 @@ const NOT_CORRECTABLE: readonly string[] = [ASSISTANT_READ_FAILED, ASSISTANT_REA
 
 class AssistantTimeout extends Error {}
 
+/** An error as it is logged: what kind, never its message. */
+const kindOf = (e: unknown) => ({ error: e instanceof Error ? e.name : typeof e, status: (e as { statusCode?: unknown } | null)?.statusCode });
+
+/** Every string in a read's answer, whole. */
+function* stringsIn(value: unknown): Generator<string> {
+  if (typeof value === 'string') yield value;
+  else if (value !== null && typeof value === 'object') for (const v of Object.values(value)) yield* stringsIn(v);
+}
+
+/** What a read was about: the ids its arguments name. */
+const subjectOf = (input: unknown): string => {
+  const { tenantId, scopeId, slug, vertical } = (input ?? {}) as Record<string, unknown>;
+  return JSON.stringify([tenantId, scopeId, slug, vertical]);
+};
+
+/** An address as text: `scheme://…`, and the ones that open something without it. */
+const ADDRESS = /<?\b(?:[a-z][a-z0-9+.-]*:\/\/|(?:mailto|tel|sms|data|javascript):)[^\s>]+>?/gi;
+
 /**
  * The answer as it is shown: the model's text without markup or addresses, and, in this code's own
- * words, what it does not rest on. When every read failed there is no answer to show, so what the
- * model wrote is not shown at all.
+ * words, what it does not rest on. When every read failed there is no answer to show (`answered` is
+ * false), so what the model wrote is not shown at all.
  */
-export function settledAnswer(steps: readonly AskStep[], modelText: string): string {
+export function settledAnswer(steps: readonly AskStep[], modelText: string): { readonly text: string; readonly answered: boolean } {
   // Every read the model asked for, in order. One whose arguments the schema refused never ran: it has
   // an error and no result, and is as much a read that is missing as one the route turned down.
-  const asked = steps.flatMap((s) => [
-    ...s.toolResults.map((r) => ({ tool: r.tool, failed: readFailed(r.output), error: (r.output as { error?: string } | null)?.error })),
-    ...(s.toolErrors ?? []).map((e) => ({ tool: e.tool, failed: true, error: e.message })),
-  ]);
+  const asked = steps.flatMap((s) => {
+    const about = (callId: string) => subjectOf(s.toolCalls.find((c) => c.callId === callId)?.input);
+    return [
+      ...s.toolResults.map((r) => ({ tool: r.tool, about: about(r.callId), failed: readFailed(r.output), error: (r.output as { error?: string } | null)?.error })),
+      ...(s.toolErrors ?? []).map((e) => ({ tool: e.tool, about: about(e.callId), failed: true, error: e.message })),
+    ];
+  });
   const missing = new Set<string>();
   asked.forEach((r, i) => {
     if (!r.failed) return;
-    // A read that was turned down (an unknown id, a bad argument) is the model's to correct: made good by a later one.
+    // A read that was turned down for its arguments is the model's to correct, and a later one about the
+    // same thing makes it good. One about another tenant does not: the first is still not read.
     const correctable = r.error !== undefined && !NOT_CORRECTABLE.includes(r.error);
-    if (correctable && asked.slice(i + 1).some((later) => later.tool === r.tool && !later.failed)) return;
+    if (correctable && asked.slice(i + 1).some((later) => later.tool === r.tool && later.about === r.about && !later.failed)) return;
     missing.add(readName(r.tool));
   });
   const read = asked.some((r) => !r.failed);
-  if (!read && missing.size > 0) return `No answer: the console could not read ${[...missing].join(', ')}.`;
-  const text = cleanText(modelText).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[link removed]');
-  if (!text) return '';
+  if (!read && missing.size > 0) return { text: `No answer: the console could not read ${[...missing].join(', ')}.`, answered: false };
+  const text = cleanText(modelText).replace(ADDRESS, '[link removed]');
+  if (!text) return { text, answered: false };
   const note = !read ? ' (No records were read for this answer.)' : missing.size > 0 ? ` (Not read: ${[...missing].join(', ')}.)` : '';
   // Room is kept for the note: the turn is cut at TEXT_MAX again, and the note is last.
   const room = TEXT_MAX - note.length;
-  return `${text.length > room ? `${text.slice(0, room - 1)}…` : text}${note}`;
+  return { text: `${text.length > room ? `${text.slice(0, room - 1)}…` : text}${note}`, answered: true };
 }
+
+/** An answer cut to what one read may hand the model. A cut adds its own marks after it has measured, so they are kept room for. */
+export const fitRead = (shown: unknown): unknown => fitToolOutput(shown, ASSISTANT_READ_MAX_BYTES - 32);
 
 /**
  * One question, from the conversation to the events the console draws. It never throws for the
@@ -426,18 +470,26 @@ export async function answerQuestion(deps: {
   const timeoutMs = deps.timeoutMs ?? ASSISTANT_TIMEOUT_MS;
   const reads = { made: 0, refused: 0, failed: 0 };
   let over = false;
+  /** What this question's reads returned. */
+  const returned = new Set<string>();
 
   /** One read, as the caller, in the words the model is given. */
-  const look = async (tool: string, path: string, shown: (answer: unknown) => unknown): Promise<unknown> => {
+  const look = async (tool: string, input: Readonly<Record<string, unknown>>, read: AssistantRead<z.ZodType>): Promise<unknown> => {
     if (over || reads.made >= ASSISTANT_MAX_READS) return { error: ASSISTANT_READS_SPENT };
     reads.made += 1;
     const failed = (error: string) => {
       reads.failed += 1;
       return { error };
     };
+    const unknown = LOOKED_UP.find((k) => input[k] !== undefined && !returned.has(String(input[k])));
+    if (unknown) return failed(`no earlier read of this question returned that ${unknown}; look it up first`);
     try {
-      const res = await deps.send(path);
-      if (res.ok) return fitToolOutput(shapeForModel(shown(await res.json())), ASSISTANT_READ_MAX_BYTES);
+      const res = await deps.send(read.path(input));
+      if (res.ok) {
+        const answer = fitRead(shapeForModel(read.shown(await res.json())));
+        for (const value of stringsIn(answer)) returned.add(value);
+        return answer;
+      }
       if (res.status === 401 || res.status === 403) {
         reads.refused += 1;
         return ASSISTANT_REFUSED;
@@ -451,14 +503,14 @@ export async function answerQuestion(deps: {
       // The platform's failure, and its message is the platform's: the route has recorded it.
       console.warn('assistant.read.failed', { tool, status: res.status });
     } catch (e) {
-      console.warn('assistant.read.failed', { tool, error: e instanceof Error ? e.message : String(e) });
+      console.warn('assistant.read.failed', { tool, ...kindOf(e) });
     }
     return failed(ASSISTANT_READ_FAILED);
   };
   const tools = Object.fromEntries(
     Object.entries(ASSISTANT_READS).map(([name, r]): [string, AssistantTool] => [
       name,
-      { description: r.description, input: r.input, execute: (input) => look(name, (r.path as (i: unknown) => string)(input), r.shown) },
+      { description: r.description, input: r.input, execute: (input) => look(name, input, r as AssistantRead<z.ZodType>) },
     ]),
   );
 
@@ -493,7 +545,7 @@ export async function answerQuestion(deps: {
     run = await Promise.race([running, deadline]);
   } catch (e) {
     if (e instanceof AssistantTimeout) return ended('timeout', 'timeout', 'The assistant ran out of time before it had an answer. Ask about less at once.');
-    console.warn('assistant.failed', { error: redact(e instanceof Error ? e.message : String(e)) });
+    console.warn('assistant.failed', kindOf(e));
     return ended('model_failed', 'model_unavailable', 'The assistant could not answer; try again in a while.');
   } finally {
     over = true;
@@ -504,20 +556,20 @@ export async function answerQuestion(deps: {
   const unparsed = run.steps.reduce((n, s) => n + (s.toolErrors?.length ?? 0), 0);
   reads.made += unparsed;
   reads.failed += unparsed;
-  const text = run.unfinished ? '' : settledAnswer(run.steps, run.text);
+  const { text, answered } = run.unfinished ? { text: '', answered: false } : settledAnswer(run.steps, run.text);
   const nothing = () => ended('no_answer', 'empty_answer', 'The assistant did not get to an answer; try a narrower question.', run);
   if (!text) return nothing();
   try {
     return {
       events: answeredTurn({ question, steps: run.steps, text, producedAt: run.at, model: assistant.model, budgetExhausted: false }),
-      outcome: 'answered',
+      outcome: answered ? 'answered' : 'no_answer',
       reads: { ...reads },
       steps: run.steps.length,
       usage: run.usage,
     };
   } catch (e) {
     // An event outside the protocol's bounds: arguments the model made too large to show.
-    console.warn('assistant.answer.refused', { error: redact(e instanceof Error ? e.message : String(e)) });
+    console.warn('assistant.answer.refused', kindOf(e));
     return nothing();
   }
 }
