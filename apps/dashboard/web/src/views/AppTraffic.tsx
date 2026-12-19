@@ -6,6 +6,8 @@ import type { MetricsState } from '../lib/use-tenant-metrics';
 import { mockAppOverlays, mockAppTraffic, mockSurfaceMetrics } from '../lib/mock-app-traffic';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { liveSpans, logsPath, versionDuring } from '../lib/log-links';
+import { boxAt } from '../lib/version-band';
+import { BandCaption, BarPanel, PeriodPanel, PushBars, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
 import { dragWindow } from '../lib/observability-query';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
 import {
@@ -70,6 +72,9 @@ export function AppTraffic({
   const [fromText, setFromText] = useState<string | null>(null);
   const [toText, setToText] = useState<string | null>(null);
   const [rangeError, setRangeError] = useState('');
+  // An instant inside the version period the reader chose.
+  const [picked, setPicked] = useState<string | null>(null);
+  const narrow = useNarrow();
   const plotBox = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; left: number; width: number; pointer: number } | null>(null);
   const suppressClick = useRef(false);
@@ -86,6 +91,7 @@ export function AppTraffic({
     setOverlayError(false);
     setMetrics(undefined);
     setPinned(null);
+    setPicked(null);
     setHover(null);
     setFromText(null);
     setToText(null);
@@ -141,11 +147,20 @@ export function AppTraffic({
   };
   const whole = window ? { from: window.since, to: window.until } : null;
   // Each link to the logs names the version that was live for the whole of its period, if one was.
-  const spans = ready?.runsProdHead && whole ? liveSpans(ready.markers, whole) : [];
+  const spans = prefs.live && ready?.runsProdHead && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
+  const unconfirmed = prefs.live && ready?.runsProdHead === false;
+  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, whole);
+  const chosen = boxAt(boxes, picked);
+  const pushes = shown ? shown.markers.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
+  const migrations = (shown?.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at);
+  // A phone has one detail box, on the pinned bar or else the last one.
+  const barIndex = narrow && ready ? (pinned ?? ready.buckets.length - 1) : pinned;
+  const barShown = ready && barIndex !== null ? ready.buckets[barIndex] : undefined;
   const logsFor = (w: { from: string; to: string }) => logsPath(scopeId, w, versionDuring(spans, w));
   const openLogs = (w: { from: string; to: string }) => navigate(logsFor(w));
   // What the card's own Logs link reads: the pinned bar, else everything it shows.
-  const marked = pinBucket && ready && window ? bucketWindow(pinBucket, ready.bucketMinutes, window) : whole;
+  // On a phone the pinned bar's logs are in its box, so the header keeps the whole window.
+  const marked = pinBucket && !narrow && ready && window ? bucketWindow(pinBucket, ready.bucketMinutes, window) : whole;
 
   const plotRect = () => plotBox.current?.querySelector('[data-traffic-plot]')?.getBoundingClientRect();
   // Only the plot takes gestures: a press on a rail glyph is that glyph's click, and
@@ -250,7 +265,8 @@ export function AppTraffic({
                   {fmtCount(l.n)}
                 </a>
               ) : (
-                <span style={{ ...mono, color: 'var(--text-tertiary)' }} title="Not measured for this window">—</span>
+                // A read still out, or failed, has not said that nothing was measured.
+                <span style={{ ...mono, color: 'var(--text-tertiary)' }} {...(series === undefined || series === 'error' ? {} : { title: 'Not measured for this window' })}>—</span>
               )}
             </span>
           ))}
@@ -280,7 +296,7 @@ export function AppTraffic({
               }}
               style={{ fontSize: 13, fontWeight: 600, lineHeight: '28px', padding: '0 12px', borderRadius: 'var(--radius-sm)', background: 'var(--action-primary-bg)', color: 'var(--action-primary-text)', textDecoration: 'none', whiteSpace: 'nowrap' }}
             >
-              {pinBucket ? `Logs ${clockOf(marked.from)}–${clockOf(marked.to)}` : 'Logs'} →
+              {pinBucket && !narrow ? `Logs ${clockOf(marked.from)}–${clockOf(marked.to)}` : 'Logs'} →
             </a>
           )}
         </div>
@@ -335,7 +351,25 @@ export function AppTraffic({
               buckets={ready.buckets}
               bucketMinutes={ready.bucketMinutes}
               plotWindow={window}
-              markers={shown.markers}
+              // Releases are the band's to show, above; no line per push or go-live.
+              markers={[]}
+              above={
+                boxes.length > 0 || pushes.length > 0 || unconfirmed ? (
+                  <div ref={bandRef}>
+                    {/* A phone has no band to explain, but is still told why no version is named. */}
+                    {(!narrow || unconfirmed) && (
+                      <BandCaption
+                        boxes={narrow ? [] : boxes}
+                        pushes={pushes.length > 0}
+                        unconfirmed={unconfirmed}
+                        goLives={shown.markers.filter((m) => m.kind === 'went-live').length}
+                      />
+                    )}
+                    {!narrow && <VersionBand boxes={boxes} width={bandWidth} window={whole!} selected={chosen} onPick={setPicked} />}
+                    <PushBars pushes={pushes} buckets={ready.buckets} bucketMinutes={ready.bucketMinutes} window={whole!} />
+                  </div>
+                ) : undefined
+              }
               {...(shown.overlays ? { overlays: shown.overlays } : {})}
               // A glyph opens the view that explains it, on its own minutes — the same
               // walk the Observability chart takes, so the two charts agree.
@@ -353,6 +387,7 @@ export function AppTraffic({
               }}
               plotOverlay={
                 <>
+                  {!narrow && boxes[chosen] && <PeriodShade period={boxes[chosen]!} window={whole!} />}
                   {selection && (
                     <span
                       aria-hidden
@@ -369,14 +404,14 @@ export function AppTraffic({
                       }}
                     />
                   )}
-                  {pinBucket && (
+                  {barShown && (
                     <span
                       aria-hidden
                       style={{
                         position: 'absolute',
                         top: 0,
                         bottom: 0,
-                        ...bucketBox(pinBucket, ready.bucketMinutes, window),
+                        ...bucketBox(barShown, ready.bucketMinutes, window),
                         boxSizing: 'border-box',
                         border: '1.5px solid var(--brand-400)',
                         borderRadius: 2,
@@ -402,6 +437,38 @@ export function AppTraffic({
             />
           </div>
         )}
+        {ready && whole && (narrow ? barShown !== undefined : chosen >= 0) && (
+          <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+            {narrow ? (
+              <BarPanel
+                scopeId={scopeId}
+                bars={ready.buckets}
+                index={barIndex!}
+                onIndex={setPinned}
+                bucketMinutes={ready.bucketMinutes}
+                window={whole}
+                measured
+                spans={prefs.live && ready.runsProdHead !== undefined ? spans : null}
+                unconfirmed={unconfirmed}
+                pushes={pushes}
+                migrations={migrations}
+              />
+            ) : (
+              <PeriodPanel
+                scopeId={scopeId}
+                boxes={boxes}
+                index={chosen}
+                window={whole}
+                buckets={ready.buckets}
+                measured
+                bucketMinutes={ready.bucketMinutes}
+                pushes={pushes}
+                migrations={migrations}
+                onPick={setPicked}
+              />
+            )}
+          </div>
+        )}
         {/* The overlays' own state, in Pulse's words: an absent line must never read as
             an absent deploy, migration or failure. */}
         {ready && (overlayError || !!overlays?.incompleteSources?.length || !!overlays?.unavailableSources?.length) && (
@@ -415,7 +482,7 @@ export function AppTraffic({
           aria-live="polite"
           style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, minHeight: 32, paddingTop: 8, borderTop: '1px solid var(--border-subtle)', fontSize: 12.5, flexWrap: 'wrap' }}
         >
-          {pinBucket && ready && window ? (
+          {pinBucket && !narrow && ready && window ? (
             (() => {
               const w = bucketWindow(pinBucket, ready.bucketMinutes, window);
               return (
@@ -447,7 +514,7 @@ export function AppTraffic({
             })()
           ) : (
             <>
-              <span style={{ color: 'var(--text-tertiary)' }}>Drag to zoom · click a bar to pin it and open that window&rsquo;s logs</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>{!ready ? '' : narrow ? 'Tap a bar, or step with the arrows' : 'Drag to zoom · click a bar to pin it and open that window’s logs'}</span>
               <span style={{ flex: 1 }} />
               <a
                 href={teamPath(obsPath({ app: scopeId }))}
@@ -464,6 +531,20 @@ export function AppTraffic({
         </div>
       </div>
       <SurfaceTable metrics={shareDay && !asked ? sharedRows(metrics24) : metrics} surfaces={surfaces} {...(whole ? { onOpen: () => openLogs(whole), href: teamPath(logsFor(whole)) } : {})} />
+    </>
+  );
+}
+
+/** The chart outside the chosen period, veiled: the period stands out without a line through it. */
+function PeriodShade({ period, window }: { period: { from: string; to: string }; window: { from: string; to: string } }) {
+  const start = Date.parse(window.from);
+  const length = Date.parse(window.to) - start;
+  const at = (iso: string) => Math.max(0, Math.min(1, (Date.parse(iso) - start) / length)) * 100;
+  const veil = { position: 'absolute', top: 0, bottom: 0, background: 'color-mix(in srgb, var(--surface-card) 55%, transparent)', pointerEvents: 'none' } as const;
+  return (
+    <>
+      <span aria-hidden data-period-veil style={{ ...veil, left: 0, width: `${at(period.from)}%` }} />
+      <span aria-hidden data-period-veil style={{ ...veil, left: `${at(period.to)}%`, right: 0 }} />
     </>
   );
 }

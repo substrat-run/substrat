@@ -1,9 +1,9 @@
-import type { AppHealthRow, AppMetricsView, AppRow, BusinessVolumeRow, ConnectorCallsBucket, ReleaseMarker, TeamTrafficSeries, TrafficBucket } from './api';
+import type { AppHealthRow, AppMetricsView, AppRow, BusinessVolumeRow, ConnectorCallsBucket, TeamTrafficSeries, TrafficBucket } from './api';
 import { fleetRows, type FleetRow } from './fleet-rows';
 
 /**
  * Pulse's one-clock card (#1767), as pure derivations: the Apps rows, the sparkline paths
- * every row draws in the same 480×32 box, and where the deploy strip puts its pills.
+ * every row draws in the same 480×32 box.
  *
  * The card's grid is the prototype's, and every section of it (Apps, Schedules and
  * freshness) shares it, so the sparkline column is the same stretch of time on every row.
@@ -200,31 +200,6 @@ export function pulseAppRows(input: {
       p95Why: 'A whole-window p95 cannot be derived from bucket percentiles; the per-bucket trend is still shown.',
     };
   });
-}
-
-/** A deploy pill on the strip: where it sits, which of the two rows, and which way it hangs. */
-export interface DeployPill {
-  marker: ReleaseMarker;
-  x: number;
-  row: 0 | 1;
-  /** Past 85% the pill hangs left of its line, so the newest release stays inside the card. */
-  anchorLeft: boolean;
-}
-
-/**
- * The release markers inside the window, placed on the strip. Consecutive pills alternate
- * rows — the design's answer to two releases an hour apart, whose labels would otherwise
- * sit on top of each other.
- */
-export function deployPills(markers: ReleaseMarker[], window: { from: string; to: string }): DeployPill[] {
-  const a = Date.parse(window.from);
-  const span = Date.parse(window.to) - a;
-  if (!(span > 0)) return [];
-  return markers
-    .map((m) => ({ marker: m, x: (Date.parse(m.at) - a) / span }))
-    .filter((p) => p.x >= 0 && p.x <= 1)
-    .sort((p, q) => p.x - q.x)
-    .map((p, i) => ({ ...p, row: (i % 2) as 0 | 1, anchorLeft: p.x > 0.85 }));
 }
 
 /** An instant's place on the window, or null outside it. */
