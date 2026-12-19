@@ -283,20 +283,24 @@ describe('POST /assistant/ask', () => {
     expect(turn).toMatchObject({ answer: 'No answer: the console could not read tenants.', looks: [`Could not read tenants: ${ASSISTANT_READ_FAILED}`], provenance: { sources: 0 } });
   });
 
-  it('says what was not read after an answer of any length, a call whose arguments did not parse included', async () => {
+  it.each([
+    ['of any length', 'No open findings. '.repeat(90), /^No open findings\..*… \(Not read: findings\.\)$/],
+    ['that leaves a link open', 'Two tenants. [details](', /^Two tenants\. \[details\]\( \(Not read: findings\.\)$/],
+    ['whose first cleaning leaves a heading', '- ## Two tenants.', /^## Two tenants\. \(Not read: findings\.\)$/],
+  ])('says what was not read after an answer %s, a call whose arguments did not parse included', async (_name, text, expected) => {
     const model = scripted([['list_tenants', {}]]);
     const unparsed = { callId: 'x', tool: 'list_findings', input: { limit: 50 } };
     const assistant: StaffAssistant = {
       ...model.assistant,
       run: async (request) => {
         const run = await model.assistant.run(request);
-        return { ...run, text: 'No open findings. '.repeat(90), steps: [...run.steps, { text: '', toolCalls: [unparsed], toolResults: [], toolErrors: [{ ...unparsed, message: 'limit: too big' }] }] };
+        return { ...run, text, steps: [...run.steps, { text: '', toolCalls: [unparsed], toolResults: [], toolErrors: [{ ...unparsed, message: 'limit: too big' }] }] };
       },
     };
     let turn!: Awaited<ReturnType<typeof turnOf>>;
     const [usage] = await usageOf(async () => { turn = await turnOf(await ask(apiFor(assistant), 'Anything open?')); });
-    expect(turn.answer).toHaveLength(TEXT_MAX);
-    expect(turn.answer).toMatch(/… \(Not read: findings\.\)$/);
+    expect(turn.answer).toMatch(expected);
+    expect(turn.answer.length).toBeLessThanOrEqual(TEXT_MAX);
     expect(usage).toMatchObject({ reads: 2, readsFailed: 1 });
   });
 
