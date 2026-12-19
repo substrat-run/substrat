@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { PAYMENT_REQUIRED_REASON } from '../src/billing-allowance.js';
 import { submittedSourceBytes } from '../src/source-builds.js';
-import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { BUILD_TOKEN_TTL_MS, buildTokenAuth, createControlPlaneApi, DEV_ACTOR_HEADER, firstBuilderAuth, mintPushToken, mintTenantToken, tenantTokenAuth, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 describe('platform source releases', () => {
   let root: string;
@@ -303,6 +304,63 @@ describe('platform source releases', () => {
     expect(accept).toHaveBeenCalledTimes(2);
     expect(build).not.toHaveBeenCalled();
     expect(deploy).not.toHaveBeenCalled();
+  });
+
+  it('starts with a build credential the one build it names, recorded as the tenant\'s CI, and nothing else (D-66)', async () => {
+    let at = Date.now();
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    const signing = 'tenant-token-test';
+    const plane = (extra: Partial<Parameters<typeof createControlPlaneApi>[0]> = {}) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(),
+      authenticateBuilder: firstBuilderAuth(pushTokenBuilderAuth(secret), buildTokenAuth(signing, () => at)),
+      authenticateTenantService: tenantTokenAuth(signing, staff), tenantTokenSecret: signing,
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, ...extra,
+    });
+    app = plane();
+    const other = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: other, slug: 'other', name: 'Other' });
+    const post = (path: string, body: unknown, headers: Record<string, string>) =>
+      app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+    const asStaff = { [DEV_ACTOR_HEADER]: staff };
+    const ask = { tenantId: tenant, vertical: 'demo', revision };
+
+    const minted = await post('/build-tokens', ask, asStaff);
+    expect(minted.status, await minted.clone().text()).toBe(201);
+    const credential = { 'x-service-token': ((await minted.json()) as { token: string }).token };
+    const asTenant = { 'x-service-token': await mintTenantToken(signing, { tenantId: tenant }) };
+    // Only the platform's own credential asks for one: no tenant's, no CI's, and not a build's own.
+    for (const headers of [credential, asTenant, builderHeaders]) expect((await post('/build-tokens', ask, headers)).status).toBe(403);
+    // The tenant's own credential still starts no build.
+    expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, asTenant)).status).toBe(403);
+
+    const start = (body: object, slug = 'demo') => post(`/verticals/${slug}/builds`, { version: '1.0.0', revision, tenant, ...body }, credential);
+    const refused: [string, Response][] = [
+      ['another commit', await start({ revision: 'b'.repeat(40) })],
+      ['submitted source', await start({ revision: undefined, snapshot: { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' } })],
+      ['another app', await start({}, 'second')],
+      ['another tenant', await start({ tenant: other })],
+      ['a waiver', await start({ allowFork: true })],
+      ['a deploy', await post('/verticals/demo/deploy', { version: '1.0.0', revision }, credential)],
+      ['a release hand-over', await post('/verticals/demo/builds/b1/release', {}, credential)],
+      ['a promote', await post('/verticals/demo/channels/prod/promote', {}, credential)],
+      ['a read', await app.request('/verticals', { headers: credential })],
+    ];
+    expect(refused.filter(([, r]) => r.status !== 403).map(([what, r]) => `${what}: ${r.status}`)).toEqual([]);
+    expect(accept).not.toHaveBeenCalled();
+
+    const started = await start({});
+    expect(started.status, await started.clone().text()).toBe(202);
+    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.objectContaining({ revision }), { actor: await pushActorFor(tenant) });
+
+    // A team past its allowance with no card is refused here as on a deploy.
+    const over = { month: '2026-12', allowanceUsd: '5', usedUsd: '6', overUsd: '1' } as TeamBillingAllowance;
+    app = plane({ billingGate: 'on', billingGateCache: { read: async () => over } });
+    const paused = await start({});
+    expect([paused.status, ((await paused.json()) as { reason?: string }).reason]).toEqual([403, PAYMENT_REQUIRED_REASON]);
+    expect(accept).toHaveBeenCalledOnce();
+
+    at = Date.now() + BUILD_TOKEN_TTL_MS;
+    expect((await start({})).status).toBe(401);
   });
 
   it('accepts a deploy at once when its client asks, and builds while it waits when it cannot (#2951)', async () => {

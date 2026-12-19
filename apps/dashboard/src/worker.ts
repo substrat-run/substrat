@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { globalFetch, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
@@ -106,8 +106,9 @@ import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { acceptPushBuild } from './push-build-accept.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
-import { acceptUnavailable, buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
+import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
 import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
@@ -303,8 +304,7 @@ interface Env extends OidcEnv, EmailIdentityEnv {
   /**
    * `on` routes the App's `push` and `check_run` deliveries to the push and rerun boundaries
    * (D-66, #2955, #2957; github-build-deliveries.ts). Off when unset: both are acknowledged and
-   * ignored. Stays off until the build-only credential exists, since until then nothing may start
-   * the build and an opted-in push is answered with a 502.
+   * ignored.
    */
   GITHUB_PUSH_BUILDS?: string;
   /** repo → tenant-app link + per-PR preview watch (GithubRepoLinkDO, one per repo). */
@@ -421,7 +421,7 @@ const tenantTokens = new Map<string, Promise<string>>();
  *
  * Since #977 the pin is also a property of the CREDENTIAL: this mints a tenant token
  * for that tenant and presents it, so the shared plane refuses anything outside it.
- * The fleet-wide `CP_SERVICE_TOKEN` stays, and is now used for exactly ONE thing —
+ * The fleet-wide `CP_SERVICE_TOKEN` stays, and is here used for exactly ONE thing —
  * asking the plane to mint that per-tenant credential. That is the single fleet-wide
  * act a multi-tenant dashboard cannot avoid, and it is one audited route instead of
  * ambient staff reach across sixty.
@@ -613,8 +613,8 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
   /**
    * A `push` or `check_run` delivery for this repository, through the push or rerun boundary
    * (#2955, #2957), judged against the stored link, the owner's consent on it, and the app's
-   * project repository. Nothing may start the build yet (`acceptUnavailable`), and the route sends
-   * nothing here while `GITHUB_PUSH_BUILDS` is off.
+   * project repository. The build is started with a credential for it alone (`acceptPushBuild`), and
+   * the route sends nothing here while `GITHUB_PUSH_BUILDS` is off.
    */
   async onBuildDelivery(delivery: PushDelivery): Promise<PushBuildOutcome | CheckRerunOutcome> {
     const env = this.env;
@@ -628,7 +628,16 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
         return deliveryTarget(link, (vertical) => cp.projectRepository(vertical), async () => (await cp.getTenant())?.slug ?? null);
       },
       ledger: (this.#ledger ??= new PushLedger(this.ctx.storage)),
-      accept: acceptUnavailable,
+      accept: (tenant: string, slug: string, request: SourceBuildRequest) => {
+        const svc = env.CONTROL_PLANE_SVC;
+        const own = env.CP_SERVICE_TOKEN;
+        if (!svc || !own) throw new Error('the dashboard is not connected to the control plane');
+        const fetchImpl = svc.fetch.bind(svc);
+        return acceptPushBuild(
+          (serviceToken, path, init) => new ControlPlaneTransport({ baseUrl: 'https://control-plane/api', actor: null, serviceToken, fetch: fetchImpl }).request(path, init),
+          own, tenant, slug, request,
+        );
+      },
     };
     return delivery.eventName === 'push'
       ? receivePushDelivery(delivery, { ...common, platformActors: platformActorsOf(env.GITHUB_APP_SLUG) })

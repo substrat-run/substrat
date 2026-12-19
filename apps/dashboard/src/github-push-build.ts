@@ -43,10 +43,10 @@
  * the whole commit (`pushBuildVersion`), and a label is unique per vertical, so an accept repeated
  * past the ledger (a claim gone stale after a lost answer) still publishes no second version.
  *
- * Wired off: the webhook route calls this behind a switch that is off, and the team owner's
- * consent is the link's `pushBuilds` (#4214). What is missing is the accept: the dashboard has no
- * credential that may start a build (its tenant credential is deliberately kept off `.../deploy`
- * and `.../builds`), and the build-only credential D-66 decides is not built.
+ * Wired off: the webhook route calls this behind a switch that is off, the team owner's consent is
+ * the link's `pushBuilds` (#4214), and the accept is `push-build-accept.ts`, on a credential that
+ * starts this one build (the dashboard's tenant credential is deliberately kept off `.../deploy` and
+ * `.../builds`).
  *
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */

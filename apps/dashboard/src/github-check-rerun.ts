@@ -35,9 +35,8 @@
  * restore) is taken over by a later press or redelivery once `PUSH_CLAIM_STALE_MS` old, as a push's
  * is; a fresh one answers `duplicate`.
  *
- * Wired off, as the push boundary is (github-push-build.ts): the switch is off, and the dashboard
- * has no credential that may start a build. It also needs the App to receive `check_run`
- * deliveries, an App setting beside the `Checks: write` that reporting the runs already needs.
+ * Wired off, as the push boundary is (github-push-build.ts): the switch is off. It also needs the App
+ * to receive `check_run` deliveries, an App setting beside the `Checks: write` that reporting the runs already needs.
  *
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */
