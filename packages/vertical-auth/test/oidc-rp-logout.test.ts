@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from 'vitest';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
-import { LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, FLOW_COOKIE, mintSession } from '@substrat-run/oidc-rp';
+import { LOGOUT_HINT_COOKIE, LOGOUT_RETURN_COOKIE, SESSION_COOKIE, FLOW_COOKIE, SIGNED_OUT_COOKIE, mintSession } from '@substrat-run/oidc-rp';
 import { oidcRpAuthProvider, type OidcRpConfig } from '../src/oidc-rp-provider.js';
 import type { RefreshEntry, RefreshStore } from '../src/session-refresh.js';
 
@@ -102,8 +102,8 @@ const named = (res: Response, name: string): string[] => setCookies(res).filter(
  * the callback. The nonce rides to the stubbed token endpoint through a spare form field
  * so the signed ID token can echo back the one the library itself minted.
  */
-async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>): Promise<Response> {
-  const login = await provider.handle(new Request(`${APP}/api/auth/login`));
+async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>, held = ''): Promise<Response> {
+  const login = await provider.handle(new Request(`${APP}/api/auth/login`, { headers: { cookie: held } }));
   const flow = cookiesOf(login).get(FLOW_COOKIE)!;
   const authorize = new URL(login.headers.get('location')!);
   const nonce = authorize.searchParams.get('nonce')!;
@@ -119,7 +119,7 @@ async function signIn(provider: ReturnType<typeof oidcRpAuthProvider>): Promise<
 
   const back = await provider.handle(
     new Request(`${APP}/api/auth/callback?code=c-1&state=${authorize.searchParams.get('state')}`, {
-      headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}` },
+      headers: { cookie: `${FLOW_COOKIE}=${encodeURIComponent(flow)}; ${held}` },
     }),
   );
   expect(back.status).toBe(302);
@@ -369,6 +369,43 @@ describe('federated logout', () => {
   });
 });
 
+describe('the sign-in after a sign-out', () => {
+  const MARKED = `${SIGNED_OUT_COOKIE}=1`;
+  const promptOf = async (cookie: string, query = ''): Promise<string | null> => {
+    const res = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/login${query}`, { headers: { cookie } }));
+    return new URL(res.headers.get('location')!).searchParams.get('prompt');
+  };
+
+  it('asks which account after either logout, and nothing of a first sign-in', async () => {
+    for (const query of ['', '?federated']) {
+      const out = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/logout${query}`));
+      expect(named(out, SIGNED_OUT_COOKIE)).toEqual([`${SIGNED_OUT_COOKIE}=1; Path=/; Max-Age=600; SameSite=Lax; Secure`]);
+    }
+    expect(await promptOf(MARKED)).toBe('select_account');
+    expect(await promptOf(MARKED, '?prompt=login')).toBe('login');
+    expect(await promptOf('')).toBeNull();
+  });
+
+  it('is over once somebody has signed in, on every surface the session is shared with', async () => {
+    const DOMAIN = 'global.substrat.test';
+    cfg = { ...cfg, cookieDomain: DOMAIN };
+    const provider = oidcRpAuthProvider(cfg);
+    const out = await provider.handle(new Request(`${APP}/api/auth/logout`));
+    expect(named(out, SIGNED_OUT_COOKIE)).toEqual([expect.stringContaining(`Domain=${DOMAIN}`)]);
+    const cleared = named(await signIn(provider, MARKED), SIGNED_OUT_COOKIE);
+    expect(cleared).toEqual([expect.stringMatching(/Max-Age=0;.*Domain=global\.substrat\.test/)]);
+    expect(named(await signIn(provider), SIGNED_OUT_COOKIE)).toEqual([]);
+  });
+
+  it.each([
+    ['access_denied', 0],
+    ['account_selection_required', 1],
+  ])('after a callback with error=%s writes %i clears', async (error, clears) => {
+    const back = await oidcRpAuthProvider(cfg).handle(new Request(`${APP}/api/auth/callback?error=${error}`, { headers: { cookie: MARKED } }));
+    expect(named(back, SIGNED_OUT_COOKIE)).toHaveLength(clears);
+  });
+});
+
 /**
  * #3145: a seeded preview's issuer is the control plane's persona issuer, and the studio shows the
  * preview in a cross-site frame, where a Lax or Strict cookie is never sent. Every cookie the login
@@ -390,8 +427,9 @@ describe('a persona issuer (seeded preview)', () => {
       ...named(back, LOGOUT_HINT_COOKIE),
       ...named(out, SESSION_COOKIE),
       ...named(out, LOGOUT_HINT_COOKIE),
+      ...named(out, SIGNED_OUT_COOKIE),
     ];
-    expect(written).toHaveLength(6);
+    expect(written).toHaveLength(7);
     for (const header of written) expect(header).toMatch(/; SameSite=None; Secure; Partitioned$/);
   });
 });

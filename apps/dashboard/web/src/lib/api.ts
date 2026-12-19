@@ -1028,8 +1028,8 @@ export const connectGithub = async (teamId: string) => {
 };
 export const signOut = (opts: { returnTo?: string } = {}) => {
   const rt = typeof opts?.returnTo === 'string' ? opts.returnTo : undefined;
-  // Always federated: signed-out visits redirect straight to the IdP, so a logout
-  // that left the IdP's SSO cookie alive would silently sign the user right back in.
+  // Always federated: without it the issuer keeps its session, and anyone opening another
+  // app that signs in through it on this browser is this person.
   window.location.href = `/api/auth/logout?federated${rt ? `&returnTo=${encodeURIComponent(rt)}` : ''}`;
 };
 
@@ -1061,6 +1061,17 @@ export function signedOutSignIn(where: Where = window.location): { returnTo?: st
   const switching = readSwitchAccount(where);
   const here = switching?.returnTo ?? `${where.pathname}${where.search}`;
   return { ...(here !== '/' ? { returnTo: here } : {}), ...(switching ? { prompt: 'select_account' as const } : {}) };
+}
+
+/**
+ * Did somebody sign out here in the last few minutes? The server's logout route leaves this
+ * cookie (`SIGNED_OUT_COOKIE` in `@substrat-run/oidc-rp`, readable on purpose), and the next
+ * completed sign-in clears it. Such a visit gets the signed-out page rather than the automatic
+ * redirect, which would sign them straight back in. A "use another account" sign-out is the
+ * exception: that person has already said what comes next.
+ */
+export function showsSignedOut(where: Where = window.location, cookies: string = document.cookie): boolean {
+  return cookies.split('; ').some((c) => c.startsWith('sb_signed_out=')) && readSwitchAccount(where) === null;
 }
 
 /** Where a "use another account" sign-out returns to: this page, with the marker added. */

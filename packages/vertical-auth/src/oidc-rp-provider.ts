@@ -8,6 +8,7 @@ import {
   verifySessionEnvelope,
   readCookie,
   safePath,
+  keepsSignedOutMarker,
   SESSION_COOKIE,
   FLOW_COOKIE,
   LOGOUT_HINT_COOKIE,
@@ -15,6 +16,8 @@ import {
   LOGGED_OUT_PATH,
   LOGOUT_RETURN_COOKIE,
   LOGOUT_RETURN_MAXAGE,
+  SIGNED_OUT_COOKIE,
+  SIGNED_OUT_MAXAGE,
   SESSION_MAXAGE,
   FLOW_MAXAGE,
   type OidcEnv,
@@ -121,12 +124,13 @@ function cookie(
   path = '/',
   sameSite: 'Lax' | 'Strict' = 'Lax',
   framed = false,
+  httpOnly = true,
 ): string {
   const parts = [
     `${name}=${encodeURIComponent(value)}`,
     `Path=${path}`,
     `Max-Age=${maxAge}`,
-    'HttpOnly',
+    ...(httpOnly ? ['HttpOnly'] : []),
     `SameSite=${framed ? 'None' : sameSite}`,
   ];
   if (domain) parts.push(`Domain=${domain}`);
@@ -175,6 +179,15 @@ function hintCookies(value: string, origin: string, maxAge: number, domain: stri
     cookie(LOGOUT_HINT_COOKIE, value, origin, maxAge, domain, LOGOUT_PATH, 'Strict', framed),
     cookie(LOGOUT_HINT_COOKIE, '', origin, 0, null, LOGOUT_PATH, 'Strict', framed),
   ];
+}
+
+/**
+ * "Somebody signed out here a moment ago" (`SIGNED_OUT_COOKIE`), readable by the page. It follows
+ * the session's `cookieDomain`: a sign-out on one surface is one on all of them, so the next
+ * sign-in asks whichever surface it starts from.
+ */
+function signedOutCookie(value: string, origin: string, maxAge: number, domain: string | null, framed: boolean): string {
+  return cookie(SIGNED_OUT_COOKIE, value, origin, maxAge, domain, '/', 'Lax', framed, false);
 }
 
 function redirectWith(location: string, cookies: string[]): Response {
@@ -286,6 +299,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
         loginHint: url.searchParams.get('login_hint') || undefined,
         screenHint: screen === 'signup' || screen === 'login' ? screen : undefined,
         prompt: forwardedPrompt(prompt),
+        signedOut: readCookie(request.headers.get('cookie'), SIGNED_OUT_COOKIE) !== undefined,
         ...(keeps ? { offlineAccess: true } : {}),
       });
       return redirectWith(location, [cookie(FLOW_COOKIE, flow, origin, FLOW_MAXAGE, null, '/', 'Lax', framed), ...cleanup]);
@@ -294,6 +308,8 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
     if (url.pathname === '/api/auth/callback') {
       const flow = readCookie(request.headers.get('cookie'), FLOW_COOKIE);
       const clearFlow = cookie(FLOW_COOKIE, '', origin, 0, null, '/', 'Lax', framed);
+      const marked = readCookie(request.headers.get('cookie'), SIGNED_OUT_COOKIE) !== undefined;
+      const clearMarker = marked && !keepsSignedOutMarker(url) ? [signedOutCookie('', origin, 0, domain, framed)] : [];
       try {
         const { session, returnTo, idToken, user, refreshToken, sid } = await completeLogin(
           env,
@@ -313,6 +329,7 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
         }
         return redirectWith(safePath(returnTo) ?? '/', [
           clearFlow,
+          ...clearMarker,
           ...sessionCookies(session, origin, SESSION_MAXAGE, domain, framed),
           // Same lifetime as the session, so the two expire together and a stale hint is
           // never the thing left over.
@@ -322,21 +339,24 @@ export function oidcRpAuthProvider(cfg: OidcRpConfig): AuthProvider & Required<P
       } catch (err) {
         // Loud in the logs, opaque to the browser — same stance as the oidc-rp mount.
         console.error('oidc.callback.failed', { reason: err instanceof Error ? err.message : String(err) });
-        return redirectWith('/?error=auth', [clearFlow, ...cleanup]);
+        return redirectWith('/?error=auth', [clearFlow, ...clearMarker, ...cleanup]);
       }
     }
 
     if (url.pathname === LOGOUT_PATH) {
       await forgetRefresh(request.headers.get('cookie'));
       const local = safePath(url.searchParams.get('returnTo')) ?? '/';
-      const cleared = [...sessionCookies('', origin, 0, domain, framed), ...hintCookies('', origin, 0, domain, framed), ...cleanup];
+      const cleared = [
+        ...sessionCookies('', origin, 0, domain, framed),
+        ...hintCookies('', origin, 0, domain, framed),
+        ...cleanup,
+        signedOutCookie('1', origin, SIGNED_OUT_MAXAGE, domain, framed),
+      ];
       /**
        * `?federated` ALSO ends the issuer's own session (OIDC RP-Initiated Logout 1.0).
-       * Without it the issuer's cookie silently signs the same person straight back in on
-       * the next "Sign in", so the sign-out looks like it never happened — and "use
-       * another account" can never work. Opt-in per link, as in `mountOidcRoutes`: a plain
-       * logout stays local, which is what a surface sharing an issuer session with others
-       * wants.
+       * Opt-in per link, as in `mountOidcRoutes`: a plain logout stays local, which is what
+       * a surface sharing an issuer session with others wants. The next sign-in here asks
+       * which account either way (`SIGNED_OUT_COOKIE`).
        *
        * The cookies above are on THIS response, whatever happens next: an issuer that is
        * down, advertises no end-session endpoint, or refuses our
