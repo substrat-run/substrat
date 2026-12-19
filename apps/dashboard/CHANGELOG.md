@@ -1,5 +1,26 @@
 # @substrat-run/dashboard
 
+## 0.55.1
+
+### Patch Changes
+
+- fb7a9c9: The dashboard's first-run page names the account you are signed in as and offers "Use another account": it signs out at the auth server too, then shows the account chooser instead of signing the same account back in.
+- 2a966c9: Signing out ends on a "You're signed out" page with a "Sign in again" button, instead of starting a new sign-in that could bring the same account straight back.
+- Updated dependencies [9d2744b]
+- Updated dependencies [5e96143]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+- Updated dependencies [8910b8a]
+- Updated dependencies [90c9910]
+- Updated dependencies [e2b13c0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/control-plane-api@0.272.0
+  - @substrat-run/oidc-rp@0.17.0
+  - @substrat-run/kernel@0.272.0
+  - @substrat-run/adapter-cloudflare@0.272.0
+  - @substrat-run/vertical-host@0.272.0
+
 ## 0.55.0
 
 ### Minor Changes
