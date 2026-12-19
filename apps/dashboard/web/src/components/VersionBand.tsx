@@ -71,7 +71,8 @@ function boxLabel(b: BandBox, px: number): string {
   const { version } = b.spans[0]!;
   // About 7px a character in this face, and the box's own padding.
   const dot = version.lastIndexOf('.');
-  return px >= version.length * 7 + 14 || dot < 1 ? version : version.slice(dot);
+  if (px >= version.length * 7 + 14 || dot < 1) return version;
+  return version.slice(dot);
 }
 
 export function VersionBand({
