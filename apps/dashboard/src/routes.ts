@@ -709,6 +709,8 @@ export const trafficSeries = z.object({
   bucketMinutes: z.number(),
   /** False = the plane cannot bucket; the chart says so instead of drawing silence. */
   available: z.boolean(),
+  /** The version prod was running when the window opened. */
+  liveAtStart: z.object({ version: z.string(), versionId: z.string() }).optional(),
 });
 
 const flowNode = z.object({

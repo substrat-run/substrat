@@ -550,6 +550,7 @@ export interface TrafficSeries {
   markers: ({ at: string; kind: "pushed" | "went-live"; version: string; versionId: string })[];
   bucketMinutes: number;
   available: boolean;
+  liveAtStart?: { version: string; versionId: string };
 }
 
 /** Every operation this app binds to HTTP, one method each. */

@@ -15413,6 +15413,22 @@
                     },
                     "available": {
                       "type": "boolean"
+                    },
+                    "liveAtStart": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        },
+                        "versionId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "versionId"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -15831,6 +15847,22 @@
                     },
                     "available": {
                       "type": "boolean"
+                    },
+                    "liveAtStart": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        },
+                        "versionId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "versionId"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
