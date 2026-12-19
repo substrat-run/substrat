@@ -7,6 +7,7 @@
  * `test/browser-entry.test.ts` holds that line.
  */
 export { ControlPlaneStaffClient } from './staff-client.js';
+export type { AssistantReadName } from './assistant.js';
 export type {
   AdminLogPage,
   AssistantStatus,
