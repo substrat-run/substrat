@@ -38,9 +38,10 @@ describe.skipIf(!existsSync(childPath))('the startup memory of a built worker', 
     await expect(measured('for (;;);', 500)).rejects.toThrow('no answer in 0.5 s');
   });
 
-  // `tools/worker-startup.mjs --bundle` takes one from a shell. A path cannot be relative across Windows drives.
-  it.skipIf(process.platform === 'win32')('reads a relative path from the caller, not from where the child runs', async () => {
-    const path = relative(process.cwd(), bundle('export default {};'));
+  // `tools/worker-startup.mjs --bundle` takes one from a shell. A file below this directory: one reached
+  // through enough `../` resolves from anywhere.
+  it('reads a relative path from the caller, not from where the child runs', async () => {
+    const path = relative(process.cwd(), fileURLToPath(new URL('../dist/startup-heap.js', import.meta.url)));
     await expect(measureStartupHeapMB(path, { childPath, timeoutMs: 20_000 })).resolves.toEqual(expect.any(Number));
   });
 
