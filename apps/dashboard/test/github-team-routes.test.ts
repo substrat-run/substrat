@@ -278,7 +278,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
       expect(card.status, await card.clone().text()).toBe(200);
-      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null });
+      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false });
       const setup = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
       expect(await setup.json()).toMatchObject({ ok: true, previews: mode });
       expect(links).toEqual([expect.objectContaining({ previews: mode })]);
@@ -304,7 +304,13 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     const again = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
     expect(await again.json()).toEqual({ pushBuilds: given });
     const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
-    expect(await card.json()).toMatchObject({ linked: true, pushBuilds: given });
+    expect(await card.json()).toMatchObject({ linked: true, pushBuilds: given, pushBuildsOn: false, canSetPushBuilds: true });
+    const switchedOn = await app.request(
+      `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`,
+      { headers: { cookie: `sb_session=${OWNER}; sb_team=${teamA}` } },
+      { ...env, GITHUB_PUSH_BUILDS: 'on' },
+    );
+    expect(await switchedOn.json()).toMatchObject({ pushBuildsOn: true });
 
     const setup = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
     expect(setup.status).toBe(200);

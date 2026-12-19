@@ -20,6 +20,7 @@ import { Page } from '../components/layout';
 import { relativeTime } from '../lib/format';
 import { TrafficChart } from '../components/TrafficChart';
 import { BoundScopes } from './BoundScopes';
+import { PushBuildsSetting, type PushBuildsState } from '../components/PushBuildsSetting';
 import { EnvironmentSwitcher } from '../components/EnvironmentSwitcher';
 import { isPlainClick, teamPath } from '../lib/router';
 import { card, CopyButton, OriginTag, Pill, PageTitle, MonoTag, type PillKind } from '../components/ui';
@@ -1147,6 +1148,8 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   // The link read may land after the person already chose: it must not undo that choice.
   const previewsTouchedRef = useRef(false);
   const [linked, setLinked] = useState(false);
+  // Building on push (D-66), a setting on the repo's link, so there is none until setup made one.
+  const [pushBuilds, setPushBuilds] = useState<PushBuildsState | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -1172,13 +1175,15 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
         if (!live) return;
         setLinked(l.linked);
         if (!previewsTouchedRef.current) setPreviews(l.previews);
+        setPushBuilds(l.linked ? { consent: l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds } : null);
       })
       // Unread, the server decides (stored mode, else what a first setup picks).
       .catch(() => {});
     return () => {
       live = false;
     };
-  }, [teamId, repo.fullName]);
+    // Read again once setup is done: it made the link, or wrote it for another app.
+  }, [teamId, repo.fullName, done]);
 
   const setup = async () => {
     setBusy(true);
@@ -1193,6 +1198,16 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
       setBusy(false);
     }
   };
+
+  const pushBuildsSetting = pushBuilds && (
+    <PushBuildsSetting
+      teamId={teamId}
+      repo={repo.fullName}
+      branch={branch}
+      state={pushBuilds}
+      onChange={(consent) => setPushBuilds((s) => s && { ...s, consent })}
+    />
+  );
 
   return (
     <div style={{ ...card, padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -1239,6 +1254,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
               )}
             </span>
           </div>
+          {pushBuildsSetting}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
             <Button onClick={onDone}>Done</Button>
           </div>
@@ -1285,6 +1301,8 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
               every push to every PR makes merges wait behind them.{linked ? ' Changing this re-commits the workflow.' : ''}
             </div>
           </div>
+
+          {pushBuildsSetting}
 
           {needsPermissions && (
             <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>

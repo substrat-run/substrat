@@ -19951,13 +19951,21 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "pushBuildsOn": {
+                      "type": "boolean"
+                    },
+                    "canSetPushBuilds": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "linked",
                     "slug",
                     "previews",
-                    "pushBuilds"
+                    "pushBuilds",
+                    "pushBuildsOn",
+                    "canSetPushBuilds"
                   ],
                   "additionalProperties": false
                 }

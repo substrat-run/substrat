@@ -106,7 +106,7 @@ import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
-import { changedConsent, ConsentRefused, linkKeepingConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
+import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { acceptUnavailable, buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
 import { PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
 import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
@@ -7780,9 +7780,14 @@ const DEPLOY_WORKFLOW_PATH = '.github/workflows/substrat-deploy.yml';
 async function githubRepoLinkIn(ctx: TeamContext, { repo }: { repo: string }) {
   const link = await teamRepoLink(ctx, repo);
   const previews = resolvePreviewMode({ stored: link?.previews });
-  return link
-    ? { linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null }
-    : { linked: false, slug: null, previews, pushBuilds: null };
+  const pushBuilds = pushBuildsOn(ctx.c.env);
+  // A repo this team has not linked has no setting to change yet, so nobody is asked who may.
+  if (!link) return { linked: false, slug: null, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false };
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  return {
+    linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null,
+    pushBuildsOn: pushBuilds, canSetPushBuilds: mayChangeConsent(role),
+  };
 }
 
 /**

@@ -2567,8 +2567,17 @@ export const dashboardRoutes = defineRoutes({
     // else `on-request`.
     input: z.object({ repo: githubRepo }),
     // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
-    // when none was given; a repo not linked to this team reads as none.
-    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode, pushBuilds: pushBuildConsent.nullable() }),
+    // when none was given; a repo not linked to this team reads as none. `pushBuildsOn`: whether
+    // this environment starts builds from pushes at all, so the card can say when it does not.
+    // `canSetPushBuilds`: whether the caller is the team owner, who alone changes the consent.
+    output: z.object({
+      linked: z.boolean(),
+      slug: z.string().nullable(),
+      previews: previewMode,
+      pushBuilds: pushBuildConsent.nullable(),
+      pushBuildsOn: z.boolean(),
+      canSetPushBuilds: z.boolean(),
+    }),
     http: { method: 'GET', path: '/github/repo-link' },
   },
   'dashboard/set-github-push-builds': {

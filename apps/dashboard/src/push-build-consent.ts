@@ -29,6 +29,9 @@ export class ConsentRefused extends Error {
   }
 }
 
+/** Whether a team role gives and withdraws the consent: the team owner's alone (D-66). */
+export const mayChangeConsent = (role: string | null): boolean => role === 'owner';
+
 /**
  * The consent a change leaves the link with: the caller's, for `branch`, when turning it on; none
  * when turning it off. Only the team owner changes it, and only on a repository this team linked.
@@ -39,7 +42,7 @@ export function changedConsent(
   at: { role: string | null; link: ConsentLink | null; principal: string; now: string },
 ): PushBuildConsent | null {
   if (change.on && !change.branch) throw new ConsentRefused(400, 'Name the branch whose pushes should build.');
-  if (at.role !== 'owner') throw new ConsentRefused(403, 'Only the team owner can turn building on push on or off.');
+  if (!mayChangeConsent(at.role)) throw new ConsentRefused(403, 'Only the team owner can turn building on push on or off.');
   if (!at.link) throw new ConsentRefused(404, 'This repository is not linked to this team. Set up deployment first.');
   if (!change.on) return null;
   const kept = at.link.pushBuilds;
