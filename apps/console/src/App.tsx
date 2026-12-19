@@ -649,9 +649,7 @@ export function App() {
       )}
       {view === 'verticals' && (
         <Verticals
-          {...tabFor('verticals')}
           api={api}
-          tenants={tenantMap}
           openSlug={openVertical}
           onOpen={setOpenVertical}
           onBack={() => setOpenVertical(undefined)}

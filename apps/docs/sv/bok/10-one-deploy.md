@@ -231,9 +231,12 @@ första gången någon rör det efter att versionen flyttats. Tusen scopes migre
 vart och ett migrerar när det används nästa gång, och ett scope som misslyckas med att migrera
 stänger och serverar ingenting, vilket är det som hindrar det från att se friskt ut.
 
-Eftersläntrare lämnas inte åt slumpen: plattformens svep stämmer av migreringar som sin första fas,
-går igenom scopes som ligger efter fronten, och flaggar dem som fortsätter att misslyckas.
-Kapitel 11 är den genomgången.
+Det finns ingen uppgift för hela flottan om hur långt det har kommit. Plattformens svep har en fas
+för avstämning av migreringar som väcker scopes bakom fronten och flaggar dem som fortsätter att
+misslyckas, men den läser katalogen, och dit skriver bara en värd som själv kör appens moduler:
+egen drift och lokal utveckling. En hostad app migrerar i sin egen driftsättning, så plattformen kan
+inte säga vilka av dess scopes som ligger efter eller har misslyckats, och ingenting säger när det är
+säkert att släppa en destruktiv uppföljning. Kapitel 11 handlar om svepet.
 
 ### En brytande ändring är en ny huvudversion
 

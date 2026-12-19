@@ -99,7 +99,7 @@ export const NAV_SECTIONS: NavSection[] = [
 ];
 
 /**
- * The tabs inside the three views that have them. A tab is view state, not a URL, so a page
+ * The tabs inside the two views that have them. A tab is view state, not a URL, so a page
  * reached through one has no address of its own (the palette cannot open it in a new tab).
  * The views draw their `Tabs` from these lists, and the palette offers each one as a page.
  */
@@ -108,10 +108,6 @@ export interface SubTab {
   label: string;
 }
 export const SUBTABS: Partial<Record<ViewKey, SubTab[]>> = {
-  verticals: [
-    { value: 'apps', label: 'Apps' },
-    { value: 'migrations', label: 'Migrations' },
-  ],
   permissions: [
     { value: 'review', label: 'Needs review' },
     // One Roles tab with a source filter, not a structurally separate "operator roles" — a

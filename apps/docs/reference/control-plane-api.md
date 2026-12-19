@@ -49,7 +49,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which the scope's outbox is replayed against for the process map — edge counts, instances
   per state, time in state, the longest stuck, the funnel; `operation-series`, a POST carrying
   `(entityType, operation)` pairs and a window of at most seven days, answered with the calls
-  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
+  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`
+  (which answers `501` on a control plane that runs no app modules, the hosted one included,
+  because nothing records the migrations a hosted app has run). The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
   scope record, then ask the app's own `/internal/*` route when one is bound and the

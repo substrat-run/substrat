@@ -288,7 +288,8 @@ Semantics:
   migrates when it wakes.
 - **Skew is a normal state.** With thousands of scopes, some will run the old schema for
   a window. `compatibleFrom` declares the oldest schema version the module's code
-  tolerates; a reconciliation sweep wakes stragglers before the window closes.
+  tolerates. The platform does not record which scopes of a hosted app have migrated, so
+  nothing tells you that the window has closed.
 - **Migrations are a human checkpoint.** They're deliberately plain SQL so review is
   review, not archaeology.
 

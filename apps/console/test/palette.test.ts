@@ -35,7 +35,7 @@ describe('what the palette finds', () => {
     }
     expect(labels('settings recovery')).toEqual(['Settings › Recovery']);
     expect(find('settings recovery').items[0]!.target).toEqual({ view: 'settings', tab: 'recovery' });
-    expect(Object.keys(SUBTABS).sort()).toEqual(['permissions', 'settings', 'verticals']);
+    expect(Object.keys(SUBTABS).sort()).toEqual(['permissions', 'settings']);
   });
 
   it('finds a tenant, an app, a scope and a hostname by name, slug or id', () => {

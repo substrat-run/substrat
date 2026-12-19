@@ -198,7 +198,8 @@ the drain settles it `failed` rather than act on what it could not read.
 ## Scheduled work {#scheduled-work}
 
 The platform runs one recurring pass — the **platform sweep** — that does every unit of
-scheduled work the system has, in a fixed order: reconciling stragglers' migrations,
+scheduled work the system has, in a fixed order: reconciling stragglers' migrations (only
+for a host that runs the modules itself; a hosted app migrates in its own deployment),
 draining retryable effects and pending platform intents, sampling scope storage for the
 stored gauge, re-running the provision hook where the version a scope runs has moved past
 the one it was provisioned against, running each app's declared
