@@ -254,17 +254,21 @@ describe('runConnectorCall', () => {
     });
 
     it.each([
-      ['alongside it, ending first', 'provider', true],
-      ['alongside it, ending last', 'platform', true],
-      ['before it', 'provider', false],
-    ] as const)('a request the provider refused %s', async (_, first, together) => {
+      // The provider's answer, when it came, which ended first, whether they overlap, and who the failure is put down to.
+      [403, 'alongside, ending first', 'provider', true, 'provider'],
+      [403, 'alongside, ending last', 'platform', true, 'provider'],
+      [403, 'before', 'provider', false, 'platform'],
+      [200, 'alongside, ending first', 'provider', true, 'platform'],
+      [200, 'alongside, ending last', 'platform', true, 'platform'],
+      [200, 'after', 'platform', false, 'provider'],
+    ] as const)("a refusal and the provider's %s %s", async (status, _, first, together, blamed) => {
       // `optional.example` is undeclared; the two answers end in the order the case names.
       let release = (): void => {};
       const firstEnded = new Promise<void>((resolve) => (release = resolve));
-      const fetch: FetchLike = async (url, init) => {
+      const fetch: FetchLike = async (url) => {
         const by = new URL(url).hostname === HOST ? 'provider' : 'platform';
         if (by !== first) await firstEnded;
-        return by === 'provider' ? refusedByProvider(url, init) : (undeclaredOutboundRefusal('optional.example', 'todo') as unknown as ConnectorResponse);
+        return by === 'provider' ? (new Response('{}', { status }) as unknown as ConnectorResponse) : (undeclaredOutboundRefusal('optional.example', 'todo') as unknown as ConnectorResponse);
       };
       const sweep = async (ctx: { fetch: FetchLike }) => {
         const one = ctx.fetch(`https://${first === 'provider' ? HOST : 'optional.example'}/`);
@@ -277,7 +281,7 @@ describe('runConnectorCall', () => {
       };
       const answer = await harness(def({ sweep: async (ctx) => void (await sweep(ctx)) }), fetch).run(sweepReq());
       expect(answer).toMatchObject(
-        together
+        blamed === 'provider'
           ? { ok: false, refused: true, error: 'check the keys', status: 403 }
           : { ok: false, refused: false, error: expect.stringMatching(/the platform refused this app's request to 'optional\.example'/) },
       );

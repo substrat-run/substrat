@@ -329,11 +329,12 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     secret: req.role === 'probe-candidate' ? req.secret : req.connection.secret,
     bindings: credentialBindingsOf(def.fields),
   });
-  // The platform's refusal, while it is the last answer the connector was given.
+  // The platform's refusal, while it may be why the call fails. Requests can overlap, so what ended last
+  // does not decide it: a provider's failure alongside the refusal, or after it, explains the call instead,
+  // and a success clears the refusal only if its request started after the refusal arrived.
   let blocked: string | null = null;
-  // Requests in order of start and failure: a refusal does not explain a call where a request made
-  // alongside it failed at the provider, whichever of the two ended last.
   let tick = 0;
+  let blockedAt = 0;
   let providerFailedAt = 0;
   const probing = req.role === 'probe' || req.role === 'probe-candidate';
   const fetch: FetchLike = async (input, init) => {
@@ -345,8 +346,13 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
       const refusal = await egressRefusalOf(req.provider, input, response);
       // No status: the provider gave none.
       const use = refusal !== null ? ({ ok: false, error: refusal, durationMs } as const) : settleConnectionUse(req.provider, durationMs, { response });
-      if (refusal === null && !use.ok) providerFailedAt = ++tick;
-      blocked = providerFailedAt > begun ? null : refusal;
+      if (refusal !== null) {
+        blocked = providerFailedAt > begun ? null : refusal;
+        blockedAt = ++tick;
+      } else if (!use.ok) {
+        blocked = null;
+        providerFailedAt = ++tick;
+      } else if (begun > blockedAt) blocked = null;
       record(use);
       return response;
     } catch (error) {
