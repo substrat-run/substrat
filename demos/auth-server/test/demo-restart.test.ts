@@ -6,6 +6,7 @@ import { expect, it, vi } from 'vitest';
 
 vi.mock('@hono/node-server', () => ({ serve: vi.fn() }));
 
+// Imports the whole server twice, which has taken 2.3–5.4 s on CI, past vitest's 5 s default.
 it('retains the demo client when a restart supplies different administrator credentials', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'issuer-restart-'));
   vi.doMock('node:path', async (original) => ({
@@ -38,4 +39,4 @@ it('retains the demo client when a restart supplies different administrator cred
     vi.doUnmock('node:path');
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 15_000);
