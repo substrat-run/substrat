@@ -2012,7 +2012,10 @@ async function runPlatformSweepPass(
   if (
     options.reconcileMigrations !== false &&
     typeof host.migrateScope === 'function' &&
-    typeof host.migrationFrontier === 'function'
+    typeof host.migrationFrontier === 'function' &&
+    // A host that runs no modules (the hosted control plane) has no frontier to hold a scope to:
+    // the phase would count every scope as migrated. Its report stays null, as for a phase not run.
+    host.migrationFrontier().total > 0
   ) {
     const frontier = host.migrationFrontier();
     const flagThreshold = options.migrationFlagThreshold ?? MIGRATION_FLAG_THRESHOLD;

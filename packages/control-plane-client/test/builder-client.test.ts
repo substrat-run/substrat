@@ -115,6 +115,7 @@ const WIRE: Record<string, [(c: ControlPlaneBuilderClient) => Promise<unknown>, 
   revokeEntitlement: [(c) => c.revokeEntitlement(T, `${T}/reports`), 'DELETE', `/tenants/${T}/entitlements/${T}%2Freports`, undefined],
   getScope: [(c) => c.getScope(T, S), undefined, `/tenants/${T}/scopes/${S}`, undefined],
   getScopeHealth: [(c) => c.getScopeHealth(T, S), undefined, `/tenants/${T}/scopes/${S}/health`, undefined],
+  getScopeMigrationStatus: [(c) => c.getScopeMigrationStatus(T, S), undefined, `/tenants/${T}/scopes/${S}/migration-status`, undefined],
   exportScope: [(c) => c.exportScope(T, S, true), undefined, `/tenants/${T}/scopes/${S}/export?full=true`, undefined],
   restoreScope: [
     (c) => c.restoreScope(T, S, { tenantId: T, scopeId: S, capturedAt: 'now', tables: [] }),

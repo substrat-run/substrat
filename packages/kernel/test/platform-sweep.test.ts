@@ -1329,6 +1329,23 @@ describe('runPlatformSweep — migration reconciliation (§5.3, #49)', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('a host with no modules counts no scope as migrated: the phase does not run', async () => {
+    const attempted: string[] = [];
+    const host = migHost({
+      frontier: 0,
+      scopes: [row({ schemaVersion: '0' })],
+      migrateScope: async (_t, s) => {
+        attempted.push(s);
+        return { status: 'noop' };
+      },
+    });
+
+    const report = await run(host);
+
+    expect(report.migrations).toBeNull();
+    expect(attempted).toEqual([]);
+  });
+
   it('failure is per-scope: one refusing scope neither sinks the pass nor blocks the rest', async () => {
     const unreachable = row({ schemaVersion: '0' });
     const fine = row({ schemaVersion: '0' });

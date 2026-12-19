@@ -1201,6 +1201,10 @@ install that was not reached or a change made another way. `substrat scope statu
 the scope's projected keys next to the workspace's and names any that differ, and
 `substrat scope provision <scopeId>` applies them by hand. A preview takes them at its next push.
 
+Its `schema` lines say how many of the running version's migrations the scope has recorded, and
+name those it has not. The app is asked for this when the command runs. A scope migrates on its
+next use, so a missing migration is not by itself a failure. `unknown` comes with the reason.
+
 ### `publish` / `unpublish`
 
 ```bash

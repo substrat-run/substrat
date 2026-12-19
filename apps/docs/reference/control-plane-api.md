@@ -39,7 +39,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
 - **Tenants** — `/tenants` (+ `/status`, `/reap`, `/identities`, `/entitlements`): the
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
-  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`, `reap`), the
+  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
+  `migration-status`, `reap`), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it
@@ -67,6 +68,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
+  `migration-status` asks the app for its journal, under a five second deadline, and compares it
+  with the migration list the running version was pushed with: `{ known: true, applied, total,
+  missing, versionId, version }`, or `{ known: false, reason }` with `no-deployment`,
+  `version-unnamed`, `no-migration-list`, `app-no-answer` or `app-refused`. A scope migrates on
+  its next use, so a missing entry is not by itself a failure, and a full count does not say the
+  scope is healthy. It runs no migration and stores nothing.
   Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link

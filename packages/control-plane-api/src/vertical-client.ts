@@ -2952,6 +2952,8 @@ export class VerticalClient {
    */
   async appliedMigrations(
     scopeId: ScopeId,
+    /** Bounds the whole exchange, for a caller that has a page waiting on the answer. */
+    opts: { deadlineMs?: number } = {},
   ): Promise<{
     moduleId: string;
     version: string;
@@ -2959,15 +2961,17 @@ export class VerticalClient {
     durationMs: number | null;
     rowsChanged: number | null;
   }[]> {
-    const rows = await this.getInternal<{
+    type Row = {
       moduleId: string;
       version: string;
       appliedAt: string | null;
       durationMs?: number | null;
       rowsChanged?: number | null;
-    }[]>(
-      `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`,
-    );
+    };
+    const path = `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`;
+    const rows = opts.deadlineMs === undefined
+      ? await this.getInternal<Row[]>(path)
+      : await this.getInternalWithin<Row[]>(path, 'migrations', opts.deadlineMs);
     // A deployed vertical may predate the metrics fields. Its older endpoint is
     // still readable, and absence means unrecorded rather than zero.
     return rows.map((row) => ({ ...row, durationMs: row.durationMs ?? null, rowsChanged: row.rowsChanged ?? null }));
