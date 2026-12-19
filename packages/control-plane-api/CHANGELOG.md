@@ -1,5 +1,26 @@
 # @substrat-run/control-plane-api
 
+## 0.272.0
+
+### Minor Changes
+
+- e2b13c0: The wire readiness report says which script and version wrote each verification fault, which kind it was, whether the call was still served or answered 503, and when. It can also be asked for on its own, over a window of up to a day.
+
+### Patch Changes
+
+- 9d2744b: A call to a version uploaded seconds ago is asked again until its scope object can be reached, so creating a preview straight after an upload no longer fails with `this request could not be verified`. The wait ends a minute after the version was made, and the writing operation still runs once. The entry's `wire` line names what its nonce store threw (`cause`, with Cloudflare's `remote`, `retryable` and `overloaded` flags), never its message.
+- 30a9eb0: An app that keeps no nonces, such as an auth server, is no longer read as keeping them and stays in dual. The up-call path table moves to `@substrat-run/contracts/wire-up-calls`, so a bundle built on this release reads as making only the up-calls it can make, not every one.
+- 8910b8a: The wire walk and the readiness report keep a window's wire counts for five minutes per isolate (`wireCountsCache`), so a flip's passes do not each read the whole window from the log store; a failed read is not kept.
+- 90c9910: The wire readiness report's faults are dated by the step it names: each time is the start of its 15-minute or one-hour bucket.
+- Updated dependencies [9d2744b]
+- Updated dependencies [5e96143]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/oidc-rp@0.17.0
+  - @substrat-run/kernel@0.272.0
+
 ## 0.271.0
 
 ### Minor Changes

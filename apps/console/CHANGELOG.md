@@ -1,5 +1,21 @@
 # @substrat-run/console
 
+## 0.15.1
+
+### Patch Changes
+
+- 2a966c9: Signing out ends on a "You're signed out" page with a "Sign in again" button, instead of starting a new sign-in that could bring the same account straight back.
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+- Updated dependencies [8910b8a]
+- Updated dependencies [90c9910]
+- Updated dependencies [e2b13c0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/control-plane-api@0.272.0
+  - @substrat-run/kernel@0.272.0
+
 ## 0.15.0
 
 ### Minor Changes
