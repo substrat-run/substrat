@@ -325,6 +325,12 @@ interface OutboundPolicy {
    * are out of the dispatched script's reach. Absent on every other dispatch.
    */
   candidate?: string;
+  /**
+   * #4846: the host of the address the customer of the one connection this call is made for typed in.
+   * The egress worker admits it beside `hosts`, by a rule of its own. It is on this dispatch alone, so
+   * no other connection's call and no request the app serves gets it. Absent on every other dispatch.
+   */
+  connectionHost?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -1737,6 +1743,7 @@ export async function handleConnectorCall(
     // the typed credential sealed instead, where its connector's code is not handed it.
     ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
     ...(target.candidate !== undefined ? { candidate: target.candidate } : {}),
+    ...(target.connectionHost !== undefined ? { connectionHost: target.connectionHost } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
@@ -1933,7 +1940,7 @@ function refusedShape(what: 'target' | 'request', issues: readonly { path: Prope
 
 /** Why a target and a request do not describe the same call, or null when they do. */
 function incoherenceOf(
-  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string },
+  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string; connectionHost?: string },
   request: ConnectorCallRequest,
 ): string | null {
   // Any other role's credential is a stored connection's, which the policy names instead.
@@ -1943,6 +1950,14 @@ function incoherenceOf(
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
     if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
+  }
+  // #4846: the host must be one the credential in this very request names, so one connection's address
+  // is never opened for a call that carries another's.
+  if (target.connectionHost !== undefined) {
+    const carried = 'connection' in request ? request.connection.secret : request.secret;
+    if (!Object.values(carried).some((value) => hostTyped(value) === target.connectionHost)) {
+      return 'the target names a host that no field of the connection holds';
+    }
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.
@@ -1958,6 +1973,15 @@ function incoherenceOf(
     return `a ${request.role} call names another scope than the target`;
   }
   return null;
+}
+
+/** The host of a typed address, or null for a value that is no URL. */
+function hostTyped(value: string): string | null {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return null;
+  }
 }
 
 /** The connection-level roles, which serve no scope and change nothing in the vertical. */
