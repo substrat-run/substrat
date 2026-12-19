@@ -15536,6 +15536,26 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
   }
 
+  /**
+   * Run one projection and write a line when it does not land. The write it follows has already
+   * committed, and the failure reaches only whoever made it: as a 409 no worker logs, or as a delivery
+   * the executor retries and then finds in place, without projecting again. Until the next projection
+   * the scope decides on its older copy, a revoked role included, so the failure is said here, where
+   * every path passes, and then thrown as before.
+   */
+  private async projecting(tenantId: TenantId, run: () => Promise<void>): Promise<void> {
+    try {
+      await run();
+    } catch (err) {
+      console.error(JSON.stringify({
+        event: 'substrat.projection-failed',
+        tenantId,
+        detail: err instanceof Error ? err.message : String(err),
+      }));
+      throw err;
+    }
+  }
+
   /** Project the tenant's current state into ONE scope + flip it to local. */
   private async projectScope(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
@@ -15546,17 +15566,19 @@ export class CloudflareScopeHost implements ScopeHost {
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
     if (!this.projectsInto(scope.vertical)) return;
-    const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
-    const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
-    unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
-      tenantId,
-      roles,
-      tuples,
-      entitlements,
-      undefined,
-      identities,
-      connectionKeys,
-    ));
+    await this.projecting(tenantId, async () => {
+      const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
+      const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
+      unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
+        tenantId,
+        roles,
+        tuples,
+        entitlements,
+        undefined,
+        identities,
+        connectionKeys,
+      ));
+    });
   }
 
   /**
@@ -15566,6 +15588,11 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async fanOut(tenantId: TenantId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
+    await this.projecting(tenantId, () => this.projectToScopes(tenantId));
+  }
+
+  /** `fanOut`'s work: every scope of the tenant that can still evaluate a permission. */
+  private async projectToScopes(tenantId: TenantId): Promise<void> {
     const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
     // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
     // into `archived` and `reaped` rows too — and a reaped scope's storage was
