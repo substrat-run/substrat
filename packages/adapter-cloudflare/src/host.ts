@@ -15542,16 +15542,17 @@ export class CloudflareScopeHost implements ScopeHost {
    * the executor retries and then finds in place, without projecting again. Until the next projection
    * the scope decides on its older copy, a revoked role included, so the failure is said here, where
    * every path passes, and then thrown as before.
+   *
+   * Ids and error codes only, never the message: a store's refusal can quote the row it refused, and
+   * a projection carries people's logins. `failed` is the scopes `run` named before it threw, and
+   * empty when it threw before reaching one; a `code` is null for a throw the platform did not write.
    */
-  private async projecting(tenantId: TenantId, run: () => Promise<void>): Promise<void> {
+  private async projecting(tenantId: TenantId, run: (failed: { scopeId: ScopeId; code: string | null }[]) => Promise<void>): Promise<void> {
+    const failed: { scopeId: ScopeId; code: string | null }[] = [];
     try {
-      await run();
+      await run(failed);
     } catch (err) {
-      console.error(JSON.stringify({
-        event: 'substrat.projection-failed',
-        tenantId,
-        detail: err instanceof Error ? err.message : String(err),
-      }));
+      console.error(JSON.stringify({ event: 'substrat.projection-failed', tenantId, code: errorCodeOf(err) ?? null, failed }));
       throw err;
     }
   }
@@ -15566,18 +15567,23 @@ export class CloudflareScopeHost implements ScopeHost {
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
     if (!this.projectsInto(scope.vertical)) return;
-    await this.projecting(tenantId, async () => {
+    await this.projecting(tenantId, async (failed) => {
       const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
       const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
-      unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
-        tenantId,
-        roles,
-        tuples,
-        entitlements,
-        undefined,
-        identities,
-        connectionKeys,
-      ));
+      try {
+        unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
+          tenantId,
+          roles,
+          tuples,
+          entitlements,
+          undefined,
+          identities,
+          connectionKeys,
+        ));
+      } catch (err) {
+        failed.push({ scopeId, code: errorCodeOf(err) ?? null });
+        throw err;
+      }
     });
   }
 
@@ -15588,7 +15594,7 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async fanOut(tenantId: TenantId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
-    await this.projecting(tenantId, async () => {
+    await this.projecting(tenantId, async (refused) => {
       const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
       // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
       // into `archived` and `reaped` rows too — and a reaped scope's storage was
@@ -15651,6 +15657,7 @@ export class CloudflareScopeHost implements ScopeHost {
       );
       const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ scope: scopes[i]!.scope_id, reason: r.reason as unknown }] : []));
       if (failed.length === 0) return;
+      refused.push(...failed.map((f) => ({ scopeId: f.scope as ScopeId, code: errorCodeOf(f.reason) ?? null })));
       // One aggregated error, so the caller learns which scopes did not converge and that the
       // rest did.
       const named = failed.map((f) => `${f.scope}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`).join('; ');

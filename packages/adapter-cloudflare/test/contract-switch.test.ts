@@ -1696,13 +1696,15 @@ describe('scope-local permissions — automatic fan-out on write (Phase 2)', () 
         .then(() => undefined, (x: unknown) => x);
       expect(String((e as Error)?.message)).toContain(bad);
       expect(String((e as Error)?.message)).toContain('not converged');
-      // And the log says so: the caller alone saw it, after the write had committed.
-      expect(lines()).toEqual([{ event: 'substrat.projection-failed', tenantId: t, detail: (e as Error).message }]);
+      // And the log says so: the caller alone saw it, after the write had committed. The whole line
+      // is pinned: ids and codes, never the refusal's text.
+      const line = { event: 'substrat.projection-failed', tenantId: t, code: 'conflict', failed: [{ scopeId: bad, code: 'conflict' }] };
+      expect(lines()).toEqual([line]);
       // The one-scope projection an unarchive asks for says so too.
       await host.admin.archiveScope(staff, t, bad);
       logged.mockClear();
       await expect(host.admin.unarchiveScope(staff, t, bad)).rejects.toThrow();
-      expect(lines()).toEqual([expect.objectContaining({ event: 'substrat.projection-failed', tenantId: t })]);
+      expect(lines()).toEqual([line]);
       // The healthy siblings converged all the same.
       expect(await probe(frank, s1, ADMIN)).toBe(true);
       expect(await probe(frank, s2, ADMIN)).toBe(true);
