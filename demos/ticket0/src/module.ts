@@ -6685,8 +6685,8 @@ const bound = operationsFor(ticket0Operations)(armedAfterWrites({
       if ((await ctx.check(T0_PERM.usageReport)).allowed) {
         ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
       } else {
-        ctx.log.warn('usage line for turn {turnId} left out: the caller does not hold {permission}', {
-          turnId: input.turnId,
+        ctx.log.warn('usage line on {conversationId} left out: the caller does not hold {permission}', {
+          conversationId: conversation.id,
           permission: T0_PERM.usageReport,
         });
       }
