@@ -216,11 +216,8 @@ describe('connector registry', () => {
       'connector:bolagsverket',
       'connector:microsoft365',
     ]);
-    // An environment's mail (`send-email`) joins them only while `ENVIRONMENT_OWN_MAIL` is `on`.
-    for (const [setting, mail] of [[undefined, false], ['off', false], ['on', true]] as const) {
-      const kind = drainOwnConnectionKind(setting === undefined ? {} : { ENVIRONMENT_OWN_MAIL: setting });
-      expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(kind)).toEqual(mail ? ['connector:scrive', 'send-email'] : ['connector:scrive']);
-    }
+    // An environment's mail (`send-email`) joins them in the drain, with no switch (D-83, 2026-12-06).
+    expect(['connector:scrive', 'send-email', 'peer-invoke'].filter(drainOwnConnectionKind({}))).toEqual(['connector:scrive', 'send-email']);
     // A pasted credential for the environment's own connection (#3476) joins them only while
     // `ENVIRONMENT_OWN_CONNECT_CREDENTIAL` is `on`; a consent round and a mailed link never do, and
     // neither is the kind an own connection's dispatch.

@@ -8,10 +8,10 @@ import { PREVIEW_EMAIL_REFUSAL } from './constants.js';
  * mail now, through a mail connection its own scope owns.
  *
  * The queued send (`send-email`) reached it in #3863. This is the same rule for the relay a vertical's
- * worker calls on its own request path, under the same switch (`ENVIRONMENT_OWN_MAIL`). Off, every
- * scope that is not an install is refused as it always was, and nothing is read for it.
+ * worker calls on its own request path. Both were behind `ENVIRONMENT_OWN_MAIL` until it became the only
+ * path (D-83, owner decision 2026-12-06).
  *
- * On, in order:
+ * In order:
  * 1. Only an environment given connections of its own (`connectionReach` is `own`). A preview no
  *    environment names, a fork, a snapshot, and an environment taken back to `none` are refused as before.
  * 2. Only with a `from`: a mail with none would go as the platform, and the platform's sender is not a
@@ -31,17 +31,14 @@ export const ENVIRONMENT_RELAY_MAIL_CALLER_REFUSAL =
 export type EnvironmentRelayMailVerdict = { ok: true; ownerScopeId: ScopeId } | { ok: false; error: string };
 
 export async function environmentRelayMail(input: {
-  /** The control plane's `ENVIRONMENT_OWN_MAIL`. */
-  setting: string | undefined;
   tenantId: TenantId;
   scopeId: ScopeId;
   from: string | undefined;
   /** The caller the gateway proved for this request, if any (`relayCallerOf`). */
   caller: RelayCaller | undefined;
-  /** The directory's `connectionReach` for the named scope; read only once the switch is on. */
+  /** The directory's `connectionReach` for the named scope. */
   reach: () => Promise<ConnectionReach>;
 }): Promise<EnvironmentRelayMailVerdict> {
-  if (input.setting !== 'on') return { ok: false, error: PREVIEW_EMAIL_REFUSAL };
   if ((await input.reach()) !== 'own') return { ok: false, error: PREVIEW_EMAIL_REFUSAL };
   if (input.from === undefined) return { ok: false, error: ENVIRONMENT_PLATFORM_MAIL_REFUSAL };
   const caller = input.caller;
