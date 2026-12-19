@@ -23,12 +23,21 @@ export interface LiveSpan {
 
 /**
  * The stretches each version was live for inside a window, from that window's go-live
- * markers. Before the first go-live nothing is known, so no span is claimed there.
+ * markers and the version that was live when it opened. Without the latter, nothing is
+ * claimed before the first go-live.
  */
-export function liveSpans(markers: ReleaseMarker[], window: { from: string; to: string }): LiveSpan[] {
+export function liveSpans(
+  markers: ReleaseMarker[],
+  window: { from: string; to: string },
+  liveAtStart?: { version: string; versionId: string },
+): LiveSpan[] {
   const live = markers
     .filter((m) => m.kind === 'went-live' && Date.parse(m.at) < Date.parse(window.to))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  // A go-live at the very instant the window opens leaves nothing before it to span.
+  if (liveAtStart && (!live[0] || Date.parse(live[0].at) > Date.parse(window.from))) {
+    live.unshift({ kind: 'went-live', at: window.from, ...liveAtStart });
+  }
   return live.map((m, i) => ({
     version: m.version,
     versionId: m.versionId,

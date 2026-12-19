@@ -1,0 +1,156 @@
+import { requestOk } from '@substrat-run/ui/wa';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AppTraffic } from '../src/views/AppTraffic';
+import { Pulse } from '../src/views/Pulse';
+import { api, teamApi, type AppRow, type ReleaseMarker, type TrafficSeries } from '../src/lib/api';
+import { liveSpans } from '../src/lib/log-links';
+import { resetOverlayPrefs } from '../src/lib/overlay-prefs';
+import { bandBoxes, boxAt } from '../src/lib/version-band';
+
+const HOUR = 3_600_000;
+const day = { from: '2026-09-01T00:00:00.000Z', to: '2026-09-02T00:00:00.000Z' };
+const iso = (hours: number) => new Date(Date.parse(day.from) + hours * HOUR).toISOString();
+const live = (hours: number, n: number): ReleaseMarker => ({ at: iso(hours), kind: 'went-live', version: `1.0.${n}`, versionId: `v${n}` });
+const before = { version: '1.0.0', versionId: 'v0' };
+
+/** 56px of a 900px band, as the component asks for it. */
+const MIN = 56 / 900;
+
+describe('bandBoxes', () => {
+  const cases = [
+    { name: 'one version', markers: [] as ReleaseMarker[], versions: 1, boxes: [1] },
+    // Six releases inside nine minutes between two long stretches: one box for the burst.
+    { name: 'seven versions', markers: [1, 2, 3, 4, 5, 6].map((n) => live(9 + n * 0.025, n)), versions: 7, boxes: [1, 5, 1] },
+    { name: 'sixty versions', markers: Array.from({ length: 59 }, (_, i) => live((i + 1) * 0.4, i + 1)), versions: 60, boxes: null },
+  ];
+  it.each(cases)('keeps every version of $name, in order, in boxes that can be pressed', ({ markers, versions, boxes: expected }) => {
+    const spans = liveSpans(markers, day, before);
+    const boxes = bandBoxes(spans, day, MIN);
+    expect(boxes.flatMap((b) => b.spans.map((s) => s.version))).toEqual(spans.map((s) => s.version));
+    expect(spans).toHaveLength(versions);
+    if (expected) expect(boxes.map((b) => b.spans.length)).toEqual(expected);
+    // Sixty spread over a day stay spread: several boxes, not one that says nothing about when.
+    else expect(boxes.length).toBeGreaterThan(5);
+    let end = 0;
+    for (const b of boxes) {
+      expect(b.left).toBeGreaterThanOrEqual(end - 1e-9);
+      expect(b.width).toBeGreaterThanOrEqual(MIN - 1e-9);
+      end = b.left + b.width;
+    }
+    expect(end).toBeLessThanOrEqual(1 + 1e-9);
+  });
+
+  it('claims nothing before the first go-live when nothing was live', () => {
+    const boxes = bandBoxes(liveSpans([live(12, 1)], day), day, MIN);
+    expect(boxAt(boxes, iso(6))).toBe(-1);
+    expect(boxAt(boxes, iso(12))).toBe(0);
+    expect(boxAt(boxes, day.to)).toBe(0);
+  });
+});
+
+const series: TrafficSeries = {
+  window: { since: day.from, until: day.to },
+  buckets: Array.from({ length: 24 }, (_, i) => ({ start: iso(i), requests: 100, errors: 0 })),
+  markers: [{ at: iso(5.5), kind: 'pushed', version: '1.0.1', versionId: 'v1' }, live(6, 1)],
+  liveAtStart: before,
+  bucketMinutes: 60,
+  available: true,
+};
+
+let container: HTMLDivElement, root: Root;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.append(container);
+  root = createRoot(container);
+  localStorage.clear();
+  resetOverlayPrefs();
+  window.history.replaceState(null, '', '/');
+  vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue(series);
+  vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockResolvedValue({ markers: [], spans: [], truncated: false });
+  vi.spyOn(api, 'appTenantMetrics').mockResolvedValue([]);
+  vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
+  vi.spyOn(api, 'businessVolumes').mockRejectedValue(new Error('unavailable'));
+  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
+  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const card = () => act(async () => root.render(<AppTraffic teamId="team-a" scopeId="app-a" surfaces={[]} />));
+const boxes = () => [...container.querySelectorAll<HTMLButtonElement>('[data-version-band] button')];
+const panel = () => container.querySelector('[data-period-panel]');
+const links = () => [...panel()!.querySelectorAll('a')].map((a) => new URL(a.getAttribute('href')!, 'http://x').searchParams);
+const press = (el: Element) => act(() => (el as HTMLElement).click());
+
+describe('the version band', () => {
+  it('shows the versions that ran, and the logs of the one chosen', async () => {
+    await card();
+    expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Version 1.0.0, Tue 00:00–06:00 UTC', 'Version 1.0.1, Tue 06:00–Wed 00:00 UTC']);
+    expect(container.querySelector('[data-push-bars]')!.getAttribute('aria-label')).toBe('1 push in this window, at most 1 in one bar, at Tue 05:00 UTC');
+    expect(panel()).toBeNull();
+
+    press(boxes()[0]!);
+    expect(boxes()[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(panel()!.textContent).toContain('live before this window');
+    expect(panel()!.textContent).toContain('1 push');
+    expect(panel()!.textContent).toContain('600 requests in the bars Tue 00:00–Tue 06:00');
+    expect(Object.fromEntries(links()[0]!)).toEqual({ app: 'app-a', view: 'logs', from: day.from, to: iso(6), version: '1.0.0' });
+    expect(container.querySelectorAll('[data-period-veil]')).toHaveLength(2);
+
+    // Keyboard: the arrows walk the band, Escape closes what it opened.
+    const key = (el: Element, k: string) => act(() => void el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })));
+    boxes()[0]!.focus();
+    key(boxes()[0]!, 'ArrowRight');
+    expect(document.activeElement).toBe(boxes()[1]);
+    key(boxes()[1]!, 'Escape');
+    expect(panel()).toBeNull();
+  });
+
+  it('gives a phone no band: the periods are stepped through under the chart', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => {}, removeEventListener: () => {} }));
+    await card();
+    expect(boxes()).toHaveLength(0);
+    const heading = () => panel()!.querySelector('h3')!.textContent;
+    expect(heading()).toBe('Version 1.0.1 · Tue 06:00–Wed 00:00 UTC');
+    press(panel()!.querySelector('[aria-label="Earlier period"]')!);
+    expect(heading()).toBe('Version 1.0.0 · Tue 00:00–06:00 UTC');
+  });
+
+  it('is drawn once on the overview, which only marks the chosen period down its rows', async () => {
+    await act(async () =>
+      root.render(
+        <Pulse
+          teamId="team-a"
+          apps={requestOk([{ app_scope_id: 'app-a', name: 'App A', vertical_slug: 'helpdesk', status: 'active' } as AppRow])}
+          scopeId="app-a"
+          hours={24}
+          window={day}
+          requestWindow={{ since: day.from, until: day.to }}
+          cursor={null}
+          nonce={0}
+          timeError=""
+          onNav={vi.fn()}
+          onRange={vi.fn()}
+          onPreset={vi.fn()}
+          onApp={vi.fn()}
+          onRefresh={vi.fn()}
+          onMarker={vi.fn()}
+        />,
+      ),
+    );
+    expect(container.querySelectorAll('[data-version-band]')).toHaveLength(1);
+    expect(container.querySelector('[data-deploy-line]')).toBeNull();
+    expect(container.querySelector('[data-period-mark]')).toBeNull();
+    press(boxes()[1]!);
+    expect(container.querySelectorAll('[data-period-mark]')).toHaveLength(1);
+    expect(links()[0]!.get('version')).toBe('1.0.1');
+  });
+});

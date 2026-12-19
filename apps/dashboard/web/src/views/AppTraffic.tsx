@@ -6,6 +6,8 @@ import type { MetricsState } from '../lib/use-tenant-metrics';
 import { mockAppOverlays, mockAppTraffic, mockSurfaceMetrics } from '../lib/mock-app-traffic';
 import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
 import { liveSpans, logsPath, versionDuring } from '../lib/log-links';
+import { boxAt } from '../lib/version-band';
+import { BandCaption, PeriodPanel, PushBars, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
 import { dragWindow } from '../lib/observability-query';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
 import {
@@ -70,6 +72,9 @@ export function AppTraffic({
   const [fromText, setFromText] = useState<string | null>(null);
   const [toText, setToText] = useState<string | null>(null);
   const [rangeError, setRangeError] = useState('');
+  // An instant inside the version period the reader chose.
+  const [picked, setPicked] = useState<string | null>(null);
+  const narrow = useNarrow();
   const plotBox = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; left: number; width: number; pointer: number } | null>(null);
   const suppressClick = useRef(false);
@@ -86,6 +91,7 @@ export function AppTraffic({
     setOverlayError(false);
     setMetrics(undefined);
     setPinned(null);
+    setPicked(null);
     setHover(null);
     setFromText(null);
     setToText(null);
@@ -141,7 +147,20 @@ export function AppTraffic({
   };
   const whole = window ? { from: window.since, to: window.until } : null;
   // Each link to the logs names the version that was live for the whole of its period, if one was.
-  const spans = ready && whole ? liveSpans(ready.markers, whole) : [];
+  const spans = ready && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
+  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(prefs.live ? spans : [], whole, narrow);
+  const chosen = boxAt(boxes, picked);
+  // A phone has no band to press, so it starts on what ran last.
+  const periodIndex = chosen >= 0 ? chosen : narrow ? boxes.length - 1 : -1;
+  const pushes = shown ? shown.markers.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
+  // On a phone a tapped bar also chooses the period it sits in.
+  const pickBar = (i: number) => {
+    const b = ready?.buckets[i];
+    if (narrow && b && window) {
+      const w = bucketWindow(b, ready.bucketMinutes, window);
+      setPicked(new Date((Date.parse(w.from) + Date.parse(w.to)) / 2).toISOString());
+    }
+  };
   const logsFor = (w: { from: string; to: string }) => logsPath(scopeId, w, versionDuring(spans, w));
   const openLogs = (w: { from: string; to: string }) => navigate(logsFor(w));
   // What the card's own Logs link reads: the pinned bar, else everything it shows.
@@ -195,7 +214,10 @@ export function AppTraffic({
     }
     // Pointer capture retargets the click to this wrapper, so the bar is found here.
     const i = bucketAt(ready.buckets, ready.bucketMinutes, window, d.x / d.width);
-    if (i >= 0) setPinned(i);
+    if (i >= 0) {
+      setPinned(i);
+      pickBar(i);
+    }
   };
 
   const applyRange = () => {
@@ -335,7 +357,21 @@ export function AppTraffic({
               buckets={ready.buckets}
               bucketMinutes={ready.bucketMinutes}
               plotWindow={window}
-              markers={shown.markers}
+              // Releases are the band's to show, above; no line per push or go-live.
+              markers={[]}
+              above={
+                boxes.length > 0 || pushes.length > 0 ? (
+                  <div ref={bandRef}>
+                    {!narrow && (
+                      <>
+                        <BandCaption boxes={boxes} pushes={pushes.length > 0} />
+                        <VersionBand boxes={boxes} width={bandWidth} window={whole!} selected={chosen} onPick={setPicked} />
+                      </>
+                    )}
+                    <PushBars pushes={pushes} buckets={ready.buckets} bucketMinutes={ready.bucketMinutes} window={whole!} />
+                  </div>
+                ) : undefined
+              }
               {...(shown.overlays ? { overlays: shown.overlays } : {})}
               // A glyph opens the view that explains it, on its own minutes — the same
               // walk the Observability chart takes, so the two charts agree.
@@ -349,10 +385,14 @@ export function AppTraffic({
               }}
               // Keyboard (and an uncaptured click) pins a bar; a drag that just ended does not.
               onBucket={(start) => {
-                if (!suppressClick.current) setPinned(ready.buckets.findIndex((b) => b.start === start));
+                if (suppressClick.current) return;
+                const i = ready.buckets.findIndex((b) => b.start === start);
+                setPinned(i);
+                pickBar(i);
               }}
               plotOverlay={
                 <>
+                  {boxes[chosen] && <PeriodShade period={boxes[chosen]!} window={whole!} />}
                   {selection && (
                     <span
                       aria-hidden
@@ -399,6 +439,23 @@ export function AppTraffic({
                   )}
                 </>
               }
+            />
+          </div>
+        )}
+        {ready && whole && periodIndex >= 0 && (
+          <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
+            <PeriodPanel
+              scopeId={scopeId}
+              boxes={boxes}
+              index={periodIndex}
+              window={whole}
+              liveAtStart={ready.liveAtStart}
+              buckets={ready.buckets}
+              bucketMinutes={ready.bucketMinutes}
+              pushes={pushes}
+              migrations={(shown?.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at)}
+              onPick={setPicked}
+              narrow={narrow}
             />
           </div>
         )}
@@ -464,6 +521,20 @@ export function AppTraffic({
         </div>
       </div>
       <SurfaceTable metrics={shareDay && !asked ? sharedRows(metrics24) : metrics} surfaces={surfaces} {...(whole ? { onOpen: () => openLogs(whole), href: teamPath(logsFor(whole)) } : {})} />
+    </>
+  );
+}
+
+/** The chart outside the chosen period, veiled: the period stands out without a line through it. */
+function PeriodShade({ period, window }: { period: { from: string; to: string }; window: { from: string; to: string } }) {
+  const start = Date.parse(window.from);
+  const length = Date.parse(window.to) - start;
+  const at = (iso: string) => Math.max(0, Math.min(1, (Date.parse(iso) - start) / length)) * 100;
+  const veil = { position: 'absolute', top: 0, bottom: 0, background: 'color-mix(in srgb, var(--surface-card) 55%, transparent)', pointerEvents: 'none' } as const;
+  return (
+    <>
+      <span aria-hidden data-period-veil style={{ ...veil, left: 0, width: `${at(period.from)}%` }} />
+      <span aria-hidden data-period-veil style={{ ...veil, left: `${at(period.to)}%`, right: 0 }} />
     </>
   );
 }
