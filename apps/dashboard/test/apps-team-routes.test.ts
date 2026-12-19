@@ -222,6 +222,13 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(pinned.markers.filter((m) => m.kind === 'went-live')).toHaveLength(2);
     await host.admin.bindScopeVersion(staff, tenant, at, newest);
     expect((await traffic()).runsProdHead).toBe(true);
+    // What the app runs cannot be read: its pointer matching prod is not evidence of it.
+    const plane = env.CONTROL_PLANE_SVC as { fetch(url: string | URL | Request, init?: RequestInit): Promise<Response> };
+    env.CONTROL_PLANE_SVC = {
+      fetch: async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).includes('/release-notice') ? Response.json({ detail: 'unavailable' }, { status: 503 }) : plane.fetch(url, init),
+    };
+    expect((await traffic()).runsProdHead).toBe(false);
   });
 
   it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {

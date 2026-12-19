@@ -5494,8 +5494,10 @@ async function appTrafficIn(ctx: TeamContext, appScopeId: string) {
   ]);
   const [prodHistory, runningVersionId] = await Promise.all([
     deployment ? cp.channelHistory(deployment.slug, 'prod') : [],
-    // Unread is null: the chart then names no version rather than failing.
-    deployment ? cp.runningVersionId(scopeId.parse(appRow.app_scope_id)).catch(() => null) : null,
+    // Unread is null: the chart then names no version rather than failing. The notice itself, not
+    // `runningVersionId`, which answers the bound pointer where the notice could not be read; the
+    // notice already names that pointer for a scope with no serving script.
+    deployment ? cp.releaseNotice(scopeId.parse(appRow.app_scope_id)).then((n) => n?.running?.versionId ?? null, () => null) : null,
   ]);
   const releases = deployment
     ? deriveReleases({ deployment, prodHistory, scopes: [], failures: [], metrics: null }).releases
