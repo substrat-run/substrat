@@ -104,7 +104,7 @@ export const assistantAskInput = z.object({
     .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().min(1).max(ASK_TURN_MAX) }))
     .min(1)
     .max(ASK_TURNS_MAX)
-    .refine((m) => m[m.length - 1]!.role === 'user', { message: 'the last turn is the question' }),
+    .refine((m) => m.at(-1)?.role === 'user', { message: 'the last turn is the question' }),
 });
 
 // ---------------------------------------------------------------------------

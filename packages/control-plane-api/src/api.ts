@@ -796,7 +796,7 @@ export interface ControlPlaneApiOptions {
    * limit, which the host builds because the AI SDK stays out of this package. Absent ⇒ 501.
    */
   assistant?: StaffAssistant | undefined;
-  /** The longest one question may take. `ASSISTANT_TIMEOUT_MS` unless a test needs a shorter one. */
+  /** The longest the model and its reads may take for one question. `ASSISTANT_TIMEOUT_MS` unless a test needs a shorter one. */
   assistantTimeoutMs?: number;
   /** Monotonic clock for the bounded tenant usage composition (injectable in tests). */
   meteredUsageNow?: () => number;
