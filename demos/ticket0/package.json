@@ -115,8 +115,8 @@
       "ticket0"
     ],
     "sendsEmail": true,
-    "requires": [
-      "oidc-issuer"
+    "uses": [
+      "@substrat/oidc-issuer@1"
     ],
     "ownerGrants": [
       "conversation:read",
