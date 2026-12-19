@@ -78,6 +78,40 @@ export const manifestDelegation = z
   });
 export type ManifestDelegation = z.infer<typeof manifestDelegation>;
 
+/**
+ * D-89 (row 14 step 3-2, owner decision 2026-12-17): the delegations an app's offers imply. An install
+ * a tenant bound here for a contract, whose own use of it says it calls as the person (`as: 'person'`),
+ * may act for the person signed in to it with the keys the offer opens, on the `peer` channel: the offer
+ * is the host's consent, its keys the ceiling, as a `delegations` entry naming the contract would be.
+ * One entry per contract, its keys merged across the offers naming it. None for a contract a declared
+ * delegation already names, whose keys stand instead, nor for an offer that opens no key.
+ *
+ * Who may act under one is not decided here. The scope host counts its keys only for a calling install
+ * it finds bound for the contract (`delegationThroughBindings`), and the team's auth-server exchanges a
+ * person's token only for a bound install whose running version uses the contract as the person (the
+ * dashboard's delegation pass), so an install that uses the contract as the app gets none.
+ */
+export function offerDelegations(
+  declared: readonly Pick<ManifestDelegation, 'contract'>[],
+  offers: readonly { readonly contract: string; readonly permissions: readonly string[] }[],
+): ManifestDelegation[] {
+  const named = new Set(declared.flatMap((d) => (d.contract !== undefined ? [d.contract] : [])));
+  const keys = new Map<string, Set<string>>();
+  for (const o of offers) {
+    if (named.has(o.contract) || o.permissions.length === 0) continue;
+    const held = keys.get(o.contract) ?? new Set<string>();
+    for (const k of o.permissions) held.add(k);
+    keys.set(o.contract, held);
+  }
+  return [...keys.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([contract, held]) => ({
+      contract,
+      permissions: [...held].sort().map((k) => permissionKey.parse(k)),
+      channels: ['peer' as const],
+    }));
+}
+
 export const permissionDeclaration = z.object({
   key: permissionKey,
   description: z.string().min(1), // fuel for the human-readable permission diff (§4.3)

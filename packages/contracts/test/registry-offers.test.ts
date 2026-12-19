@@ -5,7 +5,8 @@
  * before, so its digest does not move.
  */
 import { describe, expect, it } from 'vitest';
-import { buildPermissionRegistry, pushedOfferProblems, pushedPermissionRegistry, type DeployModuleDeclaration, type PermissionRegistryOffer, type PermissionsInput } from '../src/deploy.js';
+import { buildPermissionRegistry, personUsesOf, pushedOfferProblems, pushedPermissionRegistry, type DeployModuleDeclaration, type PermissionRegistryOffer, type PermissionRegistryUse, type PermissionsInput } from '../src/deploy.js';
+import { offerDelegations } from '../src/manifest.js';
 import { offerSpec } from '../src/peer.js';
 import { diffRegistries, hasRegistryChange, offerNote, registryDirection, unitemisedRegistryChanges, type RegistryLike } from '../src/registry-diff.js';
 
@@ -118,6 +119,33 @@ describe('the promote diff itemises an offer', () => {
   });
 });
 
+// D-89 (row 14 step 3-2): an offer that opens keys lets a bound install whose use is as the person read
+// for that person with them; a delegation the modules declare for the same contract stands instead.
+describe('the delegations an offer implies, and the contracts a version uses as the person', () => {
+  it('one peer delegation per contract with keys, merged, never for one a declaration names', () => {
+    expect(
+      offerDelegations(
+        [{ contract: '@acme/lists@1' }, {}],
+        [
+          { contract: '@acme/lists@1', permissions: ['lists:write'] },
+          { contract: '@acme/people@1', permissions: ['lists:read'] },
+          { contract: '@acme/people@1', permissions: ['lists:write', 'lists:read'] },
+          { contract: '@acme/feed@1', permissions: [] },
+        ],
+      ),
+    ).toEqual([{ contract: '@acme/people@1', permissions: ['lists:read', 'lists:write'], channels: ['peer'] }]);
+  });
+
+  it('reads only the uses as the person, and none off a registry that carries none', () => {
+    const uses: PermissionRegistryUse[] = [
+      { contract: '@acme/people@1', as: 'person', personalData: false },
+      { contract: '@acme/feed@1', as: 'app', personalData: true },
+    ];
+    expect(personUsesOf({ uses })).toEqual(['@acme/people@1']);
+    expect(personUsesOf(undefined)).toEqual([]);
+  });
+});
+
 describe('pushedOfferProblems holds registry.offers to the module declarations (D-89 row 14 step 3-2)', () => {
   const offer = { contract: '@todo/lists@1', operations: ['lists/read'], permissions: ['lists:read'] };
   const modules = (offers?: Offer[]) => [{ id: '@fixture/lists', permissions: [], ...(offers ? { offers } : {}) }] as unknown as DeployModuleDeclaration[];
@@ -143,5 +171,16 @@ describe('pushedOfferProblems holds registry.offers to the module declarations (
 
   it('cannot cross-check a push from a CLI that sends no module offers', () => {
     expect(pushedOfferProblems(modules(), { offers: [row] })).toEqual([]);
+  });
+
+  // Each module's offer stays within its own bound; their union is what a delegation pass would carry.
+  it('refuses a contract whose offers merge past the keys a delegation carries, on every push and at build', () => {
+    const keys = (from: number, n: number) => Array.from({ length: n }, (_, i) => `lists:k${from + i}`);
+    const split = [keys(0, 32), keys(32, 32), keys(64, 1)].map((permissions, i) => ({ id: `@fixture/m${i}`, offers: [{ ...offer, permissions }] }));
+    const wide = { ...offer, permissions: keys(0, 65), declaredBy: split.map((m) => m.id) } as unknown as PermissionRegistryOffer;
+    const refusal = `offers '@todo/lists@1': @fixture/m0, @fixture/m1, @fixture/m2 offer 65 keys together, more than 64, the most the delegation it implies can carry`;
+    expect(pushedOfferProblems(modules(), { offers: [wide] })).toEqual([refusal]);
+    expect(pushedOfferProblems(modules(), { offers: [{ ...wide, permissions: keys(0, 64) } as unknown as PermissionRegistryOffer] })).toEqual([]);
+    expect(() => buildPermissionRegistry(surface(split))).toThrow(refusal);
   });
 });

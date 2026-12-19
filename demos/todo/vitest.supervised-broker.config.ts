@@ -67,15 +67,19 @@ const specifier = (dir: string, file: string) => {
 };
 /**
  * The two facts the tool reads from the provision module rather than the declaration: whether it
- * exports `envSpec`, and whether its modules delegate to another app on the `peer` channel (D-96,
- * `delegations`). The guard below tries each pair and keeps the one that renders the checked-in entry.
+ * exports `envSpec`, whether its modules delegate to another app on the `peer` channel (D-96,
+ * `delegations`), and whether an offer of theirs holds keys a person's call opens (D-89, `offers`). The
+ * guard below tries each combination and keeps the one that renders the checked-in entry.
  */
 interface ModuleFacts {
   envSpec: boolean;
   delegations: boolean;
+  offers: boolean;
 }
-const FACT_PAIRS: ModuleFacts[] = [false, true].flatMap((envSpec) => [false, true].map((delegations) => ({ envSpec, delegations })));
-const configAt = (dir: string, { envSpec, delegations }: ModuleFacts): EntryConfig => ({
+const FACT_PAIRS: ModuleFacts[] = [false, true].flatMap((envSpec) =>
+  [false, true].flatMap((delegations) => [false, true].map((offers) => ({ envSpec, delegations, offers }))),
+);
+const configAt = (dir: string, { envSpec, delegations, offers }: ModuleFacts): EntryConfig => ({
   name,
   sources: ['package.json', decl.model, permissions],
   provision: specifier(dir, permissions),
@@ -87,6 +91,7 @@ const configAt = (dir: string, { envSpec, delegations }: ModuleFacts): EntryConf
   ...(decl.document !== undefined ? { document: specifier(dir, decl.document) } : {}),
   ...(decl.routes !== undefined ? { routes: specifier(dir, decl.routes) } : {}),
   ...(delegations ? { delegations: true } : {}),
+  ...(offers ? { offers: true } : {}),
   ...(decl.refreshTokens ? { refreshTokens: true } : {}),
   ...(decl.signUp !== undefined ? { signUp: decl.signUp } : {}),
 });

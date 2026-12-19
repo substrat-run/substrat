@@ -9,7 +9,7 @@ import {
   type ScopeId,
 } from '@substrat-run/contracts';
 import { samePeerVertical } from '@substrat-run/kernel';
-import type { TenantNarrowedControlPlane } from './authority.js';
+import { ControlPlaneError, type TenantNarrowedControlPlane } from './authority.js';
 import { discoverTeamIssuers, issuerFor } from './mcp-resources.js';
 import type { DashboardAppRow } from './module.js';
 import { PLACES_RECONCILE_EVERY_MS, PlacesReconcileGate } from './places.js';
@@ -61,9 +61,9 @@ import { PLACES_RECONCILE_EVERY_MS, PlacesReconcileGate } from './places.js';
  *
  * ## The one unknown
  *
- * The declaration is read from the RUNNING version (the bound one, else `prod`). A version
- * whose stored manifest does not say (`null`, pushed before the field was carried) is left
- * alone: nothing is delivered for it, so a grant from elsewhere is not revoked by a guess.
+ * The declaration is read from the RUNNING version (what the serving script runs, else the bound
+ * one, else `prod`: `runningVersionReader`). A version whose stored manifest does not say
+ * (`null`, pushed before the field was carried) is left alone: nothing is delivered for it, so a grant from elsewhere is not revoked by a guess.
  */
 
 /** A declared actor that is not a grant, and why. */
@@ -92,6 +92,15 @@ export function delegationGrantsFor(input: {
    * (`contractBindingsTo`). A delegation naming a contract is a grant to each live one bound for it.
    */
   boundTo?: readonly { callerScopeId: string; contracts: readonly string[] }[];
+  /**
+   * D-89 (row 14 step 3-2): the delegations the host's offers imply (`offerDelegations`, served by
+   * `/flow`). Each is granted like a delegation naming its contract, but only to a bound install whose
+   * running version uses the contract as the person (`personUsesOf`): an install using it as the app
+   * acts for nobody. An offer no such install is bound for is no finding, so it is never a skip.
+   */
+  offered?: readonly ManifestDelegation[];
+  /** D-89: per bound install, the contracts its running version uses as the person. Absent ⇒ none. */
+  personUsesOf?: ReadonlyMap<string, ReadonlySet<string>>;
 }): { grants: DelegationGrant[]; skipped: DelegationSkip[] } {
   const live = input.apps.filter((a) => a.status === 'active');
   const grants: DelegationGrant[] = [];
@@ -116,15 +125,21 @@ export function delegationGrantsFor(input: {
     const keys = [...new Set([...g.permissions, ...d.permissions])];
     return keys.length > MAX_DELEGATED_PERMISSIONS ? null : { ...g, permissions: keys as DelegationGrant['permissions'] };
   };
-  for (const d of input.declared) {
+  const entries = [
+    ...input.declared.map((d) => ({ d, offered: false })),
+    ...(input.offered ?? []).filter((d) => d.contract !== undefined).map((d) => ({ d, offered: true })),
+  ];
+  for (const { d, offered } of entries) {
     if (d.contract !== undefined) {
       // The installs a tenant bound here for the contract: the host names no app, the binding does.
       const bound = (input.boundTo ?? [])
         .filter((b) => b.contracts.includes(d.contract!))
         .map((b) => b.callerScopeId)
         .filter((id) => live.some((a) => a.app_scope_id === id))
+        // An offer's keys reach only an install that uses the contract as the person.
+        .filter((id) => !offered || (input.personUsesOf?.get(id)?.has(d.contract!) ?? false))
         .sort();
-      if (bound.length === 0) skipped.push({ actor: d.contract, reason: 'not-bound' });
+      if (bound.length === 0 && !offered) skipped.push({ actor: d.contract, reason: 'not-bound' });
       for (const actor of bound) {
         if ((input.issuerOfApp.get(actor) ?? null) !== input.hostIssuerScopeId) {
           skipped.push({ actor: d.contract, reason: 'other-issuer', scopeId: actor });
@@ -189,33 +204,93 @@ export function clearAppDelegations(
 }
 
 /**
- * The declaration of an app's RUNNING version: the version it is bound to, else the one `prod`
- * serves, as the Model tab resolves it. `null` when there is no running version or its stored
- * manifest does not say. Reads are shared across one pass, per vertical and per version.
+ * The declaration of an app's RUNNING version, as {@link runningVersionReader} resolves it. `null`
+ * when there is no running version or its stored manifest does not say. Reads are shared across
+ * one pass, per vertical and per version.
  */
 export function runningDelegationsReader(
-  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'versionDelegations'>,
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice' | 'versionDelegations'>,
+  running: (app: DashboardAppRow) => Promise<string | null> = runningVersionReader(cp),
 ): (app: DashboardAppRow) => Promise<ManifestDelegation[] | null> {
+  return perVersion(running, (slug, version) => cp.versionDelegations(slug, version));
+}
+
+/**
+ * D-89 (row 14 step 3-2): what an app's RUNNING version says about a call made for a person through a
+ * contract (`versionPersonCalls`), resolved as {@link runningDelegationsReader} resolves the version.
+ * Pass both readers one `running`, so a pass asks which version an app runs once.
+ */
+export function runningPersonCallsReader(
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice' | 'versionPersonCalls'>,
+  running: (app: DashboardAppRow) => Promise<string | null> = runningVersionReader(cp),
+): (app: DashboardAppRow) => Promise<PersonCalls | null> {
+  return perVersion(running, (slug, version) => cp.versionPersonCalls(slug, version));
+}
+
+/** What a version says about a call made for a person through a contract (`versionPersonCalls`). */
+export interface PersonCalls {
+  offered: ManifestDelegation[];
+  personUses: string[];
+}
+
+/**
+ * The version an app RUNS, shared across one pass: what its serving script runs, as the release notice
+ * names it, else the one it is bound to, else the one `prod` serves. The serving script comes first
+ * because a rollback within a major moves it back and leaves the scope's pointer ahead of it, and a pass
+ * reading the pointer would deliver what the app no longer runs. A plane that predates the notice, or a
+ * notice naming no version, falls back to the pointer as before.
+ */
+export function runningVersionReader(
+  cp: Pick<TenantNarrowedControlPlane, 'boundVersionId' | 'listChannels' | 'releaseNotice'>,
+): (app: DashboardAppRow) => Promise<string | null> {
   const prodOf = new Map<string, Promise<string | null>>();
-  const declaredOf = new Map<string, Promise<ManifestDelegation[] | null>>();
+  const runningOf = new Map<string, Promise<string | null>>();
+  return (app) => {
+    let running = runningOf.get(app.app_scope_id);
+    if (!running) {
+      running = (async () => {
+        // A failed read throws, as below: it must not be taken for "runs the pointer".
+        const serving = (await cp.releaseNotice(scopeIdSchema.parse(app.app_scope_id)))?.running?.versionId;
+        if (serving) return serving;
+        // Strict: a failed read must not be taken for "follows prod".
+        const bound = await cp.boundVersionId(scopeIdSchema.parse(app.app_scope_id), { strict: true });
+        const slug = app.vertical_slug;
+        let prod = prodOf.get(slug);
+        if (!prod) {
+          // A failed read throws into the pass's catch, which then delivers nothing: read as "no
+          // version", it would revoke what the app is granted. A vertical the team cannot see has none.
+          prod = cp.listChannels(slug, 'throw').then(
+            (chs) => chs.find((ch) => ch.channel === 'prod')?.versionId ?? null,
+            (e: unknown) => {
+              if (e instanceof ControlPlaneError && e.status === 404) return null;
+              throw e;
+            },
+          );
+          prodOf.set(slug, prod);
+        }
+        return bound ?? (await prod);
+      })();
+      runningOf.set(app.app_scope_id, running);
+    }
+    return running;
+  };
+}
+
+function perVersion<T>(
+  running: (app: DashboardAppRow) => Promise<string | null>,
+  read: (slug: string, version: string) => Promise<T | null>,
+): (app: DashboardAppRow) => Promise<T | null> {
+  const readOf = new Map<string, Promise<T | null>>();
   return async (app) => {
-    // Strict: a failed read must not be taken for "follows prod".
-    const bound = await cp.boundVersionId(scopeIdSchema.parse(app.app_scope_id), { strict: true });
-    const slug = app.vertical_slug;
-    let prod = prodOf.get(slug);
-    if (!prod) {
-      prod = cp.listChannels(slug).then((chs) => chs.find((ch) => ch.channel === 'prod')?.versionId ?? null);
-      prodOf.set(slug, prod);
+    const version = await running(app);
+    if (!version) return null;
+    const key = `${app.vertical_slug}@${version}`;
+    let value = readOf.get(key);
+    if (!value) {
+      value = read(app.vertical_slug, version);
+      readOf.set(key, value);
     }
-    const running = bound ?? (await prod);
-    if (!running) return null;
-    const key = `${slug}@${running}`;
-    let declared = declaredOf.get(key);
-    if (!declared) {
-      declared = cp.versionDelegations(slug, running);
-      declaredOf.set(key, declared);
-    }
-    return declared;
+    return value;
   };
 }
 
@@ -278,6 +353,11 @@ export async function reconcileDelegations(deps: {
   declaredOf: (app: DashboardAppRow) => Promise<ManifestDelegation[] | null>;
   /** D-89 (row 14): the installs bound to a host for contracts. Asked only of a host that delegates through one. */
   boundTo?: (hostScopeId: ScopeId) => Promise<readonly { callerScopeId: string; contracts: readonly string[] }[]>;
+  /**
+   * D-89 (row 14 step 3-2): what an app's running version says about a call made for a person through
+   * a contract: a host's offers, and a bound install's uses as the person. Absent ⇒ no offer grants.
+   */
+  personCallsOf?: (app: DashboardAppRow) => Promise<PersonCalls | null>;
   /** The tenant's directory slug, so a pinned `<slug>/<vertical>` install answers its bare name. */
   tenantSlug: string | null;
   controlPlane: Pick<TenantNarrowedControlPlane, 'listHostnames' | 'configureInstance'>;
@@ -321,17 +401,38 @@ export async function reconcileDelegations(deps: {
       }
       if (declared === null) return outcome;
       let boundTo: readonly { callerScopeId: string; contracts: readonly string[] }[] = [];
-      if (issuerScopeId && deps.boundTo && declared.some((d) => d.contract !== undefined)) {
-        try {
+      let offered: ManifestDelegation[] = [];
+      const personUsesOf = new Map<string, ReadonlySet<string>>();
+      try {
+        // Delivering without any of these would revoke the grants they made: deliver nothing this pass.
+        if (issuerScopeId && deps.personCallsOf) offered = (await deps.personCallsOf(app))?.offered ?? [];
+        if (issuerScopeId && deps.boundTo && [...declared, ...offered].some((d) => d.contract !== undefined)) {
           boundTo = await deps.boundTo(hostScopeId);
-        } catch (e) {
-          // Delivering without the bindings would revoke the grants they made: deliver nothing this pass.
-          outcome.readFailed = reasonOf(e);
-          return outcome;
         }
+        const offeredContracts = new Set(offered.flatMap((d) => (d.contract !== undefined ? [d.contract] : [])));
+        const callers = deps.apps.filter(
+          (a) => a.status === 'active' && boundTo.some((b) => b.callerScopeId === a.app_scope_id && b.contracts.some((c) => offeredContracts.has(c))),
+        );
+        await Promise.all(
+          callers.map(async (a) => {
+            personUsesOf.set(a.app_scope_id, new Set((await deps.personCallsOf!(a))?.personUses ?? []));
+          }),
+        );
+      } catch (e) {
+        outcome.readFailed = reasonOf(e);
+        return outcome;
       }
       const computed = issuerScopeId
-        ? delegationGrantsFor({ declared, hostIssuerScopeId: issuerScopeId, apps: deps.apps, tenantSlug: deps.tenantSlug, issuerOfApp, boundTo })
+        ? delegationGrantsFor({
+            declared,
+            hostIssuerScopeId: issuerScopeId,
+            apps: deps.apps,
+            tenantSlug: deps.tenantSlug,
+            issuerOfApp,
+            boundTo,
+            offered,
+            personUsesOf,
+          })
         : { grants: [], skipped: [] };
       outcome.grants = computed.grants;
       outcome.skipped = computed.skipped;

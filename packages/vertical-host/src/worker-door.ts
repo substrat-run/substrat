@@ -88,6 +88,7 @@ import {
   entityRef,
   errorCodeOf,
   isStoreProofShape,
+  offerDelegations,
   peerClientAnswer,
   principalId,
   scopeId,
@@ -274,6 +275,16 @@ export interface WorkerDoorDeps<E extends object> {
    * refused. Not with `people`.
    */
   delegations?: DoorPeople['delegations'];
+  /**
+   * D-89 (row 14 step 3-2): this vertical's `offers`, every registered module's: `MODULES.flatMap((m) =>
+   * m.manifest.offers ?? [])`. An install a tenant bound here for one of the contracts may act for the
+   * person signed in to it with the keys the offer opens, on the `peer` channel, as a `delegations`
+   * entry naming the contract would let it (`offerDelegations`); a declared one for the same contract
+   * stands instead. The scope host counts the keys only for an install it finds bound, and the team's
+   * auth-server exchanges a person's token only for one whose use of the contract is as the person.
+   * Given alone, it is the only delegation this door takes. Not with `people`.
+   */
+  offers?: readonly { readonly contract: string; readonly permissions: readonly string[] }[];
   /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so `peerAs`
    * can call another app as the signed-in person. Sign-in then also asks for `offline_access`.
@@ -767,6 +778,9 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   }
   if (deps.people && deps.signUp) {
     throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it opens no `signUp`');
+  }
+  if (deps.people && deps.offers) {
+    throw new Error("workerDoor: an app that takes its people from another app (`people`) takes no call for a person through its offers");
   }
   if (deps.people && deps.delegations) {
     throw new Error("workerDoor: an app that takes its people from another app (`people`) declares the master's delegations there, so it names no `delegations` of its own");
@@ -1582,8 +1596,8 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       peerClient: async (env, node) => ({ clientId: clientOf(await wiring(env, node))?.clientId ?? null }),
       ...(people
         ? { delegatedPeer: delegatedPeer(people) }
-        : deps.delegations
-          ? { delegatedPeer: delegatedToOwner(deps.delegations) }
+        : deps.delegations || deps.offers
+          ? { delegatedPeer: delegatedToOwner([...(deps.delegations ?? []), ...offerDelegations(deps.delegations ?? [], deps.offers ?? [])]) }
           : {}),
       // K-67: the logins a person signs in with here, which an erasure turns into their store actors.
       loginsOf: (env: E, node: DoorNode, principal: PrincipalId, limit: number) =>

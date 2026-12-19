@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { delegationGrants, scopeId, type ManifestDelegation } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import {
   delegationGrantsFor,
   delegationsConverged,
   logDelegations,
   reconcileDelegations,
   runningDelegationsReader,
+  runningPersonCallsReader,
+  runningVersionReader,
 } from '../src/delegations.js';
 import type { DashboardAppRow } from '../src/module.js';
 
@@ -150,6 +153,31 @@ describe('the grants of a delegation through a contract', () => {
   });
 });
 
+// D-89 (row 14 step 3-2): an offer's keys reach a bound install only when its running version uses the
+// contract as the person; one using it as the app acts for nobody, and an unbound offer is no finding.
+describe('the grants an offer implies', () => {
+  it('grants a bound install that uses the contract as the person, and no other', () => {
+    const CONTRACT = '@todo/people@1';
+    const asPerson = row({ vertical_slug: 'notes' });
+    const asApp = row({ vertical_slug: 'tags' });
+    const offered = [{ contract: CONTRACT, permissions: ['person:read'], channels: ['peer'] }] as ManifestDelegation[];
+    const input = {
+      declared: [],
+      offered,
+      hostIssuerScopeId: ISSUER_A,
+      apps: [asPerson, asApp],
+      tenantSlug: null,
+      issuerOfApp: new Map([[asPerson.app_scope_id, ISSUER_A], [asApp.app_scope_id, ISSUER_A]]),
+      boundTo: [asPerson, asApp].map((a) => ({ callerScopeId: a.app_scope_id, contracts: [CONTRACT] })),
+    };
+    expect(delegationGrantsFor({ ...input, personUsesOf: new Map([[asPerson.app_scope_id, new Set([CONTRACT])]]) })).toEqual({
+      grants: [{ actor: asPerson.app_scope_id, permissions: ['person:read'], channels: ['peer'] }],
+      skipped: [],
+    });
+    expect(delegationGrantsFor(input)).toEqual({ grants: [], skipped: [] });
+  });
+});
+
 describe('the reconcile pass', () => {
   const issuerApp = row({ vertical_slug: 'auth-server', hostname: 'auth-acme.global.substrat.run' });
   const otherIssuer = row({ vertical_slug: 'auth-server', hostname: 'auth2-acme.global.substrat.run' });
@@ -265,6 +293,54 @@ describe('the reconcile pass', () => {
   });
 });
 
+describe('the reconcile pass over offers', () => {
+  const issuerApp = row({ vertical_slug: 'auth-server', hostname: 'auth-acme.global.substrat.run' });
+  const ISSUER = 'https://auth-acme.global.substrat.run';
+  const CONTRACT = '@todo/people@1';
+  const todo = row({ vertical_slug: 'todo' });
+  const notes = row({ vertical_slug: 'notes' });
+  const pass = (personCallsOf: (a: DashboardAppRow) => Promise<{ offered: ManifestDelegation[]; personUses: string[] } | null>) => {
+    const configured: Array<{ scopeId: string; key: string; value: string }> = [];
+    const run = reconcileDelegations({
+      apps: [issuerApp, todo, notes],
+      isIssuer: (a) => a.vertical_slug === 'auth-server',
+      issuerOf: async () => ISSUER,
+      declaredOf: async () => [],
+      boundTo: async (host) => (host === todo.app_scope_id ? [{ callerScopeId: notes.app_scope_id, contracts: [CONTRACT] }] : []),
+      personCallsOf,
+      tenantSlug: null,
+      controlPlane: {
+        listHostnames: async () => [],
+        configureInstance: async (sid: string, entries: Array<{ key: string; value: string }>) => {
+          for (const e of entries) configured.push({ scopeId: sid, ...e });
+        },
+      } as never,
+    });
+    return { configured, run };
+  };
+  const offered = [{ contract: CONTRACT, permissions: ['person:read'], channels: ['peer'] }] as ManifestDelegation[];
+
+  it("grants the host's offer to a bound install whose running version uses it as the person", async () => {
+    const { configured, run } = pass(async (a) =>
+      a.app_scope_id === todo.app_scope_id ? { offered, personUses: [] } : { offered: [], personUses: [CONTRACT] },
+    );
+    expect(delegationsConverged(await run)).toBe(true);
+    expect(configured.find((c) => c.key === `substrat:delegations:${todo.app_scope_id}`)?.value).toBe(
+      JSON.stringify([{ actor: notes.app_scope_id, permissions: ['person:read'], channels: ['peer'] }]),
+    );
+  });
+
+  it("delivers nothing for the host when a bound install's uses cannot be read, and does not converge", async () => {
+    const { configured, run } = pass(async (a) => {
+      if (a.app_scope_id === todo.app_scope_id) return { offered, personUses: [] };
+      throw new Error('scope away');
+    });
+    const result = await run;
+    expect(delegationsConverged(result)).toBe(false);
+    expect(configured.filter((c) => c.key === `substrat:delegations:${todo.app_scope_id}`)).toEqual([]);
+  });
+});
+
 describe("the running version's declaration", () => {
   it('is the bound version, else prod, and none without either', async () => {
     const asked: string[] = [];
@@ -272,6 +348,7 @@ describe("the running version's declaration", () => {
     const following = row({ vertical_slug: 'notes' });
     const loose = row({ vertical_slug: 'wiki' });
     const read = runningDelegationsReader({
+      releaseNotice: async () => null,
       boundVersionId: async (sid: string) => (sid === pinned.app_scope_id ? 'v1' : null),
       listChannels: async (slug: string) => (slug === 'notes' ? [{ channel: 'prod', versionId: 'v2' }] : []),
       versionDelegations: async (slug: string, v: string) => {
@@ -283,5 +360,39 @@ describe("the running version's declaration", () => {
     expect(await read(following)).toBeNull();
     expect(await read(loose)).toBeNull();
     expect(asked).toEqual(['notes@v1', 'notes@v2']);
+  });
+
+  it("throws on a failed channel read of an app that follows prod, so a pass revokes nothing; a vertical it cannot see runs none", async () => {
+    const app = row({ vertical_slug: 'notes' });
+    const reader = (listChannels: (slug: string, onError?: string) => Promise<unknown>) =>
+      runningVersionReader({ releaseNotice: async () => null, boundVersionId: async () => null, listChannels } as never)(app);
+    await expect(reader(async (_s, onError) => (onError === 'throw' ? Promise.reject(new ControlPlaneError(503, 'down')) : []))).rejects.toThrow('down');
+    await expect(reader(() => Promise.reject(new ControlPlaneError(404, 'not found')))).resolves.toBeNull();
+    await expect(reader(async () => [{ channel: 'preview', versionId: 'v1' }])).resolves.toBeNull();
+  });
+
+  it('is what the serving script runs when a rollback left the pointer ahead, and a failed notice read throws', async () => {
+    const app = row({ vertical_slug: 'notes' });
+    const reader = (releaseNotice: () => Promise<unknown>) =>
+      runningVersionReader({ releaseNotice, boundVersionId: async () => 'v2', listChannels: async () => [] } as never)(app);
+    await expect(reader(async () => ({ running: { versionId: 'v1' } }))).resolves.toBe('v1');
+    await expect(reader(async () => ({ running: null }))).resolves.toBe('v2');
+    await expect(reader(() => Promise.reject(new ControlPlaneError(503, 'down')))).rejects.toThrow('down');
+  });
+
+  it('asks which version an app runs once, for both of a pass\'s readers (D-89)', async () => {
+    const app = row({ vertical_slug: 'notes' });
+    let bound = 0;
+    const cp = {
+      releaseNotice: async () => null,
+      boundVersionId: async () => (bound++, 'v1'),
+      listChannels: async () => [],
+      versionDelegations: async () => [],
+      versionPersonCalls: async () => ({ offered: [], personUses: ['@todo/people@1'] }),
+    } as never;
+    const running = runningVersionReader(cp);
+    expect(await runningDelegationsReader(cp, running)(app)).toEqual([]);
+    expect(await runningPersonCallsReader(cp, running)(app)).toEqual({ offered: [], personUses: ['@todo/people@1'] });
+    expect(bound).toBe(1);
   });
 });

@@ -200,6 +200,8 @@ import {
   previewTag,
   buildPreviewTagPrefix,
   admissionReview,
+  offerDelegations,
+  personUsesOf,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -14365,6 +14367,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // version cannot say (`delegationsOf`: pushed before the field), which a reader keeps apart
       // from `[]`: it revokes on `[]` and must never revoke on a version that did not say.
       ...(delegations === null ? {} : { delegations }),
+      // D-89 (row 14 step 3-2): the delegations its offers imply (`offerDelegations`): an install bound
+      // here for one of them, whose use is as the person, may read for that person with the offer's keys.
+      // And the contracts THIS version uses as the person (`personUsesOf`), which the dashboard reads off
+      // a calling install. Each `[]` for a version pushed before the field, which grants nothing.
+      ...(parsed === null
+        ? {}
+        : { offerDelegations: offerDelegations(delegations ?? [], parsed.registry?.offers ?? []), personUses: personUsesOf(parsed.registry) }),
     });
   });
 
