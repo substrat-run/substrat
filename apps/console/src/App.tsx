@@ -545,6 +545,9 @@ export function App() {
         view === 'tenants' &&
         (tenantDetail ? (
           <TenantDetail
+            // Keyed by id: the palette can go from one tenant straight to another, and what one
+            // had typed (a grant, a principal id) must not be carried onto the next.
+            key={tenantDetail.id}
             api={api}
             tenant={tenantDetail}
             scopes={scopes.filter((s) => s.tenantId === tenantDetail.id)}
@@ -575,6 +578,7 @@ export function App() {
         view === 'scopes' &&
         (scopeDetail ? (
           <ScopeDetail
+            key={scopeDetail.id}
             api={api}
             scope={scopeDetail}
             scopes={scopes}
