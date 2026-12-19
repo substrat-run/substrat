@@ -68,6 +68,8 @@ import {
  *
  * A refusal is terminal (`refuseDelivery`): journaled with its reason, never retried, listed
  * by `executorDeadLetters`, and reported to the emitting call through `onExecutorOutcomes`.
+ * A scope that answers its roles are not its own to a scope-level mount refuses nobody: the request
+ * is retried, since a host and a scope disagree on that only while a switch is rolling out (K-82).
  *
  * **The trail.** Admin rows are written by `actor`, the platform identity that executed them,
  * `onBehalfOf` (#977) the person whose authority bounded them, and with `causedBy` = the event
@@ -359,7 +361,11 @@ function registerScopeLevel(host: ScopeHost, options: MembershipExecutorOptions)
     const result = await scope.applyScopeMembership(change);
     if (result.applied) return undefined;
     if ('fencedAt' in result) return refuseDelivery(`${change.principal} was removed after this request was made`);
-    if ('notOwn' in result) return refuseDelivery("this scope's roles are not its own, so it does not effect membership (K-82)");
+    // Not a decision on the person: the scope wrote nothing, and this host says its roles ARE its own.
+    // The two disagree while a switch between the levels rolls out (a worker on one version, a scope
+    // object on the other), so the request is retried, at the level the host that retries it mounts.
+    // A scope that keeps answering so dead-letters with this reason.
+    if ('notOwn' in result) throw new Error("this scope's roles are not its own, so it does not effect membership (K-82)");
     return refusalOf(result, change, as, change.boundedBy);
   };
 
