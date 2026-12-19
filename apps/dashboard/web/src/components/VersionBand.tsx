@@ -222,7 +222,6 @@ export function PeriodPanel({
   boxes,
   index,
   window,
-  liveAtStart,
   buckets,
   bucketMinutes,
   pushes,
@@ -234,7 +233,6 @@ export function PeriodPanel({
   boxes: BandBox[];
   index: number;
   window: Window;
-  liveAtStart?: { versionId: string } | undefined;
   buckets: TrafficBucket[];
   bucketMinutes: number;
   pushes: string[];
@@ -277,7 +275,8 @@ export function PeriodPanel({
         {box.spans.map((s) => {
           const count = pushes.filter((p) => within(p, s)).length;
           const notes = [
-            ...(liveAtStart?.versionId === s.versionId && s.from === window.from ? ['live before this window'] : []),
+            // A span is clipped to the window, so one starting at its edge began earlier.
+            ...(Date.parse(s.from) === Date.parse(window.from) ? ['live before this window'] : []),
             ...(count ? [`${count} ${count === 1 ? 'push' : 'pushes'}`] : []),
             ...(migrations.some((m) => within(m, s)) ? ['migration'] : []),
             ...(s === lastSpan ? ['still live at the end'] : []),

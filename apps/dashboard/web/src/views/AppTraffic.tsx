@@ -449,7 +449,6 @@ export function AppTraffic({
               boxes={boxes}
               index={periodIndex}
               window={whole}
-              liveAtStart={ready.liveAtStart}
               buckets={ready.buckets}
               bucketMinutes={ready.bucketMinutes}
               pushes={pushes}

@@ -132,6 +132,22 @@ describe('the version band', () => {
     expect(heading()).toBe('Version 1.0.0 · Tue 00:00–06:00 UTC');
   });
 
+  it('leaves out what was over before the overview window opened', async () => {
+    // A preset window starts at now − hours; the read collects markers from the bucket
+    // boundary before that, so both go-lives and the push here are older than the window.
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, markers: [live(-0.7, 1), { ...series.markers[0]!, at: iso(-0.6) }, live(-0.5, 2)] });
+    await act(async () =>
+      root.render(
+        <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
+      ),
+    );
+    expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Version 1.0.2, Tue 00:00–Wed 00:00 UTC']);
+    press(boxes()[0]!);
+    expect(panel()!.textContent).toContain('live before this window');
+    expect(container.querySelector('[data-pulse-card]')!.textContent).toContain('No release went live');
+    expect(container.querySelector('[data-push-bars]')).toBeNull();
+  });
+
   it('is drawn once on the overview, which only marks the chosen period down its rows', async () => {
     await act(async () =>
       root.render(

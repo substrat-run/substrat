@@ -261,7 +261,9 @@ export function Pulse({
     [connectorCalls, window.from, window.to, connectorBucketMinutes],
   );
   const shown = applyOverlayPrefs(prefs, markers, overlays);
-  const pushes = oneApp ? shown.markers.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
+  // The read marks from its first bucket's start, which can be earlier than the card's.
+  const inWindow = shown.markers.filter((m) => xOf(m.at, window) !== null);
+  const pushes = oneApp ? inWindow.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
   const spans = oneApp && prefs.live ? liveSpans(markers, window, liveAtStart) : [];
   const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, window, narrow);
   const chosen = boxAt(boxes, picked);
@@ -274,7 +276,6 @@ export function Pulse({
       boxes={boxes}
       index={periodIndex}
       window={window}
-      liveAtStart={liveAtStart}
       buckets={appBuckets}
       bucketMinutes={series?.bucketMinutes ?? 60}
       pushes={pushes}
@@ -404,7 +405,7 @@ export function Pulse({
         <div data-pulse-card style={{ position: 'relative', border: '1px solid var(--border-default)', borderRadius: 12, background: 'var(--surface-card)', boxShadow: 'var(--shadow-sm)', overflow: 'hidden' }}>
           {oneApp && (
             <VersionStrip
-              wentLive={shown.markers.filter((m) => m.kind === 'went-live').length}
+              wentLive={inWindow.filter((m) => m.kind === 'went-live').length}
               window={window}
               boxes={boxes}
               bandRef={bandRef}
