@@ -32,6 +32,10 @@ describe('foldDependencies', () => {
     ['an app named twice', [{ app: 'todo' }, { app: 'todo' }], undefined, /more than once/],
     ['a kept time above 300 seconds', [{ app: 'todo', people: { ttlSeconds: 600 } }], undefined, /300 seconds/],
     ['an unknown property', [{ app: 'todo', peers: [] }], undefined, /peers/],
+    ['a contract named for two apps', [{ app: 'todo', uses: ['@todo/lists@1'] }, { app: 'crm', uses: ['@todo/lists@1'] }], undefined, /named twice, for 'todo' and 'crm'/],
+    ['a contract named twice for one app', [{ app: 'todo', uses: ['@todo/lists@1', '@todo/lists@1'] }], undefined, /named twice/],
+    ['a name that is not a contract', [{ app: 'todo', uses: ['todo/list-items'] }], undefined, /not a contract name/],
+    ['an entry that names no contract', [{ app: 'todo', uses: [] }], undefined, /uses/],
     // provides and requires name no other app: they are app-contracts' offers and uses, not a pair.
     ['an entry naming no app', [{ capability: 'oidc-issuer' }], undefined, /app/],
     ['a people declaration that disagrees', [{ app: 'todo', people: { ttlSeconds: 30 } }], { master: 'todo' }, /says otherwise/],
@@ -48,6 +52,19 @@ describe('foldDependencies', () => {
     const folded = foldDependencies({ calls, dependencies });
     expect(folded.problems.join('\n')).toMatch(problem);
   });
+});
+
+// D-89 Q2: the entry per app carries its uses. It is a record: nothing that runs reads it.
+it('folds an entry that names its contracts into exactly what the entry folds into without them', () => {
+  const plain = [{ app: 'todo', people: { ttlSeconds: 30 } }];
+  const named = [{ ...plain[0]!, uses: ['@substrat/identity.person@1', '@todo/lists@1'] }];
+  const { dependencies, ...folded } = foldDependencies({ dependencies: named });
+  const { dependencies: _, ...without } = foldDependencies({ dependencies: plain });
+  expect(dependencies).toEqual(named);
+  expect(folded).toEqual(without);
+  expect(appDependenciesOfManifestJson(JSON.stringify({ dependencies: named }))).toEqual(
+    appDependenciesOfManifestJson(JSON.stringify({ dependencies: plain })),
+  );
 });
 
 describe('pushedDependencyProblems', () => {
@@ -68,6 +85,15 @@ describe('pushedDependencyProblems', () => {
       "app 'todo' is not in calls",
       "app 'todo' takes this app's people, and people says otherwise",
     ]);
+  });
+
+  it.each([
+    ['a model using another contract', { uses: { '@todo/lists@1': {} } }],
+    ['a model using none', {}],
+    ['no model', undefined],
+  ])('names a contract the app does not use: %s', (_, model) => {
+    const dependencies = [{ app: 'todo', uses: ['@todo/items@1'] }];
+    expect(pushedDependencyProblems({ dependencies, calls: ['todo'], model })).toEqual([expect.stringMatching(/'todo' names @todo\/items@1, which this app's model does not use/)]);
   });
 });
 
