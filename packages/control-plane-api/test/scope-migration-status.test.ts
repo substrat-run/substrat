@@ -51,7 +51,12 @@ describe('a scope’s migration status', () => {
     if (versionId) await host.admin.bindScopeVersion(staff, t1, s, versionId);
     return s;
   };
-  const publish = async (label: string, migrations: typeof DECLARED | null, slug = 'notes') => {
+  /** A directory row in a state no door of this host writes. */
+  const plant = (column: 'vertical' | 'scope_type', value: string, s: ScopeId) =>
+    (host as unknown as { directory: { prepare(q: string): { run(...args: unknown[]): void } } }).directory
+      .prepare(`UPDATE scopes SET ${column} = ? WHERE scope_id = ?`)
+      .run(value, s);
+  const publish = async (label: string, migrations: typeof DECLARED | null, slug = 'notes', registry?: object) => {
     const id = ulid();
     await host.admin.publishVersion(staff, {
       id,
@@ -61,7 +66,7 @@ describe('a scope’s migration status', () => {
       permissionDigest: 'p',
       migrationDigest: await migrationDigestOf({ doClasses: [], migrations: migrations ?? [] }),
       deploymentRef: null,
-      ...(migrations ? { manifestJson: JSON.stringify({ migrations }) } : {}),
+      ...(migrations ? { manifestJson: JSON.stringify({ migrations, ...(registry ? { registry } : {}) }) } : {}),
     });
     await host.admin.admitVersion(staff, id);
     return id;
@@ -154,9 +159,7 @@ describe('a scope’s migration status', () => {
       }
       // A bind writes the registry id onto the row, so the bare spelling is planted: a row the
       // resolution ladder and the export walk both still answer for.
-      (host as unknown as { directory: { prepare(q: string): { run(...args: unknown[]): void } } }).directory
-        .prepare('UPDATE scopes SET vertical = ? WHERE scope_id = ?')
-        .run(name, s);
+      plant('vertical', name, s);
       // As the worker's resolver does: a version resolves under its own slug and no other.
       const app = createControlPlaneApi({
         host,
@@ -168,6 +171,34 @@ describe('a scope’s migration status', () => {
       expect(await read(app, s)).toMatchObject({ known: true, versionId, version: '2.0.0', applied: 3, total: 3 });
     },
   );
+
+  // #2993: a scope runs only its type's modules, so another type's migrations are not owed to it.
+  it.each([
+    ['home', 2],
+    ['record', 1],
+  ])('counts only the migrations a %s scope’s type runs', async (type, total) => {
+    const versionId = await publish(`3.0.0-${type}`, DECLARED, 'notes', {
+      scopeTypes: [
+        { name: 'home', modules: ['@test/notes'] },
+        { name: 'record', modules: ['@test/tags'] },
+      ],
+    });
+    const s = await scopeOn(versionId);
+    if (type !== 'home') plant('scope_type', type, s);
+    const app = delegated();
+    answer = () => journalOf([]);
+    expect(await read(app, s)).toMatchObject({ known: true, applied: 0, total });
+  });
+
+  it.each([
+    ['is no list', () => Response.json({})],
+    ['holds no rows', () => Response.json([null])],
+    ['holds a row without a module', () => Response.json([{ version: '0001-init' }])],
+    ['is not JSON', () => new Response('<html>', { status: 200 })],
+  ])('is unknown, not an error of ours, when the app’s journal %s', async (_, respond) => {
+    answer = respond;
+    expect(await read(delegated(), listed)).toEqual({ known: false, reason: 'app-refused' });
+  });
 
   it('is read by a builder of the scope’s own tenant and nobody else’s', async () => {
     answer = () => journalOf(DECLARED);
@@ -192,6 +223,7 @@ describe('a scope’s migration status', () => {
       {
         verticalServing: async () => ({ ref, versionId: 'v-served' }) as never,
         versionMigrations: async () => DECLARED,
+        versionManifest: async () => null,
         getVersion: async () => ({ version: '2.0.0' }) as never,
       },
       staff,

@@ -251,7 +251,7 @@ export const SCOPE_MIGRATION_UNKNOWN_REASONS: Record<ScopeMigrationUnknownReason
   'version-unnamed': 'the platform cannot name the version the app runs',
   'no-migration-list': 'this version stores no migration list: an old push, or too many migrations for one push',
   'app-no-answer': 'the app did not answer in time',
-  'app-refused': 'the app answered with an error',
+  'app-refused': 'the app answered with an error, or with no readable journal',
 };
 
 /** What a move's refusal may ask the caller to acknowledge (#1756). */

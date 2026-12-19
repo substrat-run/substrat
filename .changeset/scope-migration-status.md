@@ -7,4 +7,4 @@
 '@substrat-run/console': patch
 ---
 
-`substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer counts scopes as migrated on a control plane that runs no modules.
+`substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.

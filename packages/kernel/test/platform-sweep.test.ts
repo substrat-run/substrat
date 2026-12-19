@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { platformActorId, connectionId, importsOfManifestJson, scopeId, substratError, tenantId } from '@substrat-run/contracts';
+import { platformActorId, connectionId, importsOfManifestJson, instant, scopeId, substratError, tenantId } from '@substrat-run/contracts';
 import type { MigrationFailure, MigrationStraggler, Scope, Tenant } from '@substrat-run/contracts';
 import {
   installReconciled,
@@ -1329,11 +1329,17 @@ describe('runPlatformSweep — migration reconciliation (§5.3, #49)', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('a host with no modules counts no scope as migrated: the phase does not run', async () => {
+  // A frontier of 0 is the hosted control plane, or a host whose modules declare only derived
+  // migrations: the figures would call every scope migrated, and the retry is still owed.
+  it('a host with no frontier reports no figures, and still retries a recorded failure', async () => {
     const attempted: string[] = [];
+    const failed = row({
+      schemaVersion: '0',
+      migrationFailure: { version: 'search/1', error: 'boom', attempts: 1, lastAttemptAt: instant.parse('2020-01-01T00:00:00.000Z') },
+    });
     const host = migHost({
       frontier: 0,
-      scopes: [row({ schemaVersion: '0' })],
+      scopes: [row({ schemaVersion: '0' }), failed],
       migrateScope: async (_t, s) => {
         attempted.push(s);
         return { status: 'noop' };
@@ -1343,7 +1349,7 @@ describe('runPlatformSweep — migration reconciliation (§5.3, #49)', () => {
     const report = await run(host);
 
     expect(report.migrations).toBeNull();
-    expect(attempted).toEqual([]);
+    expect(attempted).toEqual([failed.id]);
   });
 
   it('failure is per-scope: one refusing scope neither sinks the pass nor blocks the rest', async () => {

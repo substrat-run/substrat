@@ -2772,7 +2772,8 @@ export class VerticalClient {
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ControlPlaneError(502, `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
+      const message = `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`;
+      throw new ControlPlaneError(502, message, undefined, { malformed: true });
     }
   }
 
@@ -2972,6 +2973,13 @@ export class VerticalClient {
     const rows = opts.deadlineMs === undefined
       ? await this.getInternal<Row[]>(path)
       : await this.getInternalWithin<Row[]>(path, 'migrations', opts.deadlineMs);
+    const isRow = (row: unknown) =>
+      typeof (row as Row | null)?.moduleId === 'string' && typeof (row as Row).version === 'string';
+    if (!Array.isArray(rows) || !rows.every(isRow)) {
+      throw new ControlPlaneError(502, `app answered migrations without a journal for scope ${scopeId}`, undefined, {
+        malformed: true,
+      });
+    }
     // A deployed vertical may predate the metrics fields. Its older endpoint is
     // still readable, and absence means unrecorded rather than zero.
     return rows.map((row) => ({ ...row, durationMs: row.durationMs ?? null, rowsChanged: row.rowsChanged ?? null }));

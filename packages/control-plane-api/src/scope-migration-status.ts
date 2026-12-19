@@ -1,4 +1,4 @@
-import type { PlatformActorId, Scope } from '@substrat-run/contracts';
+import { HOME_SCOPE_TYPE, z, type PlatformActorId, type Scope } from '@substrat-run/contracts';
 import { ControlPlaneError, type ScopeMigrationStatus } from '@substrat-run/control-plane-client';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { runningVersionOf } from './platform-scope-stores.js';
@@ -6,6 +6,25 @@ import type { ScopeDeployment } from './scope-deployment.js';
 
 /** How long the app has to answer its journal before the scope's migrations are unknown. */
 export const MIGRATION_STATUS_DEADLINE_MS = 5_000;
+
+const typedManifest = z.object({
+  registry: z.object({ scopeTypes: z.array(z.object({ name: z.string(), modules: z.array(z.string()) })) }),
+});
+
+/**
+ * The modules a scope of `type` runs under a version's manifest (#2993), or null where the manifest
+ * names no such type — every module, which can only over-report what is missing.
+ */
+function modulesOfType(manifestJson: string | null, type: string): ReadonlySet<string> | null {
+  let json: unknown;
+  try {
+    json = JSON.parse(manifestJson ?? 'null');
+  } catch {
+    return null;
+  }
+  const declared = typedManifest.safeParse(json).data?.registry.scopeTypes.find((t) => t.name === type);
+  return declared ? new Set(declared.modules) : null;
+}
 
 /**
  * One scope's migrations, measured now: the app's journal against the list stored for the version
@@ -18,9 +37,9 @@ export const MIGRATION_STATUS_DEADLINE_MS = 5_000;
  * is not asked at all when there is no list to compare with.
  */
 export async function scopeMigrationStatus(
-  admin: Pick<HostAdmin, 'verticalServing' | 'versionMigrations' | 'getVersion'>,
+  admin: Pick<HostAdmin, 'verticalServing' | 'versionMigrations' | 'versionManifest' | 'getVersion'>,
   actor: PlatformActorId,
-  scope: Pick<Scope, 'id' | 'vertical' | 'verticalVersionId' | 'servingRef'>,
+  scope: Pick<Scope, 'id' | 'vertical' | 'verticalVersionId' | 'servingRef' | 'scopeType'>,
   deployment: ScopeDeployment | undefined,
   deadlineMs: number = MIGRATION_STATUS_DEADLINE_MS,
 ): Promise<ScopeMigrationStatus> {
@@ -38,13 +57,19 @@ export async function scopeMigrationStatus(
     journal = await deployment.client.appliedMigrations(scope.id, { deadlineMs });
   } catch (e) {
     if (!(e instanceof ControlPlaneError)) throw e;
-    const silent = e.status === 502 || e.status === 503 || e.status === 504;
+    const silent = !e.malformed && (e.status === 502 || e.status === 503 || e.status === 504);
     return { known: false, reason: silent ? 'app-no-answer' : 'app-refused' };
   }
 
   const key = (m: { moduleId: string; version: string }) => JSON.stringify([m.moduleId, m.version]);
   const recorded = new Set(journal.map(key));
-  const missing = declared
+  // A scope runs only its type's modules, so the rest of the version's list is not owed to it.
+  const runs = modulesOfType(
+    await admin.versionManifest(actor, scope.vertical, versionId),
+    scope.scopeType ?? HOME_SCOPE_TYPE,
+  );
+  const owed = runs ? declared.filter((m) => runs.has(m.moduleId)) : declared;
+  const missing = owed
     .filter((m) => !recorded.has(key(m)))
     .map((m) => ({ moduleId: m.moduleId, version: m.version }));
   const version = await admin.getVersion(actor, versionId, scope.vertical);
@@ -52,8 +77,8 @@ export async function scopeMigrationStatus(
     known: true,
     versionId,
     version: version?.version ?? null,
-    applied: declared.length - missing.length,
-    total: declared.length,
+    applied: owed.length - missing.length,
+    total: owed.length,
     missing,
   };
 }
