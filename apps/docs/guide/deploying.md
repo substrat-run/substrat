@@ -399,6 +399,17 @@ already admitted, so `--promote prod` succeeds immediately and the merge *is* th
 listed app's push lands pending instead, and the `--promote prod` in the same run is
 refused, naming the staff gate.)
 
+### A warning about startup memory {#startup-memory}
+
+The platform measures how much memory your app's code still holds once it is loaded, before its first
+request. Over 60 MB, the push prints a warning, because Cloudflare may refuse an app that takes too
+much processor time to start (error 10021). It is only a warning: the version is published. Build
+large schemas and tables on first use instead of at import, and bundle one copy of each library.
+
+The number is the JavaScript heap left after garbage collection. It leaves out what the app allocates
+and lets go of while it loads, and the bytes in an `ArrayBuffer`. So a push without the warning does
+not promise a fast start, and the number is not the app's total memory.
+
 ### The `<workspace>/` prefix
 
 You push a **bare** `--slug helpdesk`; the app's registry id is `acme-co/helpdesk` —
@@ -549,6 +560,17 @@ the new declarations.
     INSERT INTO notes (id, body, written_by) SELECT id, body, author FROM drafts;
     …
 ```
+
+### An app that takes too long to start {#slow-start}
+
+Cloudflare limits the processor time an app may use before its first request, and refuses a version
+over the limit with error 10021. The time varies a little between uploads, so an app close to the
+limit can pass the push and be refused when it is released. A release to prod then tries the upload
+up to two more times, after 2 and 5 seconds. If all are refused, the release stops, says so, and what
+was running still runs. Nothing else in the release runs twice.
+
+To start faster, build large schemas and tables on first use instead of at import, and bundle one
+copy of each library.
 
 ### A release that changes the database is copied for first {#copy-before-the-release}
 

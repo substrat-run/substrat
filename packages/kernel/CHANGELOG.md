@@ -1,5 +1,18 @@
 # @substrat-run/kernel
 
+## 0.272.0
+
+### Minor Changes
+
+- 345574d: The tenant-level membership executor can take a removed person's roles at the scope the removal was asked in too (`takeScopeSeats`), within the remover's bound, inline and on retry.
+
+### Patch Changes
+
+- 345574d: The outbox prune keeps each person's latest scope-role record (`membership.roles-changed`), so a removal still refuses a conditional seat after retention.
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+
 ## 0.271.0
 
 ### Minor Changes

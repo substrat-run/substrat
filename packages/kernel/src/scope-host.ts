@@ -1598,7 +1598,8 @@ export interface ExecutorScope {
   /**
    * K-82: effect a scope-level add or removal in this scope, as ONE task of it
    * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. Answers
-   * `{ notOwn: true }` and writes nothing at a scope whose roles are not its own. Absent on a host
+   * `{ notOwn: true }` and writes nothing at a scope whose roles are not its own, which the membership
+   * executor retries rather than refuses. Absent on a host
    * from before K-82.
    */
   applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;

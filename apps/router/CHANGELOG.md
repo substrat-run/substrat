@@ -1,5 +1,14 @@
 # @substrat-run/router
 
+## 0.10.12
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/adapter-cloudflare@0.272.0
+
 ## 0.10.11
 
 ### Patch Changes

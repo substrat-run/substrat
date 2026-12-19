@@ -320,6 +320,8 @@ export function scopeMembershipContractSuite(
       failNextAdds: 0,
       /** Commit this many removals' scope units, then fail them: a retry must find its own record. */
       loseNextRemovals: 0,
+      /** Answer this many units as a scope whose class does not declare its roles its own yet. */
+      notOwnNext: 0,
     };
 
     /** `host`, with every executor's scope failing an add's unit while `w.failNextAdds` counts down. */
@@ -342,6 +344,10 @@ export function scopeMembershipContractSuite(
         if (change.op === 'add' && w.failNextAdds > 0) {
           w.failNextAdds -= 1;
           throw new Error('scope unavailable');
+        }
+        if (w.notOwnNext > 0) {
+          w.notOwnNext -= 1;
+          return { applied: false, notOwn: true };
         }
         const result = await scope.applyScopeMembership!(change);
         if (change.op === 'remove' && w.loseNextRemovals > 0) {
@@ -470,6 +476,29 @@ export function scopeMembershipContractSuite(
       expect(takes.map((e) => e.payload)).toEqual([
         { principal: joe, door: `executor:${membershipRemoveExecutorId(MEMBERSHIP_EXECUTOR_ID)}`, granted: [], revoked: ['member'], take: true, causedBy: removal.eventId },
       ]);
+      expect(await holds(joe)).toBe(false);
+    });
+
+    it('retries an accepted invite and a removal the scope answers are not its own to effect, and refuses neither', async () => {
+      const joe = principalId.parse(ulid());
+      w.notOwnNext = 1;
+      const added = await join(joe);
+      expect(added).toEqual([expect.objectContaining({ outcome: 'retrying', error: expect.stringMatching(/not its own/) })]);
+      expect(await holds(joe)).toBe(false);
+      expect(await retried(added[0]!.eventId)).toBe('delivered');
+      expect(await holds(joe)).toBe(true);
+
+      w.notOwnNext = 1;
+      const outcomes: ExecutorOutcome[] = [];
+      await (await w.host.getScope(w.alice, w.t, w.s)).invoke(
+        'invitefix/remove',
+        { principal: joe, orgId: w.org, roleKey: 'member' },
+        { onExecutorOutcomes: (o) => outcomes.push(...o) },
+      );
+      const removal = outcomes.find((o) => o.eventType === 'member.remove-requested')!;
+      expect(removal.outcome).toBe('retrying');
+      expect(await holds(joe)).toBe(true);
+      expect(await retried(removal.eventId)).toBe('delivered');
       expect(await holds(joe)).toBe(false);
     });
 

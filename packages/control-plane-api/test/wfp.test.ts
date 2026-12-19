@@ -640,6 +640,12 @@ describe('createWfpUploader — upload failure', () => {
     expect(upstreamStatusOf(platform)).toBe(503);
   });
 
+  it('marks a script Cloudflare refused for its slow start, however long the answer is', async () => {
+    const padded = { errors: [{ code: 10021, message: 'Error: Script startup exceeded CPU time limit.\n' }], messages: ['x'.repeat(3000)] };
+    expect(await uploadWith(400, JSON.stringify(padded))).toMatchObject({ upstreamStatus: 400, startupTooSlow: true });
+    expect(await uploadWith(400, '{"errors":[{"code":10021,"message":"Uncaught Error"}]}')).toMatchObject({ startupTooSlow: false });
+  });
+
   it('marks a clipped body explicitly instead of ending mid-token', async () => {
     // A 3000-char CF error list (the shape that ended '…eka/set-budg' with no marker).
     const long = 'op/' + 'x'.repeat(3000);
