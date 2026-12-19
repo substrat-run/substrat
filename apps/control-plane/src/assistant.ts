@@ -87,7 +87,7 @@ export function assistantFor(env: AssistantEnv, modelHost: typeof createModelHos
     run: async (request) => {
       const run = await host.run({ spec, attribution: ATTRIBUTION, ...request, maxOutputTokens: ASSISTANT_MAX_OUTPUT_TOKENS, temperature: 0.2, maxRetries: 1 });
       const { inputTokens, outputTokens, listUsd } = run.line;
-      return { text: run.text, at: run.line.at, steps: run.steps, usage: { inputTokens, outputTokens, listUsd: listUsd ?? null } };
+      return { text: run.text, at: run.line.at, steps: run.steps, unfinished: run.finishReason === 'tool-calls', usage: { inputTokens, outputTokens, listUsd: listUsd ?? null } };
     },
   };
 }

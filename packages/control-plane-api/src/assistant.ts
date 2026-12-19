@@ -33,6 +33,7 @@ import {
   redact,
   redactDocument,
   shapeForModel,
+  TEXT_MAX,
   type AskMessage,
   type AskStep,
 } from '@substrat-run/contracts/assistant-turn';
@@ -116,6 +117,8 @@ export interface StaffAssistantRun {
   /** When the model answered. */
   readonly at: string;
   readonly steps: readonly AskStep[];
+  /** The run ended on a model call that still asked for reads, so its text is not an answer. */
+  readonly unfinished: boolean;
   readonly usage: AssistantUsage;
 }
 
@@ -381,22 +384,28 @@ class AssistantTimeout extends Error {}
  * model wrote is not shown at all.
  */
 export function settledAnswer(steps: readonly AskStep[], modelText: string): string {
-  const results = steps.flatMap((s) => s.toolResults);
+  // Every read the model asked for, in order. One whose arguments the schema refused never ran: it has
+  // an error and no result, and is as much a read that is missing as one the route turned down.
+  const asked = steps.flatMap((s) => [
+    ...s.toolResults.map((r) => ({ tool: r.tool, failed: readFailed(r.output), error: (r.output as { error?: string } | null)?.error })),
+    ...(s.toolErrors ?? []).map((e) => ({ tool: e.tool, failed: true, error: e.message })),
+  ]);
   const missing = new Set<string>();
-  results.forEach((r, i) => {
-    if (!readFailed(r.output)) return;
-    // A read the route turned down (an unknown id) is the model's to correct: made good by a later one.
-    const { error } = r.output as { error?: string };
-    const correctable = error !== undefined && !NOT_CORRECTABLE.includes(error);
-    if (correctable && results.slice(i + 1).some((later) => later.tool === r.tool && !readFailed(later.output))) return;
+  asked.forEach((r, i) => {
+    if (!r.failed) return;
+    // A read that was turned down (an unknown id, a bad argument) is the model's to correct: made good by a later one.
+    const correctable = r.error !== undefined && !NOT_CORRECTABLE.includes(r.error);
+    if (correctable && asked.slice(i + 1).some((later) => later.tool === r.tool && !later.failed)) return;
     missing.add(readName(r.tool));
   });
-  const read = results.some((r) => !readFailed(r.output));
+  const read = asked.some((r) => !r.failed);
   if (!read && missing.size > 0) return `No answer: the console could not read ${[...missing].join(', ')}.`;
   const text = cleanText(modelText).replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[link removed]');
   if (!text) return '';
-  if (!read) return `${text} (No records were read for this answer.)`;
-  return missing.size > 0 ? `${text} (Not read: ${[...missing].join(', ')}.)` : text;
+  const note = !read ? ' (No records were read for this answer.)' : missing.size > 0 ? ` (Not read: ${[...missing].join(', ')}.)` : '';
+  // Room is kept for the note: the turn is cut at TEXT_MAX again, and the note is last.
+  const room = TEXT_MAX - note.length;
+  return `${text.length > room ? `${text.slice(0, room - 1)}…` : text}${note}`;
 }
 
 /**
@@ -491,7 +500,11 @@ export async function answerQuestion(deps: {
     clearTimeout(timer);
   }
 
-  const text = settledAnswer(run.steps, run.text);
+  // A call whose arguments did not parse never reached `look`, and is a read that failed all the same.
+  const unparsed = run.steps.reduce((n, s) => n + (s.toolErrors?.length ?? 0), 0);
+  reads.made += unparsed;
+  reads.failed += unparsed;
+  const text = run.unfinished ? '' : settledAnswer(run.steps, run.text);
   const nothing = () => ended('no_answer', 'empty_answer', 'The assistant did not get to an answer; try a narrower question.', run);
   if (!text) return nothing();
   try {
