@@ -36,13 +36,14 @@ const TEST_ONLY = new Set(['./testing']);
 const NOT_IN_ENTRY = new Set(['./container-pass']);
 
 /**
- * The one contracts subpath held to nothing above, by name: `./assistant-stream` (#2304) is the
- * assistant's stream schema, a subpath because it is experimental, not because an entry bundles it.
- * It is zod schemas through and through, so it cannot be import-free, and the platform entry
- * (invocation logging and the scope sweeper) has no use for it. Should the entry ever import it, the
+ * The contracts subpaths held to nothing above, by name: `./assistant-stream` (#2304) is the
+ * assistant's stream schema, and `./assistant-turn` what the hosts answering on it share, both
+ * subpaths because they are experimental, not because an entry bundles them. They are zod schemas
+ * and what is built on them, so they cannot be import-free, and the platform entry (invocation
+ * logging and the scope sweeper) has no use for them. Should the entry ever import one, the
  * re-emitted entry would carry zod, in the diff `lint:platform-entry --check` makes a PR show.
  */
-const CONTRACTS_NOT_IN_ENTRY = new Set(['./assistant-stream']);
+const CONTRACTS_NOT_IN_ENTRY = new Set(['./assistant-stream', './assistant-turn']);
 
 const KERNEL = subpathsOf(join(import.meta.dirname, '..')).filter(([path]) => !TEST_ONLY.has(path) && !NOT_IN_ENTRY.has(path));
 const CONTRACTS = subpathsOf(join(import.meta.dirname, '../../contracts')).filter(([path]) => !CONTRACTS_NOT_IN_ENTRY.has(path));

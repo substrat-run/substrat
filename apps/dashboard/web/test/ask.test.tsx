@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantModel, answerOf, type AssistantTurn } from '@substrat-run/elements/assistant-model';
 import { CommandPalette, type AskFn } from '../src/components/CommandPalette';
-import { ASK_LABELS, askSource, historyFor, lookLabel, mockAsk } from '../src/lib/ask';
+import { historyFor, lookLabel } from '@substrat-run/contracts/assistant-turn';
+import { ASK_LABELS, askSource, mockAsk } from '../src/lib/ask';
 import type { PaletteContext } from '../src/lib/palette';
 import { type as typeInto } from './wa';
 
