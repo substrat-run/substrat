@@ -141,6 +141,7 @@ export function DashShell(props: DashShellProps) {
         k === 'observability' && obsOpen ? (
           <ObsChildren
             active={props.obsSection}
+            logsApp={props.logsApp}
             onNav={(s) => {
               props.onObsNav(s);
               close();

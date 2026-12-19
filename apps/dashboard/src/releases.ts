@@ -422,7 +422,9 @@ export function deriveTrafficSeries(input: {
   // the point of the chart. '—' is the label for a promotion whose version the
   // registry no longer lists — the instant is still a fact worth drawing.
   const labels = new Map(releases.map((r) => [r.versionId, r.version]));
-  for (const h of prodHistory) {
+  // Oldest first, so that two promotions of the same instant stay in the order they were made
+  // through the sort below: history arrives newest first.
+  for (const h of [...prodHistory].reverse()) {
     if (!inWindow(h.at)) continue;
     markers.push({ at: h.at, kind: 'went-live', version: labels.get(h.versionId) ?? '—', versionId: h.versionId });
   }
