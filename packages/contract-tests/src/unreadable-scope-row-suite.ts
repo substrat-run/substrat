@@ -135,8 +135,8 @@ export function unreadableScopeRowContractSuite(
 /**
  * The host as a pass sees it, narrowed to `mine`: both directory reads answer only these scopes,
  * no connection is listed, and `drainDue` records the scope instead of waking it. It reports a
- * migration frontier, since the suite's hosts register no modules and the migration phase does not
- * run without one; that phase is the first to read the directory, so it has to run here.
+ * migration frontier, since the suite's hosts register no modules and the migration phase reports
+ * no figures without one; the figures are how a pass shows that the phase read the directory.
  */
 function narrowedTo(host: ScopeHost, mine: ReadonlySet<string>, drained: string[]): ScopeHost {
   const admin = new Proxy(host.admin, {
