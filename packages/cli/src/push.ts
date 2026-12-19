@@ -69,6 +69,8 @@ import {
   storeNamesOfBindings,
   manifestStoresOf,
   pushedConnectorProblems,
+  REACHES_TYPED_HOST_NOTE,
+  typedHostFieldOf,
   pushedScopeTypeProblems,
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
@@ -693,7 +695,8 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     // function of content. Absent when there are none: a digest must not move for a vertical
     // without connectors.
     registry.connectors = connectors
-      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort() }))
+      // D-98: a connector reaching the address its customer types moves the digest too, for the same reason.
+      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort(), ...(typedHostFieldOf(c) ? { reachesTypedHost: true as const } : {}) }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
     // D-81: a secret field's hosts are judged against the outbound the push sends, `[]` when undeclared.
     const outbound = (pkg.substrat as { outbound?: unknown } | undefined)?.outbound;
@@ -1032,7 +1035,7 @@ export function formatPermissionSurface(surface: PermissionSurface, label?: stri
   if (registry.connectors?.length) {
     lines.push('', 'connector standing grants:');
     for (const c of registry.connectors) {
-      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}`);
+      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}${c.reachesTypedHost ? `; ${REACHES_TYPED_HOST_NOTE}` : ''}`);
     }
   }
   if (surface.envSpec) {

@@ -3,7 +3,7 @@
  * carries, the call into a vertical's worker, and the push-boundary grant check.
  */
 import { describe, expect, it } from 'vitest';
-import { substratError } from '../src/index.js';
+import { connectorNote, diffRegistries, hasRegistryChange, registryDirection, substratError, unitemisedRegistryChanges, type RegistryLike } from '../src/index.js';
 import {
   CONNECTOR_CALL_STATE_MAX_BYTES,
   CONNECTOR_CALL_STATE_MAX_KEYS,
@@ -30,6 +30,7 @@ import {
   injectionSchemeOf,
   pushedConnectorProblems,
   pushedPermissionRegistry,
+  typedHostFieldOf,
   verticalConnectorDeclaration,
   verticalConnectorDeclarations,
   verticalConnectorStateKey,
@@ -267,6 +268,58 @@ describe('vertical-defined connectors', () => {
     expect(pushedPermissionRegistry.safeParse({ ...base, connectors: [{ ...row, grants: ['assistant:run'] }] }).success).toBe(false);
     expect(pushedPermissionRegistry.safeParse({ ...base, connectors: [row, row] }).success).toBe(false);
     expect(pushedPermissionRegistry.safeParse({ ...base, connectors: [{ ...row, provider: 'scrive' }] }).success).toBe(false);
+  });
+});
+
+describe('a connector that reaches the address its customer types in (D-98, #4846)', () => {
+  const url = { key: 'endpoint', label: 'Server address', secret: false, reaches: true };
+  const key = { key: 'accessKey', label: 'Access key', secret: true, sentTo: { hosts: [] } };
+  const decl = (...fields: unknown[]) => verticalConnectorDeclaration.safeParse({ ...DECL, fields: [...fields, key] });
+
+  it('is declared by one required field that is not secret', () => {
+    expect(decl(url).success).toBe(true);
+    expect(typedHostFieldOf(decl(url).data!)?.key).toBe('endpoint');
+    expect(typedHostFieldOf(decl({ ...url, reaches: undefined }).data!)).toBeUndefined();
+  });
+
+  it.each([
+    ['a secret field', [{ ...url, secret: true, sentTo: { hosts: [] } }], /'endpoint' .* cannot be secret/],
+    ['an optional field', [{ ...url, optional: true }], /'endpoint' .* cannot be optional/],
+    ['two fields', [url, { ...url, key: 'mirror' }], /one typed address, and 'endpoint' and 'mirror' both declare it/],
+    ['anything but true', [{ ...url, reaches: false }], /expected true/],
+  ])('refuses %s', (_, fields, message) => {
+    expect(decl(...fields).error?.issues.map((i) => i.message)).toEqual([expect.stringMatching(message)]);
+  });
+
+  it('is refused at push unless the registry the digest covers says it too, either way round', () => {
+    const push = (field: object, row: object) =>
+      pushedConnectorProblems({
+        connectors: [{ provider: 'acme.docbox' as never, grants: [], fields: [field, key] as never }],
+        registry: { permissions: [], connectors: [{ provider: 'acme.docbox', grants: [], ...row }] as never },
+      });
+    const plain = { key: 'endpoint', label: 'Server address', secret: false };
+    expect(push(url, { reachesTypedHost: true })).toEqual([]);
+    expect(push(plain, {})).toEqual([]);
+    for (const problems of [push(url, {}), push(plain, { reachesTypedHost: true })]) {
+      expect(problems).toEqual([expect.stringMatching(/acme\.docbox: whether it reaches a typed address .* disagrees/)]);
+    }
+  });
+
+  it('is itemised in the permission diff, as are the grants beside it', () => {
+    const reg = (...connectors: NonNullable<RegistryLike['connectors']>[number][]): RegistryLike & Record<string, unknown> => ({ permissions: [], roles: [], entityGrants: [], connectors });
+    const row = { provider: 'acme.docbox', grants: ['documents:land'] };
+    const said = (from: RegistryLike & Record<string, unknown>, to: RegistryLike & Record<string, unknown>) => {
+      const diff = diffRegistries(from, to);
+      expect(unitemisedRegistryChanges(from, to, diff)).toEqual([]);
+      return [hasRegistryChange(diff), registryDirection(diff), ...diff.connectorChanges.map(connectorNote)];
+    };
+    const typed = { ...row, reachesTypedHost: true as const };
+    expect(said(reg(row), reg(row))).toEqual([false, 'none']);
+    expect(said(reg(row), reg(typed))).toEqual([true, 'adds', 'acme.docbox: may call the server whose address the person connecting types in']);
+    expect(said(reg(typed), reg(row))).toEqual([true, 'removes', 'acme.docbox: may no longer call an address typed in by the person connecting']);
+    expect(said(reg(), reg(typed))).toEqual([true, 'adds', 'acme.docbox: new, its connections hold documents:land; may call the server whose address the person connecting types in']);
+    expect(said(reg(typed), reg())).toEqual([true, 'removes', 'acme.docbox is no longer a connector of this app']);
+    expect(said(reg(row), reg({ ...row, grants: ['documents:read'] }))).toEqual([true, 'mixed', 'acme.docbox: its connections now also hold documents:read; its connections no longer hold documents:land']);
   });
 });
 

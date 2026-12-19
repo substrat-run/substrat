@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import { Checkbox, Dialog } from '@substrat-run/ui/wa';
-import { delegationNote, grantShapeHolderNotes, offerNote, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
+import { connectorNote, delegationNote, grantShapeHolderNotes, offerNote, registryDirection, RESERVED_KEY_MARK, reservationNote, roleHolderNote, type RegistryDirection, type RegistryLike } from '../lib/registry-diff';
 import { outstanding, readyToPromote, type Acks, type Checkpoint, type PermissionSection, type Unverifiable } from '../lib/promote-review';
 import { ExportBreakAck } from './ExportBreakAck';
 import { PromoteMigrations } from './PromoteMigrations';
@@ -255,6 +255,13 @@ function PermissionBody({ section, servingLabel, incomingLabel }: { section: Per
         <Group label="Apps bound for a contract" kind="warning">
           {diff.offerChanges.map((c) => (
             <KeyLine key={c.contract} k={c.contract} note={offerNote(c)} />
+          ))}
+        </Group>
+      )}
+      {diff.connectorChanges.length > 0 && (
+        <Group label="Connectors" kind="warning">
+          {diff.connectorChanges.map((c) => (
+            <KeyLine key={c.provider} k={c.provider} note={connectorNote(c)} />
           ))}
         </Group>
       )}

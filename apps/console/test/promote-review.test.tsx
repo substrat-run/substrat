@@ -11,7 +11,7 @@ import {
   type ReviewReader,
 } from '../src/lib/promote';
 import { createApi } from '../src/lib/api';
-import { MigrationDiffView, PermissionDiffView } from '../src/views/VerticalDetail';
+import { InstallReviewView, MigrationDiffView, PermissionDiffView } from '../src/views/VerticalDetail';
 
 // Registries and migration diffs are built by the producers the routes serve, then sent
 // through JSON as the wire does — not written by hand in the shape the view expects.
@@ -123,6 +123,26 @@ describe('the console promote review (#1677)', () => {
     const review = permissionReviewOf(surface([]), surface([{ actor: 'todo', permissions: ['a:read'], channels: ['peer'] }]));
     const text = renderToString(createElement(PermissionDiffView, { review })).replace(/&#x27;/g, "'");
     expect(text).toContain("! todo may now act for a person here with a:read over peer (a ceiling over the person's own keys, never a grant)");
+  });
+
+  it('says a connector may call the address its customer types, in the diff and beside Admit (D-98)', () => {
+    const plain = registry(['a:read']);
+    const row = { provider: 'acme.storage', grants: [] as string[] };
+    const review = permissionReviewOf({ ...plain, connectors: [row] } as never, { ...plain, connectors: [{ ...row, reachesTypedHost: true }] } as never);
+    expect(renderToString(createElement(PermissionDiffView, { review }))).toContain('! acme.storage: may call the server whose address the person connecting types in');
+
+    const shown = (field: object) =>
+      renderToString(
+        createElement(InstallReviewView, {
+          review: {
+            permissions: null, ownerGrants: null, migrations: null, apps: { declared: false, named: [] }, contracts: null, outbound: [], publicRead: null, unreadable: [],
+            connectors: [{ ...row, label: 'Own storage', fields: [{ key: 'endpoint', label: 'Server address', secret: false, ...field }] }],
+            review: { versionId: 'v', digest: 'd'.repeat(64) },
+          } as never,
+        }),
+      );
+    expect(shown({ reaches: true })).toContain('may call the server whose address the person connecting types in');
+    expect(shown({})).not.toContain('may call the server');
   });
 
   it('an empty itemised diff beside a moved digest names the unitemised field', () => {

@@ -17446,6 +17446,10 @@
                                       "maxLength": 41,
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
                                     }
+                                  },
+                                  "reachesTypedHost": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -18053,6 +18057,10 @@
                                       "maxLength": 41,
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
                                     }
+                                  },
+                                  "reachesTypedHost": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [

@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-180 decisions · 97 plan · 83 kernel
+181 decisions · 98 plan · 83 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -94,7 +94,7 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-44](decisions/D-044-native-static-assets-are-an-additive-allow-to-the-hosted-ver.md) | 2026-08-06 | plan | Native static assets are an additive allow to the hosted-vertical sandbox — the bytes are… | #340, #286 |
 | [D-45](decisions/D-045-subject-erasure-is-scoped-to-the-stores-that-exist-the-spine.md) | 2026-08-08 | plan | Subject erasure is scoped to the stores that exist: the spine is redacted,… <br>*restated as K-37* | #37, #493, #40, #36 |
 | [K-37](decisions/K-037-subject-erasure-splits-by-store-tier-1-is-redacted-platform-.md) | 2026-08-08 | kernel | Subject erasure splits by store: Tier 1 is redacted, platform-retained copies are… <br>*restated as D-45* <br>*amended by K-46* | #37, #493, #542, #543, #545 |
-| [D-46](decisions/D-046-a-hosted-vertical-s-outbound-egress-is-a-declared-per-versio.md) | 2026-08-11 | plan | A hosted vertical's outbound egress is a declared per-version allowlist, enforced at the… <br>*amended by D-58* <br>*amended by D-86* <br>*amended by D-91* | #303, #442 |
+| [D-46](decisions/D-046-a-hosted-vertical-s-outbound-egress-is-a-declared-per-versio.md) | 2026-08-11 | plan | A hosted vertical's outbound egress is a declared per-version allowlist, enforced at the… <br>*amended by D-58* <br>*amended by D-86* <br>*amended by D-91* <br>*amended by D-98* | #303, #442 |
 | [D-48](decisions/D-048-the-builder-studio-is-built-as-an-unlisted-internal-tool-fir.md) | 2026-08-15 | plan | The builder studio is built as an unlisted internal tool first |  |
 | [D-49](decisions/D-049-the-studio-s-local-and-hosted-modes-are-one-product-behind-a.md) | 2026-08-15 | plan | The studio's local and hosted modes are one product behind a `Workspace` interface |  |
 | [D-50](decisions/D-050-the-llm-is-pluggable-at-the-generator-seam-and-running-any-p.md) | 2026-08-15 | plan | The LLM is pluggable at the generator seam, and running any provider is a requirement |  |
@@ -191,3 +191,4 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-97](decisions/D-097-a-proof-on-the-deployed-edge-that-needs-a-migration-runs-in-test-with-a-migration-a-person-acknowledges.md) | 2026-12-17 | plan | A proof on the deployed edge that needs a migration runs in TEST, with a migration a person acknowledges | #3466 |
 | [K-82](decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md) | 2026-12-17 | kernel | A scope whose roles are its own effects membership in its own store, with the removal fence beside the role <br>*amends K-22* | #1343 |
 | [K-83](decisions/K-083-a-shared-issuer-runs-better-auth-in-its-stateless-worker-and-its-configuration-object-keeps-configuration-only.md) | 2026-12-17 | kernel | A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only <br>*amends K-71* |  |
+| [D-98](decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md) | 2026-12-19 | plan | A connection may reach the address its customer typed in, for its own calls and no other <br>*amends D-46* | #4846 |
