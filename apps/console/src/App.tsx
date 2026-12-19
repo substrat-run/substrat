@@ -11,7 +11,7 @@ import type { BreadcrumbItem } from './components';
 import { createApi, walkAll } from './lib/api';
 import type { PlatformRuntime } from './lib/cf-links';
 import { useScopeRun } from './lib/use-scope-run';
-import { getSession, signIn, signOut, type StaffSession } from './lib/auth';
+import { getSession, justSignedOut, returnHere, signIn, signOut, type StaffSession } from './lib/auth';
 import { AdminLog } from './views/AdminLog';
 import { Domains } from './views/Domains';
 import { Meters } from './views/Meters';
@@ -156,15 +156,14 @@ export function App() {
   const authed = devMode ? !!actor : !!session;
 
   // Check for an existing staff session on load (session mode only). Signed out →
-  // hand straight off to the IdP (there is no local sign-in page). The one exception
-  // is a failed login round-trip (`?error=auth`), where redirecting again would
-  // loop — that renders the retry card instead.
+  // hand straight off to the IdP (there is no local sign-in page). Two exceptions render
+  // a card and wait for a click: a failed login round-trip (`?error=auth`), where
+  // redirecting again would loop, and a visit right after signing out, which it would undo.
   useEffect(() => {
     if (devMode) return;
     void getSession().then((s) => {
-      if (s === null && new URLSearchParams(window.location.search).get('error') !== 'auth') {
-        const here = `${window.location.pathname}${window.location.search}`;
-        signIn(here !== '/' ? { returnTo: here } : {});
+      if (s === null && new URLSearchParams(window.location.search).get('error') !== 'auth' && !justSignedOut()) {
+        signIn(returnHere());
         return; // session stays undefined → blank page while the browser navigates
       }
       setSession(s);

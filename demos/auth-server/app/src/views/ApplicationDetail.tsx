@@ -193,6 +193,7 @@ function ApplicationHeader({
                 matching "our login stopped working" to a row here starts with it. */}
             <CopyId value={client.client_id} label="client id" />
             {client.disabled ? <Badge status="warning">disabled</Badge> : <Badge status="success">active</Badge>}
+            {client.no_sign_in_method && <Badge status="warning">nobody can sign in</Badge>}
             {!client.builtin && !client.client_secret_set && <span className="tag">public</span>}
             {!client.builtin && client.skip_consent && <span className="tag">no consent screen</span>}
             {!client.builtin && client.enable_end_session && <span className="tag">can sign out</span>}

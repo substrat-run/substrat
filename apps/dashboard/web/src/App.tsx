@@ -2,7 +2,7 @@ import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
@@ -22,7 +22,7 @@ import { StudioApprovals } from './components/StudioApprovals';
 import { NotificationsPopover } from './components/NotificationsPopover';
 import { PromoteDialog } from './components/PromoteDialog';
 import { failureDetail } from './components/RequestIdNote';
-import { SignIn, Interstitial, InviteBlocked } from './views/SignIn';
+import { SignIn, SignedOut, Interstitial, InviteBlocked } from './views/SignIn';
 import { Onboarding } from './views/Onboarding';
 import { Apps } from './views/Apps';
 import { Overview } from './views/Overview';
@@ -475,12 +475,12 @@ export function App() {
       }
 
       // 2. Normal session load. Signed out → hand straight off to the IdP (there is
-      //    no local sign-in page). The one exception is a failed login round-trip
-      //    (`?error=auth`), where redirecting again would loop — that renders the
-      //    retry card instead.
+      //    no local sign-in page). Two exceptions render a card and wait for a click: a
+      //    failed login round-trip (`?error=auth`), where redirecting again would loop, and
+      //    a visit right after signing out, where it would undo the sign-out.
       let m = await api.me();
       if (!live) return;
-      if (m === null && new URLSearchParams(window.location.search).get('error') !== 'auth') {
+      if (m === null && new URLSearchParams(window.location.search).get('error') !== 'auth' && !showsSignedOut()) {
         // After a "use another account" sign-out this asks for the chooser (and returns to a
         // path without the marker), so a plain sign-in never signs the old account back in.
         signIn(signedOutSignIn());
@@ -1082,8 +1082,8 @@ export function App() {
   // Billing's meters key rows by registry id; the catalog holds the team's own and listed names.
   const verticalNames = useMemo(() => new Map(catalog.map((entry) => [entry.slug, entry.name])), [catalog]);
 
-  // Session mode: checking → interstitial; signed out → redirect to the IdP (only a
-  // failed round-trip renders the retry card); signed in but teamless → onboarding
+  // Session mode: checking → interstitial; signed out → redirect to the IdP (a failed
+  // round-trip renders the retry card, a sign-out the signed-out page); signed in but teamless → onboarding
   // (name your first team).
   if (inviteBlock) {
     return (
@@ -1101,7 +1101,7 @@ export function App() {
   if (me === undefined) return <Interstitial />;
   if (me === null) {
     const failed = new URLSearchParams(window.location.search).get('error') === 'auth';
-    return <SignIn error={failed} />;
+    return failed ? <SignIn error /> : <SignedOut onSignIn={() => signIn({ ...signedOutSignIn(), prompt: 'select_account' })} />;
   }
   if (needsOnboarding(me)) {
     // The bubble rides along here too. Someone signed in with no team yet is stuck on
