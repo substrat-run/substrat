@@ -17,7 +17,8 @@ import {
 } from '../lib/api';
 import { DEV_MOCK, MOCK_APP_METRICS, MOCK_APP_OVERLAYS, MOCK_BUSINESS_VOLUMES, MOCK_FLEET_HEALTH, MOCK_TEAM_TRAFFIC } from '../lib/mock';
 import { MOCK_PULSE_MARKERS } from '../lib/mock-pulse';
-import { navigate, obsPath, teamPath } from '../lib/router';
+import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
+import { liveSpans, logsPath, versionDuring } from '../lib/log-links';
 import { dragWindow, type ObsQuery } from '../lib/observability-query';
 import { VERDICTS, compact, duration, errorRate } from '../lib/fleet-rows';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
@@ -75,6 +76,7 @@ const RANGES = [
 interface ChartRead {
   series: TeamTrafficSeries;
   markers: ReleaseMarker[];
+  runsProdHead?: boolean | undefined;
 }
 
 /** Five minutes either side of an instant — the window a marker opens Logs with. */
@@ -127,6 +129,7 @@ export function Pulse({
   const app = scopeId ? apps.find((a) => a.app_scope_id === scopeId) : undefined;
   const [series, setSeries] = useState<TeamTrafficSeries | null>(null);
   const [markers, setMarkers] = useState<ReleaseMarker[]>([]);
+  const [runsProdHead, setRunsProdHead] = useState<boolean | undefined>(undefined);
   const [overlays, setOverlays] = useState<AppOverlays | undefined>(undefined);
   const [overlayError, setOverlayError] = useState(false);
   const [chartError, setChartError] = useState(false);
@@ -145,6 +148,7 @@ export function Pulse({
     // another is the misreading the whole page exists to prevent.
     setSeries(null);
     setMarkers([]);
+    setRunsProdHead(undefined);
     setOverlays(undefined);
     setChartError(false);
     setOverlayError(false);
@@ -152,6 +156,7 @@ export function Pulse({
       setSeries(scopeId ? { ...MOCK_TEAM_TRAFFIC, series: MOCK_TEAM_TRAFFIC.series.filter((s) => s.scopeId === scopeId) } : MOCK_TEAM_TRAFFIC);
       if (scopeId) {
         setMarkers(MOCK_PULSE_MARKERS);
+        setRunsProdHead(true);
         setOverlays(MOCK_APP_OVERLAYS);
       }
       return;
@@ -162,6 +167,7 @@ export function Pulse({
       ? teamApi(teamId).getAppTraffic({ scopeId, hours: String(hours), ...requestWindow }).then((t) => ({
           series: { window: t.window, series: [{ scopeId, buckets: t.buckets }], bucketMinutes: t.bucketMinutes, available: t.available },
           markers: t.markers,
+          runsProdHead: t.runsProdHead,
         }))
       : api.teamTraffic(teamId, { hours, ...requestWindow }).then((s) => ({ series: s, markers: [] }));
     // The overlays ride a second route, started beside the first and never awaited with
@@ -178,6 +184,7 @@ export function Pulse({
         if (!live) return;
         setSeries(r.series);
         setMarkers(r.markers);
+        setRunsProdHead(r.runsProdHead);
       })
       .catch((e) => {
         if (!live) return;
@@ -255,6 +262,13 @@ export function Pulse({
   const shown = applyOverlayPrefs(prefs, markers, overlays);
   const pills = oneApp ? deployPills(shown.markers.filter((m) => m.kind === 'went-live'), window) : [];
   const pushes = oneApp ? shown.markers.filter((m) => m.kind === 'pushed') : [];
+  // A release pill opens the logs for the time that version was live, where this app is known to
+  // run what prod was moved to; else the logs around the go-live, naming no version.
+  const spans = runsProdHead ? liveSpans(markers, window) : [];
+  const openLive = (m: ReleaseMarker) => {
+    const span = spans.find((s) => s.versionId === m.versionId && Date.parse(s.from) === Date.parse(m.at));
+    onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...(span ? { from: span.from, to: span.to, version: versionDuring(spans, span) ?? undefined } : around(m.at)) });
+  };
   const loading = health === undefined || metrics === undefined;
   const stamp = pulseStamp(window.to);
   const range = RANGES.find((r) => Number(r.value) === hours);
@@ -375,7 +389,9 @@ export function Pulse({
               pushes={pushes}
               window={window}
               overlayMarkers={shown.overlays?.markers ?? []}
-              onRelease={(m) => onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...around(m.at) })}
+              onLive={openLive}
+              runsProdHead={runsProdHead === true}
+              onPush={(m) => onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...around(m.at) })}
               onMarker={onMarker}
             />
           )}
@@ -551,26 +567,50 @@ function AppLine({
     };
   }, [row.buckets, series, window.from, window.to]);
   return (
-    <a
+    // A row, not one link: it holds two ways on. The name opens what the row always
+    // opened (as does a click anywhere else in it), and Logs goes to this app's lines.
+    <div
       role="row"
-      href={href}
+      data-app-row
       title={row.why}
-      // A link drags natively, which would swallow the sparkline's own drag-to-zoom.
-      draggable={false}
-      onDragStart={(e) => e.preventDefault()}
       onClick={(e) => {
-        e.preventDefault();
-        onOpen();
+        if (!(e.target as Element).closest('a')) onOpen();
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, alignItems: 'center', padding: '0 16px', height: 48, borderTop: '1px solid var(--border-subtle)', color: 'var(--text-primary)', textDecoration: 'none', cursor: 'pointer', background: hover ? 'var(--surface-hover)' : undefined }}
+      style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, alignItems: 'center', padding: '0 16px', height: 48, borderTop: '1px solid var(--border-subtle)', color: 'var(--text-primary)', cursor: 'pointer', background: hover ? 'var(--surface-hover)' : undefined }}
     >
-      <span role="cell" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <span style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</span>
-        <span title={row.scopeId} style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {row.vertical}
+      <span role="cell" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, paddingRight: 8 }}>
+        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
+          <a
+            href={href}
+            draggable={false}
+            onClick={(e) => {
+              if (!isPlainClick(e)) return;
+              e.preventDefault();
+              onOpen();
+            }}
+            style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'inherit', textDecoration: 'none' }}
+          >
+            {row.name}
+          </a>
+          <span title={row.scopeId} style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {row.vertical}
+          </span>
         </span>
+        <a
+          href={teamPath(logsPath(row.scopeId, window))}
+          aria-label={`Logs for ${row.name}`}
+          draggable={false}
+          onClick={(e) => {
+            if (!isPlainClick(e)) return;
+            e.preventDefault();
+            navigate(logsPath(row.scopeId, window));
+          }}
+          style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, lineHeight: '22px', padding: '0 8px', borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-link)', textDecoration: 'none' }}
+        >
+          Logs
+        </a>
       </span>
       <span role="cell" style={num}>{row.requests === null ? dash(row.unread) : compact(row.requests)}</span>
       <span role="cell" style={{ ...num, color: hot ? 'var(--status-danger-fg)' : 'var(--text-primary)' }}>{rate ?? dash(row.unread)}</span>
@@ -605,7 +645,7 @@ function AppLine({
       <span role="cell" style={{ display: 'flex', justifyContent: 'flex-end' }}>
         {loading ? <span style={{ color: 'var(--text-placeholder)' }}>…</span> : <Badge status={v.status}>{v.label}</Badge>}
       </span>
-    </a>
+    </div>
   );
 }
 
@@ -704,20 +744,24 @@ function DeployStrip({
   pushes,
   window,
   overlayMarkers,
-  onRelease,
+  onLive,
+  runsProdHead,
+  onPush,
   onMarker,
 }: {
   pills: ReturnType<typeof deployPills>;
   pushes: ReleaseMarker[];
   window: { from: string; to: string };
   overlayMarkers: OverlayMarker[];
-  onRelease: (m: ReleaseMarker) => void;
+  onLive: (m: ReleaseMarker) => void;
+  runsProdHead: boolean;
+  onPush: (m: ReleaseMarker) => void;
   onMarker: (m: OverlayMarker) => void;
 }) {
   const rail: Array<{ key: string; x: number; glyph: string; color: string; title: string; go: () => void }> = [
     ...pushes.flatMap((m) => {
       const x = xOf(m.at, window);
-      return x === null ? [] : [{ key: `p:${m.versionId}`, x, glyph: '○', color: 'var(--text-secondary)', title: `${m.version} pushed · ${clock(m.at)} UTC`, go: () => onRelease(m) }];
+      return x === null ? [] : [{ key: `p:${m.versionId}`, x, glyph: '○', color: 'var(--text-secondary)', title: `${m.version} pushed · ${clock(m.at)} UTC`, go: () => onPush(m) }];
     }),
     ...overlayMarkers.flatMap((m, i) => {
       const x = xOf(m.at, window);
@@ -744,8 +788,8 @@ function DeployStrip({
             <button
               key={p.marker.versionId + p.marker.at}
               type="button"
-              title={`${p.marker.version} went live · ${clock(p.marker.at)} UTC — logs around it`}
-              onClick={() => onRelease(p.marker)}
+              title={`${p.marker.version} went live · ${clock(p.marker.at)} UTC — ${runsProdHead ? 'logs for the time it was live' : 'logs around it'}`}
+              onClick={() => onLive(p.marker)}
               style={{
                 position: 'absolute',
                 left: `${(p.x * 100).toFixed(2)}%`,

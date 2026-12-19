@@ -56,6 +56,7 @@ export function mockAppTraffic(window?: { since: string; until: string }): Traff
     ...(window ? { window } : {}),
     buckets,
     markers,
+    runsProdHead: true,
     bucketMinutes,
     available: true,
   };

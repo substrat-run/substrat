@@ -4,7 +4,8 @@ import { api, isApiError, teamApi, type AppOverlays, type TenantMetricsRow, type
 import { DEV_MOCK } from '../lib/mock';
 import type { MetricsState } from '../lib/use-tenant-metrics';
 import { mockAppOverlays, mockAppTraffic, mockSurfaceMetrics } from '../lib/mock-app-traffic';
-import { navigate, obsPath, teamPath } from '../lib/router';
+import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
+import { liveSpans, logsPath, versionDuring } from '../lib/log-links';
 import { dragWindow } from '../lib/observability-query';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
 import {
@@ -138,9 +139,13 @@ export function AppTraffic({
     setRangeError('');
     setStack((s) => [...s, w]);
   };
-  const logsFor = (w: { from: string; to: string }) => obsPath({ app: scopeId, view: 'logs', from: w.from, to: w.to });
-  const openLogs = (w: { from: string; to: string }) => navigate(logsFor(w));
   const whole = window ? { from: window.since, to: window.until } : null;
+  // Each link to the logs names the version that was live for the whole of its period, if one was.
+  const spans = ready?.runsProdHead && whole ? liveSpans(ready.markers, whole) : [];
+  const logsFor = (w: { from: string; to: string }) => logsPath(scopeId, w, versionDuring(spans, w));
+  const openLogs = (w: { from: string; to: string }) => navigate(logsFor(w));
+  // What the card's own Logs link reads: the pinned bar, else everything it shows.
+  const marked = pinBucket && ready && window ? bucketWindow(pinBucket, ready.bucketMinutes, window) : whole;
 
   const plotRect = () => plotBox.current?.querySelector('[data-traffic-plot]')?.getBoundingClientRect();
   // Only the plot takes gestures: a press on a rail glyph is that glyph's click, and
@@ -263,6 +268,21 @@ export function AppTraffic({
               Apply
             </Button>
           </form>
+          {marked && (
+            <a
+              data-logs-link
+              href={teamPath(logsFor(marked))}
+              aria-label={`Logs for ${clockOf(marked.from)}–${clockOf(marked.to)} UTC`}
+              onClick={(e) => {
+                if (!isPlainClick(e)) return;
+                e.preventDefault();
+                openLogs(marked);
+              }}
+              style={{ fontSize: 13, fontWeight: 600, lineHeight: '28px', padding: '0 12px', borderRadius: 'var(--radius-sm)', background: 'var(--action-primary-bg)', color: 'var(--action-primary-text)', textDecoration: 'none', whiteSpace: 'nowrap' }}
+            >
+              {pinBucket ? `Logs ${clockOf(marked.from)}–${clockOf(marked.to)}` : 'Logs'} →
+            </a>
+          )}
         </div>
         {rangeError && (
           <div role="alert" style={{ fontSize: 12, color: 'var(--status-danger-fg)', marginBottom: 6 }}>
@@ -419,7 +439,7 @@ export function AppTraffic({
                   >
                     Unpin
                   </a>
-                  <Button variant="primary" size="sm" onClick={() => openLogs(w)}>
+                  <Button variant="secondary" size="sm" onClick={() => openLogs(w)}>
                     Open logs for this window
                   </Button>
                 </>

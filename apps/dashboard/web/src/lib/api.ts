@@ -3,6 +3,7 @@ import { ApiError as GeneratedApiError, createClient, type AdminLogEntry, type A
 import { ApiError as AccountApiError, createClient as createAccountClient, type AccountView as Me, type OnboardingView as Onboarding, type TeamSummary as Team } from './account-api.generated';
 import { logsIncompleteOf } from '@substrat-run/control-plane-api/browser';
 import { tenantLogsQuery } from './logs-query';
+import { clearRememberedApps } from './last-app';
 import type { LineReadQuery, RequestReadQuery } from './requests';
 import type { CauseChain, DeadLetter, EffectsTree, InvocationEvents, EmittedModel, EventFacetResult, HistoryEntry, Page, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
 
@@ -1027,6 +1028,7 @@ export const connectGithub = async (teamId: string) => {
   window.location.href = (await teamApi(teamId).connectGithub()).url;
 };
 export const signOut = (opts: { returnTo?: string } = {}) => {
+  clearRememberedApps();
   const rt = typeof opts?.returnTo === 'string' ? opts.returnTo : undefined;
   // Always federated: without it the issuer keeps its session, and anyone opening another
   // app that signs in through it on this browser is this person.

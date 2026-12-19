@@ -15413,6 +15413,9 @@
                     },
                     "available": {
                       "type": "boolean"
+                    },
+                    "runsProdHead": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -15830,6 +15833,9 @@
                       "type": "number"
                     },
                     "available": {
+                      "type": "boolean"
+                    },
+                    "runsProdHead": {
                       "type": "boolean"
                     }
                   },
