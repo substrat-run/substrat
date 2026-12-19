@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@substrat-run/contracts';
-import { manualClock } from '@substrat-run/kernel';
+import { manualClock, ulid } from '@substrat-run/kernel';
 import type { ScopeHost, ScopeStub } from '@substrat-run/kernel';
 import {
   answerConversation,
@@ -34,7 +34,7 @@ import {
 } from '../harness/assistant.js';
 import { createModelHost } from '@substrat-run/vertical-host/model';
 import { MockLanguageModelV3 } from 'ai/test';
-import { MODEL_USAGE_KIND, modelUsageLine, isPlatformRequest } from '@substrat-run/contracts';
+import { MODEL_USAGE_KIND, modelUsageLine, isPlatformRequest, platformActorId } from '@substrat-run/contracts';
 import { mountAssistantStatus } from '../harness/assistant-status.js';
 import { ASSISTANT_ERROR_MAX } from '../spec/model.js';
 import { Hono } from 'hono';
@@ -42,6 +42,8 @@ import { fetchArticles, parseLlmsFull, parseLlmsIndex, runIngest } from '../harn
 import { KB_REFRESH_TOKEN_HEADER, mountKbRefresh, readSource } from '../harness/kb-refresh.js';
 import { mountApi } from '../src/routes.js';
 import { HANDED_TO_A_PERSON } from '../src/module.js';
+import { T0_PERM } from '../src/manifest.js';
+import { ROLES } from '../src/provision.js';
 import { mountWidgetSurface } from '../harness/widget-surface.js';
 import { buildHost, seed, signIdentity, type Desk, type World } from '../src/seed.js';
 
@@ -922,6 +924,48 @@ describe('answering a customer', () => {
       attribution: attributionFor(world.substrat),
     });
     expect(line.listUsd).not.toBeNull();
+  });
+
+  it('reports a usage line for the assistants alone, and records the answer either way', async () => {
+    const desk = world.kestrel;
+    const { started } = await posted(desk, 'Who reports what an answer cost?');
+    const run = await platformHost('Yes.', { input: 10, output: 2 }).run({
+      spec: 'anthropic:claude-sonnet-5',
+      prompt: 'Who?',
+      attribution: attributionFor(desk),
+    });
+    const lines = async () =>
+      (await host.listPlatformRequests(desk.tenant, desk.scope)).filter((i) => isPlatformRequest(i) && i.kind === MODEL_USAGE_KIND)
+        .length;
+    const recordAs = async (role: 'admin' | 'agent' | 'assistant' | 'assistantAutonomous', turnId: string) => {
+      const before = await lines();
+      const turn = await (await at(desk, role)).invoke('ticket0/record-answer', {
+        conversationId: started.conversationId,
+        turnId,
+        model: 'anthropic/claude-sonnet-5',
+        body: 'Yes.',
+        inputTokens: 10,
+        outputTokens: 2,
+        citedArticleIds: [],
+        outcome: 'drafted',
+        usage: run.line,
+      });
+      expect(turn).toMatchObject({ id: turnId, outcome: 'drafted' });
+      return (await lines()) - before;
+    };
+    expect(await recordAs('admin', 'usage-admin')).toBe(0);
+    expect(await recordAs('agent', 'usage-agent')).toBe(0);
+    expect(await recordAs('assistantAutonomous', 'usage-autonomous')).toBe(1);
+
+    // A desk installed before the key existed: its stored role lacks it until the reconcile
+    // after the release. The answer still lands, and the seat it already has gains the key.
+    const role = ROLES.find((r) => r.key === 'assistant')!;
+    const before = { ...role, permissions: role.permissions.filter((p) => p !== T0_PERM.usageReport) };
+    const staff = platformActorId.parse(ulid());
+    await host.admin.defineRole(staff, desk.tenant, before);
+    expect(await recordAs('assistant', 'usage-before')).toBe(0);
+    await host.admin.defineRole(staff, desk.tenant, role);
+    expect(await recordAs('assistant', 'usage-after')).toBe(1);
   });
 
   it('a provider the platform holds nothing for falls back to the extractive model, and says so', async () => {

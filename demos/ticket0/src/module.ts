@@ -6677,7 +6677,20 @@ const bound = operationsFor(ticket0Operations)(armedAfterWrites({
     // platform ledger as an intent in THIS transaction — so a turn cannot be metered here
     // without being reported there, and the early return above keeps a replay from
     // reporting it twice. The drain refuses a line attributed to any other scope.
-    if (input.usage) ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
+    //
+    // Its own key, held by the assistants alone. Without it the answer still stands and only
+    // the line is left out: an install gets a new key at its first reconcile after a release,
+    // and a customer's answer must not wait for that.
+    if (input.usage) {
+      if ((await ctx.check(T0_PERM.usageReport)).allowed) {
+        ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
+      } else {
+        ctx.log.warn('usage line for turn {turnId} left out: the caller does not hold {permission}', {
+          turnId: input.turnId,
+          permission: T0_PERM.usageReport,
+        });
+      }
+    }
 
     // The drafted answer is an INTERNAL message. Sending it is `post-public-reply`,
     // and that is a different permission on purpose.
