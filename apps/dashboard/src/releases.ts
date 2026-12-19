@@ -252,6 +252,12 @@ export interface TrafficSeries {
   bucketMinutes: number;
   /** False = the plane cannot bucket; the chart says so rather than drawing silence. */
   available: boolean;
+  /**
+   * True = the app runs what `prod` was last moved to, so prod's history may be read as this
+   * app's. False = it runs something else, or that could not be read: no version may be
+   * named for it. Absent where there is no history at all.
+   */
+  runsProdHead?: boolean;
 }
 
 /** The grid a series is drawn on: the bucket width, and the window's two ends. */
@@ -389,6 +395,8 @@ export function deriveTrafficSeries(input: {
    * and the chart would not draw the line that explains the rollback.
    */
   prodHistory: Array<{ versionId: string; at: string }>;
+  /** What the app's own scope runs today. Absent or null = unread, which claims nothing. */
+  runningVersionId?: string | null;
   hours: number;
   window?: { since: string; until: string };
   /** The window's end — the caller's clock, so the series and its markers agree. */
@@ -420,7 +428,20 @@ export function deriveTrafficSeries(input: {
   }
   markers.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
-  return { ...(input.window ? { window: input.window } : {}), buckets: plotted, markers, bucketMinutes, available: buckets !== null };
+  // The channel says what `prod` ran, not what this app did: one bound to an older version,
+  // or held on an earlier major, runs something else.
+  let head: { versionId: string; at: string } | null = null;
+  for (const h of prodHistory) if (!head || Date.parse(h.at) > Date.parse(head.at)) head = h;
+  const runsProdHead = head ? head.versionId === input.runningVersionId : undefined;
+
+  return {
+    ...(input.window ? { window: input.window } : {}),
+    buckets: plotted,
+    markers,
+    bucketMinutes,
+    available: buckets !== null,
+    ...(runsProdHead === undefined ? {} : { runsProdHead }),
+  };
 }
 
 /** One time bucket of ONE installed app's traffic, as the tenant series read delivers it. */

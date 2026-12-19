@@ -709,6 +709,8 @@ export const trafficSeries = z.object({
   bucketMinutes: z.number(),
   /** False = the plane cannot bucket; the chart says so instead of drawing silence. */
   available: z.boolean(),
+  /** True = the app runs prod's newest version; only then may the history name what it ran. */
+  runsProdHead: z.boolean().optional(),
 });
 
 const flowNode = z.object({

@@ -5492,7 +5492,11 @@ async function appTrafficIn(ctx: TeamContext, appScopeId: string) {
     // request does not walk versions and channels for every vertical the team publishes.
     ownedDeploymentFromCp(cp, appRow.vertical_slug).catch(() => null),
   ]);
-  const prodHistory = deployment ? await cp.channelHistory(deployment.slug, 'prod') : [];
+  const [prodHistory, runningVersionId] = await Promise.all([
+    deployment ? cp.channelHistory(deployment.slug, 'prod') : [],
+    // Unread is null: the chart then names no version rather than failing.
+    deployment ? cp.runningVersionId(scopeId.parse(appRow.app_scope_id)).catch(() => null) : null,
+  ]);
   const releases = deployment
     ? deriveReleases({ deployment, prodHistory, scopes: [], failures: [], metrics: null }).releases
     : [];
@@ -5514,6 +5518,7 @@ async function appTrafficIn(ctx: TeamContext, appScopeId: string) {
         })) ?? null,
       releases,
       prodHistory,
+      runningVersionId,
       hours,
       window,
       now: new Date(),

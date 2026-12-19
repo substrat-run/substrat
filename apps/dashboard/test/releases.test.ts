@@ -236,6 +236,18 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
     expect(series.markers[0]!.at < series.markers[1]!.at).toBe(true);
   });
 
+  it('says prod’s history is the app’s only while the app runs what prod was last moved to', () => {
+    const releases = releasesOf();
+    const series = (runningVersionId: string | null) =>
+      deriveTrafficSeries({ hours: 72, now, releases, prodHistory: history(), runningVersionId, buckets: [] });
+    expect(series(V2).runsProdHead).toBe(true);
+    // Something else than prod's newest, or unread: no claim, and the go-lives are still marked.
+    for (const other of [V1, null]) {
+      expect(series(other).runsProdHead).toBe(false);
+      expect(series(other).markers).toEqual(series(V2).markers);
+    }
+  });
+
   it('draws EVERY go-live of a rolled-back version, not just the newest one', () => {
     // v2 live at 08:00, rolled back to v1 at 09:00, v2 again at 10:00 — three lines.
     // `ReleaseRow.wentLiveAt` collapses to the newest instant per version, so reading

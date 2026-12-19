@@ -141,7 +141,7 @@ export function AppTraffic({
   };
   const whole = window ? { from: window.since, to: window.until } : null;
   // Each link to the logs names the version that was live for the whole of its period, if one was.
-  const spans = ready && whole ? liveSpans(ready.markers, whole) : [];
+  const spans = ready?.runsProdHead && whole ? liveSpans(ready.markers, whole) : [];
   const logsFor = (w: { from: string; to: string }) => logsPath(scopeId, w, versionDuring(spans, w));
   const openLogs = (w: { from: string; to: string }) => navigate(logsFor(w));
   // What the card's own Logs link reads: the pinned bar, else everything it shows.

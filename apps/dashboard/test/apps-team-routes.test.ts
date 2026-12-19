@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { migrationDigestOf, PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
@@ -191,6 +191,38 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
       expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active', verticalVersionId: version });
     },
   );
+
+  it('names prod’s versions for an install only while it runs what prod was last moved to', async () => {
+    const slug = 'first/desk';
+    await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+    const release = async (version: string) => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: slug, version, manifestDigest: `m-${id}`, permissionDigest: 'p', deploymentRef: null,
+        migrationDigest: await migrationDigestOf({ doClasses: [], migrations: [] }), manifestJson: JSON.stringify({ migrations: [] }),
+      });
+      await host.admin.admitVersion(staff, id);
+      await host.admin.promoteVersion(staff, slug, 'prod', id);
+      return id;
+    };
+    const older = await release('1.0.0');
+    const newest = await release('1.1.0');
+    const at = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
+    await host.admin.activateScope(staff, tenant, at);
+    await dash.invoke('dashboard/provision-app', { appScopeId: at, verticalSlug: slug, name: 'Desk' });
+    const traffic = async () => {
+      const res = await get(`/api/teams/${tenant}/apps/${at}/traffic`);
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as { runsProdHead?: boolean; markers: Array<{ kind: string }> };
+    };
+    await host.admin.bindScopeVersion(staff, tenant, at, older);
+    const pinned = await traffic();
+    expect(pinned.runsProdHead).toBe(false);
+    expect(pinned.markers.filter((m) => m.kind === 'went-live')).toHaveLength(2);
+    await host.admin.bindScopeVersion(staff, tenant, at, newest);
+    expect((await traffic()).runsProdHead).toBe(true);
+  });
 
   it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {
     // A finished install: active, and bound to the version its install pinned.

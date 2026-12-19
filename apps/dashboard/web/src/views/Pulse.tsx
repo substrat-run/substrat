@@ -76,6 +76,7 @@ const RANGES = [
 interface ChartRead {
   series: TeamTrafficSeries;
   markers: ReleaseMarker[];
+  runsProdHead?: boolean | undefined;
 }
 
 /** Five minutes either side of an instant — the window a marker opens Logs with. */
@@ -128,6 +129,7 @@ export function Pulse({
   const app = scopeId ? apps.find((a) => a.app_scope_id === scopeId) : undefined;
   const [series, setSeries] = useState<TeamTrafficSeries | null>(null);
   const [markers, setMarkers] = useState<ReleaseMarker[]>([]);
+  const [runsProdHead, setRunsProdHead] = useState<boolean | undefined>(undefined);
   const [overlays, setOverlays] = useState<AppOverlays | undefined>(undefined);
   const [overlayError, setOverlayError] = useState(false);
   const [chartError, setChartError] = useState(false);
@@ -146,6 +148,7 @@ export function Pulse({
     // another is the misreading the whole page exists to prevent.
     setSeries(null);
     setMarkers([]);
+    setRunsProdHead(undefined);
     setOverlays(undefined);
     setChartError(false);
     setOverlayError(false);
@@ -153,6 +156,7 @@ export function Pulse({
       setSeries(scopeId ? { ...MOCK_TEAM_TRAFFIC, series: MOCK_TEAM_TRAFFIC.series.filter((s) => s.scopeId === scopeId) } : MOCK_TEAM_TRAFFIC);
       if (scopeId) {
         setMarkers(MOCK_PULSE_MARKERS);
+        setRunsProdHead(true);
         setOverlays(MOCK_APP_OVERLAYS);
       }
       return;
@@ -163,6 +167,7 @@ export function Pulse({
       ? teamApi(teamId).getAppTraffic({ scopeId, hours: String(hours), ...requestWindow }).then((t) => ({
           series: { window: t.window, series: [{ scopeId, buckets: t.buckets }], bucketMinutes: t.bucketMinutes, available: t.available },
           markers: t.markers,
+          runsProdHead: t.runsProdHead,
         }))
       : api.teamTraffic(teamId, { hours, ...requestWindow }).then((s) => ({ series: s, markers: [] }));
     // The overlays ride a second route, started beside the first and never awaited with
@@ -179,6 +184,7 @@ export function Pulse({
         if (!live) return;
         setSeries(r.series);
         setMarkers(r.markers);
+        setRunsProdHead(r.runsProdHead);
       })
       .catch((e) => {
         if (!live) return;
@@ -256,8 +262,9 @@ export function Pulse({
   const shown = applyOverlayPrefs(prefs, markers, overlays);
   const pills = oneApp ? deployPills(shown.markers.filter((m) => m.kind === 'went-live'), window) : [];
   const pushes = oneApp ? shown.markers.filter((m) => m.kind === 'pushed') : [];
-  // A release pill opens the logs for the time that version was live.
-  const spans = liveSpans(markers, window);
+  // A release pill opens the logs for the time that version was live, where this app is known to
+  // run what prod was moved to; else the logs around the go-live, naming no version.
+  const spans = runsProdHead ? liveSpans(markers, window) : [];
   const openLive = (m: ReleaseMarker) => {
     const span = spans.find((s) => s.versionId === m.versionId && Date.parse(s.from) === Date.parse(m.at));
     onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...(span ? { from: span.from, to: span.to, version: versionDuring(spans, span) ?? undefined } : around(m.at)) });
@@ -383,6 +390,7 @@ export function Pulse({
               window={window}
               overlayMarkers={shown.overlays?.markers ?? []}
               onLive={openLive}
+              runsProdHead={runsProdHead === true}
               onPush={(m) => onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...around(m.at) })}
               onMarker={onMarker}
             />
@@ -737,6 +745,7 @@ function DeployStrip({
   window,
   overlayMarkers,
   onLive,
+  runsProdHead,
   onPush,
   onMarker,
 }: {
@@ -745,6 +754,7 @@ function DeployStrip({
   window: { from: string; to: string };
   overlayMarkers: OverlayMarker[];
   onLive: (m: ReleaseMarker) => void;
+  runsProdHead: boolean;
   onPush: (m: ReleaseMarker) => void;
   onMarker: (m: OverlayMarker) => void;
 }) {
@@ -778,7 +788,7 @@ function DeployStrip({
             <button
               key={p.marker.versionId + p.marker.at}
               type="button"
-              title={`${p.marker.version} went live · ${clock(p.marker.at)} UTC — logs for the time it was live`}
+              title={`${p.marker.version} went live · ${clock(p.marker.at)} UTC — ${runsProdHead ? 'logs for the time it was live' : 'logs around it'}`}
               onClick={() => onLive(p.marker)}
               style={{
                 position: 'absolute',

@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTraffic } from '../src/views/AppTraffic';
 import { Observability } from '../src/views/Observability';
+import { Pulse } from '../src/views/Pulse';
 import { api, signOut, teamApi, type AppRow, type TrafficSeries } from '../src/lib/api';
 import { ApiError as GeneratedApiError } from '../src/lib/api.generated';
 import { LAST_APP_KEY, forgetApp, rememberApp, rememberedApp } from '../src/lib/last-app';
@@ -42,11 +43,16 @@ describe('which version a period names', () => {
   });
 });
 
-it('the traffic card links to the logs of what it shows, and names the version of a pinned bar', async () => {
+it.each([
+  [true, '1.1.0'],
+  // Pinned or held elsewhere, the app did not run what prod's history says.
+  [false, undefined],
+])('the traffic card links to the logs of what it shows, where the app runs prod’s latest: %s, a pinned bar names %s', async (runsProdHead, named) => {
   const series: TrafficSeries = {
     window: { since: at(0), until: at(24) },
     buckets: Array.from({ length: 24 }, (_, i) => ({ start: at(i), requests: 10, errors: 0, green: 10, yellow: 0 })),
     markers: [goLive(6, '1.1.0')],
+    runsProdHead,
     bucketMinutes: 60,
     available: true,
   };
@@ -61,7 +67,29 @@ it('the traffic card links to the logs of what it shows, and names the version o
   act(() => {
     container.querySelectorAll('[data-traffic-plot] [role="button"]')[7]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
-  expect(Object.fromEntries(query())).toEqual({ app: 'app-a', view: 'logs', from: at(7), to: at(8), version: '1.1.0' });
+  expect(Object.fromEntries(query())).toEqual({ app: 'app-a', view: 'logs', from: at(7), to: at(8), ...(named ? { version: named } : {}) });
+});
+
+it.each([
+  [true, { from: at(6), to: at(24), version: '1.1.0' }],
+  // Not known to run prod's latest: the five minutes either side of the go-live, and no version.
+  [false, { from: at(6 - 1 / 12), to: at(6 + 1 / 12) }],
+])('a release pill on the overview, where the app runs prod’s latest: %s', async (runsProdHead, opened) => {
+  vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ buckets: [], markers: [goLive(6, '1.1.0')], runsProdHead, bucketMinutes: 60, available: true });
+  vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockResolvedValue({ markers: [], spans: [], truncated: false });
+  vi.spyOn(api, 'connectorCalls').mockResolvedValue({ available: true, buckets: [] });
+  vi.spyOn(api, 'businessVolumes').mockRejectedValue(new Error('unavailable'));
+  vi.spyOn(api, 'fleetHealth').mockResolvedValue({ rows: [] });
+  vi.spyOn(api, 'appMetrics').mockResolvedValue({ available: true, cap: null, rows: [] });
+  vi.spyOn(api, 'appSchedules').mockRejectedValue(new Error('unavailable'));
+  const onNav = vi.fn();
+  await act(async () =>
+    root.render(
+      <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={{ from: at(0), to: at(24) }} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={onNav} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
+    ),
+  );
+  act(() => container.querySelector<HTMLButtonElement>('button[title^="1.1.0 went live"]')!.click());
+  expect(onNav.mock.lastCall![0]).toEqual({ app: 'app-a', view: 'logs', ...opened });
 });
 
 const windowQuery = `from=${at(6)}&to=${at(8)}`;
