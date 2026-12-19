@@ -439,7 +439,7 @@ export function AppTraffic({
                   >
                     Unpin
                   </a>
-                  <Button variant="primary" size="sm" onClick={() => openLogs(w)}>
+                  <Button variant="secondary" size="sm" onClick={() => openLogs(w)}>
                     Open logs for this window
                   </Button>
                 </>
