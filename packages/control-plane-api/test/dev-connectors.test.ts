@@ -153,7 +153,7 @@ describe('a local run of a vertical-defined connector', () => {
     const platform = platformFor([]);
 
     await expect(platform.connect({ tenantId: t, scopeId: a, provider: PROVIDER, secret: { token: 't0k' } })).rejects.toThrow(
-      /refused the credential: box answered 403/,
+      /was not made: the platform refused this app's request to 'box\.example' before it was sent/,
     );
     expect(sent).toEqual([]);
     expect(await host.admin.listConnections(staff, { tenantId: t })).toEqual([]);

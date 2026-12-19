@@ -328,14 +328,15 @@ export function connectCredentialUrl(
 /**
  * Why the form stored nothing, as the `?error=` slug it returns to the vertical with (when the
  * request named a return URL that checks out), or the page it renders. The consent page's five,
- * plus `connect_credential_refused`: the provider refused what was typed, and nothing was stored.
+ * plus `connect_credential_refused`: the check of what was typed did not pass, and nothing was
+ * stored. The provider refused it, or the platform refused the request that asks it (#4846).
  */
 export const connectCredentialRefusal = z.enum([...connectRequestRefusal.options, 'connect_credential_refused']);
 export type ConnectCredentialRefusal = z.infer<typeof connectCredentialRefusal>;
 
 /** The credential typed into the platform's form was stored. Never the value. */
 export const CONNECTION_CREDENTIAL_STORED = 'connection.credential-stored';
-/** Nothing was stored: the provider refused it, the request expired, or the platform refused the request. */
+/** Nothing was stored: its check did not pass, the request expired, or the platform refused the request. */
 export const CONNECTION_CREDENTIAL_REFUSED = 'connection.credential-refused';
 
 /**

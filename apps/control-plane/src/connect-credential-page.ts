@@ -43,9 +43,10 @@ const COPY: Record<ConnectCredentialRefusal, { title: string; body: string }> = 
     title: 'The connection could not be made',
     body: 'Something went wrong. Go back to the app and press Connect again.',
   },
+  // The provider may have refused the key, or never have been asked (#4846), and this page is not told which.
   connect_credential_refused: {
-    title: 'The provider did not accept this key',
-    body: 'Nothing was stored. Check the key in the provider’s own settings, then go back to the app and press Connect again.',
+    title: 'The check of what you typed did not pass',
+    body: 'Nothing was stored. Go back to the app and press Connect again. If it fails again with the right key, contact whoever runs the app: it may not be allowed to reach the provider.',
   },
 };
 

@@ -239,7 +239,7 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
     async connect({ tenantId, scopeId, provider, secret, label, externalAccountRef }) {
       const driver = driverOf(provider);
       const probe = await driver.probeCandidate(tenantId, secret);
-      if (!probe.ok) throw new Error(`the ${provider} connector refused the credential: ${probe.error ?? 'its probe did not pass'}`);
+      if (!probe.ok) throw new Error(`the ${provider} connection was not made: ${probe.error ?? 'its probe did not pass'}`);
       // A platform connector's connection is keyed on the account, and its probe says whose the credential is.
       if (platformConnectors.has(provider) && externalAccountRef !== undefined && probe.accountRef && probe.accountRef !== externalAccountRef) {
         throw new Error(`this credential belongs to ${provider} account ${probe.accountRef}, not ${externalAccountRef}; nothing was stored`);
