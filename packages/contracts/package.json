@@ -77,6 +77,10 @@
       "types": "./dist/assistant-stream.d.ts",
       "default": "./dist/assistant-stream.js"
     },
+    "./assistant-turn": {
+      "types": "./dist/assistant-turn.d.ts",
+      "default": "./dist/assistant-turn.js"
+    },
     "./auth-diagnostics": {
       "types": "./dist/auth-diagnostics.d.ts",
       "default": "./dist/auth-diagnostics.js"

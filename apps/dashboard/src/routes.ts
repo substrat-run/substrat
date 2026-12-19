@@ -100,7 +100,7 @@ import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser'
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { logOutputDrift } from './output-drift.js';
 import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, installStep, memberRow } from './rows.js';
-import { ASK_TURN_MAX, ASK_TURNS_MAX } from './ask.js';
+import { ASK_TURN_MAX, ASK_TURNS_MAX } from '@substrat-run/contracts/assistant-turn';
 
 // The rows the module shares, declared where module code may import them (`rows.ts`); the
 // browser client's schemas are read off this file's exports, so they stay exported here.
