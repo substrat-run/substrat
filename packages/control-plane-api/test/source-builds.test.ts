@@ -81,7 +81,7 @@ describe('platform source releases', () => {
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
   });
 
-  it('warns a push whose app allocates over 60 MB while it starts, and publishes it all the same', async () => {
+  it('warns a push whose app holds over 60 MB of heap once loaded, and publishes it all the same', async () => {
     let startupHeapMB: unknown;
     const service = sourceBuildService({
       async fetch(request) {
@@ -102,7 +102,7 @@ describe('platform source releases', () => {
       expect(response.status, await response.clone().text()).toBe(201);
       return ((await response.json()) as { warnings?: string[] }).warnings;
     };
-    expect(await warningsAt(77.4)).toEqual([expect.stringMatching(/allocates 77 MB of memory while it starts.*10021.*first use/)]);
+    expect(await warningsAt(77.4)).toEqual([expect.stringMatching(/holds 77 MB of JavaScript heap once it is loaded.*10021.*first use/)]);
     expect(await warningsAt(60)).toBeUndefined();
     // A builder that measured nothing, or answered something that is no size, costs no release.
     expect(await warningsAt(undefined)).toBeUndefined();

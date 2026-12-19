@@ -217,7 +217,7 @@ export const sourceBuildResult = z.object({
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   dataLoss: sourceDataLossCheck,
   /**
-   * What the app's startup allocates, in MB, when the build could measure it. It only feeds a warning,
+   * The heap the app's module scope leaves after a collection, in MB, when the build could measure it. It only feeds a warning,
    * so a value that is no size is read as none and never refuses the release.
    */
   startupHeapMB: z.number().positive().optional().catch(undefined),

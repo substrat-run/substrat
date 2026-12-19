@@ -28,7 +28,7 @@ export interface ReleasePart {
 export interface ReleaseIndex {
 	parts: ReleasePart[];
 	dataLoss: unknown;
-	/** What the app's startup allocates, when the build could measure it. */
+	/** The heap the app's module scope leaves, in MB, when the build could measure it. */
 	startupHeapMB?: unknown;
 }
 

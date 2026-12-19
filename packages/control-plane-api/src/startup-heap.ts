@@ -9,7 +9,7 @@ export const STARTUP_HEAP_WARN_MB = 60;
 export function startupHeapWarning(heapMB: number | undefined): string | null {
   if (heapMB === undefined || heapMB <= STARTUP_HEAP_WARN_MB) return null;
   return (
-    `this app allocates ${Math.round(heapMB)} MB of memory while it starts. Over ${STARTUP_HEAP_WARN_MB} MB, Cloudflare may ` +
+    `this app's code holds ${Math.round(heapMB)} MB of JavaScript heap once it is loaded. Over ${STARTUP_HEAP_WARN_MB} MB, Cloudflare may ` +
     'refuse it because starting takes too much processor time (error 10021). Build large schemas and tables on first ' +
     'use instead of at import, and bundle one copy of each library'
   );

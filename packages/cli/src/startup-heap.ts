@@ -3,7 +3,8 @@
  *
  * Cloudflare refuses a Worker whose startup takes too much processor time (validation 10021). That
  * time is not steady enough to judge a bundle by, but what drives it is what the module scope
- * allocates, and that reads the same in every run. The bundle is imported once, in a process of its
+ * allocates, and what it leaves on the heap after a collection reads the same in every run. That leaves
+ * out what it let go of on the way, and `ArrayBuffer` bytes. The bundle is imported once, in a process of its
  * own with an empty environment and each `cloudflare:*` import answered by a stub. The platform's
  * build measures a pushed app this way, and `tools/worker-startup.mjs` this repo's own workers.
  */

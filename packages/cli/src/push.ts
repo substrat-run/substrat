@@ -1959,7 +1959,7 @@ export interface PushOptions {
    * --require-data-loss-check. A refusal by the fence itself refuses every push regardless.
    */
   requireDataLossCheck?: boolean;
-  /** Measure what the built worker's startup allocates, beside the rest of the build. The platform's build asks for it. */
+  /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
   measureStartup?: boolean;
   /**
    * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
