@@ -102,6 +102,7 @@ export function VersionBand({
     e.preventDefault();
     buttons[to].focus();
   };
+  if (boxes.length === 0) return null;
   return (
     <div data-version-band role="group" aria-label="Versions that ran" onKeyDown={onKey} style={{ position: 'relative', height: 28 }}>
       {boxes.map((b, i) => {
@@ -184,13 +185,13 @@ export function PushBars({ pushes, buckets, bucketMinutes, window }: { pushes: s
 
 /** What the band's marks mean, on the screen rather than in a tooltip. */
 export function BandCaption({ boxes, pushes }: { boxes: BandBox[]; pushes: boolean }) {
-  const grouped = boxes.some((b) => b.spans.length > 1);
-  return (
-    <p style={{ margin: '0 0 4px', fontSize: 11.5, color: 'var(--text-tertiary)' }}>
-      Version that ran{grouped ? ' · a dashed box holds several close together' : ''}
-      {pushes ? ' · small bars are pushes' : ''}
-    </p>
-  );
+  const words = [
+    // Nothing is claimed about versions where the band has none to show.
+    ...(boxes.length ? ['Version that ran'] : []),
+    ...(boxes.some((b) => b.spans.length > 1) ? ['a dashed box holds several close together'] : []),
+    ...(pushes ? ['small bars are pushes'] : []),
+  ].join(' · ');
+  return <p style={{ margin: '0 0 4px', fontSize: 11.5, color: 'var(--text-tertiary)' }}>{words.charAt(0).toUpperCase() + words.slice(1)}</p>;
 }
 
 const logsLink = (path: string) => ({

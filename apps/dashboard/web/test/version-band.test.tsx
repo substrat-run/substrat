@@ -114,6 +114,14 @@ describe('the version band', () => {
     expect(panel()).toBeNull();
   });
 
+  it('draws no band, and names no version, where nothing had gone live', async () => {
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, markers: [series.markers[0]!], liveAtStart: undefined });
+    await card();
+    expect(container.querySelector('[data-push-bars]')).not.toBeNull();
+    expect(container.querySelector('[data-version-band]')).toBeNull();
+    expect(container.textContent).not.toContain('Version that ran');
+  });
+
   it('gives a phone no band: the periods are stepped through under the chart', async () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('max-width'), addEventListener: () => {}, removeEventListener: () => {} }));
     await card();
