@@ -176,16 +176,51 @@ describe('POST /assistant/ask', () => {
     expect(JSON.stringify(await host.admin.listOpsFailures(staff, {}))).not.toContain('Why is');
   });
 
-  it('follows only a cursor a read of the same question returned', async () => {
-    const model = scripted([['list_tenants', { cursor: 'Anna' }]]);
-    await ask(apiFor(model.assistant), 'Is Anna away?');
-    expect(model.outputs).toEqual([{ error: 'that cursor is not one an earlier read returned' }]);
-    expect(JSON.stringify(await host.admin.accessLog(staff, {}))).not.toContain('Anna');
+  it('stores and logs no word of a question, whichever argument or error the model puts it in', async () => {
+    // A word that is a valid slug and a valid provider, so a shape alone lets it through.
+    const MARKER = 'zebrafish';
+    const lines = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    const reached: string[] = [];
+    const valid: Record<string, unknown> = { tenantId: acme, scopeId: scopeId.parse(ulid()) };
+    const copying: StaffAssistant = {
+      ...scripted([]).assistant,
+      run: async ({ tools }) => {
+        const [name, field, value] = turn;
+        const shape = (ASSISTANT_READS[name].input as z.ZodObject).shape;
+        const required = Object.fromEntries(Object.entries(shape).filter(([k, v]) => k in valid && !(v as z.ZodType).safeParse(undefined).success).map(([k]) => [k, valid[k]]));
+        // As the model host does: what the schema refuses never reaches the tool.
+        const parsed = tools[name]!.input.safeParse({ ...required, [field]: value });
+        if (parsed.success) reached.push(`${name}.${field}`), await tools[name]!.execute(parsed.data);
+        throw new Error(`the provider refused: "${value}"`);
+      },
+    };
+    const app = apiFor(copying);
+    let turn!: readonly [AssistantReadName, string, string];
+    for (const name of Object.keys(ASSISTANT_READS) as AssistantReadName[]) {
+      for (const field of Object.keys((ASSISTANT_READS[name].input as z.ZodObject).shape)) {
+        for (const value of [MARKER, `${MARKER}/${MARKER}`, `Why ${MARKER}?`]) {
+          turn = [name, field, value];
+          expect((await ask(app, `Is ${value} well?`)).status).toBe(200);
+        }
+      }
+    }
+    // Not vacuous: these are the arguments a word does parse as.
+    expect([...new Set(reached.map((f) => f.split('.')[1]))].sort()).toEqual(['cursor', 'provider', 'slug', 'vertical']);
+    const stored = [await host.admin.accessLog(staff, { limit: 1000 }), await host.admin.listOpsFailures(staff, {}), await host.admin.auditLog(staff)];
+    expect(JSON.stringify([stored, lines.flatMap((l) => l.mock.calls)], (_k, v) => (v instanceof Error ? `${v.message} ${v.stack}` : v))).not.toContain(MARKER);
+  });
 
+  it('takes a slug or a cursor once a read of the same question has returned it', async () => {
     const listTenants = vi.fn(async (_actor: unknown, page: { cursor?: string }) => (page.cursor ? [] : [{ id: acme, slug: 'acme', name: 'Acme', status: 'active' }]));
-    const next = scripted([['list_tenants', { limit: 1 }], ['list_tenants', { limit: 1, cursor: acme }]]);
-    await ask(apiFor(next.assistant, withAdmin({ listTenants: listTenants as never })), 'Which tenants?');
-    expect(next.outputs).toEqual([expect.objectContaining({ nextCursor: acme }), expect.objectContaining({ entries: [] })]);
+    const model = scripted([['list_failures', { vertical: 'acme/desk' }], ['list_failures', {}], ['list_failures', { vertical: 'acme/desk' }], ['list_tenants', { limit: 1 }], ['list_tenants', { limit: 1, cursor: acme }]]);
+    const turn = await turnOf(await ask(apiFor(model.assistant, withAdmin({ listTenants: listTenants as never })), 'How is acme/desk?'));
+    expect(model.outputs).toEqual([
+      { error: 'no earlier read of this question returned that vertical; look it up first' },
+      ...[1, 2].map(() => expect.objectContaining({ entries: [expect.objectContaining({ vertical: 'acme/desk' })] })),
+      expect.objectContaining({ nextCursor: acme }),
+      expect.objectContaining({ entries: [] }),
+    ]);
+    expect(turn.answer).toBe('Acme had one failure today.');
   });
 
   it('asks no model when the question cannot be put on record', async () => {
@@ -450,10 +485,10 @@ describe('the assistant’s reads', () => {
     }
   });
 
-  it('take no free text: a phrase is refused as any argument but a cursor, and so is a path', () => {
+  it('refuse a phrase or a path as any argument but a cursor', () => {
     for (const name of names) {
       const fields = Object.keys((ASSISTANT_READS[name].input as z.ZodObject).shape).filter((f) => f !== 'cursor');
-      for (const value of ['Why is Anna away', `../../tenants/${T}/scopes/${S}/tables/users`, 'x&tenantId=someone-else', '..']) {
+      for (const value of ['Why is Anna away', `../../tenants/${T}/scopes/${S}/tables/users`, 'x&tenantId=someone-else', '.', '..']) {
         const refused = ASSISTANT_READS[name].input.safeParse(Object.fromEntries(fields.map((f) => [f, value])));
         // `slug` and every other field at once: each is refused on its own account.
         expect([name, [...new Set(refused.error?.issues.map((i) => i.path[0]) ?? [])].sort()]).toEqual([name, [...fields].sort()]);

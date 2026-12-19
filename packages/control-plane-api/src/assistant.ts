@@ -68,9 +68,10 @@ import {
  * - **Only a path comes out of a tool's input**, as `encodeURIComponent`'d segments and query values
  *   of a path this file wrote. An argument is text the model may have read out of a tenant's failure
  *   message, so it must not be able to reach a route that is not on the list.
- * - **No argument is free text**: an id, a slug, a date, a word off a list, or a cursor an earlier read
- *   returned. The access log keeps what a read was narrowed by, and the question's words are kept
- *   nowhere, so a phrase the model copied out of the question must not parse as a filter.
+ * - **No word the model writes is stored.** The access log keeps what a read was narrowed by, and the
+ *   question's words are kept nowhere. So an argument is an id, a number, a date or a word off a closed
+ *   list, or it is a value an earlier read of the same question returned (`LOOKED_UP`): a slug's shape
+ *   admits any word. An error is logged by its kind, since its message may quote what was sent.
  * - **A read that failed is told by this code, not by the model** (`settledAnswer`): an answer with
  *   no read behind it, or with one that failed, says so whatever the model wrote.
  *
@@ -161,6 +162,7 @@ export const ASSISTANT_SYSTEM = [
   'You read the platform’s operational records through the tools, as the person asking, and you have no way to change anything. Look things up before answering, and say plainly when the tools do not show the answer. Never guess a name, a number or a cause.',
   'You cannot read what tenants keep in their apps: no table rows, events, logs, exports, members or credentials. When a question needs those, say that you cannot read them.',
   'Most reads about one scope take its tenantId and scopeId: list_scopes has them. Reads about an app take its slug: list_apps has them. A field or input named `vertical` is an app’s slug: say app, never that word.',
+  'An app’s slug, a provider or a cursor you pass must be one a tool has returned for this question, so look it up first: list_apps has the slugs, connection_health the providers.',
   'A list is one page: when nextCursor is there, more records follow. A tool output marked "truncated" was cut to fit: say the list may be longer. A field that is missing has no value.',
   'Say whose side a problem is on when the evidence shows it: a tenant’s app or configuration, the platform, or a supplier (an upstream service).',
   'Answer in a few plain sentences, in the language of the question. No markdown, no lists, no headings, no links: the console links the pages itself.',
@@ -268,6 +270,8 @@ const ofTenant = { tenantId: tenantIdSchema.optional() };
 const ofScope = { ...ofTenant, scopeId: scopeIdSchema.optional() };
 const vertical = verticalSlug.max(200);
 const scopeRef = z.object({ tenantId: tenantIdSchema, scopeId: scopeIdSchema });
+/** The arguments whose shape admits any word, so each must be a value this question's reads returned. */
+const LOOKED_UP = ['slug', 'vertical', 'provider', 'cursor'] as const;
 
 interface AssistantRead<S extends z.ZodType> {
   readonly description: string;
@@ -393,6 +397,15 @@ const NOT_CORRECTABLE: readonly string[] = [ASSISTANT_READ_FAILED, ASSISTANT_REA
 
 class AssistantTimeout extends Error {}
 
+/** An error as it is logged: what kind, never its message. */
+const kindOf = (e: unknown) => ({ error: e instanceof Error ? e.name : typeof e, status: (e as { statusCode?: unknown } | null)?.statusCode });
+
+/** Every string in a read's answer, whole. */
+function* stringsIn(value: unknown): Generator<string> {
+  if (typeof value === 'string') yield value;
+  else if (value !== null && typeof value === 'object') for (const v of Object.values(value)) yield* stringsIn(v);
+}
+
 /** What a read was about: the ids its arguments name. */
 const subjectOf = (input: unknown): string => {
   const { tenantId, scopeId, slug, vertical } = (input ?? {}) as Record<string, unknown>;
@@ -457,24 +470,24 @@ export async function answerQuestion(deps: {
   const timeoutMs = deps.timeoutMs ?? ASSISTANT_TIMEOUT_MS;
   const reads = { made: 0, refused: 0, failed: 0 };
   let over = false;
-  /** The cursors this question's reads returned: the one argument with no shape of its own to hold it to. */
-  const cursors = new Set<string>();
+  /** What this question's reads returned. */
+  const returned = new Set<string>();
 
   /** One read, as the caller, in the words the model is given. */
-  const look = async (tool: string, path: string, cursor: string | undefined, shown: (answer: unknown) => unknown): Promise<unknown> => {
+  const look = async (tool: string, input: Readonly<Record<string, unknown>>, read: AssistantRead<z.ZodType>): Promise<unknown> => {
     if (over || reads.made >= ASSISTANT_MAX_READS) return { error: ASSISTANT_READS_SPENT };
     reads.made += 1;
     const failed = (error: string) => {
       reads.failed += 1;
       return { error };
     };
-    if (cursor !== undefined && !cursors.has(cursor)) return failed('that cursor is not one an earlier read returned');
+    const unknown = LOOKED_UP.find((k) => input[k] !== undefined && !returned.has(String(input[k])));
+    if (unknown) return failed(`no earlier read of this question returned that ${unknown}; look it up first`);
     try {
-      const res = await deps.send(path);
+      const res = await deps.send(read.path(input));
       if (res.ok) {
-        const answer = fitRead(shapeForModel(shown(await res.json())));
-        const next = (answer as { nextCursor?: unknown } | null)?.nextCursor;
-        if (typeof next === 'string') cursors.add(next);
+        const answer = fitRead(shapeForModel(read.shown(await res.json())));
+        for (const value of stringsIn(answer)) returned.add(value);
         return answer;
       }
       if (res.status === 401 || res.status === 403) {
@@ -490,14 +503,14 @@ export async function answerQuestion(deps: {
       // The platform's failure, and its message is the platform's: the route has recorded it.
       console.warn('assistant.read.failed', { tool, status: res.status });
     } catch (e) {
-      console.warn('assistant.read.failed', { tool, error: e instanceof Error ? e.message : String(e) });
+      console.warn('assistant.read.failed', { tool, ...kindOf(e) });
     }
     return failed(ASSISTANT_READ_FAILED);
   };
   const tools = Object.fromEntries(
     Object.entries(ASSISTANT_READS).map(([name, r]): [string, AssistantTool] => [
       name,
-      { description: r.description, input: r.input, execute: (input) => look(name, (r.path as (i: unknown) => string)(input), (input as { cursor?: string }).cursor, r.shown) },
+      { description: r.description, input: r.input, execute: (input) => look(name, input, r as AssistantRead<z.ZodType>) },
     ]),
   );
 
@@ -532,7 +545,7 @@ export async function answerQuestion(deps: {
     run = await Promise.race([running, deadline]);
   } catch (e) {
     if (e instanceof AssistantTimeout) return ended('timeout', 'timeout', 'The assistant ran out of time before it had an answer. Ask about less at once.');
-    console.warn('assistant.failed', { error: redact(e instanceof Error ? e.message : String(e)) });
+    console.warn('assistant.failed', kindOf(e));
     return ended('model_failed', 'model_unavailable', 'The assistant could not answer; try again in a while.');
   } finally {
     over = true;
@@ -556,7 +569,7 @@ export async function answerQuestion(deps: {
     };
   } catch (e) {
     // An event outside the protocol's bounds: arguments the model made too large to show.
-    console.warn('assistant.answer.refused', { error: redact(e instanceof Error ? e.message : String(e)) });
+    console.warn('assistant.answer.refused', kindOf(e));
     return nothing();
   }
 }
