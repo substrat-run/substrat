@@ -501,6 +501,12 @@ export const READS = [
     paths: /^(apps\/router\/src\/(store-|child-store-scope|wire-version)|packages\/adapter-cloudflare\/src\/(host|scope-do|control-plane-do|route-resolver)\.ts$|packages\/contract-tests\/src\/(scope-types-module|test-operations)\.ts$)/,
     suite: 'apps/vertical-egress/test/child-store-hop.workerd.test.ts',
   },
+  // The typed-host hop (#4846) bundles the router's connector-call source, which is in its worker.
+  {
+    reader: '@substrat-run/vertical-egress',
+    paths: /^apps\/router\/src\//,
+    suite: 'apps/vertical-egress/test/typed-host-hop.workerd.test.ts',
+  },
   // The connector-script hop (docs/rfc/connector-scripts.md) bundles the router's connector-call
   // source and the egress worker as auxiliary workers. Neither is a package the control plane can
   // depend on.

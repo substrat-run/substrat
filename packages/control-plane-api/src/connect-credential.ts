@@ -451,7 +451,7 @@ const SETTLE_ATTEMPTS = 3;
  */
 export function storeRefusalSentence(status: number): string {
   return status === 422
-    ? 'not stored: the provider refused the credential typed into the form'
+    ? 'not stored: the check of the credential typed into the form failed'
     : `not stored: the platform refused to store the credential typed into the form (${status})`;
 }
 

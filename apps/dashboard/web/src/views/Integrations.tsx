@@ -741,7 +741,7 @@ function ConnectDialog({
   const [target, setTarget] = useState<string>(scopeId ?? pickTarget?.[0]?.scopeId ?? '');
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  /** The provider rejected these credentials — distinct from "the save failed". */
+  /** The credential's check did not pass — distinct from "the save failed". */
   const [refusal, setRefusal] = useState<{ message: string; probe?: ConnectionProbeView } | null>(null);
   /** The PLATFORM can't store a credential here (503) — nothing to do with what was typed. */
   const [unavailable, setUnavailable] = useState<string | null>(null);
@@ -837,7 +837,7 @@ function ConnectDialog({
       await teamApi(teamId).connectAppIntegration({ scopeId: target, provider: provider.provider, secret });
       onDone();
     } catch (e) {
-      // A 422 is the provider itself refusing the credential — nothing was stored, so the
+      // A 422 is the credential's check not passing — nothing was stored, so the
       // dialog stays open with what was typed and says which field to look at. The old
       // behaviour (store, close, call it Connected) is what let a bad key sit until the
       // first signing request failed.
@@ -905,13 +905,14 @@ function ConnectDialog({
           </div>
         </div>
 
-        {/* The provider's refusal, in its own words. Nothing was written, so this is a
-            correction prompt rather than an error report — and on a rotation it is the
-            reason the live credential is still intact. */}
+        {/* Why the check did not pass, in the words of whoever refused: the provider, or the
+            platform when it did not send the request (#4846), so the heading blames
+            neither. Nothing was written, so this is a correction prompt rather than an error report
+            — and on a rotation it is the reason the live credential is still intact. */}
         {refusal && (
           <div style={{ ...card, padding: 12, display: 'flex', flexDirection: 'column', gap: 6, borderColor: 'var(--status-danger-fg)' }}>
             <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>
-              {provider.name} rejected these credentials — nothing was saved.
+              The check with {provider.name} did not pass — nothing was saved.
             </div>
             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{refusal.message}</div>
             {refusal.probe && refusal.probe.facts.length > 0 && <Facts facts={refusal.probe.facts} />}

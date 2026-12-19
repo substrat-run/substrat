@@ -203,7 +203,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     // The probe's answer quoted the value; the row says the platform's sentence, with the code beside it.
     expect(await intent(id)).toMatchObject({
       status: 'failed',
-      lastError: 'not stored: the provider refused the credential typed into the form',
+      lastError: 'not stored: the check of the credential typed into the form failed',
       failure: { origin: 'platform', code: expect.any(String) },
     });
     expect((await heard()).map((h) => [h.type, JSON.parse(h.payload)])).toContainEqual([

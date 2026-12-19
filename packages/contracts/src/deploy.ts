@@ -19,7 +19,7 @@ import { connectionProvider } from './connections.js';
 import { outboundHost } from './outbound-host.js';
 import { PUBLIC_READ_MAX_BYTES_CEILING } from './public-read.js';
 import { credentialBindingProblems, type BoundField } from './credential-binding.js';
-import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
+import { typedHostFieldOf, verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
@@ -2201,9 +2201,13 @@ export type PermissionRegistryConnection = z.infer<typeof permissionRegistryConn
  * One vertical-defined connector and its connections' standing grants (vertical-connectors.md
  * §7.1): authority handed to whoever holds the provider's credential, so it is in the digest a
  * promote acknowledges. Every declared provider has a row, an empty `grants` included.
+ *
+ * `reachesTypedHost` (D-98, #4846): a field of the connector declares `reaches`, so a connection may
+ * call the address its customer typed in. In the digest because no host list shows it, and omitted
+ * when no field does, so a connector without one keeps the digest it had.
  */
 export const permissionRegistryConnector = z
-  .object({ provider: verticalConnectorProvider, grants: z.array(permissionKey).max(16) })
+  .object({ provider: verticalConnectorProvider, grants: z.array(permissionKey).max(16), reachesTypedHost: z.literal(true).optional() })
   .strict();
 export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConnector>;
 
@@ -2431,7 +2435,8 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * standing grant must be a key the registry declares, and one it does not reserve to a system
  * principal, since a connection acts for the external provider holding its token. And the
  * declarations must agree with `registry.connectors`, the copy the permission digest covers, so a
- * grant cannot widen without the digest moving. A function beside {@link pushedOwnerGrantProblems},
+ * grant cannot widen, nor a connector start reaching a typed address (D-98), without the digest
+ * moving. A function beside {@link pushedOwnerGrantProblems},
  * not a refinement, for the same reason as that one.
  *
  * D-81: every secret field names the hosts its value may be sent to (`sentTo`), each one inside the
@@ -2439,7 +2444,7 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * schema, so a version stored before the binding existed still parses.
  */
 export function pushedConnectorProblems(manifest: {
-  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly BoundField[] })[];
+  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly (BoundField & { reaches?: true })[] })[];
   registry?: Pick<PermissionRegistry, 'permissions' | 'connectors'>;
   outbound?: readonly string[];
 }): string[] {
@@ -2458,6 +2463,9 @@ export function pushedConnectorProblems(manifest: {
     const row = registered.find((r) => r.provider === c.provider);
     if (!row) problems.push(`connector ${c.provider}: absent from registry.connectors`);
     else if (!sameSet(row.grants, c.grants)) problems.push(`connector ${c.provider}: its grants disagree with registry.connectors`);
+    if (row && (row.reachesTypedHost ?? false) !== (typedHostFieldOf(c) !== undefined)) {
+      problems.push(`connector ${c.provider}: whether it reaches a typed address (reaches) disagrees with registry.connectors`);
+    }
   }
   for (const r of registered) {
     if (!connectors.some((c) => c.provider === r.provider)) problems.push(`registry.connectors ${r.provider}: no connector declares it`);
