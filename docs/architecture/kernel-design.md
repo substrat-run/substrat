@@ -552,9 +552,11 @@ shared across a tenant's apps is §13 question 21.
   stands instead guards the data and the review, not the skew window:
   - the model planner will not generate a migration that drops or retypes; a rename
     declared with `renamedFrom` it does write, in that same release;
-  - the data-loss fence refuses an authored migration that loses rows or values without
-    declaring it, so a declared drop passes;
-  - a promote that changes migrations is refused until a person acknowledges it.
+  - the data-loss fence refuses an undeclared loss it can detect. It counts rows, and values
+    per column and storage class, and does not compare them, so a rewrite at the same counts
+    passes, as does a declared drop (`migration-fence.ts` lists what it does not see);
+  - a promote that changes migrations is refused until the request acknowledges it. A person
+    reading the diff first is the required procedure; the gate cannot tell who acknowledged.
 - **Failure is per-scope and fails closed.** A throwing migration fails that scope's
   init — one scope down, not the fleet. The sweep retries with backoff and pages past a
   threshold; recovery is per-scope PITR + a patched forward migration. Sweep progress
