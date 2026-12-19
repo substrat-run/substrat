@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTraffic } from '../src/views/AppTraffic';
 import { Observability } from '../src/views/Observability';
+import { DashShell } from '../src/components/DashShell';
 import { api, signOut, teamApi, type AppRow, type TrafficSeries } from '../src/lib/api';
 import { ApiError as GeneratedApiError } from '../src/lib/api.generated';
 import { LAST_APP_KEY, forgetApp, rememberApp, rememberedApp } from '../src/lib/last-app';
@@ -96,17 +97,17 @@ it('shows the version the window was chosen for, and drops it when the window is
 });
 
 it.each([
-  [404, 'This app isn’t in Acme.'],
-  [403, 'You don’t have access to this app’s logs.'],
-  // A second scope of an app is not in the list and reads fine.
-  [200, null],
-])('an app the team does not list, answered %i', async (status, words) => {
+  [404, 'This app isn’t in Acme.', 'gone', null],
+  [403, 'You don’t have access to this app’s logs.', 'gone', null],
+  // A second scope of an app is not in the list and reads fine: it is now the one looked at last.
+  [200, null, 'app-a', 'gone'],
+])('an app the team does not list, answered %i', async (status, words, before, after) => {
   const read = vi.spyOn(api, 'appTenantLogsRead').mockImplementation(async () => {
     if (status !== 200) throw new GeneratedApiError(status, 'no', 'about:blank');
     return { events: [], incomplete: false };
   });
   const onNav = vi.fn();
-  rememberApp('team-a', 'gone');
+  rememberApp('team-a', before);
   await act(async () => root.render(logsPage('gone', { onNav })));
   const alert = container.querySelector('[role="alert"]');
   if (words) {
@@ -123,7 +124,20 @@ it.each([
     expect(container.querySelector('[data-chip="version"]')).not.toBeNull();
   }
   // An app that cannot be read is not the one Logs opens next.
-  expect(rememberedApp('team-a')).toBe(words ? null : 'gone');
+  expect(rememberedApp('team-a')).toBe(after);
+});
+
+it('the menu’s Logs link names the app, so opening it in a new tab goes to the same one', () => {
+  const nothing = () => {};
+  act(() =>
+    root.render(
+      <DashShell active="observability" onNav={nothing} obsSection="pulse" onObsNav={nothing} logsApp="app-a" org="Acme" teams={[]} currentTeamId="team-a" onSwitchTeam={nothing} onNewTeam={nothing} userEmail="you@example.test" userName="You" crumbs={[]} unread={false} onToggleTheme={nothing} onOpenPalette={nothing} onOpenNotifications={nothing} onSignOut={nothing}>
+        {null}
+      </DashShell>,
+    ),
+  );
+  const hrefs = [...container.querySelectorAll('a[href*="view=logs"]')].map((a) => new URL(a.getAttribute('href')!, 'http://x').searchParams.get('app'));
+  expect(hrefs).toEqual(['app-a']);
 });
 
 it('remembers one app per team, ids only, and forgets all of it on sign-out', () => {

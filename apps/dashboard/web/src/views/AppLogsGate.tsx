@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Button } from '@substrat-run/ui/wa';
 import { api, isApiError } from '../lib/api';
 import { DEV_MOCK } from '../lib/mock';
-import { forgetApp } from '../lib/last-app';
+import { forgetApp, rememberApp } from '../lib/last-app';
 import { card } from '../components/ui';
 
 type Access = 'checking' | 'ok' | 'gone' | 'forbidden' | { error: string };
@@ -41,6 +41,8 @@ export function AppLogsGate({
     const settle = (access: Access) => {
       if (!live) return;
       if (access === 'gone' || access === 'forbidden') forgetApp(teamId, scopeId);
+      // An unlisted scope that reads is one the reader looked at: the menu's Logs returns to it.
+      if (access === 'ok') rememberApp(teamId, scopeId);
       setAnswer({ for: asked, access });
     };
     if (DEV_MOCK) {

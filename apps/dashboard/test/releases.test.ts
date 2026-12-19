@@ -291,6 +291,15 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
     ]);
   });
 
+  it('keeps two promotions of the same instant in the order they were made', () => {
+    // Channel history is newest first: V1 was promoted after V2, within the same millisecond.
+    const at = '2026-09-08T09:00:00.000Z';
+    const prodHistory = [{ versionId: V1, at }, { versionId: V2, at }];
+    const series = deriveTrafficSeries({ hours: 6, now, releases: releasesOf(), prodHistory, buckets: [] });
+    // The last marker is what a chart reads as live from then on.
+    expect(series.markers.filter((m) => m.kind === 'went-live').map((m) => m.versionId)).toEqual([V2, V1]);
+  });
+
   it('still draws a go-live whose version the registry no longer lists', () => {
     // A pruned version leaves a promotion the label map cannot name. The instant is
     // still a fact, so the line is drawn with the UI's '—' placeholder.
