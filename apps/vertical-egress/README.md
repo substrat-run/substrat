@@ -56,6 +56,12 @@ Two decisions per subrequest, by **destination hostname**:
   `settle` once it is done. The app comes from the props alone, the tenant and scope from the
   box's run. Not behind `PUBLIC_READ`, and nothing is metered here: the box writes the line.
 
+- **The address a connection's customer typed in** (#4846) is admitted beside the declared hosts, on
+  the one dispatch the router makes for that connection (`connectionHost` on its policy): that exact
+  host, over https on port 443, never an IP address, a private name or one of the platform's own
+  domains (`SUBSTRAT_PLATFORM_DOMAINS`; none named refuses every such address). Metered as
+  `connection`. No credential is injected into it. The control plane does not send it yet.
+
 Every verdict — `platform`, `allowed`, `unenforced`, `refused` — writes one Analytics
 Engine datapoint (`substrat_egress`: index = vertical slug, blobs = [hostname, verdict,
 tenant]). D-30: meter, don't bill — the unenforced tail and any refusal spike are visible

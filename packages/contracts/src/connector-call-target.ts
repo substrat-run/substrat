@@ -22,6 +22,13 @@ export const connectorCallTarget = z
     scopeId: scopeId.nullable(),
     hosts: z.array(outboundHost).max(32),
     /**
+     * #4846: the host of the address this connection's customer typed in, for a connector that declares
+     * a field holding one. The router puts it on this one dispatch's egress policy, beside `hosts` and
+     * never in it, so it is judged by its own rule (`typedHostRefusal`) and metered apart. Absent: the
+     * call reaches `hosts` alone.
+     */
+    connectionHost: outboundHost.refine((h) => !h.startsWith('*.'), 'one exact host, never a wildcard').optional(),
+    /**
      * #3476: on a `probe-candidate` whose connector has a field injected (`injectAs`), the typed
      * credential sealed by the control plane. The router puts it on the dispatch's egress policy and
      * never in the request, so the app cannot read it, and it opens only in the control plane.

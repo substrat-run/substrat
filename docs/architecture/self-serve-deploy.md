@@ -378,6 +378,14 @@ reachability, not authorization: the relay authenticates its own callers and che
 `emailSender` grant exactly as before. With `PLATFORM_CP_URL` unset there is no exemption,
 so a missing var can never silently widen a policy.
 
+**The address a connection's customer typed in (#4846).** A connector call's dispatch may carry one
+more host, `connectionHost`, beside the version's list: the address the customer of that one
+connection typed in. The router takes it from the control plane's target and refuses a call whose
+credential does not name it. The egress worker admits that exact host over https on port 443, refuses
+an IP address, a private name and every domain of the platform, and meters it as `connection`. It
+belongs to the one dispatch, so no other call and no request the app serves has it. A redirect is
+judged as a new request. The control plane sends none yet, so every call runs as before.
+
 **Legacy is unenforced, never broken — and never invisible.** A version pushed by a
 pre-#303 CLI has no `outbound` field, resolves `hosts: null`, and passes through
 unenforced; the next push always carries the field, so the fleet converges to enforced as

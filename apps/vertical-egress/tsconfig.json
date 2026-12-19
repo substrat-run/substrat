@@ -12,6 +12,6 @@
   // which tsc refuses here; vitest bundles them. Out until they import through packages.
   // store-fence.model.test.ts does too, and tsconfig.store-entry.json typechecks it. So does the
   // peer-hop probe's router (#3395 follow-up), which bundles the adapter's directory object, and the child-store
-  // hop's app and router (#2995).
-  "exclude": ["test/store-hop-entry.ts", "test/store-fence.model.test.ts", "test/peer-hop-entry.ts", "test/child-store-app-entry.ts", "test/child-store-router-entry.ts"]
+  // hop's app and router (#2995), and the typed-host hop's router (#4846).
+  "exclude": ["test/store-hop-entry.ts", "test/store-fence.model.test.ts", "test/peer-hop-entry.ts", "test/child-store-app-entry.ts", "test/child-store-router-entry.ts", "test/typed-host-hop-entry.ts"]
 }
