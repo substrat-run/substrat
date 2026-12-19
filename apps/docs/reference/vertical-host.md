@@ -867,13 +867,19 @@ there as a `model-usage` request, so the answer and its usage are saved in one t
 at all:
 
 ```ts
-// src/entry-routes.ts: the model call runs outside any operation, then one operation stores it
+// src/entry-routes.ts, with `stub` and `door` from EntryRoutes
+// 1. As the person, before the call costs anything. `notes/ask` checks that they may ask.
+const { prompt } = await (await stub(c)).invoke<{ prompt: string }>('notes/ask', { noteId });
+const assistant = await door.service(c, 'assistant');
+if (!assistant) throw new HTTPException(503, { message: 'this app has no assistant yet' });
+// 2. The model call, outside any operation.
 const run = await models.run({ spec, attribution, prompt });
-await (await stub(c)).invoke('notes/save-answer', { text: run.text, usage: run.line });
+// 3. As the app's own assistant: the answer and its line, in one operation.
+await assistant.scope.invoke('notes/save-answer', { text: run.text, usage: run.line });
 ```
 
 ```ts
-// spec/model.ts: the operation takes the line
+// the declared operation takes the line
 import { modelUsageLine } from '@substrat-run/contracts';
 input: z.object({ text: z.string(), usage: modelUsageLine }),
 ```
@@ -884,12 +890,22 @@ import { MODEL_USAGE_KIND } from '@substrat-run/contracts';
 import { assertAllowed, ulid } from '@substrat-run/kernel';
 
 'notes/save-answer': async (ctx, input) => {
-  assertAllowed(await ctx.check(PERM.write));
+  assertAllowed(await ctx.check(PERM.answerRecord));   // held by the assistant's role only
   ctx.sql.exec('INSERT INTO notes_answers (id, text) VALUES (?, ?)', [ulid(), input.text]);
   ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
 },
 ```
 
+- **Check a permission before the model call.** Signing in is not a permission. With the only check in
+  the operation that saves, anyone signed in can run the model, and each refused save rolls back with
+  its line, so the spend is not recorded either.
+- **The platform trusts the line as it was sent.** It checks the shape, the tenant and the scope, not
+  the amounts. Every operation can be called by name by anyone holding its permission, so the key that
+  `notes/save-answer` checks must not be in any person's role: with it, a person could write the team's
+  usage up or down. Give it to a role only the app itself holds. Name that role in `SERVICE_ROLES`,
+  exported from the provision module, and set `services` under `substrat.entry`, for example
+  `"services": "notes:services"`. The platform then creates the account when the app is installed, and
+  `door.service(c, role)` acts as it.
 - **Left out, the app still works, but its calls are missing from the team's usage.** The platform
   compares each day with what Cloudflare saw and flags calls with no line. It does not add them.
 - **Send every line once.** That includes `transcribe`, and a call whose answer you throw away. An
@@ -899,9 +915,13 @@ import { assertAllowed, ulid } from '@substrat-run/kernel';
   line that names another scope.
 - **A `record` option alone is not enough.** It is called with each line, which is useful for a log
   or a budget of your own. A `record` that only logs sends nothing.
+- **At most 32 requests wait in a scope.** Past that, `ctx.requestPlatform` refuses and the save fails
+  with it. The platform collects them on its own. `substrat serve` does not collect usage
+  lines, so a local scope reaches the limit after 32 answers.
 
-[`demos/ticket0`](https://github.com/substrat-run/substrat/tree/main/demos/ticket0) does this in
-`ticket0/record-answer` (`src/module.ts`).
+[`demos/ticket0`](https://github.com/substrat-run/substrat/tree/main/demos/ticket0) answers as its
+own `assistant` account in `harness/entry-routes.ts` and sends the line in `ticket0/record-answer`
+(`src/module.ts`).
 
 **No provider key.** An app that answers with a model declares `"usesModels": true` under
 `substrat` in its `package.json`. A push then binds the platform's model runtime to the

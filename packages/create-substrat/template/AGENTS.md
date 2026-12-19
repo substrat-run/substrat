@@ -366,23 +366,38 @@ same declaration real Workers AI through your `substrat login`, so a local serve
 `env: process.env` and needs no Cloudflare token either. Reference:
 <https://substrat.net/reference/vertical-host> (the `createModelHost` section).
 
-**Send the usage line with the answer.** Every `models.run` and `models.transcribe` returns a
-`line` saying what the call used. The platform does not see it until your app sends it, so pass
-it to the operation that stores the answer and raise it there, in the same transaction:
+**Check the person, call the model, then save the answer with its usage line.** Every `models.run`
+and `models.transcribe` returns a `line` saying what the call used. The platform does not see it
+until your app sends it, so pass it to the operation that stores the answer and raise it there, in
+the same transaction:
 
 ```ts
-// the route: the call first, then one operation with the answer and its line
+// the route, with `stub` and `door` from EntryRoutes
+// 1. As the person, before the call costs anything. This operation checks that they may ask.
+const { prompt } = await (await stub(c)).invoke<{ prompt: string }>('notes/ask', { noteId });
+const assistant = await door.service(c, 'assistant');
+if (!assistant) throw new HTTPException(503, { message: 'this app has no assistant yet' });
+// 2. The call.
 const run = await models.run({ spec, attribution, prompt });
-await (await stub(c)).invoke('notes/save-answer', { text: run.text, usage: run.line });
+// 3. As the app's own assistant: the answer and its line, together.
+await assistant.scope.invoke('notes/save-answer', { text: run.text, usage: run.line });
 
 // the operation: `usage` is declared as `modelUsageLine` in its input
+assertAllowed(await ctx.check(PERM.answerRecord));
 ctx.sql.exec('INSERT INTO notes_answers (id, text) VALUES (?, ?)', [ulid(), input.text]);
 ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: input.usage });
 ```
 
-`modelUsageLine` and `MODEL_USAGE_KIND` come from `@substrat-run/contracts`. An app that leaves
-this out works, but its model calls are missing from the team's usage. The `tenant` and `scope` in
-`attribution` must be the ones the request is for, or the platform refuses the line.
+- **Never call the model before a permission check.** Signing in is not a permission. Without step 1,
+  anyone signed in can spend the team's money, and a save refused afterwards sends no line.
+- **No person's role may hold the key `notes/save-answer` checks.** The platform records the line as
+  it was sent, and `POST /api/invoke` reaches every operation, so a person holding that key could
+  write the team's usage up or down. Give it to a role of the app's own: name the role in
+  `SERVICE_ROLES`, exported from the provision module, and set `"services": "notes:services"` under
+  `substrat.entry`. The platform creates the account, and `door.service` acts as it.
+- `modelUsageLine` and `MODEL_USAGE_KIND` come from `@substrat-run/contracts`. An app that sends no
+  line works, but its model calls are missing from the team's usage. The `tenant` and `scope` in
+  `attribution` must be the ones the request is for, or the platform refuses the line.
 
 ## The gates — run them, believe them
 
