@@ -16,7 +16,7 @@
  *   GitHub says the repository is private; a summary is the platform's own sentence either way.
  */
 import { ControlPlaneError, gh, GithubAppError, installationToken, rateLimited, type ControlPlaneApiOptions, type GithubConfig } from '@substrat-run/control-plane-api';
-import { CHECK_RUN_TEXT_MAX, checkRunName, type GithubCheckRunReport } from '@substrat-run/contracts';
+import { buildPagePath, CHECK_RUN_TEXT_MAX, checkRunName, parseCheckRunExternalId, type GithubCheckRunReport } from '@substrat-run/contracts';
 
 type Write = NonNullable<ControlPlaneApiOptions['githubCheckRuns']>;
 
@@ -35,12 +35,13 @@ const PAGE = 100;
 type Run = { id: number; external_id: string | null };
 
 /** The body GitHub is sent for one report: `output.text` only for a private repository. */
-export function checkRunBody(report: GithubCheckRunReport, headSha: string, isPrivate: boolean): Record<string, unknown> {
+export function checkRunBody(report: GithubCheckRunReport, headSha: string, isPrivate: boolean, detailsUrl?: string): Record<string, unknown> {
   const text = isPrivate && report.logTail ? report.logTail.slice(-CHECK_RUN_TEXT_MAX) : undefined;
   return {
     name: checkRunName(report.stage),
     head_sha: headSha,
     external_id: report.externalId,
+    ...(detailsUrl ? { details_url: detailsUrl } : {}),
     status: report.status,
     ...(report.conclusion ? { conclusion: report.conclusion } : {}),
     ...(report.startedAt ? { started_at: report.startedAt } : {}),
@@ -53,7 +54,11 @@ export function checkRunBody(report: GithubCheckRunReport, headSha: string, isPr
   };
 }
 
-export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<Write>[0]): ReturnType<Write> {
+/**
+ * `dashboardOrigin` is where the build's page is (`buildPagePath`), which each run links to. The page
+ * asks for a sign-in and a seat in the team, so the link tells a stranger no more than the summary does.
+ */
+export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<Write>[0], dashboardOrigin?: string): ReturnType<Write> {
   const repository = `${input.owner}/${input.repo}`;
   let token: string;
   try {
@@ -78,7 +83,9 @@ export async function writeGithubCheckRuns(cfg: GithubConfig, input: Parameters<
     const listed = await call(`/commits/${input.headSha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=${PAGE}`);
     if (!listed.ok) throw new ControlPlaneError(502, `GitHub answered ${listed.status} reading the checks of ${repository}`);
     const earlier = ((await listed.json()) as { check_runs?: Run[] }).check_runs?.find((r) => r.external_id === report.externalId);
-    const body = checkRunBody(report, input.headSha, isPrivate);
+    const buildId = parseCheckRunExternalId(report.externalId)?.buildId;
+    const detailsUrl = dashboardOrigin && buildId ? new URL(buildPagePath(input.tenantId, buildId), dashboardOrigin).href : undefined;
+    const body = checkRunBody(report, input.headSha, isPrivate, detailsUrl);
     const json = { 'content-type': 'application/json' };
     const written = earlier
       ? await call(`/check-runs/${earlier.id}`, { method: 'PATCH', headers: json, body: JSON.stringify({ ...body, head_sha: undefined }) })

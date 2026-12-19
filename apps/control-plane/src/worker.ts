@@ -8213,7 +8213,7 @@ export default {
         githubCheckRuns: async (input) => {
           const cfg = githubConfig(env);
           if (!cfg) throw new ControlPlaneError(503, 'GitHub check runs are not configured');
-          return writeGithubCheckRuns(cfg, input);
+          return writeGithubCheckRuns(cfg, input, env.PLATFORM_CONNECT_URL);
         },
         githubChanges: async ({ owner, repo, installationId }) => {
           const cfg = githubConfig(env);

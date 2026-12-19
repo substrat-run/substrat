@@ -95,6 +95,7 @@ import {
   verticalSlug,
   verticalTraceSamplingReading,
   z,
+  teamBuild,
 } from '@substrat-run/contracts';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser';
 import { appAuthChoiceBody } from './app-auth-body.js';
@@ -2609,6 +2610,17 @@ export const dashboardRoutes = defineRoutes({
       canRequest: z.boolean(),
     }),
     http: { method: 'GET', path: '/github/preview-request' },
+  },
+  'dashboard/team-build': {
+    summary: 'One platform build of this team: what its check runs on GitHub link to',
+    input: z.object({ buildId: z.string().min(1).max(100) }),
+    output: teamBuild.extend({
+      /** `building`, `built`, `failed` or `interrupted` (`teamBuild`); the plane may come to answer one more. */
+      outcome: z.string(),
+      /** Whether what the build printed was left out: only someone who may manage the team's apps reads it. */
+      outputHidden: z.boolean(),
+    }),
+    http: { method: 'GET', path: '/builds/{buildId}' },
   },
   'dashboard/request-github-preview': {
     summary: "Build a PR's preview: label it `preview` through the GitHub App, which starts the repo's preview job",

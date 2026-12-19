@@ -406,7 +406,7 @@ import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
-import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
+import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
@@ -3057,6 +3057,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // handler also holds the vertical to the path's tenant: owned by it, or unregistered under its slug.
   { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
+  // #2957: one of the team's builds, for the page a check run links to.
+  { method: 'GET', re: /\/tenants\/[^/]+\/builds\/[^/]+$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
   // D-85: the team's container passes, priced. The handler returns the price only for this credential.
@@ -21094,6 +21096,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const named = c.req.query('scopeId');
     const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
+  });
+
+  // The same record as the build's own team reads it (#2957), less what is staff's (`teamBuildOf`).
+  // Only the path's tenant's builder is asked, so another team's build id reads as none.
+  app.get('/tenants/:tenantId/builds/:buildId', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const record = await options.sourceBuilds.record(tenantId, c.req.param('buildId'));
+    return record ? c.json(teamBuildOf(record)) : refuse(c, 'not_found', 'no such build');
   });
 
   // -- following an accepted deploy (#2951) ------------------------------------
