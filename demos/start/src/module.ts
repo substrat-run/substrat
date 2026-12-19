@@ -3,6 +3,7 @@ import {
   compareDecimal,
   instant,
   listLimitOf,
+  MODEL_USAGE_KIND,
   mulDecimal,
   pageOf,
   pageVisible,
@@ -11,6 +12,7 @@ import {
   type EntityRef,
   type HandlerInput,
   type HandlerOutput,
+  type ModelUsageLine,
 } from '@substrat-run/contracts';
 import {
   assertAllowed,
@@ -228,6 +230,21 @@ function raknaAnrop(ctx: OperationContext, usd: string, usdTillSek: string): voi
      ON CONFLICT (dag) DO UPDATE SET kostnad_usd = excluded.kostnad_usd, kostnad_sek = excluded.kostnad_sek, anrop = anrop + 1`,
     [dag, addDecimal(foreUsd, usd), addDecimal(dygnskostnadSek(ctx, dag), mulDecimal(usd, usdTillSek))],
   );
+}
+
+/**
+ * Hands the model host's line for one call to the platform, in this operation's transaction, so a
+ * call is reported exactly when it is counted here. The platform holds a bounded number of waiting
+ * requests per scope; when there is no room the line is left out with a warning, because a visitor's
+ * answer must not be refused for it.
+ */
+async function rapporteraAnrop(ctx: OperationContext, usage: ModelUsageLine | undefined): Promise<void> {
+  if (!usage) return;
+  try {
+    await ctx.atomic(() => ctx.requestPlatform({ kind: MODEL_USAGE_KIND, payload: usage }));
+  } catch {
+    ctx.log.warn('the usage line of a model call was left out: the platform took no more requests', {});
+  }
 }
 
 /** The day's salt, made on the day's first dialog. A visitor's hash is not comparable across days. */
@@ -478,6 +495,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
     // What the call cost, toward the day's cap. The input requires a price: a call without one is
     // refused before it gets here, never counted as 0 kr.
     raknaAnrop(ctx, input.kostnadUsd, limits.usdTillSek);
+    await rapporteraAnrop(ctx, input.usage);
 
     ctx.emit({
       type: 'start.assistent-svarade',
@@ -505,6 +523,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
     const utkast = utkastForDialog(ctx, row.id);
     const vantande = sista?.sida === 'besokare' && nastaDel(delarAv(utkast)) !== null ? sista.text : null;
     const { status, tur } = guidatSteg(ctx, { ...row, lage: 'guidad' }, utkast, vantande);
+    await rapporteraAnrop(ctx, input.usage);
     ctx.emit({
       type: 'start.dialog-guidad',
       schemaVersion: 1,
@@ -522,6 +541,7 @@ export function createStartModule(limits: StartLimits = DEFAULT_LIMITS): ModuleR
   const raknaAnropOp: Op<'start/rakna-anrop'> = async (ctx, input) => {
     assertAllowed(await ctx.check(START_PERM.assistera));
     raknaAnrop(ctx, input.kostnadUsd, limits.usdTillSek);
+    await rapporteraAnrop(ctx, input.usage);
     ctx.emit({
       type: 'start.anrop-utan-svar',
       schemaVersion: 1,
