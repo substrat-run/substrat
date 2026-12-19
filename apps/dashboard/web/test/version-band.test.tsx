@@ -165,7 +165,9 @@ describe('the version band', () => {
     for (const el of [arrow('Earlier'), arrow('Later'), ...targets]) expect(el.style.minHeight || el.style.height).toBe('44px');
   });
 
-  it('does not let a tap on another chart swallow the next tap on an app row', async () => {
+  // A touch browser sends the tap's click from a task of its own, after the pointerup: here
+  // each click is sent a timer tick later, or (after a finger that moved) not at all.
+  it.each(['its own chart', 'another chart'])('does not open the app for a tap on %s, and does for the next tap on its row', async (where) => {
     phone();
     // jsdom lays nothing out, and a tap on a chart of no width chooses nothing.
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 0, width: 480 } as DOMRect);
@@ -175,7 +177,9 @@ describe('the version band', () => {
         <Pulse teamId="team-a" apps={requestOk([{ app_scope_id: 'app-a', name: 'App A' } as AppRow])} scopeId="app-a" hours={24} window={day} requestWindow={undefined} cursor={null} nonce={0} timeError="" onNav={vi.fn()} onRange={vi.fn()} onPreset={vi.fn()} onApp={vi.fn()} onRefresh={vi.fn()} onMarker={vi.fn()} />,
       ),
     );
-    const chart = container.querySelector('[data-pulse-axis][aria-label*="onnector"]')!;
+    const own = where === 'its own chart';
+    const chart = container.querySelector(own ? '[data-app-row] [data-pulse-axis]' : '[data-pulse-axis][aria-label*="onnector"]')!;
+    const before = window.location.pathname;
     await act(async () => {
       for (const kind of ['pointerdown', 'pointerup']) {
         const e = new MouseEvent(kind, { bubbles: true, clientX: 125, button: 0 });
@@ -184,6 +188,8 @@ describe('the version band', () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    if (own) press(chart);
+    expect(window.location.pathname).toBe(before);
     // The tap did choose the bar under the finger.
     expect(container.querySelector('[data-bar-panel] h3')!.textContent).toBe('Tue 06:00–07:00 UTC');
     press(container.querySelector('[data-app-row]')!);

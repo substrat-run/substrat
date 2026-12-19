@@ -359,9 +359,14 @@ export function Pulse({
         const from = Date.parse(window.from);
         setPicked(new Date(from + Math.max(0, Math.min(0.999, d.x0 / d.width)) * (Date.parse(window.to) - from)).toISOString());
       }
-      // The click that follows this release is the one to swallow. Only an app's row takes
-      // one, so a flag left by another row's chart must not outlive it.
-      if (dragged.current) setTimeout(() => { dragged.current = false; });
+    },
+    // The click a drag or a choosing tap ends in is stopped here, before an app's row takes
+    // it as its own. A touch browser may send it in a later task, or not at all, so nothing
+    // times it out: the next press clears the flag.
+    onClick: (e: React.MouseEvent) => {
+      if (!dragged.current) return;
+      dragged.current = false;
+      e.stopPropagation();
     },
     onPointerCancel: () => {
       drag.current = null;
@@ -375,10 +380,6 @@ export function Pulse({
     },
   };
   const openRow = (r: PulseAppRow) => {
-    if (dragged.current) {
-      dragged.current = false;
-      return;
-    }
     if (r.verdict === 'failing') {
       onNav({ app: r.scopeId, view: 'failures', hours: '24', from: undefined, to: undefined });
       return;
@@ -581,6 +582,7 @@ type Handle = {
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
+  onClick: (e: React.MouseEvent) => void;
   onPointerCancel: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
 };
