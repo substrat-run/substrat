@@ -123,8 +123,10 @@ Exit check, in the test environment and then in production (the owner's decision
 |---|---|---|
 | Reconcile over every page, until `nextCursor` is null: every active scope reads locally | right after the flag (production), and first in the test environment | a team in `failed`, `converged` below `reconciled`, or a page that did not answer |
 | The matrix | after that reconcile | any row that fails |
-| Reconcile over every page once more | after the matrix, whose changes are the projections under test | the same as the first |
-| The dashboard's logs since the first reconcile | last | any projection reported as `not converged` |
+| No `substrat.projection-failed` line in the dashboard worker's log since the first reconcile, read as below | after the matrix, whose changes are the projections under test, and before the second reconcile, which repairs what it would show | any such line, or a log read that does not find the first reconcile's own line |
+| Reconcile over every page once more | last | the same as the first |
+
+**Both phases' log check needs a build that writes the line** ([#4849](https://github.com/substrat-run/substrat/pull/4849)), running in that environment before the first reconcile. Before it, a projection that failed was answered to the caller as a 409 or retried as a delivery, and no log said so, so an empty log proved nothing. The line is written by the host for every projection that throws, whichever write, delivery or route asked for it. An empty result counts only if the same search, over the same period, finds the `dashboard.projection-reconcile` line the reconcile wrote: that shows the log was kept and read. One case leaves no line: a request cut off between its write and its projection. The second reconcile repairs it without showing it, and the matrix row for that person is what would.
 
 Rollback: re-run the reconcile; a misbehaving scope is repaired by reconciling its tenant, and a wrong projection is fixed in code and then reconciled. Not the flag.
 
@@ -157,7 +159,8 @@ Exit check, in the test environment and then in production (the owner's decision
 | The catch-up, every page | at once after the switch, since an invite accepted or a team made after the last pass has no access until it runs | a team in `failed`, or a person skipped who should have access: switch off, by the steps below |
 | The matrix | after the catch-up | any row that fails: switch off |
 | `GET /api/internal/scope-membership-owed`, every page: no copy waiting, retrying or given up | after the matrix, whose changes are the copies under test; a sweeper pass (two minutes) may be needed first | a copy in `gave-up`, one still there after ten minutes, or a team in `failed` |
-| Reconcile, every page, and the dashboard's logs since the switch | last, where scope-local permissions are on | a projection that did not converge |
+| No `substrat.projection-failed` line in the dashboard worker's log since the switch, read as in phase 1 against the `dashboard.scope-membership-convert` line the catch-up wrote | where scope-local permissions are on, after the copies have landed, since a copy is projected too, and before the reconcile below | any such line, or a log read that does not find the catch-up's line |
+| Reconcile over every page | last, where scope-local permissions are on | a team in `failed`, `converged` below `reconciled`, or a page that did not answer |
 | Off, by the steps below, and on again from the conversion, with the matrix after each | the test environment only, before production is asked for | any row that fails, or a copy the second read still names |
 
 Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
@@ -280,7 +283,7 @@ Decided by the owner on 2026-12-17, after the questions were reopened:
 
 Settled by the owner on 2026-12-19:
 
-- **Checks replace the 7-day waits of phases 1 and 2b**: the matrix, one whole pass with `failed` empty and `unmatched` reviewed, no rollback copy waiting or given up, and no projection failure, each with what stops it (the two exit checks above). The waits of phase 6 and before 7b stand.
+- **Checks replace the 7-day waits of phases 1 and 2b**: the matrix, one whole pass with `failed` empty and `unmatched` reviewed, no rollback copy waiting or given up, and no `substrat.projection-failed` line, each with what stops it (the two exit checks above). The waits of phase 6 and before 7b stand.
 - **The test environment goes through all of phase 2b, the switch off and on again included**, before production is asked for. Production needs the owner's word each time: for phase 1's flag, for the conversion and for the switch.
 - **Runs in the test environment may be carried out by the agent building this**, on the owner's word for that run. Setting a credential there, and everything in production, stays the owner's own step.
 
