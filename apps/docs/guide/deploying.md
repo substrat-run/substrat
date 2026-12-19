@@ -550,6 +550,17 @@ the new declarations.
     …
 ```
 
+### An app that takes too long to start {#slow-start}
+
+Cloudflare limits the processor time an app may use before its first request, and refuses a version
+over the limit with error 10021. The time varies a little between uploads, so an app close to the
+limit can pass the push and be refused when it is released. A release to prod then tries the upload
+up to two more times, after 2 and 5 seconds. If all are refused, the release stops, says so, and what
+was running still runs. Nothing else in the release runs twice.
+
+To start faster, build large schemas and tables on first use instead of at import, and bundle one
+copy of each library.
+
 ### A release that changes the database is copied for first {#copy-before-the-release}
 
 When a version changes the database of a private app, the platform copies each of the app's installs
