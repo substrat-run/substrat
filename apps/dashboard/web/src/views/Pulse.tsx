@@ -295,7 +295,7 @@ export function Pulse({
         bucketMinutes={minutes}
         window={window}
         measured={series?.available === true}
-        spans={prefs.live ? spans : null}
+        spans={prefs.live && runsProdHead !== undefined ? spans : null}
         unconfirmed={unconfirmed}
         pushes={pushes}
         migrations={migrations}
@@ -308,8 +308,8 @@ export function Pulse({
         boxes={boxes}
         index={chosen}
         window={window}
-        /* Unmeasured traffic is a grid of zeros, which would read as a count of none. */
-        buckets={series?.available ? appBuckets : []}
+        buckets={appBuckets}
+        measured={series?.available === true}
         bucketMinutes={minutes}
         pushes={pushes}
         migrations={migrations}
@@ -442,7 +442,8 @@ export function Pulse({
         <div data-pulse-card style={{ position: 'relative', border: '1px solid var(--border-default)', borderRadius: 12, background: 'var(--surface-card)', boxShadow: 'var(--shadow-sm)', overflow: 'hidden' }}>
           {oneApp && (
             <VersionStrip
-              wentLive={inWindow.filter((m) => m.kind === 'went-live').length}
+              /* Told only where the history was read and its lines are on: no list is not "no release". */
+              wentLive={prefs.live && runsProdHead !== undefined ? inWindow.filter((m) => m.kind === 'went-live').length : null}
               unconfirmed={unconfirmed}
               window={window}
               boxes={boxes}
@@ -542,7 +543,7 @@ export function Pulse({
       <PublicReadsCard teamId={teamId} hours={hours} window={requestWindow} nonce={nonce} />
 
       {oneApp && !!overlays?.incompleteSources?.length && <Footnote>Partial change history: {overlays.incompleteSources.join(', ')}. Older records may be omitted.</Footnote>}
-      {oneApp && overlayError && <Footnote>Change overlays are unavailable. Traffic is still shown.</Footnote>}
+      {oneApp && overlayError && <Footnote>Change overlays are unavailable.{series?.available ? ' Traffic is still shown.' : ''}</Footnote>}
       {oneApp && !!overlays?.unavailableSources?.length && <Footnote>Unavailable change sources: {overlays.unavailableSources.join(', ')}.</Footnote>}
       {notYet.length > 0 && (
         <Footnote>
@@ -824,7 +825,8 @@ function VersionStrip({
   overlayMarkers,
   onMarker,
 }: {
-  wentLive: number;
+  /** Null = nothing is known to say about releases. */
+  wentLive: number | null;
   unconfirmed: boolean;
   window: { from: string; to: string };
   boxes: BandBox[];
@@ -849,9 +851,11 @@ function VersionStrip({
     <div style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, padding: '4px 16px', borderBottom: '1px solid var(--border-default)', background: 'var(--surface-inset)' }}>
       <span style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
         <span style={caps}>Versions</span>
-        <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          {wentLive === 0 ? 'No release went' : `${wentLive} ${wentLive === 1 ? 'release' : 'releases'} went`} {unconfirmed ? 'to prod' : 'live'}
-        </span>
+        {wentLive !== null && (
+          <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+            {wentLive === 0 ? 'No release went' : `${wentLive} ${wentLive === 1 ? 'release' : 'releases'} went`} {unconfirmed ? 'to prod' : 'live'}
+          </span>
+        )}
         {unconfirmed && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{UNCONFIRMED_VERSIONS}</span>}
         {pushes.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Small bars are pushes</span>}
       </span>

@@ -324,6 +324,7 @@ export function PeriodPanel({
   index,
   window,
   buckets,
+  measured,
   bucketMinutes,
   pushes,
   migrations,
@@ -334,6 +335,8 @@ export function PeriodPanel({
   index: number;
   window: Window;
   buckets: TrafficBucket[];
+  /** False = no requests were read: `buckets` is then a grid of zeros, which is not a count. */
+  measured: boolean;
   bucketMinutes: number;
   pushes: string[];
   migrations: string[];
@@ -344,7 +347,7 @@ export function PeriodPanel({
   const at = timeIn(window);
   const final = boxes[boxes.length - 1]!.spans;
   const lastSpan = final[final.length - 1];
-  const touched = requestsTouched(buckets, bucketMinutes, box, window);
+  const touched = measured ? requestsTouched(buckets, bucketMinutes, box, window) : null;
   // A version names the logs only where it is the whole period.
   const only = box.spans.length === 1 && box.spans[0]!.version !== '—' ? box.spans[0]!.version : null;
   return (
@@ -386,7 +389,7 @@ export function PeriodPanel({
       </ul>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', borderTop: '1px solid var(--border-subtle)', paddingTop: 6 }}>
         <span style={{ color: 'var(--text-tertiary)' }}>
-          {touched && `${touched.requests.toLocaleString('en-US')} requests in the bars ${at(touched.from)}–${at(touched.to)}`}
+          {!measured ? 'Requests were not measured' : touched && `${touched.requests.toLocaleString('en-US')} requests in the bars ${at(touched.from)}–${at(touched.to)}`}
         </span>
         <a {...logsLink(logsPath(scopeId, box, only))} style={{ color: 'var(--text-link)', fontWeight: 600, padding: '6px 0' }}>
           Logs for the whole period →

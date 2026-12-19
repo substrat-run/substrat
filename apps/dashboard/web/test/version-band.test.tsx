@@ -4,9 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AppTraffic } from '../src/views/AppTraffic';
 import { Pulse } from '../src/views/Pulse';
+import { ApiError } from '../src/lib/api.generated';
 import { api, teamApi, type AppRow, type ReleaseMarker, type TrafficSeries } from '../src/lib/api';
 import { liveSpans } from '../src/lib/log-links';
-import { resetOverlayPrefs } from '../src/lib/overlay-prefs';
+import { resetOverlayPrefs, setOverlayVisible } from '../src/lib/overlay-prefs';
 import { bandBoxes, boxAt } from '../src/lib/version-band';
 
 const HOUR = 3_600_000;
@@ -85,14 +86,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const card = () => act(async () => root.render(<AppTraffic teamId="team-a" scopeId="app-a" surfaces={[]} />));
-const overview = () =>
+const card = (scopeId = 'app-a') => act(async () => root.render(<AppTraffic teamId="team-a" scopeId={scopeId} surfaces={[]} />));
+const overview = (scopeId = 'app-a') =>
   act(async () =>
     root.render(
       <Pulse
         teamId="team-a"
         apps={requestOk([{ app_scope_id: 'app-a', name: 'App A', vertical_slug: 'helpdesk', status: 'active' } as AppRow])}
-        scopeId="app-a"
+        scopeId={scopeId}
         hours={24}
         window={day}
         requestWindow={{ since: day.from, until: day.to }}
@@ -263,12 +264,60 @@ describe('the version band', () => {
     expect(links()[0]!.get('version')).toBe('1.0.1');
   });
 
-  it('counts no requests on the overview where traffic was not measured, and still names the versions', async () => {
+  it.each(['desktop', 'phone'])('keeps the versions and counts no requests on a %s overview where traffic was not measured', async (screen) => {
+    if (screen === 'phone') phone();
     // What a plane without the metrics read answers: the grid, every bucket zero.
     vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockResolvedValue({ ...series, available: false, buckets: series.buckets.map((b) => ({ ...b, requests: 0 })) });
     await overview();
-    press(boxes()[1]!);
-    expect(panel()!.textContent).toContain('1.0.1');
-    expect(panel()!.textContent).not.toContain('requests in the bars');
+    if (screen === 'desktop') press(boxes()[1]!);
+    const box = container.querySelector(screen === 'phone' ? '[data-bar-panel]' : '[data-period-panel]')!.textContent!;
+    expect(box).toContain('1.0.1');
+    expect(box).toContain('Requests were not measured');
+    expect(box).not.toMatch(/\d requests/);
+  });
+});
+
+// What a chart may say when its read is not there, or does not say which versions ran: no
+// count, version or release it was not told of, and the same on a desktop as on a phone.
+describe('what a chart claims', () => {
+  const unnamed = { ...series, liveAtStart: undefined };
+  const states = [
+    { state: 'is still loading', read: () => new Promise<TrafficSeries>(() => {}), traffic: false, answered: false, told: null },
+    { state: 'failed to read', read: () => Promise.reject(new Error('unreachable')), traffic: false, answered: false, told: null },
+    { state: 'was refused as unmeasured', read: () => Promise.reject(new ApiError(501, 'not available', null)), traffic: false, answered: true, told: null },
+    // An installed app, or a registry that could not be read: nothing about releases is known.
+    { state: 'has no release history', read: async () => ({ ...unnamed, markers: [], runsProdHead: undefined }), traffic: true, answered: true, told: null },
+    { state: 'is not known to run prod’s latest', read: async () => ({ ...unnamed, markers: [live(6, 1)], runsProdHead: false }), traffic: true, answered: true, told: '1 release went to prod' },
+    { state: 'has versions switched off', read: async () => series, off: true, traffic: true, answered: true, told: null },
+  ];
+  const cases = states.flatMap((st) => ['app page', 'overview'].flatMap((view) => ['desktop', 'phone'].map((screen) => ({ ...st, view, screen }))));
+
+  it.each(cases)('on the $view of a $screen, where the read $state', async ({ view, screen, read, off, traffic, answered, told }) => {
+    if (screen === 'phone') phone();
+    if (off) setOverlayVisible('live', false);
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockImplementation(read);
+    vi.spyOn(teamApi('team-a'), 'getAppOverlays').mockRejectedValue(new Error('unreachable'));
+    await (view === 'overview' ? overview() : card());
+    const text = container.textContent!;
+    const named = [...container.querySelectorAll('a')].filter((a) => a.getAttribute('href')!.includes('version='));
+    expect(named).toEqual([]);
+    expect(text).not.toMatch(/1\.0\.\d|releases? went live|No version is recorded/);
+    expect(text.match(/\d releases? went to prod/)?.[0] ?? null).toBe(told);
+    expect(text.includes('not known to run prod’s latest')).toBe(told !== null);
+    if (!traffic) expect(text).not.toMatch(/\d requests|Drag to zoom|Tap a bar|Traffic is still shown/);
+    if (!answered) expect(container.querySelector('[title="Not measured for this window"]')).toBeNull();
+  });
+
+  const switches = ['app page', 'overview'].flatMap((view) => ['desktop', 'phone'].map((screen) => ({ view, screen })));
+  it.each(switches)('keeps nothing of the last app on the $view of a $screen while the next one is read', async ({ view, screen }) => {
+    if (screen === 'phone') phone();
+    vi.spyOn(teamApi('team-a'), 'getAppTraffic').mockImplementation(({ scopeId }) => (scopeId === 'app-a' ? Promise.resolve(series) : new Promise<TrafficSeries>(() => {})));
+    const show = view === 'overview' ? overview : card;
+    await show();
+    if (screen === 'desktop') press(boxes()[1]!);
+    expect(container.textContent).toContain('1.0.1');
+    await show('app-b');
+    expect(container.textContent).not.toMatch(/1\.0\.\d|releases? went|\d requests/);
+    expect([...container.querySelectorAll('a')].filter((a) => a.getAttribute('href')!.includes('version='))).toEqual([]);
   });
 });

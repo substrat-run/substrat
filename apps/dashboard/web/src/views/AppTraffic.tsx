@@ -147,9 +147,9 @@ export function AppTraffic({
   };
   const whole = window ? { from: window.since, to: window.until } : null;
   // Each link to the logs names the version that was live for the whole of its period, if one was.
-  const spans = ready?.runsProdHead && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
+  const spans = prefs.live && ready?.runsProdHead && whole ? liveSpans(ready.markers, whole, ready.liveAtStart) : [];
   const unconfirmed = prefs.live && ready?.runsProdHead === false;
-  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(prefs.live ? spans : [], whole);
+  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, whole);
   const chosen = boxAt(boxes, picked);
   const pushes = shown ? shown.markers.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
   const migrations = (shown?.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at);
@@ -265,7 +265,8 @@ export function AppTraffic({
                   {fmtCount(l.n)}
                 </a>
               ) : (
-                <span style={{ ...mono, color: 'var(--text-tertiary)' }} title="Not measured for this window">—</span>
+                // A read still out, or failed, has not said that nothing was measured.
+                <span style={{ ...mono, color: 'var(--text-tertiary)' }} {...(series === undefined || series === 'error' ? {} : { title: 'Not measured for this window' })}>—</span>
               )}
             </span>
           ))}
@@ -447,7 +448,7 @@ export function AppTraffic({
                 bucketMinutes={ready.bucketMinutes}
                 window={whole}
                 measured
-                spans={prefs.live ? spans : null}
+                spans={prefs.live && ready.runsProdHead !== undefined ? spans : null}
                 unconfirmed={unconfirmed}
                 pushes={pushes}
                 migrations={migrations}
@@ -459,6 +460,7 @@ export function AppTraffic({
                 index={chosen}
                 window={whole}
                 buckets={ready.buckets}
+                measured
                 bucketMinutes={ready.bucketMinutes}
                 pushes={pushes}
                 migrations={migrations}
@@ -512,7 +514,7 @@ export function AppTraffic({
             })()
           ) : (
             <>
-              <span style={{ color: 'var(--text-tertiary)' }}>{narrow ? 'Tap a bar, or step with the arrows' : 'Drag to zoom · click a bar to pin it and open that window’s logs'}</span>
+              <span style={{ color: 'var(--text-tertiary)' }}>{!ready ? '' : narrow ? 'Tap a bar, or step with the arrows' : 'Drag to zoom · click a bar to pin it and open that window’s logs'}</span>
               <span style={{ flex: 1 }} />
               <a
                 href={teamPath(obsPath({ app: scopeId }))}
