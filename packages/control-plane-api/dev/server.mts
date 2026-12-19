@@ -238,6 +238,15 @@ const platformRuntime = {
   accountId: cfAccount ?? 'dev-account',
   dispatchNamespace: process.env.DISPATCH_NAMESPACE ?? 'substrat-verticals',
 };
+// One recorded failure, so the Failures page and the assistant have something to read. Seeded with the
+// assistant alone: every other use of this server starts with an empty failure list, as before.
+if (process.env.CP_DEV_ASSISTANT === '1') {
+  await host.admin.recordOpsFailure({
+    actor: staff, operation: 'deploy.upload', stage: 'wfp-upload', tenantId: null, scopeId: null, vertical: 'acme/desk', status: 502,
+    message: 'the upload was refused by the platform runtime; reported by ann@acme.test', reference: null,
+  });
+}
+
 /**
  * The console's assistant, with `CP_DEV_ASSISTANT=1`: no model here, so this makes real reads through
  * the tools and writes its answer from what came back. Enough to drive the route's whole path and the
@@ -248,10 +257,14 @@ const devAssistant: StaffAssistant = {
   model: 'dev/scripted',
   reserve: async () => true,
   run: async ({ tools, messages }) => {
-    const app = /[a-z0-9-]+\/[a-z0-9-]+/.exec(messages[messages.length - 1]!.content)?.[0];
+    const question = messages[messages.length - 1]!.content;
+    const app = /[a-z0-9-]+\/[a-z0-9-]+/.exec(question)?.[0];
+    // An id that is no tenant's is a read that fails, which the panel has to show.
+    const tenantId = /\b[0-9A-Z]{26}\b/.exec(question)?.[0];
     const calls: Array<[string, Record<string, unknown>]> = [
       ['list_tenants', { limit: 25 }],
       ['list_failures', { limit: 5 }],
+      ...(tenantId ? [['get_tenant', { tenantId }] as [string, Record<string, unknown>]] : []),
       ...(app ? [['list_vertical_versions', { slug: app, limit: 5 }] as [string, Record<string, unknown>]] : []),
     ];
     const outputs: Array<{ entries?: Array<Record<string, string>> }> = [];
@@ -268,7 +281,7 @@ const devAssistant: StaffAssistant = {
       `${tenants.length} tenants are in the directory. ${suspended.length ? `${suspended.join(' and ')} is suspended, so none of its apps open.` : 'None is suspended.'} ` +
       (failure ? `The newest failure is ${failure.operation} on ${failure.vertical ?? 'no app'}: ${failure.message}` : 'No failure is recorded.');
     await new Promise((resolve) => setTimeout(resolve, 800));
-    return { text, at: new Date().toISOString(), steps, usage: { inputTokens: null, outputTokens: null, listUsd: null } };
+    return { text, at: new Date().toISOString(), steps, unfinished: false, usage: { inputTokens: null, outputTokens: null, listUsd: null } };
   },
 };
 

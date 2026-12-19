@@ -108,17 +108,19 @@ export function placesOf(looks: readonly Look[], answer: string, places: Assista
   ].slice(0, RECORDS_MAX);
 
   const pages = made.flatMap((l): Place[] => {
-    const target = Object.hasOwn(PAGE_OF, l.tool) ? PAGE_OF[l.tool as AssistantReadName](l.input) : null;
-    if (!target) return [];
-    const nav = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.value === target.view);
-    const tab = SUBTABS[target.view]?.find((t) => t.value === target.tab);
-    const known =
-      target.view === 'tenants' ? places.tenants.find((t) => t.id === target.detail)?.name
-      : target.view === 'verticals' ? places.apps.find((a) => a.slug === target.detail)?.name
-      : undefined;
-    const scope = target.view === 'scopes' ? places.scopes.find((s) => s.id === target.detail) : undefined;
-    const record = known ?? (scope ? scopeHandle(scope, tenantMap) : target.detail);
-    return [{ target, title: record ?? (tab ? `${nav!.label} › ${tab.label}` : nav!.label), detail: record ? nav!.label.toLowerCase().replace(/s$/, '') : 'page' }];
+    const asked = Object.hasOwn(PAGE_OF, l.tool) ? PAGE_OF[l.tool as AssistantReadName](l.input) : null;
+    if (!asked) return [];
+    const nav = NAV_SECTIONS.flatMap((s) => s.items).find((i) => i.value === asked.view)!;
+    const tab = SUBTABS[asked.view]?.find((t) => t.value === asked.tab);
+    const scope = asked.view === 'scopes' ? places.scopes.find((s) => s.id === asked.detail) : undefined;
+    const record =
+      asked.view === 'tenants' ? places.tenants.find((t) => t.id === asked.detail)?.name
+      : asked.view === 'verticals' ? places.apps.find((a) => a.slug === asked.detail)?.name
+      : scope && scopeHandle(scope, tenantMap);
+    if (record !== undefined) return [{ target: asked, title: record, detail: nav.label.toLowerCase().replace(/s$/, '') }];
+    // The id is the model's own input: one the directory does not hold leads to the list, and is never a title.
+    const target: PaletteTarget = asked.tab ? { view: asked.view, tab: asked.tab } : { view: asked.view };
+    return [{ target, title: tab ? `${nav.label} › ${tab.label}` : nav.label, detail: 'page' }];
   });
   const all = [...records, ...pages];
   return all.filter((p, i) => all.findIndex((o) => keyOf(o.target) === keyOf(p.target)) === i).slice(0, LINKS_MAX);
