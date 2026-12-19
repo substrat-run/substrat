@@ -608,6 +608,7 @@ import {
   type ExtractMigrationsFn,
 } from './migration-extract.js';
 import { importSpellingWarning } from './import-spellings.js';
+import { startupHeapWarning } from './startup-heap.js';
 import { wireCredentialWithdrawFor, wireSettingsRefusal, wireSignedOnlyHolds, wireUploadFor, wireUploadWarnings, WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUpload, type WireUploadSettings } from './wire-upload.js';
 import { readWireCounts, wireCutoverWindowOf, type WireCountsCache, wireDownChannelFor, wireDownChannelOf, wireScriptCutoverHolds, wireScriptWindow, type WireCountsReader } from './wire-down-channel.js';
 import { REWRAP_PRECONDITION, rewrapPlanOf, type RewrapScript } from './version-rewrap.js';
@@ -17001,6 +17002,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // D-89 (row 14): an import that names its sender is a spelling the one dependency replaces.
     const importSpelling = importSpellingWarning(manifest.registry?.imports);
     if (importSpelling) warnings.push(importSpelling);
+    const startup = startupHeapWarning(built?.startupHeapMB);
+    if (startup) warnings.push(startup);
     if (manifest.surfaces?.length) {
       const declared = new Set(manifest.surfaces.map((s) => s.name));
       // Narrowed to THIS vertical's bindings in the query. It used to read every
@@ -21167,7 +21170,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuse(c, 'conflict', `version '${taken.version.version}' of '${slug}' is already published, by another build (version id ${taken.version.id}); push again under another version, or bind that one`);
     }
     if (taken) {
-      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, replayed: true }, 200);
+      // The first answer may be what was lost, so what the build itself measured is said again.
+      const startup = startupHeapWarning(built.startupHeapMB);
+      return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, ...(startup ? { warnings: [startup] } : {}), replayed: true }, 200);
     }
     return publishRelease(c, form, { bare: slug, built, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
