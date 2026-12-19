@@ -166,6 +166,12 @@ export function answeredTurn(input: {
   question: string;
   steps: readonly AskStep[];
   text: string;
+  /**
+   * The text is as it is to be shown, so it is not cleaned here. For a caller that has cleaned the
+   * model's part and added words of its own: cleaned together, a markup the model left open (`[x](`)
+   * takes those words with it.
+   */
+  cleaned?: boolean;
   producedAt: string;
   model: string;
   budgetExhausted: boolean;
@@ -183,7 +189,7 @@ export function answeredTurn(input: {
       events.push({ t: 'tool-input', callId: call.callId, tool: call.tool, input: (call.input ?? {}) as never });
       const result = step.toolResults.find((r) => r.callId === call.callId);
       if (result) {
-        sources += 1;
+        if (!readFailed(result.output)) sources += 1;
         events.push({ t: 'tool-output', callId: call.callId, tool: call.tool, output: result.output as never });
       } else {
         // The error is ours (a read that failed), not a provider's, and is shown to the person
@@ -197,7 +203,7 @@ export function answeredTurn(input: {
     }
     events.push({ t: 'step-end', step: name });
   });
-  const text = cleanText(input.text);
+  const text = input.cleaned ? input.text : cleanText(input.text);
   events.push(
     { t: 'text-start', pid: 'answer' },
     { t: 'text-delta', pid: 'answer', delta: text },
@@ -352,22 +358,30 @@ export function readName(tool: string): string {
 }
 
 /**
+ * Whether a read's answer is a refusal or a failure: the tool's whole answer is that one field,
+ * never a record that happens to carry an `error` of its own (a deployment's last failure, an
+ * install's status).
+ */
+export function readFailed(output: unknown): boolean {
+  if (output === null || typeof output !== 'object' || Array.isArray(output)) return false;
+  const out = output as { refused?: unknown; error?: unknown };
+  const keys = Object.keys(out).filter((k) => k !== 'truncated');
+  return keys.length === 1 && (typeof out.refused === 'string' || typeof out.error === 'string');
+}
+
+/**
  * What one read returned, in the reader's words: "Read members (3)", "Read team audit (20+)"
- * when the list was cut, "Could not read findings: not part of your role" for a refusal, whose
+ * when the list was cut or is a page that more may follow, "Could not read findings: not part of your role" for a refusal, whose
  * words are the host's.
  */
 export function lookLabel(tool: string, output: unknown, refused = 'not part of your role'): string {
   const name = readName(tool);
   // A bare list is a read's answer as much as a page is (`list_deployments` answers one).
   if (Array.isArray(output)) return `Read ${name} (${output.length})`;
-  const out = (output ?? {}) as { entries?: unknown[]; items?: unknown[]; truncated?: boolean; refused?: unknown; error?: unknown };
-  const keys = Object.keys(out).filter((k) => k !== 'truncated');
-  // A refusal or a failure is the tool's whole answer — one field — never a record that happens
-  // to carry an `error` of its own (a deployment's last failure, an install's status).
-  if (keys.length === 1 && typeof out.refused === 'string') return `Could not read ${name}: ${refused}`;
-  if (keys.length === 1 && typeof out.error === 'string') return `Could not read ${name}: ${out.error}`;
+  const out = (output ?? {}) as { entries?: unknown[]; items?: unknown[]; truncated?: boolean; nextCursor?: unknown; error?: unknown };
+  if (readFailed(output)) return `Could not read ${name}: ${typeof out.error === 'string' ? out.error : refused}`;
   const list = out.entries ?? out.items;
-  return Array.isArray(list) ? `Read ${name} (${list.length}${out.truncated ? '+' : ''})` : `Read ${name}`;
+  return Array.isArray(list) ? `Read ${name} (${list.length}${out.truncated || out.nextCursor ? '+' : ''})` : `Read ${name}`;
 }
 
 /** The most turns sent back with a question: the route's bound, user and assistant together. */

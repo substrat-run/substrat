@@ -9,6 +9,7 @@
 export { ControlPlaneStaffClient } from './staff-client.js';
 export type {
   AdminLogPage,
+  AssistantStatus,
   AuditLogQuery,
   BindHostnameInput,
   BuilderTurnsListQuery,

@@ -186,6 +186,8 @@ describe('lookLabel', () => {
   it('counts a bare list, and reads a record that carries an error field as a read', () => {
     expect(lookLabel('list_deployments', [{ slug: 'a' }, { slug: 'b' }])).toBe('Read deployments (2)');
     expect(lookLabel('list_deployments', { items: [{ slug: 'a' }], truncated: true })).toBe('Read deployments (1+)');
+    expect(lookLabel('list_members', { entries: [{}, {}], nextCursor: 'm2' })).toBe('Read members (2+)');
+    expect(lookLabel('list_members', { entries: [{}, {}], nextCursor: null })).toBe('Read members (2)');
     expect(lookLabel('get_install', { status: 'failed', error: 'push rejected' })).toBe('Read install');
     expect(lookLabel('get_install', { error: 'not found' })).toBe('Could not read install: not found');
     expect(lookLabel('list_findings', { refused: 'no' })).toBe('Could not read findings: not part of your role');

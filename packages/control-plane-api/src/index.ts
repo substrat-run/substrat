@@ -529,6 +529,17 @@ export {
   tenantStoreBindings,
 } from './tenant-stores.js';
 export {
+  ASSISTANT_MAX_READS,
+  ASSISTANT_MAX_STEPS,
+  ASSISTANT_READS,
+  ASSISTANT_TIMEOUT_MS,
+  type AssistantReadName,
+  type AssistantTool,
+  type AssistantUsage,
+  type StaffAssistant,
+  type StaffAssistantRun,
+} from './assistant.js';
+export {
   auditedChange,
   settleUnrecordedOutcomes,
   supersededUnknowns,

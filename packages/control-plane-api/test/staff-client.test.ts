@@ -178,6 +178,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   recentLogsRead: [(c) => c.recentLogsRead({ service: 's', limit: 10 }), 'GET', '/observability/logs?service=s&limit=10'],
   verticalEgress: [(c) => c.verticalEgress('v', { hours: 24 }), 'GET', '/verticals/v/egress?hours=24'],
   platformRequestBacklog: [(c) => c.platformRequestBacklog(), 'GET', '/platform-requests/backlog'],
+  assistantStatus: [(c) => c.assistantStatus(), 'GET', '/assistant/status'],
+  askAssistant: [(c) => c.askAssistant([{ role: 'user', text: 'Why?' }]), 'POST', '/assistant/ask', { messages: [{ role: 'user', text: 'Why?' }], timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }],
 };
 
 describe('ControlPlaneStaffClient — the wire', () => {
