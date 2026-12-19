@@ -706,14 +706,17 @@ export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = 
  * and who switched a module's system or peer authority off, which the status read takes from the switch
  * records (`switchedOffByOf`).
  *
+ * Retired rather than moved: the copy-ledger backfill (`POST /scope-copies/backfill`, #1722), which
+ * found the scripts a scope lived in before the copy ledger existed from its provisioning, binding and
+ * serving rows. The route and its walk are gone; an environment where it has not walked the whole log
+ * runs it from an earlier release before its window is switched on (`directory-lake-archive.md`).
+ *
  * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
  * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
  * the directory keeps those rows. Nor are the one-time backfills that built a table from the admin log
  * when the table was created (the membership fences, the system and peer switch records).
  */
-export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [
-  { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
-];
+export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [];
 
 /**
  * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
@@ -728,7 +731,7 @@ export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: strin
  * archive is on (`adminLog.archive`); its window has been chosen (`adminLog.windowDays`, which has no
  * default); and its reads are `on`, so a staff read of its history turns to the lake for the rows the
  * prune takes. And it stays refused while any decision reads it as its own record
- * (`ADMIN_LOG_RECORD_READERS`), which today is always. The kernel then still refuses it (`not-archived`)
+ * (`ADMIN_LOG_RECORD_READERS`, empty today; the check stays for the next one). The kernel then still refuses it (`not-archived`)
  * until the archive's own backfill has walked every admin row the lake held only as a projection.
  */
 export function prunableDirectoryDatasets(
