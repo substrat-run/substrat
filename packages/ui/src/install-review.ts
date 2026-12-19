@@ -20,7 +20,7 @@ export interface ShownReview {
   apps?: { declared: boolean; named: { app: string; via: string[] }[] };
   outbound?: string[] | null;
   publicRead?: { maxBytes: number } | null;
-  connectors?: { label: string; description: string }[] | null;
+  connectors?: { label: string; description: string; fields?: { reaches?: true }[] }[] | null;
   unreadable?: string[];
 }
 
@@ -67,7 +67,11 @@ function linesOf(r: ShownReview): { title: string; lines: ReviewLine[] }[] {
     ? [{ text: 'It was built without saying which web addresses it uses.', warn: true }]
     : r.outbound.map((host) => ({ text: host }));
   if (r.publicRead) reaches.push({ text: 'Any public web page, to read only.' });
-  for (const c of r.connectors ?? []) reaches.push({ text: `${c.label}, once somebody connects it.` });
+  for (const c of r.connectors ?? []) {
+    reaches.push({ text: `${c.label}, once somebody connects it.` });
+    // D-98: no host of the list says this one, so it is a line of its own.
+    if (c.fields?.some((f) => f.reaches)) reaches.push({ text: `For ${c.label}, the server whose address the person connecting types in.` });
+  }
   return [
     {
       title: 'What people can do in it',

@@ -6,6 +6,7 @@
  *
  * The shapes are stated structurally: `PermissionRegistry` satisfies `RegistryLike`.
  */
+import { REACHES_TYPED_HOST_NOTE } from './vertical-connector.js';
 import { scopeTypeChanges, type RegistryScopeTypeLike, type ScopeTypeChange } from './scope-types.js';
 
 export interface RegistryLike {
@@ -41,6 +42,8 @@ export interface RegistryLike {
   }>;
   /** #2993 part 4: the declared scope types. Optional, as on the registry: absent is none declared. */
   scopeTypes?: readonly RegistryScopeTypeLike[];
+  /** The app's own connectors. Optional, as on the registry: absent is none declared. */
+  connectors?: ReadonlyArray<{ provider: string; grants: readonly string[]; reachesTypedHost?: true }>;
 }
 
 /** One grant shape of a {@link RegistryLike}. */
@@ -163,6 +166,19 @@ export interface RegistryDiff {
    * each). A type's modules, roles, stores and children are what a scope of it runs and holds.
    */
   scopeTypeChanges: ScopeTypeChange[];
+  /**
+   * The app's own connectors that changed: a standing grant gained or lost, the connector appearing
+   * or vanishing, or (D-98) whether a connection may call the address its customer typed in.
+   */
+  connectorChanges: Array<{
+    provider: string;
+    added: string[];
+    removed: string[];
+    /** Absent when it did not move, a connector appearing without it included. */
+    typedHost?: 'gained' | 'lost';
+    isNew: boolean;
+    isGone: boolean;
+  }>;
 }
 
 /** The keys in `after` that `before` lacks — a list compared as a set, so order is no change. */
@@ -312,6 +328,19 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
       offerChanges.push(change);
     }
   }
+  const fromConnectors = new Map((from.connectors ?? []).map((c) => [c.provider, c]));
+  const toConnectors = new Map((to.connectors ?? []).map((c) => [c.provider, c]));
+  const connectorChanges: RegistryDiff['connectorChanges'] = [];
+  for (const provider of new Set([...fromConnectors.keys(), ...toConnectors.keys()])) {
+    const before = fromConnectors.get(provider);
+    const after = toConnectors.get(provider);
+    const added = gained(before?.grants, after?.grants);
+    const removed = gained(after?.grants, before?.grants);
+    const typedHost = !!before?.reachesTypedHost === !!after?.reachesTypedHost ? undefined : after?.reachesTypedHost ? 'gained' : 'lost';
+    if (added.length || removed.length || typedHost || !before || !after) {
+      connectorChanges.push({ provider, added, removed, ...(typedHost ? { typedHost } : {}), isNew: !before, isGone: !after });
+    }
+  }
   const addedKeys = [...toKeys.keys()].filter((k) => !fromKeys.has(k));
   return {
     addedKeys,
@@ -324,6 +353,7 @@ export function diffRegistries(from: RegistryLike, to: RegistryLike): RegistryDi
     delegationChanges,
     offerChanges,
     scopeTypeChanges: scopeTypeChanges(from.scopeTypes, to.scopeTypes),
+    connectorChanges,
   };
 }
 
@@ -378,6 +408,18 @@ export function offerNote(c: RegistryDiff['offerChanges'][number]): string {
     ...(c.addedWithheld?.length ? [`no longer receives ${c.addedWithheld.join(', ')} unless it receives personal data`] : []),
   ];
   return `an app bound for ${c.contract}: ${parts.join('; ')}`;
+}
+
+/** A connector change as one sentence, for every reader of the diff to show as written. */
+export function connectorNote(c: RegistryDiff['connectorChanges'][number]): string {
+  if (c.isGone) return `${c.provider} is no longer a connector of this app`;
+  const parts = [
+    ...(c.isNew ? [`new, its connections hold ${c.added.length ? c.added.join(', ') : 'no key'}`] : c.added.length ? [`its connections now also hold ${c.added.join(', ')}`] : []),
+    ...(c.removed.length ? [`its connections no longer hold ${c.removed.join(', ')}`] : []),
+    ...(c.typedHost === 'gained' ? [REACHES_TYPED_HOST_NOTE] : []),
+    ...(c.typedHost === 'lost' ? ['may no longer call an address typed in by the person connecting'] : []),
+  ];
+  return `${c.provider}: ${parts.join('; ')}`;
 }
 
 /**
@@ -530,7 +572,8 @@ export function hasRegistryChange(d: RegistryDiff): boolean {
     d.grantChanges.length > 0 ||
     d.delegationChanges.length > 0 ||
     d.offerChanges.length > 0 ||
-    d.scopeTypeChanges.length > 0
+    d.scopeTypeChanges.length > 0 ||
+    d.connectorChanges.length > 0
   );
 }
 
@@ -553,7 +596,8 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     // App contracts §6: a bound app gaining an operation or a key here.
     d.offerChanges.some((c) => c.isNew || c.added.length > 0 || c.addedOperations.length > 0 || c.addedEvents.length > 0 || (c.removedWithheld?.length ?? 0) > 0) ||
     // #2993 part 4: a type, or a role or store on one, arriving.
-    d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0);
+    d.scopeTypeChanges.some((t) => t.isNew || t.addedRoles.length > 0 || t.addedStores.length > 0 || t.addedModules.length > 0) ||
+    d.connectorChanges.some((c) => c.isNew || c.added.length > 0 || c.typedHost === 'gained');
   const removes =
     d.removedKeys.length > 0 ||
     d.reservationChanges.some((c) => c.reserved) ||
@@ -561,7 +605,8 @@ export function registryDirection(d: RegistryDiff): RegistryDirection {
     d.grantChanges.some((g) => g.isGone || g.removed.length > 0 || g.retired.length > 0 || !!g.bind?.from) ||
     d.delegationChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedChannels.length > 0 || c.ownKeys === 'lost' || c.peerCalls === 'lost') ||
     d.offerChanges.some((c) => c.isGone || c.removed.length > 0 || c.removedOperations.length > 0 || c.removedEvents.length > 0 || (c.addedWithheld?.length ?? 0) > 0) ||
-    d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0);
+    d.scopeTypeChanges.some((t) => t.isGone || t.removedRoles.length > 0 || t.removedStores.length > 0 || t.removedModules.length > 0) ||
+    d.connectorChanges.some((c) => c.isGone || c.removed.length > 0 || c.typedHost === 'lost');
   // A description re-worded, or a holder moved (a grant shape's or a role's), is a change that is
   // neither: it keeps a diff from being "only".
   // #2993 part 4: a type's children or how it is reached moving is neither, likewise, and so is
@@ -615,6 +660,8 @@ export function unitemisedRegistryChanges(
     offers: diff.offerChanges.length > 0,
     // #2993 part 4: itemised per type.
     scopeTypes: diff.scopeTypeChanges.length > 0,
+    // Every fact of a connector's row is itemised.
+    connectors: diff.connectorChanges.length > 0,
   };
   const fields = [...new Set([...Object.keys(from), ...Object.keys(to)])].sort();
   return fields.filter((f) => !itemised[f] && canonical(from[f]) !== canonical(to[f]));

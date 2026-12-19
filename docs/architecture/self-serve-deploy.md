@@ -346,6 +346,11 @@ direct third-party egress* is the correct default: connectors run platform-side
 relay (`emailSender` grant), and cross-app calls ride the router. Most apps need
 to declare nothing.
 
+**One exception is decided.** A connection of an app's own connector may reach the address its customer
+typed in, for its own calls only
+([D-98](../decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md);
+what is built is in [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors)).
+
 **The enforcement path.** The router's directory read (`readHostname`) joins the declared
 list of **the version whose code the dispatch runs** — the registry's serving version when
 the stable serving script wins, the scope's bound version on the per-version fallback (the

@@ -24,6 +24,7 @@
  * without one, and is recorded with the acknowledgements.
  */
 import {
+  connectorNote,
   delegationNote,
   offerNote,
   scopeTypeNote,
@@ -387,6 +388,7 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ...diff.offerChanges.map((c) => reviewLine(`${c.isGone ? '-' : c.isNew ? '+' : '~'} offer ${offerNote(c)}`)),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
+    ...diff.connectorChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} connector ${connectorNote(c)}`),
   ];
   const unitemised = unitemisedRegistryChanges(from, to, diff);
   if (unitemised.length > 0) {
