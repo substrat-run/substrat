@@ -45,6 +45,8 @@ export interface PaletteData {
   hostnames: HostnameBinding[];
   apps: Vertical[];
   recents: Recent[];
+  /** The directory has been read (even to an empty answer): only then can a recent place be found gone. */
+  directoryRead: boolean;
   /** `window.location.search`, kept on a built link so a dev `?actor=` survives a new tab. */
   search: string;
 }
@@ -78,6 +80,21 @@ export function isPaletteShortcut(e: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ct
 export function shortcutLabel(platform?: string): string {
   const p = platform ?? (typeof navigator === 'undefined' ? '' : ((navigator as { userAgentData?: { platform?: string } }).userAgentData?.platform ?? navigator.platform ?? ''));
   return /mac|iphone|ipad|ipod/i.test(p) ? '⌘K' : 'Ctrl K';
+}
+
+/** A modal dialog is open: a palette opened over it would be inert, so the shortcut leaves it be. */
+export function modalIsOpen(doc: { querySelector: (selector: string) => unknown }): boolean {
+  return doc.querySelector('wa-dialog[open], dialog[open]') !== null;
+}
+
+/**
+ * Whether a mouse press inside the palette should be kept from moving focus. Anything that is not
+ * itself a field or a button would otherwise take focus to the page body, and the keys (Escape,
+ * the arrows, typing) are bound to what holds focus, so they would stop working.
+ */
+export function holdsFocus(target: unknown): boolean {
+  const el = target as { closest?: (selector: string) => unknown } | null;
+  return typeof el?.closest !== 'function' || el.closest('input, button') === null;
 }
 
 /** Arrow, Home and End movement through `count` rows, stopping at the ends. `null` for a key that does not move. */
@@ -172,7 +189,7 @@ function entities(data: PaletteData): Candidate[] {
       candidate(
         data,
         { key: `scope:${s.id}`, group: 'Scopes', label: handle, detail: `${s.name}${s.vertical ? ` · ${s.vertical}` : ''}`, icon: 'layers', mono: true, target: { view: 'scopes', detail: s.id } },
-        [handle, s.name, s.id, s.vertical, tenantMap.get(s.tenantId)?.name],
+        [handle, s.slug, s.name, s.id, s.vertical, tenantMap.get(s.tenantId)?.name],
       ),
     );
   }
@@ -199,9 +216,8 @@ function entities(data: PaletteData): Candidate[] {
 /** The recent places as rows, leaving out a tenant or scope the directory no longer has. */
 function recentItems(data: PaletteData): PaletteItem[] {
   const live = new Set([...data.tenants.map((t) => t.id as string), ...data.scopes.map((s) => s.id as string)]);
-  const known = data.tenants.length > 0 || data.scopes.length > 0;
   return data.recents
-    .filter((r) => r.kind === 'app' || !known || live.has(r.id))
+    .filter((r) => r.kind === 'app' || !data.directoryRead || live.has(r.id))
     .slice(0, RECENT_SHOWN)
     .map((r): PaletteItem => {
       const target: PaletteTarget = { view: r.kind === 'tenant' ? 'tenants' : r.kind === 'scope' ? 'scopes' : 'verticals', detail: r.id };
@@ -249,7 +265,11 @@ export function searchPalette(query: string, index: PaletteIndex): PaletteResult
 
   // Groups are ordered by their best hit, so a pasted id's group leads; ties keep the fixed order.
   const byGroup = new Map<PaletteGroup, { c: Candidate; rank: Rank }[]>();
-  for (const h of hits) byGroup.set(h.c.item.group, [...(byGroup.get(h.c.item.group) ?? []), h]);
+  for (const h of hits) {
+    const list = byGroup.get(h.c.item.group);
+    if (list) list.push(h);
+    else byGroup.set(h.c.item.group, [h]);
+  }
   const groups = [...byGroup.entries()]
     .map(([group, list]) => ({ group, list: [...list].sort((a, b) => a.rank - b.rank), best: Math.min(...list.map((h) => h.rank)) }))
     .sort((a, b) => a.best - b.best || GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group));

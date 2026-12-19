@@ -4,7 +4,7 @@ import type { Vertical } from '@substrat-run/contracts';
 import { SubIcon, SubIcons, requestErrorText, valueOr } from '../components';
 import type { RequestState } from '../components';
 import type { Fleet } from '../lib/fleet';
-import { moveSelection, paletteIndex, searchPalette, shortcutLabel } from '../lib/palette';
+import { holdsFocus, moveSelection, paletteIndex, searchPalette, shortcutLabel } from '../lib/palette';
 import type { PaletteGroup, PaletteItem } from '../lib/palette';
 import type { Recent } from '../lib/recent';
 
@@ -43,6 +43,8 @@ export interface CommandPaletteProps {
   /** Set when a refresh of an answer already shown failed: the results may be out of date. */
   fleetStale?: string;
   apps: RequestState<Vertical[]>;
+  /** Set when a refresh of the apps already shown failed: they may be out of date. */
+  appsStale?: string;
   recents: Recent[];
   /** `window.location.search`, kept on a link opened in a new tab. */
   search: string;
@@ -73,7 +75,7 @@ function useSettled(value: string, wait: number): string {
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)' };
 const visuallyHidden: CSSProperties = { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' };
 
-export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRetryFleet, onRetryApps, onGo, onClose, ask = null }: CommandPaletteProps) {
+export function CommandPalette({ fleet, fleetStale, apps, appsStale, recents, search, onRetryFleet, onRetryApps, onGo, onClose, ask = null }: CommandPaletteProps) {
   const [q, setQ] = useState('');
   const settled = useSettled(q, QUERY_WAIT_MS);
   const [sel, setSel] = useState(0);
@@ -84,15 +86,17 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
 
   const index = useMemo(() => {
     const f = valueOr(fleet, NO_FLEET);
-    return paletteIndex({ tenants: f.tenants, scopes: f.scopes, hostnames: f.hostnames, apps: valueOr(apps, NO_APPS), recents, search });
+    return paletteIndex({ tenants: f.tenants, scopes: f.scopes, hostnames: f.hostnames, apps: valueOr(apps, NO_APPS), recents, directoryRead: fleet.state === 'ok', search });
   }, [fleet, apps, recents, search]);
   const { items, more } = useMemo(() => searchPalette(settled, index), [settled, index]);
 
   const query = settled.trim();
   const askRow = ask !== null && query !== '';
   const count = items.length + (askRow ? 1 : 0);
-  // The query is what the list answers to, and it moves the selection back to the top.
+  // The query moves the selection back to the top; a list that shrinks under it (the directory
+  // landing) must not leave it past the end, so what is highlighted, announced and run is `at`.
   useEffect(() => setSel(0), [settled]);
+  const at = Math.max(0, Math.min(sel, count - 1));
 
   // Focus: take it when opened and give it back to whatever had it. Done here, not with
   // `autoFocus`, so a remount of this effect (StrictMode) hands focus back and takes it again.
@@ -133,7 +137,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
       e.preventDefault();
       focusable[next]!.focus();
     } else if (e.target === input.current) {
-      const moved = moveSelection(sel, count, e.key);
+      const moved = moveSelection(at, count, e.key);
       if (moved !== null) {
         e.preventDefault();
         setSel(moved);
@@ -141,7 +145,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
         e.preventDefault();
         const newTab = e.metaKey || e.ctrlKey;
         if (q.trim() === query) {
-          run(sel, newTab);
+          run(at, newTab);
         } else {
           // Enter before the list has caught up with the typing opens the best match for what is typed,
           // not whatever the previous query left selected.
@@ -167,7 +171,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
     else groups.push({ group: item.group, rows: [{ item, index: i }] });
   });
   const optionId = (i: number) => `${id}-option-${i}`;
-  const active = count > 0 ? optionId(Math.min(sel, count - 1)) : undefined;
+  const active = count > 0 ? optionId(at) : undefined;
 
   // What a screen reader is told as the list changes. An error is announced by its own alert.
   const announcement = failed
@@ -178,7 +182,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
         : 'No results'
       : `${count} result${count === 1 ? '' : 's'}${more.length > 0 ? ', more not shown' : ''}`;
 
-  const selected = items[sel];
+  const selected = items[at];
 
   return (
     <div
@@ -193,6 +197,11 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
         aria-modal="true"
         aria-label="Search the console"
         onKeyDown={onKeyDown}
+        // A press on the panel's own text (a heading, the footer, an error) must not take focus
+        // from the field, or the keys stop reaching it. The field and the buttons keep theirs.
+        onMouseDown={(e) => {
+          if (holdsFocus(e.target)) e.preventDefault();
+        }}
         style={{ width: 640, maxWidth: '100%', maxHeight: 'calc(100vh - 80px)', display: 'flex', flexDirection: 'column', overflow: 'hidden', background: 'var(--surface-card)', border: '1px solid var(--border-default)', borderRadius: 12, boxShadow: 'var(--shadow-popover)' }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, height: 52, padding: '0 16px', borderBottom: '1px solid var(--border-subtle)', flexShrink: 0, color: 'var(--text-tertiary)' }}>
@@ -217,7 +226,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
           <Key>esc</Key>
         </div>
 
-        {(failed || fleetStale || reading) && (
+        {(failed || fleetStale || appsStale || reading) && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 16px', borderBottom: '1px solid var(--border-subtle)', fontSize: 12.5, flexShrink: 0 }}>
             {fleetErr !== null && (
               <Problem onRetry={() => { onRetryFleet(); input.current?.focus(); }}>
@@ -227,6 +236,11 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
             {appsErr !== null && (
               <Problem onRetry={() => { onRetryApps(); input.current?.focus(); }}>
                 Could not read the apps: {appsErr}. Apps are not searched.
+              </Problem>
+            )}
+            {appsStale && appsErr === null && (
+              <Problem onRetry={() => { onRetryApps(); input.current?.focus(); }}>
+                The apps could not be refreshed, so they may be out of date. {appsStale}
               </Problem>
             )}
             {fleetStale && fleetErr === null && <Problem>The fleet directory could not be refreshed, so results may be out of date. {fleetStale}</Problem>}
@@ -251,11 +265,11 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
                     key={item.key}
                     id={optionId(i)}
                     index={i}
-                    selected={i === sel}
+                    selected={i === at}
                     onHover={() => setSel(i)}
                     onPick={(e) => run(i, e.metaKey || e.ctrlKey)}
                     icon={item.icon}
-                    hint={i === sel ? '↵' : null}
+                    hint={i === at ? '↵' : null}
                   >
                     <span style={{ fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', ...(item.mono ? mono : {}) }}>{item.label}</span>
                     {item.detail && <span style={{ fontSize: 11.5, color: 'var(--text-tertiary)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.detail}</span>}
@@ -271,7 +285,7 @@ export function CommandPalette({ fleet, fleetStale, apps, recents, search, onRet
           })}
           {askRow && (
             <div role="group" aria-label="Ask">
-              <Row id={optionId(items.length)} index={items.length} selected={sel === items.length} onHover={() => setSel(items.length)} onPick={() => run(items.length, false)} icon="search" hint={sel === items.length ? '↵' : null}>
+              <Row id={optionId(items.length)} index={items.length} selected={at === items.length} onHover={() => setSel(items.length)} onPick={() => run(items.length, false)} icon="search" hint={at === items.length ? '↵' : null}>
                 <span style={{ fontWeight: 500 }}>Ask: {query}</span>
               </Row>
             </div>

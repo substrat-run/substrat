@@ -45,6 +45,10 @@ describe('the search palette, drawn', () => {
 
   it('says when a refresh failed and the answer shown is the last one', () => {
     expect(html({ fleetStale: 'HTTP 502' })).toContain('results may be out of date');
+    // Cached apps are kept and the failed refresh is said beside them, with a Retry.
+    const stale = html({ appsStale: 'HTTP 503' });
+    expect(stale).toContain('The apps could not be refreshed');
+    expect(stale).toContain('Retry');
   });
 
   it('says it is reading while the directory loads, and offers the pages meanwhile', () => {

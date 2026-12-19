@@ -7,7 +7,7 @@ import { scopeHandle, sidebarCounts, type Fleet } from './lib/fleet';
 import { navPath, parseNav, type Nav } from './lib/nav';
 import { ConsoleShell } from './ConsoleShell';
 import { CommandPalette } from './patterns/CommandPalette';
-import { isPaletteShortcut } from './lib/palette';
+import { isPaletteShortcut, modalIsOpen } from './lib/palette';
 import type { PaletteItem, PaletteTarget } from './lib/palette';
 import { clearRecents, readRecents, recordRecent } from './lib/recent';
 import type { Recent } from './lib/recent';
@@ -318,26 +318,41 @@ export function App() {
   // through the same `listVerticals` the Apps view walks, on the first open and again only once
   // it is old, never per keystroke. Held as a request, so a failed read is shown, not empty.
   const [paletteApps, setPaletteApps] = useState<RequestState<Vertical[]>>(requestLoading);
+  // Set when a refresh of apps already shown failed: the answer stays, and this says it may be old.
+  const [appsStale, setAppsStale] = useState<string>();
   const [appsTry, setAppsTry] = useState(0);
   const appsReadAt = useRef(0);
+  // The walk in flight, so closing and reopening the palette meets it instead of starting a second.
+  const appsWalk = useRef<Promise<Vertical[]> | null>(null);
+  const paletteAppsNow = useRef(paletteApps);
+  paletteAppsNow.current = paletteApps;
 
   useEffect(() => {
     setPaletteApps(requestLoading());
+    setAppsStale(undefined);
     appsReadAt.current = 0;
+    appsWalk.current = null;
   }, [api]);
 
   useEffect(() => {
     if (!paletteOpen || !authed) return;
     if (appsReadAt.current !== 0 && Date.now() - appsReadAt.current < APPS_FRESH_MS) return;
     let cancelled = false;
-    walkAll((p) => api.listVerticals(p)).then(
+    const walk = (appsWalk.current ??= walkAll((p) => api.listVerticals(p)).finally(() => {
+      appsWalk.current = null;
+    }));
+    walk.then(
       (list) => {
         if (cancelled) return;
         appsReadAt.current = Date.now();
         setPaletteApps(requestOk(list));
+        setAppsStale(undefined);
       },
       (e) => {
-        if (!cancelled) setPaletteApps(settleFailure<Vertical[]>(e));
+        if (cancelled) return;
+        setPaletteApps(settleFailure<Vertical[]>(e));
+        // An answer already shown is kept (`settleFailure`), so the failure is said beside it.
+        if (paletteAppsNow.current.state === 'ok') setAppsStale((e as Error).message);
       },
     );
     return () => {
@@ -354,6 +369,9 @@ export function App() {
     if (!authed) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isPaletteShortcut(e)) return;
+      // A modal dialog makes everything outside it inert: a palette opened over one could not be
+      // typed into or clicked, and would be waiting, unfocused, when the dialog closed.
+      if (modalIsOpen(document)) return;
       e.preventDefault();
       if (!e.repeat) openPalette();
     };
@@ -368,12 +386,20 @@ export function App() {
   useEffect(() => {
     if (scopeDetail) recordRecent({ kind: 'scope', id: scopeDetail.id, name: scopeHandle(scopeDetail, tenantMap) });
   }, [scopeDetail?.id, scopeDetail && scopeHandle(scopeDetail, tenantMap)]);
+  // On opening an app only, not on every later read of the list: the name is the app's own when
+  // the list is known, else what an earlier visit stored, and the slug only as a last resort.
   useEffect(() => {
-    if (view === 'verticals' && openVertical) {
-      const known = paletteApps.state === 'ok' ? paletteApps.value.find((v) => v.slug === openVertical) : undefined;
-      recordRecent({ kind: 'app', id: openVertical, name: known?.name ?? openVertical });
-    }
-  }, [view, openVertical, paletteApps]);
+    if (view !== 'verticals' || !openVertical) return;
+    const now = paletteAppsNow.current;
+    const known = now.state === 'ok' ? now.value.find((v) => v.slug === openVertical)?.name : undefined;
+    const earlier = readRecents().find((r) => r.kind === 'app' && r.id === openVertical)?.name;
+    recordRecent({ kind: 'app', id: openVertical, name: known ?? earlier ?? openVertical });
+  }, [view, openVertical]);
+
+  // A tab the palette asked for belongs to that one visit: leaving the view by any route ends it.
+  useEffect(() => {
+    setTabRequest((t) => (t && t.view !== view ? undefined : t));
+  }, [view]);
 
   const goTo = (target: PaletteTarget) => {
     setView(target.view);
@@ -483,6 +509,7 @@ export function App() {
           fleet={fleet}
           fleetStale={fleet.state === 'ok' ? error : undefined}
           apps={paletteApps}
+          appsStale={appsStale}
           recents={recents}
           search={window.location.search}
           onRetryFleet={retryFleet}

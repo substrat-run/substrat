@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HostnameBinding, Scope, Tenant, Vertical } from '@substrat-run/contracts';
 import { NAV_SECTIONS, SUBTABS, VIEWS } from '../src/lib/nav';
-import { COMMON_PAGES, PAGE_CAP, PER_GROUP, isPaletteShortcut, moveSelection, paletteIndex, searchPalette, shortcutLabel } from '../src/lib/palette';
+import { COMMON_PAGES, PAGE_CAP, PER_GROUP, holdsFocus, isPaletteShortcut, modalIsOpen, moveSelection, paletteIndex, searchPalette, shortcutLabel } from '../src/lib/palette';
 import type { PaletteData } from '../src/lib/palette';
 
 const tenant = (n: number, slug: string, name: string): Tenant => ({ id: `01TENANT${String(n).padStart(18, '0')}`, slug, name, status: 'active' }) as unknown as Tenant;
@@ -19,6 +19,7 @@ const base: PaletteData = {
   hostnames: [hostname('desk.acme.example', crm)],
   apps: [app('todo', 'Todo'), app('ticket0', 'Support desk')],
   recents: [],
+  directoryRead: true,
   search: '',
 };
 const find = (q: string, data: PaletteData = base) => searchPalette(q, paletteIndex(data));
@@ -51,6 +52,12 @@ describe('what the palette finds', () => {
     expect(r.items).toHaveLength(1);
     expect(r.items[0]).toMatchObject({ group: 'Scopes', label: 'acme/crm' });
     expect(find(acme.id).items[0]).toMatchObject({ group: 'Tenants', label: 'Acme Industries' });
+  });
+
+  it('ranks a scope whose slug is the query above scopes that only start with it', () => {
+    const rivals = Array.from({ length: PER_GROUP }, (_, n) => scope(10 + n, acme, `x${n}`, `crm rival ${n}`, null));
+    const r = find('crm', { ...base, scopes: [...rivals, crm] });
+    expect(r.items.filter((i) => i.group === 'Scopes')[0]!.target.detail).toBe(crm.id);
   });
 
   it('needs every word, in any field of one place', () => {
@@ -91,8 +98,13 @@ describe('the empty field', () => {
   });
 
   it('keeps recents while the directory is still unread, rather than emptying the list', () => {
-    const items = find('', { ...base, tenants: [], scopes: [], recents: [{ kind: 'scope', id: crm.id, name: 'acme/crm' }] }).items;
+    const items = find('', { ...base, tenants: [], scopes: [], directoryRead: false, recents: [{ kind: 'scope', id: crm.id, name: 'acme/crm' }] }).items;
     expect(items[0]).toMatchObject({ group: 'Recent', label: 'acme/crm' });
+  });
+
+  it('drops a recent place from a directory that was read and is empty', () => {
+    const items = find('', { ...base, tenants: [], scopes: [], recents: [{ kind: 'scope', id: crm.id, name: 'acme/crm' }] }).items;
+    expect(items.some((i) => i.group === 'Recent')).toBe(false);
   });
 });
 
@@ -118,6 +130,19 @@ describe('the keys', () => {
     expect(isPaletteShortcut(e({ ctrlKey: true, shiftKey: true }))).toBe(false);
     expect(isPaletteShortcut(e({ ctrlKey: true, key: 'l' }))).toBe(false);
     expect(isPaletteShortcut(e({ ctrlKey: true, isComposing: true }))).toBe(false);
+  });
+
+  it('leaves the shortcut alone while a modal dialog is open', () => {
+    expect(modalIsOpen({ querySelector: (sel) => (sel.includes('wa-dialog[open]') ? {} : null) })).toBe(true);
+    expect(modalIsOpen({ querySelector: () => null })).toBe(false);
+  });
+
+  it('keeps focus in the field unless the press is on a field or a button', () => {
+    const inside = (selector: string) => ({ closest: (s: string) => (s.split(', ').includes(selector) ? {} : null) });
+    expect(holdsFocus(inside('div'))).toBe(true);
+    expect(holdsFocus(inside('button'))).toBe(false);
+    expect(holdsFocus(inside('input'))).toBe(false);
+    expect(holdsFocus(null)).toBe(true);
   });
 
   it('shows the key the platform has', () => {
