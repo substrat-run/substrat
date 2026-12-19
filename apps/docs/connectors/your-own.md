@@ -272,6 +272,8 @@ await platform.sweep();
 from your `package.json`, the same list a push sends. A request to any other host is not sent: your
 connector gets the 403 the platform answers hosted, marked `x-substrat-egress: refused`, naming the
 host. A dev script started without `substrat dev` is handed no list, and every host is refused.
+A call that fails on that refusal says the platform refused it, hosted too, whatever your connector made
+of the 403, so nobody is told to check their keys.
 
 ### Recorded calls
 
