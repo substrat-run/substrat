@@ -17,7 +17,7 @@ export interface AssistantEnv {
    * to a model, and a deployment states that.
    */
   AI_ASSISTANT?: string;
-  /** The model, as `provider:modelId`. Unset: `ASSISTANT_MODEL`. */
+  /** The model, as `cloudflare:@cf/…`. Unset: `ASSISTANT_MODEL`. */
   AI_ASSISTANT_MODEL?: string;
   /** The most questions over 24 hours, every member of staff together. Unset: `ASSISTANT_DAILY_LIMIT`. */
   AI_ASSISTANT_DAILY_LIMIT?: string;
@@ -30,6 +30,12 @@ export interface AssistantEnv {
 /** A Workers AI model: cheap, and with room for twelve reads in its context. */
 export const ASSISTANT_MODEL = 'cloudflare:@cf/deepseek-ai/deepseek-v4.1-flash-1017';
 export const ASSISTANT_DAILY_LIMIT = 200;
+/**
+ * Where the model may run: Cloudflare's own network, which is what the privacy policy says. An id
+ * without `@cf/` is a partner's model behind the same gateway, on the partner's machines. Offering
+ * another is a change here and in `apps/docs/privacy.md`.
+ */
+const MODEL_PREFIX = 'cloudflare:@cf/';
 /** The most one model call may write. An answer is cut at 1200 characters; the rest is for tool calls. */
 export const ASSISTANT_MAX_OUTPUT_TOKENS = 1_500;
 
@@ -61,6 +67,10 @@ export function assistantFor(env: AssistantEnv, modelHost: typeof createModelHos
   const counters = env.MAIL_QUOTA;
   if (env.AI_ASSISTANT !== 'on' || !counters || !env.CLOUDFLARE_AI_BASE_URL || !env.CLOUDFLARE_AI_API_TOKEN) return undefined;
   const spec = env.AI_ASSISTANT_MODEL?.trim() || ASSISTANT_MODEL;
+  if (!spec.startsWith(MODEL_PREFIX)) {
+    console.error(`assistant: AI_ASSISTANT_MODEL is not a '${MODEL_PREFIX}…' model, so there is no assistant: '${spec}'`);
+    return undefined;
+  }
   const host: ModelHost = modelHost({
     // The gateway's settings alone, so the model host sees nothing else the worker holds.
     env: {

@@ -14,7 +14,7 @@ import {
   ASSISTANT_READS, ASSISTANT_TIMEOUT_MS, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth,
   type AssistantReadName, type StaffAssistant,
 } from '../src/index.js';
-import { ASSISTANT_MAX_READS, ASSISTANT_READ_FAILED, ASSISTANT_READS_SPENT, ASSISTANT_REFUSED, settledAnswer } from '../src/assistant.js';
+import { ASSISTANT_MAX_READS, ASSISTANT_READ_FAILED, ASSISTANT_READ_MAX_BYTES, ASSISTANT_READS_SPENT, fitRead, ASSISTANT_REFUSED, settledAnswer } from '../src/assistant.js';
 
 /**
  * `POST /assistant/ask`: the console's assistant, driven the way a request reaches it, over the
@@ -167,6 +167,27 @@ describe('POST /assistant/ask', () => {
     expect(turn.answer).toBe('Done: see [link removed] for the export.');
   });
 
+  it('keeps a body that is not JSON out of the log and the failure rows', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const res = await apiFor(scripted([]).assistant).request('/assistant/ask', { method: 'POST', headers: { 'content-type': 'application/json', ...asStaff }, body: 'Why is Anna away?' });
+    expect(res.status).toBe(400);
+    expect(await res.text()).not.toContain('Anna');
+    expect(error).not.toHaveBeenCalled();
+    expect(JSON.stringify(await host.admin.listOpsFailures(staff, {}))).not.toContain('Why is');
+  });
+
+  it('follows only a cursor a read of the same question returned', async () => {
+    const model = scripted([['list_tenants', { cursor: 'Anna' }]]);
+    await ask(apiFor(model.assistant), 'Is Anna away?');
+    expect(model.outputs).toEqual([{ error: 'that cursor is not one an earlier read returned' }]);
+    expect(JSON.stringify(await host.admin.accessLog(staff, {}))).not.toContain('Anna');
+
+    const listTenants = vi.fn(async (_actor: unknown, page: { cursor?: string }) => (page.cursor ? [] : [{ id: acme, slug: 'acme', name: 'Acme', status: 'active' }]));
+    const next = scripted([['list_tenants', { limit: 1 }], ['list_tenants', { limit: 1, cursor: acme }]]);
+    await ask(apiFor(next.assistant, withAdmin({ listTenants: listTenants as never })), 'Which tenants?');
+    expect(next.outputs).toEqual([expect.objectContaining({ nextCursor: acme }), expect.objectContaining({ entries: [] })]);
+  });
+
   it('asks no model when the question cannot be put on record', async () => {
     const model = scripted([]);
     const refused = withAdmin({ recordDelegatedRead: async () => { throw new Error('the access log is down'); } });
@@ -209,18 +230,20 @@ describe('POST /assistant/ask', () => {
     expect(await host.admin.accessLog(staff, { method: 'assistantAsk' })).toHaveLength(before);
   });
 
-  it('hands a turned-down read back to the model in the route’s words, so it can correct itself', async () => {
+  it('hands a turned-down read back to the model in the route’s words, and still says it was not read after another worked', async () => {
     const unknown = tenantId.parse(ulid());
     const model = scripted([['get_tenant', { tenantId: unknown }], ['get_tenant', { tenantId: acme }]], 'Acme is active.');
     const turn = await turnOf(await ask(apiFor(model.assistant), 'Is Acme active?'));
     expect(model.outputs[0]).toEqual({ error: `unknown tenant: ${unknown}` });
-    expect(turn).toMatchObject({ answer: 'Acme is active.', provenance: { sources: 1 } });
+    expect(turn).toMatchObject({ answer: 'Acme is active. (Not read: tenant.)', provenance: { sources: 1 } });
   });
 
   it('shows a read that failed, keeps the failure’s own words, and shows no answer made without it', async () => {
     const listTenants = (async () => { throw new Error('SELECT secret_column FROM _substrat_tenants'); }) as never;
     const model = scripted([['list_tenants', {}]], 'There are 42 tenants.');
-    const turn = await turnOf(await ask(apiFor(model.assistant, withAdmin({ listTenants })), 'How many tenants?'));
+    let turn!: Awaited<ReturnType<typeof turnOf>>;
+    const [usage] = await usageOf(async () => { turn = await turnOf(await ask(apiFor(model.assistant, withAdmin({ listTenants })), 'How many tenants?')); });
+    expect(usage).toMatchObject({ outcome: 'no_answer', readsFailed: 1, inputTokens: USAGE.inputTokens });
     expect(model.outputs).toEqual([{ error: ASSISTANT_READ_FAILED }]);
     expect(turn).toMatchObject({ answer: 'No answer: the console could not read tenants.', looks: [`Could not read tenants: ${ASSISTANT_READ_FAILED}`], provenance: { sources: 0 } });
   });
@@ -280,7 +303,21 @@ describe('settledAnswer', () => {
     ['keeps naming a platform failure a later read made good', [step('list_findings', { error: ASSISTANT_READ_FAILED }), step('list_findings', { entries: [] })], 'Two. (Not read: findings.)'],
     ['lets a later read make good one whose arguments did not parse', [{ ...step('list_findings', {}), toolResults: [], toolErrors: [{ callId: 'c', tool: 'list_findings', message: 'limit: too big' }] }, step('list_findings', { entries: [] })], 'Two.'],
     ['shows no answer when every read was refused', [step('list_findings', ASSISTANT_REFUSED)], 'No answer: the console could not read findings.'],
-  ])('%s', (_name, steps, expected) => expect(settledAnswer(steps, 'Two.')).toBe(expected));
+  ])('%s', (_name, steps, expected) => expect(settledAnswer(steps, 'Two.').text).toBe(expected));
+
+  it.each(['https://evil.test/x', '<mailto:ann@acme.test>', 'mailto:ann@acme.test', 'tel:+4612345'])('shows no address: %s', (address) => {
+    expect(settledAnswer([step('list_tenants', { entries: [] })], `See ${address} or note: none.`).text).toBe('See [link removed] or note: none.');
+  });
+});
+
+describe('fitRead', () => {
+  it('never hands the model more than one read’s bytes, a cut’s own marks included', () => {
+    // Halved, the page lands from just under the limit to just over it: where the marks used to tip it past.
+    for (let pad = -40; pad <= 8; pad += 1) {
+      const entry = 'x'.repeat(ASSISTANT_READ_MAX_BYTES / 2 + pad - 10);
+      expect(JSON.stringify(fitRead({ entries: [entry, entry, entry, entry] })).length).toBeLessThanOrEqual(ASSISTANT_READ_MAX_BYTES);
+    }
+  });
 });
 
 describe('the assistant’s reads', () => {
@@ -413,14 +450,15 @@ describe('the assistant’s reads', () => {
     }
   });
 
-  it('keep a hostile argument inside the segment it was given', () => {
-    const away = `../../tenants/${T}/scopes/${S}/tables/users`;
-    const url = new URL(pathOf('list_app_versions', { slug: away }), 'http://cp.local');
-    expect(url.pathname.split('/').filter(Boolean)).toEqual(['verticals', encodeURIComponent(away), 'versions']);
-
-    const query = new URL(pathOf('list_failures', { vertical: 'x&tenantId=someone-else' }), 'http://cp.local');
-    expect(query.searchParams.get('vertical')).toBe('x&tenantId=someone-else');
-    expect(query.searchParams.get('tenantId')).toBeNull();
-    expect(() => pathOf('get_scope', { tenantId: T, scopeId: `${S}/tables/users` })).toThrow();
+  it('take no free text: a phrase is refused as any argument but a cursor, and so is a path', () => {
+    for (const name of names) {
+      const fields = Object.keys((ASSISTANT_READS[name].input as z.ZodObject).shape).filter((f) => f !== 'cursor');
+      for (const value of ['Why is Anna away', `../../tenants/${T}/scopes/${S}/tables/users`, 'x&tenantId=someone-else', '..']) {
+        const refused = ASSISTANT_READS[name].input.safeParse(Object.fromEntries(fields.map((f) => [f, value])));
+        // `slug` and every other field at once: each is refused on its own account.
+        expect([name, [...new Set(refused.error?.issues.map((i) => i.path[0]) ?? [])].sort()]).toEqual([name, [...fields].sort()]);
+      }
+    }
+    expect(pathOf('list_app_versions', { slug: 'acme/desk' })).toBe('/verticals/acme%2Fdesk/versions?limit=20&order=desc');
   });
 });

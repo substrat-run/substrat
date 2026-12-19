@@ -847,27 +847,30 @@ staff reach, and the reach is why its rules differ:
 - **A read runs as the person**, re-entering the API with their credential, so the route's guards
   hold and its K-24 rows name them. A model's arguments only fill encoded segments and query values
   of a path written in that file, so nothing a tenant's failure message talks a model into can
-  reach a route off the list.
+  reach a route off the list. No argument is free text: it is an id, a slug, a date, a word off a
+  list, or a cursor an earlier read returned. K-24 keeps what a read was narrowed by, so a phrase
+  copied out of the question has to be refused before it is a filter.
 - **It is a person's, not a token's**: the route takes a staff sign-in, as a store-driver release
-  does. Every question leaves an `assistantAsk` row (§4.6) before the model is asked, and no row
-  means no model. The row holds who asked, the question's length, the number of turns and an id. It
+  does. Every question put to the model leaves an `assistantAsk` row (§4.6) first, and no row
+  means no model. A question over the daily limit reaches no model and leaves none. The row holds who asked, the question's length, the number of turns and an id. It
   does not hold the question.
 - **A read that failed is said by the route, not by the model.** An answer with no read behind it, or
   with a refused or failed one, carries a sentence the route wrote. When every read failed, the
   model's text is not shown.
 
-One question makes at most 6 model calls and 12 reads of 12 KiB, and takes at most 45 seconds. Its
-answer is at most 1200 characters, without links. All staff together have 200 questions over a
+One question makes at most 6 model calls that answer (one the provider failed is tried once more)
+and 12 reads of 12 KiB, and the model and its reads get at most 45 seconds. Its answer is at most 1200 characters, without links. All staff together have 200 questions over a
 rolling 24 hours per environment (`AI_ASSISTANT_DAILY_LIMIT`), and a question that cannot be counted
-is refused. The cost is the platform's own, so it is on no tenant's ledger: each question writes one
-`assistant.usage` log line with the same id as its access row, its outcome, its reads, its tokens and
+is refused. The cost is the platform's own, so it is on no tenant's ledger: each question put to the
+model writes one `assistant.usage` log line with the same id as its access row, its outcome, its reads, its tokens and
 its list price. A question that ran out of time has no token count.
 
 `AI_ASSISTANT` turns it on. It is on in TEST and off in production. Off, the route answers 501 and
 `GET /assistant/status` says so, which is what the console asks before it offers one. What the model
 is shown leaves the platform for Workers AI, which the privacy policy states
 (`apps/docs/privacy.md`, "AI in our operations console"). So a change to `ASSISTANT_READS`, or to
-where the assistant is on, is a change to that page.
+where the assistant is on, is a change to that page. `AI_ASSISTANT_MODEL` may name another model
+Cloudflare runs itself (`cloudflare:@cf/…`), and nothing else.
 
 ### 4.6 The staff access log (K-24)
 

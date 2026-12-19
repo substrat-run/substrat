@@ -93,7 +93,9 @@ number. That does not remove a person's name.
 
 The model runs on Cloudflare Workers AI, on the terms described above for the
 dashboard. We keep who asked, when, how long the question was, and how much the answer
-used. We do not store the question or the answer.
+used. We do not store the question or the answer. What the assistant looked up is logged
+as it is when our staff look something up: the team, app, service, or staff member,
+by identifier or short name, and any status, error code, or dates it was narrowed by.
 
 ## Google sign-in
 
