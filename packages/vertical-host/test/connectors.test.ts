@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
-import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, undeclaredOutboundRefusal } from '@substrat-run/contracts';
 import { ConnectorRefusal, type ConnectorResponse, type FetchLike } from '@substrat-run/kernel';
 import {
   declareConnectorEvents,
@@ -194,6 +194,98 @@ describe('runConnectorCall', () => {
       expect.objectContaining({ ok: false, error: 'ECONNRESET', timedOut: false }),
       expect.objectContaining({ ok: false, error: `HTTP 503 from ${P}`, status: 503 }),
     ]);
+  });
+
+  describe('#4846: the platform refusing a request is not the provider refusing it', () => {
+    const HOST = 'storage.example.com';
+    const blockedBy = /the platform refused this app's request to 'storage\.example\.com' before it was sent, so acme\.docbox never saw it/;
+    const refusedByPlatform: FetchLike = async () => undeclaredOutboundRefusal(HOST, 'todo') as unknown as ConnectorResponse;
+    const refusedByProvider: FetchLike = async () => new Response('{}', { status: 403 }) as unknown as ConnectorResponse;
+    /** A connector that reads any 403 as the provider's, as one does. */
+    const answering = async ({ fetch }: { fetch: FetchLike }) => ((await fetch(`https://${HOST}/`)).ok ? PROBED : { ok: false, refused: true, error: 'check the keys' });
+    const throwing = async ({ fetch }: { fetch: FetchLike }) => {
+      if (!(await fetch(`https://${HOST}/`)).ok) throw Object.assign(new ConnectorRefusal('check the keys'), { status: 403 });
+      return PROBED;
+    };
+    const candidate = { role: 'probe-candidate', provider: P, secret: { password: 'hunter2' } };
+    const stored = { role: 'probe', provider: P, connection, state: [] };
+
+    it.each([
+      // A typed credential is refused, so nothing is stored; a stored one is not blamed.
+      ['a typed credential', candidate, true],
+      ['a stored connection', stored, false],
+    ])('%s: the probe says the platform refused it, answered or thrown', async (_, req, refused) => {
+      const answered = await harness(def({ probeCandidate: (_s, ctx) => answering(ctx), probe: answering }), refusedByPlatform).run(req);
+      expect(answered).toMatchObject({ ok: true, result: { ok: false, refused, error: expect.stringMatching(blockedBy) }, uses: [{ ok: false, error: expect.stringMatching(blockedBy) }] });
+      const thrown = await harness(def({ probeCandidate: (_s, ctx) => throwing(ctx), probe: throwing }), refusedByPlatform).run(req);
+      expect(thrown).toMatchObject({ ok: false, refused, error: expect.stringMatching(blockedBy), origin: 'unknown' });
+      expect(thrown).not.toHaveProperty('status');
+    });
+
+    it("leaves the provider's own 403 as the connector reads it", async () => {
+      const { run } = harness(def({ probeCandidate: (_s, ctx) => answering(ctx) }), refusedByProvider);
+      expect(await run(candidate)).toMatchObject({ ok: true, result: { ok: false, refused: true, error: 'check the keys' }, uses: [{ ok: false, error: `HTTP 403 from ${P}`, status: 403 }] });
+    });
+
+    it('a sweep that fails on it may be tried again, and one that goes on is unchanged', async () => {
+      const failed = harness(def({ sweep: async (ctx) => void (await throwing(ctx)) }), refusedByPlatform);
+      expect(await failed.run(sweepReq())).toMatchObject({ ok: false, refused: false, error: expect.stringMatching(new RegExp(`${blockedBy.source}.*The connector said: check the keys$`)) });
+      let body: unknown;
+      const tolerant = harness(def({ sweep: async (ctx) => void (body = await (await ctx.fetch(`https://${HOST}/`)).json()) }), refusedByPlatform);
+      expect(await tolerant.run(sweepReq())).toMatchObject({ ok: true });
+      // The connector is handed the refusal whole.
+      expect(body).toMatchObject({ host: HOST, vertical: 'todo' });
+    });
+
+    it('a later answer, and a refusal of another kind, are not blamed on it', async () => {
+      let n = 0;
+      const second: FetchLike = async (...args) => (n++ === 0 ? refusedByPlatform(...args) : refusedByProvider(...args));
+      const later = harness(def({ sweep: async (ctx) => { await ctx.fetch(`https://${HOST}/`); await throwing(ctx); } }), second);
+      expect(await later.run(sweepReq())).toMatchObject({ ok: false, refused: true, error: 'check the keys', status: 403 });
+      n = 0;
+      const lost: FetchLike = async (...args) => {
+        if (n++ === 0) return refusedByPlatform(...args);
+        throw new Error('connection reset');
+      };
+      const dropped = harness(def({ sweep: async (ctx) => { await ctx.fetch(`https://${HOST}/`); await throwing(ctx); } }), lost);
+      expect(await dropped.run(sweepReq())).toMatchObject({ ok: false, error: 'connection reset' });
+      const landing = harness(def({ sweep: async (ctx) => { await ctx.fetch(`https://${HOST}/`); throw Object.assign(new Error('not yours'), { code: 'permission_denied' }); } }), refusedByPlatform);
+      expect(await landing.run(sweepReq())).toMatchObject({ ok: false, error: 'not yours', origin: 'platform' });
+    });
+
+    it.each([
+      // The provider's answer, when it came, which ended first, whether they overlap, and who the failure is put down to.
+      [403, 'alongside, ending first', 'provider', true, 'provider'],
+      [403, 'alongside, ending last', 'platform', true, 'provider'],
+      [403, 'before', 'provider', false, 'platform'],
+      [200, 'alongside, ending first', 'provider', true, 'platform'],
+      [200, 'alongside, ending last', 'platform', true, 'platform'],
+      [200, 'after', 'platform', false, 'provider'],
+    ] as const)("a refusal and the provider's %s %s", async (status, _, first, together, blamed) => {
+      // `optional.example` is undeclared; the two answers end in the order the case names.
+      let release = (): void => {};
+      const firstEnded = new Promise<void>((resolve) => (release = resolve));
+      const fetch: FetchLike = async (url) => {
+        const by = new URL(url).hostname === HOST ? 'provider' : 'platform';
+        if (by !== first) await firstEnded;
+        return by === 'provider' ? (new Response('{}', { status }) as unknown as ConnectorResponse) : (undeclaredOutboundRefusal('optional.example', 'todo') as unknown as ConnectorResponse);
+      };
+      const sweep = async (ctx: { fetch: FetchLike }) => {
+        const one = ctx.fetch(`https://${first === 'provider' ? HOST : 'optional.example'}/`);
+        if (!together) await one;
+        const two = ctx.fetch(`https://${first === 'provider' ? 'optional.example' : HOST}/`);
+        await one;
+        release();
+        await two;
+        throw Object.assign(new ConnectorRefusal('check the keys'), { status: 403 });
+      };
+      const answer = await harness(def({ sweep: async (ctx) => void (await sweep(ctx)) }), fetch).run(sweepReq());
+      expect(answer).toMatchObject(
+        blamed === 'provider'
+          ? { ok: false, refused: true, error: 'check the keys', status: 403 }
+          : { ok: false, refused: false, error: expect.stringMatching(/the platform refused this app's request to 'optional\.example'/) },
+      );
+    });
   });
 
   it('D-93 Q4: answers the connector from the recording the call carries, sends nothing, and refuses what it has no answer for', async () => {

@@ -44,6 +44,8 @@ export interface ObsQuery {
   tab?: string;
   /** #2762: Logs re-reads on a timer while this is `1`. */
   live?: string;
+  /** The release a `from`/`to` window was chosen for. A label: no read filters on it. */
+  version?: string;
 }
 export const OBS_KEYS = [
   'app',
@@ -79,6 +81,7 @@ export const OBS_KEYS = [
   'recScope',
   'tab',
   'live',
+  'version',
 ] as const;
 export function readObsQuery(search: string): ObsQuery {
   const p = new URLSearchParams(search);

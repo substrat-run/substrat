@@ -398,7 +398,13 @@ export async function scopeStatus(opts: {
   console.log(`status    ${record.status}`);
   console.log(`version   ${record.verticalVersionId ?? '— (static binding)'}`);
   console.log(`serving   ${record.servingRef ?? '— (per-version dispatch)'}`);
-  console.log(`schema    ${record.schemaVersion} migration(s) applied`);
+  // Only a host that runs the app's modules records a count. A hosted app migrates in its own deployment,
+  // so '0' from the platform means no record, not that nothing ran.
+  console.log(
+    record.schemaVersion === '0'
+      ? 'schema    unknown (the platform does not record which migrations a hosted app has run)'
+      : `schema    ${record.schemaVersion} migration(s) applied`,
+  );
   console.log(`created   ${record.createdAt}`);
   if (health) {
     console.log(`roles     ${health.roleCount ?? 'off-DO'}${health.roleProjectionEmpty ? '  ⚠ EMPTY on an active scope — run `substrat scope provision`' : ''}`);

@@ -194,7 +194,8 @@ function valuesOf(r: RequestRecord, key: RequestFacetKey): string[] {
 function matches(r: RequestRecord, where: Where, window: { from: number; to: number }, omit?: RequestFacetKey): boolean {
   if (r.timestamp === null || r.timestamp < window.from || r.timestamp >= window.to) return false;
   for (const [key, values] of Object.entries(where) as [RequestFacetKey, string[]][]) {
-    if (key === omit || values.length === 0) continue;
+    // A facet nobody filtered on can arrive as a key holding `undefined` (the Lines mode's does).
+    if (key === omit || !values || values.length === 0) continue;
     if (!valuesOf(r, key).some((v) => values.includes(v))) return false;
   }
   return true;

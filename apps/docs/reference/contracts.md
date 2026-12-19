@@ -43,8 +43,9 @@ jurisdiction, so they must never encode anything.
 `provisionableJurisdiction` — the subset the control plane currently accepts), and `createTenantInput`.
 Also `org` / `Org` and `createOrgInput` — organizations inside a tenant, which
 membership tuples point at and `grantToOrg` targets. `migrationFailure` on a scope is
-non-null when its last migration attempt failed, which is what stops a scope that
-serves nothing from rendering as healthy. See [Tenants & scopes](/concepts/tenancy).
+non-null when its last migration attempt failed on a host that runs its modules; a
+hosted app's scope keeps it null, so null is not a sign of health there. See
+[Tenants & scopes](/concepts/tenancy).
 
 ## Control plane (`control-plane.ts`)
 

@@ -394,7 +394,7 @@ import { chooseScopeConnection, readScopeConnectionChoice } from './connection-c
 import { removeConnectionBinding } from './connection-binding-relay.js';
 import { relayConsentedConnection } from './consented-connection.js';
 import type { ConnectStateKeys } from './connect-state.js';
-import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import { ConnectionRelayError, relayConnectionUpsert, type ConnectionCandidatePrepare, type ConnectionCandidateProbe, type OutsideConnectorReleaseOf, type TypedHostDoor, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { provisionSiblingScope } from './platform-drain.js';
 import { childrenFirst, followingChildrenOf, unreapedChildrenOf } from './child-scopes.js';
@@ -1526,6 +1526,11 @@ export interface ControlPlaneApiOptions {
    * from (`VerticalConnectorDeclarationOf`). Absent, that route refuses a dotted provider.
    */
   verticalConnectorDeclaration?: VerticalConnectorDeclarationOf;
+  /**
+   * D-98 (#4846): what lets the tenant connection route, which a person types into, save the address of a
+   * customer's own server. Absent, a connector that declares one is refused there.
+   */
+  typedHosts?: TypedHostDoor;
   /**
    * D-81 (#3640): the connectors a version's STORED manifest declares, for the read that names the
    * running versions whose connectors bind a secret to no host. Absent, that read answers 501.
@@ -5782,6 +5787,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           accountFromProbe,
           ...withOutsideRelease(c.var.admin, c.get('actor')),
           ...(options.verticalConnectorDeclaration ? { declarationOf: options.verticalConnectorDeclaration } : {}),
+          ...(options.typedHosts ? { typedHosts: options.typedHosts } : {}),
           ...(options.onConnectionUpserted
             ? { onUpserted: (connection) => afterResponse(c, options.onConnectionUpserted!(connection)) }
             : {}),
@@ -6464,14 +6470,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // -- fleet migration progress (kernel-design §5.3, #49) ---------------------
-  // The ops-console view: "release N: X/Y migrated, P pending, F failed",
-  // computed from the directory listing against THIS host's registered frontier
-  // (§5.4: fleet questions never fan out — no scope is woken to answer). Staff
-  // only via the builder allowlist's default-deny. `vertical` narrows the fleet
-  // — in a multi-deployment environment each vertical has its own frontier, so
-  // an unfiltered read is meaningful only where one deployment runs everything.
+  // "release N: X/Y migrated, P pending, F failed", computed from the directory
+  // listing against THIS host's registered frontier (§5.4: fleet questions never
+  // fan out — no scope is woken to answer). Staff only via the builder
+  // allowlist's default-deny. `vertical` narrows the fleet — in a multi-deployment
+  // environment each vertical has its own frontier, so an unfiltered read is
+  // meaningful only where one deployment runs everything.
+  //
+  // A host that registers no module migrations has no answer: a hosted app
+  // migrates in its own deployment and writes nothing to this directory, so every
+  // scope would be at frontier 0 and read as migrated. Refused, never counted.
   app.get('/fleet/migrations', async (c) => {
     const filter = fleetMigrationsQuery.parse({ vertical: c.req.query('vertical') });
+    if (host.migrationFrontier().total === 0) {
+      return refuseStatus(
+        c,
+        501,
+        'migration progress is not known here: this control plane runs no app modules, and the migrations a hosted app has run are not recorded in the directory',
+      );
+    }
     const scopes = await c.var.admin.listScopes(c.get('actor'), {
       status: ['active', 'provisioning'],
       ...(filter.vertical ? { vertical: filter.vertical } : {}),

@@ -290,7 +290,9 @@ Two migration layers, and this layer must keep them distinct:
   `migrationFailure` — already modelled. The reconciliation sweep (#49) becomes load-bearing
   here: after promoting a channel, scopes migrate lazily and independently, so "487/500
   migrated, 13 pending, 0 failed" must be observable. The `migrationDigest` on the version is
-  what the admit checkpoint reviews before any of this runs.
+  what the admit checkpoint reviews before any of this runs. *Today it is not observable for a
+  hosted app: its deployment holds no directory, so neither field is written (kernel-design
+  §5.3).*
 
 The upgrade contract from CLAUDE.md holds unchanged: migrations are append-only; emitted
 event fields freeze; a rename is a `schemaVersion` bump, which today is a replace rather

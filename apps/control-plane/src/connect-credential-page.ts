@@ -43,9 +43,10 @@ const COPY: Record<ConnectCredentialRefusal, { title: string; body: string }> = 
     title: 'The connection could not be made',
     body: 'Something went wrong. Go back to the app and press Connect again.',
   },
+  // The provider may have refused the key, or never have been asked (#4846), and this page is not told which.
   connect_credential_refused: {
-    title: 'The provider did not accept this key',
-    body: 'Nothing was stored. Check the key in the provider’s own settings, then go back to the app and press Connect again.',
+    title: 'The check of what you typed did not pass',
+    body: 'Nothing was stored. Go back to the app and press Connect again. If it fails again with the right key, contact whoever runs the app: it may not be allowed to reach the provider.',
   },
 };
 
@@ -182,11 +183,14 @@ export function connectCredentialResponse(answer: ConnectCredentialAnswer, pairi
       ? '<p>Paste the key here. The app’s own connector for this provider checks it, then it is stored in the platform’s connection store.</p>'
       : '<p>Paste the key here. It is checked with the provider, then stored in the platform’s connection store: the app never sees it.</p>') +
     (answer.error === 'missing' ? '<p role="alert"><strong>Fill in every field that is not marked optional.</strong></p>' : '') +
+    (answer.error === 'address'
+      ? '<p role="alert"><strong>The address of your server cannot be used. Write it in full and starting with https://, with a public name and no port, sign-in or question mark.</strong></p>'
+      : '') +
     `<form method="post" autocomplete="off">${inputs}` +
     `<input type="hidden" name="${CONNECT_CREDENTIAL_TOKEN_FIELD}" value="${escapeHtml(pairing.token)}">` +
     '<p><button type="submit" style="padding:.5rem 1rem;font:inherit">Connect</button></p></form>';
   const cookie =
     `${connectCredentialCookieName(pairing.requestId)}=${pairing.token}; Max-Age=${COOKIE_MAX_AGE_SECONDS}; Path=/; Secure; HttpOnly; SameSite=Strict`;
   // The form's document only: its POST must carry this origin (see `ReferrerPolicy`).
-  return page(answer.error === 'missing' ? 400 : 200, title, body, { 'set-cookie': cookie }, 'strict-origin');
+  return page(answer.error ? 400 : 200, title, body, { 'set-cookie': cookie }, 'strict-origin');
 }

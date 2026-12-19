@@ -13251,6 +13251,7 @@ export class CloudflareScopeHost implements ScopeHost {
           externalAccountRef: input.externalAccountRef ?? null,
           createdBy: input.createdBy ?? actor,
           ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
+          ...(input.typedHost ? { typedHost: input.typedHost } : {}),
         }));
         // METADATA ONLY — the admin log is append-only, so a credential written
         // here could never be removed.
@@ -13319,7 +13320,7 @@ export class CloudflareScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
+        opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } } & Partial<ConnectionOfTenant>,
       ) => {
         const row = await this.cp.readConnection(id, opts?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
@@ -13331,12 +13332,13 @@ export class CloudflareScopeHost implements ScopeHost {
           sealed.ciphertext,
           expiresAt === undefined ? row.expires_at : expiresAt,
           now,
-          this.adminEntry(actor, 'updateConnectionSecret', { tenantId: row.tenant_id as TenantId, vertical: row.vertical }, null, {
+          this.adminEntry(actor, 'updateConnectionSecret', { tenantId: row.tenant_id as TenantId, vertical: row.vertical }, opts?.typedHost ? { typedHost: opts.typedHost.from } : null, {
             id,
             provider: row.provider,
             rotatedAt: now,
             expiresAt: expiresAt === undefined ? row.expires_at : expiresAt,
             ...(opts?.rotatedBy ? { rotatedBy: opts.rotatedBy } : {}),
+            ...(opts?.typedHost ? { typedHost: opts.typedHost.to } : {}),
           }),
         );
       },

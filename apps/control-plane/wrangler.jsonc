@@ -61,6 +61,10 @@
 	// `api.scrive.com` does not resolve.
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
+		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
+		// connection's customer types in may never name. Unset: no such address is saved.
+		// CONNECTION_TYPED_HOSTS (`on`) is what sends one, and is set nowhere: see src/typed-hosts.ts.
+		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
 		"SCRIVE_BASE_URL": "https://scrive.com",
@@ -493,6 +497,7 @@
 			// TEST talks to Scrive's testbed — stated, not defaulted, for the reason above.
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
+				"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
 				// absent in prod, which mints under the first base domain.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs

@@ -12,6 +12,7 @@ import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './l
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
 import { canManageFindings } from './lib/findings';
+import { rememberApp, rememberedApp } from './lib/last-app';
 import { sectionLabel, sectionOf, sectionQuery } from './lib/obs-sections';
 import { CommandPalette, type AskFn } from './components/CommandPalette';
 import { mockAsk } from './lib/ask';
@@ -1002,6 +1003,12 @@ export function App() {
   );
 
   const openApp = useMemo(() => (route.app ? apps.find((a) => a.app_scope_id === route.app) : undefined), [apps, route.app]);
+  // The app a reader is looking at is the one the menu's Logs opens next.
+  const viewedApp = (route.section === 'apps' || route.section === 'observability') && openApp ? openApp.app_scope_id : null;
+  const viewingTeam = me && !needsOnboarding(me) ? me.currentTeamId : undefined;
+  useEffect(() => {
+    if (viewingTeam && viewedApp) rememberApp(viewingTeam, viewedApp);
+  }, [viewingTeam, viewedApp]);
   // Retry after a failed first read (#3244): back to the skeleton, then the read again.
   const retryApps = useCallback(() => {
     setAppsError(null);
@@ -1153,7 +1160,12 @@ export function App() {
       active={activeNav}
       onNav={(k) => go(`/${k}`)}
       obsSection={obsSection}
-      onObsNav={(s) => go(obsPath(sectionQuery(window.location.search, s)))}
+      logsApp={viewedApp ?? rememberedApp(me.currentTeamId)}
+      onObsNav={(s) => {
+        const q = sectionQuery(window.location.search, s);
+        const last = s === 'logs' && !q.app ? rememberedApp(me.currentTeamId) : null;
+        go(obsPath(last ? { ...q, app: last } : q));
+      }}
       org={org}
       teams={me.teams ?? []}
       currentTeamId={me.currentTeamId}
@@ -1305,6 +1317,8 @@ export function App() {
           onNav={(q) => go(obsPath(q))}
           teamId={me.currentTeamId}
           canManageFindings={canManageFindings(members, me.principal)}
+          appsComplete={DEV_MOCK || (appsReq.state === 'ok' && !appsLoading && appsCursor === null)}
+          teamName={org}
         />
       ) : route.section === 'preview-request' && route.request ? (
         // Keyed by the request: another PR is another page, never this one's state and polls.

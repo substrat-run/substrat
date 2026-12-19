@@ -756,6 +756,8 @@ Thin, over the above. In build order:
 5. Read-only history: the admin audit log; per-scope events via §5.4's admin-query RPC.
 6. Fleet view: per-app deployment versions, migration status, scopes-behind counts —
    the §5.4 "fleet questions never fan out" surface, answered from the directory index.
+   Migration status and scopes-behind are not there for a hosted app: nothing writes its
+   migrations to the directory (kernel-design §5.3).
 
 **The Data view and the SQL console refuse a scope the deployment does not hold
 ([#2563](https://github.com/substrat-run/substrat/issues/2563)).** Like the other introspection

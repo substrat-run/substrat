@@ -157,7 +157,9 @@ connector has at most one. What the decision asks of the address, and what it do
 against, is in the record; what is built is in
 [target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). A connector
 that signs with its secret says `sentTo: { hosts: [] }` on it, since a secret may still be sent only
-to a declared host.
+to a declared host. Such a connector is connected in the dashboard or through a `connect-credential`
+request; `/internal/connections/upsert`, the app's own server's door, answers `403` for it. An address a
+connection held before its version declared the field is not reached until a person types it in again.
 
 ### 5.2 The capability a connector is handed
 
