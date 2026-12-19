@@ -102,9 +102,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
     /** Declared-but-never-minted per-tenant stores (#825) — empty on a healthy scope. */
     missingStores: { binding: string; kind: 'relational' | 'blob' }[];
   } | null>(null);
-  // How far the scope has migrated, asked of its app when the page opens. Kept with the scope it was
-  // asked about, so another scope's answer is never drawn while this one's is on its way.
-  const [asked, setAsked] = useState<{ scopeId: string; reading: MigrationReading } | null>(null);
+  // How far the scope has migrated, asked of its app when the page opens. Kept with the scope record it
+  // was asked about: a reload that rebinds the scope asks again, and the old deployment's answer is not
+  // drawn while the new one is on its way.
+  const [asked, setAsked] = useState<{ scope: Scope; reading: MigrationReading } | null>(null);
   // The script this scope's DO actually lives in. `servingRef` when it has adopted the
   // stable serving script (#286); otherwise the BOUND version's own script — the same
   // ladder introspection walks, because a scope's storage is in the deployment it was
@@ -153,7 +154,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
     if (!asksMigrations) return;
     let cancelled = false;
     const answered = (reading: MigrationReading) => {
-      if (!cancelled) setAsked({ scopeId: scope.id, reading });
+      if (!cancelled) setAsked({ scope, reading });
     };
     api.scopeMigrationStatus(scope.tenantId, scope.id).then(answered, () => answered('unanswered'));
     return () => {
@@ -162,7 +163,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
   }, [api, scope, asksMigrations]);
   const migrations = migrationSummary(
     scope.schemaVersion,
-    !asksMigrations ? null : asked?.scopeId === scope.id ? asked.reading : 'loading',
+    !asksMigrations ? null : asked?.scope === scope ? asked.reading : 'loading',
   );
 
   // The Cloudflare coordinates: the serving script (looked up only when the scope has not
