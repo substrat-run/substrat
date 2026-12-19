@@ -73,7 +73,7 @@ Field by field:
 | `events.exports` / `events.consumes[].from` | which events may leave this app, and which other app an import comes from | [cross-app delivery](/concepts/cross-vertical) |
 | `peers` | calling apps, their allowed operations and granted permissions | the peer door and provisioning ([peer permissions](/concepts/permissions#another-app-of-the-same-tenant-peers)) |
 | `liveTargets` | entity types a change feed may announce, and the read key for each | permission-checked [live updates](/concepts/reads#live-updates) |
-| `migrations` | journal location and `compatibleFrom` — the oldest schema this code tolerates (the skew window) | migration runner |
+| `migrations` | journal location and `compatibleFrom` — the oldest schema this code says it tolerates (the skew window) | review; nothing checks the code against `compatibleFrom` |
 | `attachmentTargets` | entity types that accept attachments (documents, comments), and which permission gates reading them | kernel attachment services |
 | `entityRelations` | parent edges (`workorder → facility`) that permission flows along | the [permission evaluator](/concepts/permissions) |
 | `entitlementKey` | the SKU flag that gates loading this module for a tenant | entitlements / billing |
@@ -288,8 +288,10 @@ Semantics:
   migrates when it wakes.
 - **Skew is a normal state.** With thousands of scopes, some will run the old schema for
   a window. `compatibleFrom` declares the oldest schema version the module's code
-  tolerates. The platform does not record which scopes of a hosted app have migrated, so
-  nothing tells you that the window has closed.
+  tolerates. It is a declaration only: nothing reads it, and no check refuses a
+  destructive migration shipped before the window has closed. Expand first and contract in
+  a later release; that is yours to hold. The platform does not record which scopes of a
+  hosted app have migrated, so nothing tells you that the window has closed either.
 - **Migrations are a human checkpoint.** They're deliberately plain SQL so review is
   review, not archaeology.
 

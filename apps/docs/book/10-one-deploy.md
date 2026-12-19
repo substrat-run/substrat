@@ -229,7 +229,7 @@ And migrations do not run in a fleet-wide deploy step. Each scope migrates **on 
 the `migrateAndRecord` call from chapter 3 — inside its own serialization domain, the first
 time anyone touches it after the version moved. A thousand scopes do not migrate at once;
 each migrates when it is next used, and a scope that fails to migrate fails closed and
-serves nothing, which is what stops it from rendering as healthy.
+serves nothing.
 
 There is no fleet-wide record of how far that has got. The platform sweep has a
 migration-reconciliation phase that wakes scopes behind the frontier and flags the ones that

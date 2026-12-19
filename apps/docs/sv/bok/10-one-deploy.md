@@ -229,7 +229,7 @@ Och migreringar körs inte i ett driftsättningssteg över hela flottan. Varje s
 det vaknar** – anropet `migrateAndRecord` från kapitel 3 – inuti sin egen serialiseringsdomän,
 första gången någon rör det efter att versionen flyttats. Tusen scopes migrerar inte på en gång;
 vart och ett migrerar när det används nästa gång, och ett scope som misslyckas med att migrera
-stänger och serverar ingenting, vilket är det som hindrar det från att se friskt ut.
+stänger och serverar ingenting.
 
 Det finns ingen uppgift för hela flottan om hur långt det har kommit. Plattformens svep har en fas
 för avstämning av migreringar som väcker scopes bakom fronten och flaggar dem som fortsätter att
