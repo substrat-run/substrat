@@ -21474,7 +21474,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const assistant = options.assistant;
     if (!assistant) return refuseStatus(c, 501, 'the assistant is not turned on for this control plane');
     // Caught here: the parser's own message quotes the body, and an unmapped throw is logged and stored.
-    const { messages } = assistantAskInput.parse(await c.req.json().catch(() => { throw new ControlPlaneError(400, 'the question is not JSON'); }));
+    const { messages, timeZone } = assistantAskInput.parse(await c.req.json().catch(() => { throw new ControlPlaneError(400, 'the question is not JSON'); }));
     const question = messages[messages.length - 1]!.text;
     if (!(await assistant.reserve())) return c.json({ events: endedTurn(question, { budget: true }) });
 
@@ -21507,6 +21507,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       messages,
       send: async (path) => app.fetch(new Request(new URL(path, c.req.url), { headers: caller }), c.env, executionCtx),
       now: new Date(started),
+      ...(timeZone ? { timeZone } : {}),
       ...(options.assistantTimeoutMs !== undefined ? { timeoutMs: options.assistantTimeoutMs } : {}),
     });
     // What the question cost: the platform's own, on no tenant's ledger. Never its words.

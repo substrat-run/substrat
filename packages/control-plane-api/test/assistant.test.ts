@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import {
-  adminLogEntry, connectionHealthEntry, findingEntry, hostnameBinding, issueEntry, migrationProgress, migrationStraggler, opsFailureEntry,
+  adminLogEntry, connectionHealthEntry, findingEntry, hostnameBinding, issueEntry, opsFailureEntry,
   platformActorId, platformRequestBacklog, scope, scopeId, sweepRunEntry, tenant, tenantId, vertical, verticalVersion, z,
 } from '@substrat-run/contracts';
 import { ASK_TURN_MAX, ASK_TURNS_MAX, lookLabel, TEXT_MAX, type AskStep } from '@substrat-run/contracts/assistant-turn';
@@ -14,7 +14,7 @@ import {
   ASSISTANT_READS, ASSISTANT_TIMEOUT_MS, DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, UNSAFE_devPlatformActorAuth,
   type AssistantReadName, type StaffAssistant,
 } from '../src/index.js';
-import { ASSISTANT_MAX_READS, ASSISTANT_READ_FAILED, ASSISTANT_READ_MAX_BYTES, ASSISTANT_READS_SPENT, fitRead, ASSISTANT_REFUSED, settledAnswer } from '../src/assistant.js';
+import { ASSISTANT_MAX_READS, ASSISTANT_READ_FAILED, ASSISTANT_READ_MAX_BYTES, ASSISTANT_READS_SPENT, clockLine, fitRead, ASSISTANT_REFUSED, settledAnswer } from '../src/assistant.js';
 
 /**
  * `POST /assistant/ask`: the console's assistant, driven the way a request reaches it, over the
@@ -227,12 +227,55 @@ describe('POST /assistant/ask', () => {
     const model = scripted([['list_failures', { vertical: 'acme/desk' }], ['list_failures', {}], ['list_failures', { vertical: 'acme/desk' }], ['list_tenants', { limit: 1 }], ['list_tenants', { limit: 1, cursor: acme }]]);
     const turn = await turnOf(await ask(apiFor(model.assistant, withAdmin({ listTenants: listTenants as never })), 'How is acme/desk?'));
     expect(model.outputs).toEqual([
-      { error: 'no earlier read of this question returned that vertical; look it up first' },
+      { error: 'no earlier read of this question returned that app; look it up first' },
       ...[1, 2].map(() => expect.objectContaining({ entries: [expect.objectContaining({ vertical: 'acme/desk' })] })),
       expect.objectContaining({ nextCursor: acme }),
       expect.objectContaining({ entries: [] }),
     ]);
     expect(turn.answer).toBe('Acme had one failure today.');
+  });
+
+  it('lets no argument that matches nothing read as "none"', async () => {
+    const stranger = tenantId.parse(ulid());
+    const model = scripted([
+      ['list_tenants', { limit: 1 }],
+      // The tenant's slug, which is no app's. A filtered list would be empty.
+      ['list_failures', { vertical: 'acme' }],
+      ['list_failures', { limit: 1 }],
+      // The cursor of the unfiltered list, where the filtered one starts elsewhere.
+      ['list_failures', { limit: 1, code: 'internal', cursor: 'CURSOR' }],
+      ['list_failures', { tenantId: stranger }],
+      ['list_failures', { tenantId: acme }],
+    ]);
+    const [entry] = await host.admin.listOpsFailures(staff, {});
+    const run = model.assistant.run;
+    const assistant = { ...model.assistant, run: (r: Request) => run({ ...r, tools: Object.fromEntries(Object.entries(r.tools).map(([k, t]) => [k, { ...t, execute: (i: { cursor?: string }) => t.execute(i.cursor ? { ...i, cursor: entry!.id } : i) }])) }) };
+    const at = Date.now();
+    await ask(apiFor(assistant), 'How is acme?');
+    const [, slug, page, cursor, unknown, known] = model.outputs as Array<Record<string, unknown>>;
+    expect(slug).toEqual({ error: 'no earlier read of this question returned that app; look it up first' });
+    expect(page).toMatchObject({ nextCursor: entry!.id });
+    expect(cursor).toEqual({ error: 'no earlier read with this tool and these filters returned that cursor; start without one' });
+    expect(unknown).toMatchObject({ entries: [], unconfirmed: ['tenantId'] });
+    expect(known).toMatchObject({ entries: [] });
+    expect(known).not.toHaveProperty('unconfirmed');
+    // Failures are kept 90 days, so the list is whole from then on and not before.
+    expect((at - Date.parse(String(known!.completeSince))) / 86_400_000).toBeCloseTo(90, 1);
+  });
+
+  it('tells the model the time where the person is, and reads a zone it does not know as UTC', async () => {
+    const model = scripted([]);
+    const app = apiFor(model.assistant);
+    for (const timeZone of ['Europe/Stockholm', 'Anna/Is_Away', undefined]) {
+      const res = await app.request('/assistant/ask', {
+        method: 'POST', headers: { 'content-type': 'application/json', ...asStaff }, body: JSON.stringify({ messages: [{ role: 'user', text: 'What failed since 9?' }], timeZone }),
+      });
+      expect(res.status).toBe(200);
+    }
+    const [known, ...unknown] = model.requests.map((r) => r.system.split('\n').at(-1)!);
+    expect(known).toContain('time zone is Europe/Stockholm');
+    for (const line of unknown) expect(line).toMatch(/time zone is not known: .* as UTC/);
+    expect(clockLine(new Date('2026-07-19T07:30:00Z'), 'Europe/Stockholm')).toMatch(/Sunday,? 19 July 2026.* 09:30 GMT\+02:00/);
   });
 
   it('asks no model when the question cannot be put on record', async () => {
@@ -404,7 +447,6 @@ describe('the assistant’s reads', () => {
   /** A record with every field its schema has, each holding its own name: what is not listed would show. */
   const full = (schema: z.ZodObject, over: Record<string, unknown> = {}) => ({ ...Object.fromEntries(Object.keys(schema.shape).map((k) => [k, `<${k}>`])), extra: '<extra>', ...over });
   const pageWith = (row: unknown) => ({ entries: [row], nextCursor: 'next' });
-  const FAILURE = { version: '<v>', error: '<error>', attempts: 1, lastAttemptAt: '<at>', extra: '<extra>' };
 
   // Exact, so a read the plane gains is not a tool, and a field a record gains is not sent, until it is
   // added here, in `assistant.ts` and in `apps/docs/privacy.md`.
@@ -413,17 +455,17 @@ describe('the assistant’s reads', () => {
     get_tenant: { input: { tenantId: T }, answer: full(tenant), fields: ['id', 'slug', 'name', 'status', 'createdAt', 'deletingAt'] },
     list_scopes: {
       input: { tenantId: T, status: 'active' },
-      answer: pageWith(full(scope, { migrationFailure: FAILURE })),
+      answer: pageWith(full(scope, { migrationFailure: { error: '<error>' } })),
       fields: [
-        'id', 'tenantId', 'slug', 'name', 'status', 'vertical', 'verticalVersionId', 'provisionedVersionId', 'schemaVersion', 'jurisdiction', 'forkedFrom', 'expiresAt',
-        'archivedAt', 'createdAt', 'migrationFailure.version', 'migrationFailure.attempts', 'migrationFailure.lastAttemptAt', 'migrationFailure.error',
+        'id', 'tenantId', 'slug', 'name', 'status', 'vertical', 'verticalVersionId', 'provisionedVersionId', 'jurisdiction', 'forkedFrom', 'expiresAt',
+        'archivedAt', 'createdAt',
       ],
     },
     get_scope: {
       input: { tenantId: T, scopeId: S },
-      answer: full(scope, { migrationFailure: null }),
+      answer: full(scope),
       fields: [
-        'id', 'tenantId', 'slug', 'name', 'status', 'vertical', 'verticalVersionId', 'provisionedVersionId', 'schemaVersion', 'jurisdiction', 'forkedFrom', 'expiresAt',
+        'id', 'tenantId', 'slug', 'name', 'status', 'vertical', 'verticalVersionId', 'provisionedVersionId', 'jurisdiction', 'forkedFrom', 'expiresAt',
         'archivedAt', 'createdAt',
       ],
     },
@@ -459,24 +501,16 @@ describe('the assistant’s reads', () => {
     },
     connection_health: {
       input: {},
-      answer: { ...pageWith(full(connectionHealthEntry)), summary: { total: 1, healthy: 1, extra: '<extra>' }, deadLetters: [{ provider: 'fortnox', count: 2, capped: false, extra: '<extra>' }], asOf: '<asOf>' },
+      answer: { ...pageWith(full(connectionHealthEntry)), summary: { total: 1, healthy: 1, extra: '<extra>' }, deadLetters: [{ provider: 'fortnox', count: 2, capped: false, extra: '<extra>' }], deadLettersSince: '<since>', asOf: '<asOf>' },
       fields: [
         'tenantId', 'vertical', 'provider', 'status', 'health', 'lastOkAt', 'lastErrorAt', 'expiresAt', 'expiryWarning', 'lastError',
-        'summary.total', 'summary.healthy', 'deadLetters.provider', 'deadLetters.count', 'deadLetters.capped',
+        'summary.total', 'summary.healthy', 'deadLetters.provider', 'deadLetters.count', 'deadLetters.capped', 'deadLettersSince',
       ],
     },
     platform_request_backlog: {
       input: {},
       answer: full(platformRequestBacklog, { pending: { count: 1, asOf: '<asOf>', floor: false, extra: '<extra>' } }),
       fields: ['total', 'capped', 'since', 'windowDays', 'pendingAtLastPass.count', 'pendingAtLastPass.asOf', 'pendingAtLastPass.floor'],
-    },
-    fleet_migrations: {
-      input: {},
-      answer: full(migrationProgress, { stragglers: [full(migrationStraggler, { failure: FAILURE })] }),
-      fields: [
-        'release', 'total', 'migrated', 'pending', 'failed', 'complete', 'summary',
-        ...['tenantId', 'scopeId', 'slug', 'vertical', 'schemaVersion', 'state', 'flagged', 'failure.version', 'failure.attempts', 'failure.lastAttemptAt', 'failure.error'].map((f) => `stragglers.${f}`),
-      ],
     },
     admin_log: {
       input: { tenantId: T },
@@ -486,6 +520,8 @@ describe('the assistant’s reads', () => {
   };
   const names = Object.keys(READS) as AssistantReadName[];
   const pathOf = (name: AssistantReadName, input: unknown) => (ASSISTANT_READS[name].path as (i: unknown) => string)(ASSISTANT_READS[name].input.parse(input));
+
+  const shownOf = (name: AssistantReadName, answer: unknown) => (ASSISTANT_READS[name].shown as (a: unknown, i: unknown) => unknown)(answer, ASSISTANT_READS[name].input.parse(READS[name].input));
 
   /** Every field's path, a page's records named by themselves. */
   const pathsOf = (value: unknown, at = ''): string[] => {
@@ -497,7 +533,7 @@ describe('the assistant’s reads', () => {
   it('are exactly these', () => expect(Object.keys(ASSISTANT_READS).sort()).toEqual([...names].sort()));
 
   it.each(names)('%s shows the model exactly its listed fields', (name) => {
-    expect(pathsOf((ASSISTANT_READS[name].shown as (a: unknown) => unknown)(READS[name].answer)).sort()).toEqual([...READS[name].fields].sort());
+    expect(pathsOf(shownOf(name, READS[name].answer)).sort()).toEqual([...READS[name].fields].sort());
   });
 
   it.each(names)('%s has an input a provider can be told about', (name) => {
@@ -518,7 +554,7 @@ describe('the assistant’s reads', () => {
         if (res.status === 404) expect([name, body.detail]).toEqual([name, expect.not.stringMatching(/no such route/)]);
         else {
           expect([name, res.status]).toEqual([name, 200]);
-          expect(() => (ASSISTANT_READS[name].shown as (a: unknown) => unknown)(body)).not.toThrow();
+          expect(() => shownOf(name, body)).not.toThrow();
         }
       }
     } finally {
@@ -537,6 +573,13 @@ describe('the assistant’s reads', () => {
     expect(asked({ since: '2026-12-19T09:00:00+01:00', until: '2026-12-18T20:00:00-05:00' })).toEqual(['2026-12-19T08:00:00.000Z', '2026-12-19T01:00:00.000Z']);
     expect(asked({ since: '2026-12-18', until: '2026-12-19' })).toEqual(['2026-12-18', '2026-12-19']);
     expect(z.toJSONSchema(input, { io: 'input' }).properties?.until).toMatchObject({ description: expect.stringContaining('not included') });
+  });
+
+  it('say what they cannot tell: an issue list that was cut, and a drain nobody has measured', () => {
+    const issues = (n: number) => ASSISTANT_READS.list_issues.shown({ entries: Array.from({ length: n }, () => full(issueEntry)) }, { limit: 2 }) as { entries: unknown[]; truncated?: boolean };
+    expect(pathOf('list_issues', { limit: 2 })).toBe('/issues?limit=3');
+    expect([issues(2), issues(3)].map((a) => [a.entries.length, a.truncated])).toEqual([[2, undefined], [2, true]]);
+    expect(ASSISTANT_READS.platform_request_backlog.shown(full(platformRequestBacklog, { pending: null }), {})).toMatchObject({ pendingAtLastPass: expect.stringContaining('not known') });
   });
 
   it('refuse a phrase or a path as any argument but a cursor', () => {
