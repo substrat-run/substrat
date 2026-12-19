@@ -236,7 +236,10 @@ migration-reconciliation phase that wakes scopes behind the frontier and flags t
 keep failing, but it reads the directory, which only a host that runs the app's modules
 writes: self-hosting and local development. A hosted app migrates in its own deployment, so
 the platform cannot say which of its scopes are behind or have failed, and nothing tells you
-when it is safe to ship a destructive follow-up. Chapter 11 is the sweep.
+when it is safe to ship a destructive follow-up. One scope can be asked: its console page and
+`substrat scope status` compare the app's own journal with the list the running version was
+pushed with, and name what is not recorded as applied. They do not say why. Chapter 11 is the
+sweep.
 
 ### A breaking change is a new major
 

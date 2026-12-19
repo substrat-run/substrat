@@ -23,6 +23,7 @@ import type {
   RebindReview,
   RestoreBody,
   ScopeHealthRecord,
+  ScopeMigrationStatus,
   ScopeRecord,
   ScopeRow,
   StoreDriverReleaseView,
@@ -297,6 +298,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   /** Reaches into the vertical's own deployment, so it can fail while the record answers. */
   getScopeHealth(tenantId: string, scopeId: string): Promise<ScopeHealthRecord> {
     return this.read(`${this.scopePath(tenantId, scopeId)}/health`);
+  }
+
+  /** Asks the app too, within a short deadline; an app that cannot say is `known: false`. */
+  getScopeMigrationStatus(tenantId: string, scopeId: string): Promise<ScopeMigrationStatus> {
+    return this.read(`${this.scopePath(tenantId, scopeId)}/migration-status`);
   }
 
   exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {

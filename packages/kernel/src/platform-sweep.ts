@@ -2084,7 +2084,10 @@ async function runPlatformSweepPass(
     });
 
     const progress = migrationProgress(frontier, [...after.values()], { flagThreshold });
-    report.migrations = { ...progress, attempted, repaired, deferred, noops };
+    // A frontier of 0 (the hosted control plane, which runs no modules) reads every scope with no
+    // recorded failure as migrated, so there are no figures to report. Recorded failures are still
+    // retried above: a host whose modules declare only derived migrations has a frontier of 0 too.
+    if (frontier.total > 0) report.migrations = { ...progress, attempted, repaired, deferred, noops };
     // From the shadow fleet, not `progress.stragglers` — that list is capped.
     for (const s of after.values()) {
       if (scopeMigrationState(s, frontier) === 'failed') failedThisPass.add(s.id);

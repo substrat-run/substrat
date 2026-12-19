@@ -236,7 +236,9 @@ för avstämning av migreringar som väcker scopes bakom fronten och flaggar dem
 misslyckas, men den läser katalogen, och dit skriver bara en värd som själv kör appens moduler:
 egen drift och lokal utveckling. En hostad app migrerar i sin egen driftsättning, så plattformen kan
 inte säga vilka av dess scopes som ligger efter eller har misslyckats, och ingenting säger när det är
-säkert att släppa en destruktiv uppföljning. Kapitel 11 handlar om svepet.
+säkert att släppa en destruktiv uppföljning. Ett enskilt scope går att fråga: dess sida i konsolen och
+`substrat scope status` jämför appens egen journal med listan som den körande versionen pushades med,
+och namnger det som inte står som kört. De säger inte varför. Kapitel 11 handlar om svepet.
 
 ### En brytande ändring är en ny huvudversion
 

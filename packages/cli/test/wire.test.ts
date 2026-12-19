@@ -382,23 +382,44 @@ describe('scope tools', () => {
     expect(seen[0]).toMatchObject({ url: `${scopeUrl}/restore`, method: 'POST', headers: { ...HEADER, ...JSON_TYPE } });
   });
 
-  it('status reads the record, then the health — and shows the record when the health read fails', async () => {
-    plane(
-      json({ slug: 'crm', name: 'CRM', status: 'active', vertical: 'crm', verticalVersionId: '01V', schemaVersion: '1', createdAt: 'now' }),
-      new Response('down', { status: 503 }),
-    );
-    await scopeStatus(base);
+  it('status reads the record, the health, then how far the scope migrated — and shows the record when the reads fail', async () => {
+    const record = { slug: 'crm', name: 'CRM', status: 'active', vertical: 'crm', verticalVersionId: '01V', createdAt: 'now' };
+    const down = () => new Response('down', { status: 503 });
+    const status = async (schemaVersion: string, migrations: Response) => {
+      out.length = 0;
+      plane(json({ ...record, schemaVersion }), down(), migrations);
+      await scopeStatus(base);
+      const at = out.findIndex((line) => line.startsWith('schema'));
+      return out.slice(at, out.findIndex((line) => line.startsWith('created')));
+    };
+
+    // A control plane without the route: the recorded count, as before.
+    expect(await status('1', down())).toEqual(['schema    1 migration(s) applied']);
     expect(seen.map((r) => [r.url, r.headers])).toEqual([
       [scopeUrl, HEADER],
       [`${scopeUrl}/health`, HEADER],
+      [`${scopeUrl}/migration-status`, HEADER],
     ]);
     expect(out.join('\n')).toContain(`scope     ${S}`);
-    expect(out).toContain('schema    1 migration(s) applied');
     // '0' is what every hosted app's scope holds, whatever ran: no record, not "none applied".
-    out.length = 0;
-    plane(json({ slug: 'crm', name: 'CRM', status: 'active', schemaVersion: '0', createdAt: 'now' }), new Response('down', { status: 503 }));
-    await scopeStatus(base);
-    expect(out.find((line) => line.startsWith('schema'))).toMatch(/^schema {4}unknown \(/);
+    expect(await status('0', down())).toEqual(['schema    unknown (the control plane did not answer)']);
+    expect(await status('0', json({ known: false, reason: 'app-no-answer' }))).toEqual([
+      'schema    unknown (the app did not answer in time)',
+    ]);
+
+    const known = { known: true, versionId: '01V', version: '1.4.0', total: 13 };
+    expect(await status('0', json({ ...known, applied: 13, missing: [] }))).toEqual([
+      'schema    13 of 13 migration(s) applied (version 1.4.0)',
+    ]);
+    const missing = Array.from({ length: 12 }, (_, i) => ({ moduleId: '@acme/notes', version: `${i + 2}-next` }));
+    const partial = await status('0', json({ ...known, applied: 1, missing }));
+    expect(partial[0]).toBe('schema    1 of 13 migration(s) applied (version 1.4.0)');
+    expect(partial[1]).toBe('          missing @acme/notes 2-next');
+    expect(partial.slice(-2)).toEqual([
+      '          and 2 more',
+      '          a scope migrates on its next use, so a missing one is not by itself a failure',
+    ]);
+
     plane(problem(404, 'unknown scope', 'not_found'));
     await expect(scopeStatus(base)).rejects.toThrow('unknown scope');
   });
