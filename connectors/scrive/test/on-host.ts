@@ -150,7 +150,7 @@ export async function activityOn(
       live,
       config: { baseUrl },
     },
-    { fetch: conn.fetch, state, rethrow: true },
+    { fetch: conn.fetch, state },
   );
   if (answer.status !== 200) throw new Error(answer.body.error);
   if (!answer.body.ok) throw new Error(answer.body.error);

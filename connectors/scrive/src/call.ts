@@ -68,9 +68,8 @@ import {
  * A call that failed answers `ok: false` with what the drain decides from (#3377): the HTTP status,
  * who refused (#841) and the taxonomy code and permission key of a refusal that was the platform's
  * (contracts' `connectorCallFailureOf`, read by the drain's own rules), so the control plane rebuilds the answer as the error the drain reads
- * (`ConnectorCallFailed`) instead of having the throw handed back. A `reconcile` alone still throws
- * when its in-process caller asks (`rethrow`): the return path's sweep steps over a record's failure
- * and its callback answers one as a 5xx, both off the thrown error.
+ * (`ConnectorCallFailed`) instead of having the throw handed back. The return path reads that same error:
+ * its sweep steps over a record's failure by its message, and its callback answers one as a 5xx.
  *
  * The server is this package's own rather than the kernel's, because a connector compiles against
  * the oldest kernel its peer range admits (`lint:peer-floor`), and that kernel has none.
@@ -156,13 +155,6 @@ export interface ScriveCallDeps {
    * unchanged (a passive pass). No platform caller asks it; the contract carries no such switch.
    */
   honourHeld?: boolean;
-  /**
-   * In process only, and for a `reconcile` alone: throw what the connector threw instead of answering
-   * `ok: false`. The return path's callers read the throw (a sweep steps over the record, a callback
-   * answers a 5xx). Every other role answers its failure, carrying its status and who refused, and
-   * ignores this.
-   */
-  rethrow?: boolean;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, ERROR_MAX) || 'the connector call failed';
@@ -171,8 +163,7 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
  * Serve one call. A call the contract does not admit (malformed, another provider, a role Scrive does
  * not serve here, no provider base) is a 400 the platform reports as its own failure, never as the
  * tenant's credential being refused. A call that ran answers 200: a probe's verdict is its result,
- * and a call that failed is `ok: false`, carrying its status and who refused (or, for a `reconcile`
- * with `rethrow`, its error thrown).
+ * and a call that failed is `ok: false`, carrying its status and who refused.
  */
 export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promise<ScriveCallAnswer> {
   const split = splitOpened(body);
@@ -221,7 +212,6 @@ export async function runScriveCall(body: unknown, deps: ScriveCallDeps): Promis
     // A probe and an activity read write no state; a dispatch and a reconcile write the ledger, live or answered.
     return { status: 200, body: { ok: true, result, state: carried?.writes() ?? [], uses } };
   } catch (e) {
-    if (deps.rethrow && req.role === 'reconcile') throw e;
     return { status: 200, body: { ok: false, refused: isConnectorRefusal(e), error: message(e), uses, ...connectorCallFailureOf(e) } };
   }
 }
@@ -328,7 +318,7 @@ export function scriveReturnCalls(options: {
   carriedState?: typeof scriveCallState;
   serve(
     request: unknown,
-    io: { fetch: FetchLike; state?: ConnectionContext['state']; scope(): Promise<ScriveScopeDoor>; attachments(): Promise<ScriveAttachmentDoor>; rethrow?: boolean },
+    io: { fetch: FetchLike; state?: ConnectionContext['state']; scope(): Promise<ScriveScopeDoor>; attachments(): Promise<ScriveAttachmentDoor> },
   ): Promise<ConnectorCallResponse>;
 } {
   const baseUrl = () => (typeof options.baseUrl === 'string' ? options.baseUrl : options.baseUrl());
@@ -341,7 +331,6 @@ export function scriveReturnCalls(options: {
         // Handed none, the platform carried the row in the call and applies the writes answered.
         ...(io.state ? { state: io.state } : {}),
         landing: { scope: io.scope, attachments: io.attachments },
-        ...(io.rethrow ? { rethrow: true } : {}),
         ...(options.honourHeld ? { honourHeld: true } : {}),
       });
       if (answer.status !== 200) throw new Error(answer.body.error);
