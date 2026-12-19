@@ -167,13 +167,20 @@ describe('POST /assistant/ask', () => {
     expect(turn.answer).toBe('Done: see [link removed] for the export.');
   });
 
-  it('keeps a body that is not JSON out of the log and the failure rows', async () => {
+  it.each([
+    ['that is not JSON', 'Why is Anna away?'],
+    ['with no messages', '{"messages":[]}'],
+    ['whose last turn is not the person’s', '{"messages":[{"role":"assistant","text":"Anna is away."}]}'],
+    ['of another shape', '{"question":"Why is Anna away?"}'],
+    ['that is null', 'null'],
+  ])('refuses a body %s as the caller’s mistake, with no log line, failure row or word of it', async (_name, body) => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const res = await apiFor(scripted([]).assistant).request('/assistant/ask', { method: 'POST', headers: { 'content-type': 'application/json', ...asStaff }, body: 'Why is Anna away?' });
+    const before = await host.admin.listOpsFailures(staff, {});
+    const res = await apiFor(scripted([]).assistant).request('/assistant/ask', { method: 'POST', headers: { 'content-type': 'application/json', ...asStaff }, body });
     expect(res.status).toBe(400);
     expect(await res.text()).not.toContain('Anna');
     expect(error).not.toHaveBeenCalled();
-    expect(JSON.stringify(await host.admin.listOpsFailures(staff, {}))).not.toContain('Why is');
+    expect(await host.admin.listOpsFailures(staff, {})).toEqual(before);
   });
 
   it('stores and logs no word of a question, whichever argument or error the model puts it in', async () => {
