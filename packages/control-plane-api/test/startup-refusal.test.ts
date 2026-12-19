@@ -14,6 +14,7 @@ import {
   stableDeploymentRefFor,
   tenantTokenAuth,
   UNSAFE_devPlatformActorAuth,
+  type VerticalBundle,
   type VerticalClient,
 } from '../src/index.js';
 import { saysStartupTooSlow, STARTUP_RETRY_WAITS_MS } from '../src/startup-refusal.js';
@@ -233,6 +234,22 @@ describe('a promote whose upload is refused for a slow start', () => {
     expect(res.status).toBe(502);
     expect(sent).toHaveLength(1);
     expect((await w.rows()).some((r) => r.stage === 'startup-retry')).toBe(false);
+  });
+
+  it('sends the stores of a tenant who installed the app during the wait', async () => {
+    const w = await world();
+    const joined = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: joined, slug: `joined-${joined.toLowerCase()}`, name: 'Joined' });
+    refusals = [slow(w.stable)];
+    meanwhile = async () => {
+      await host.provisionTenantStore(staff, { tenantId: joined, vertical: w.slug, binding: 'DB' });
+      await host.provisionBlobStore(staff, { tenantId: joined, vertical: w.slug, binding: 'FILES' });
+    };
+    const { res, uploads: sent } = await w.trail();
+    expect(res.status, await res.clone().text()).toBe(200);
+    const added = (type: string) => sent.map((u) => (u as { bundle: VerticalBundle }).bundle.bindings.filter((b) => b.type === type).length);
+    expect(added('d1')).toEqual([0, 1]);
+    expect(added('r2_bucket')).toEqual([0, 1]);
   });
 
   it('stops when another version was promoted during the wait, and leaves that one serving', async () => {

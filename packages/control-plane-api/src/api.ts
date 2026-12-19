@@ -15114,28 +15114,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // the builder never declared these and never named the ids.
     // #473: the per-tenant blob-store r2_bucket bindings too, re-derived from the ledger on every
     // serving upload for the same reason — a re-deploy must never drop a tenant's attachment bucket.
-    const storeBindings = await ledgerStoreBindings(admin, actor, slug);
+    // Read in `upload` below, so again for each try: a try that sent the list of the try before it would
+    // take off the store of a tenant who installed the app while it waited.
     // #2210: the store scripts first, so the vertical is never served before what it reaches.
     await ensureScopeStoresOf(admin, actor, 'serve', slug, manifest.scopeStores, async () => (await ownerOf(admin, actor, slug)) ?? null);
-    const servedBefore = prior?.versionId ?? null;
-    const deploy = !opts.promoting ? options.deployVertical : retryingSlowStartup(options.deployVertical, {
-      waits: options.startupRetryWaitsMs,
-      // On the record whatever the next try answers: an app this close to the limit is refused again.
-      onRefused: ({ error, attempt, attempts, waitMs }) => recordFailure({
-        actor, operation: 'promote.serve', stage: 'startup-retry', vertical: slug, version: versionId, status: 502,
-        message: `try ${attempt} of ${attempts} refused, trying again in ${waitMs} ms: ${messageOfThrow(error)}`,
-      }, error),
-      // Another promote may have started or finished during the wait, and its version is not replaced by
-      // this one. A promote moves the channel before it uploads; a release into an earlier major moves
-      // that major's record alone.
-      mayRetry: async () => {
-        if (((await servedOn(admin, actor, slug, ref))?.versionId ?? null) !== servedBefore) return false;
-        if (target) return true;
-        return (await admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod')?.versionId === versionId;
-      },
-    });
-    const wire = await deployVerticalScript(
-      deploy,
+    const deployVertical = options.deployVertical;
+    const upload = async (): Promise<WireUpload> => deployVerticalScript(
+      deployVertical,
       admin,
       actor,
       slug,
@@ -15156,7 +15141,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // #2349: the digest of the served version's stored migrations, which its scopes hold
           // the SQL they apply to.
           platformBindings: [
-            ...storeBindings,
+            ...(await ledgerStoreBindings(admin, actor, slug)),
             ...(await migrationsDigestBindings(await admin.versionMigrations(actor, slug, versionId))),
             // #3316: what each scope object's row counts are stamped with — this is the live script.
             ...scopeWorkBindings(slug, 'live'),
@@ -15216,6 +15201,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         ? { priorDoClasses: prior.doClasses, priorMigrationTag: prior.migrationTag }
         : undefined,
     );
+    const servedBefore = prior?.versionId ?? null;
+    const wire = !opts.promoting ? await upload() : await retryingSlowStartup(upload, {
+      waits: options.startupRetryWaitsMs,
+      // On the record whatever the next try answers: an app this close to the limit is refused again.
+      onRefused: ({ error, attempt, attempts, waitMs }) => recordFailure({
+        actor, operation: 'promote.serve', stage: 'startup-retry', vertical: slug, version: versionId, status: 502,
+        message: `try ${attempt} of ${attempts} refused, trying again in ${waitMs} ms: ${messageOfThrow(error)}`,
+      }, error),
+      // Another promote may have started or finished during the wait, and its version is not replaced by
+      // this one. A promote moves the channel before it uploads; a release into an earlier major moves
+      // that major's record alone.
+      mayRetry: async () => {
+        if (((await servedOn(admin, actor, slug, ref))?.versionId ?? null) !== servedBefore) return false;
+        if (target) return true;
+        return (await admin.listChannels(actor, slug)).find((ch) => ch.channel === 'prod')?.versionId === versionId;
+      },
+    });
     await recordWireUpload(admin, actor, versionId, wire);
     if (opts.whileServed) {
       const now = await servedOn(admin, actor, slug, ref);

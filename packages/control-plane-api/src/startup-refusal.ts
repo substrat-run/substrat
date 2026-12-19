@@ -8,7 +8,6 @@
  * that one is refused every time, so the message is read and not only the code.
  */
 
-import type { DeployVerticalFn } from './deploy.js';
 import { DeployUploadError } from './deploy.js';
 
 /** How long a refused upload waits before each new try: one wait per try, so two tries at most. */
@@ -37,35 +36,35 @@ export const STARTUP_TOO_SLOW =
   'instead of at import, and bundle one copy of each library';
 
 /**
- * `deploy`, asked again when the script took too long to start: the same upload, at most once per
- * entry of `waits`. Any other failure is thrown at once. Only the upload is repeated: nothing the
- * caller does before or after it runs twice, and a refused upload changed nothing, so each try starts
- * from the same state.
+ * `upload`, run again when the script took too long to start: at most once per entry of `waits`. Any
+ * other failure is thrown at once.
+ *
+ * A refused upload changed nothing on the script, but the wait is long enough for somebody else to: an
+ * install attaches its database to the live script, a key list moves. An upload replaces the script's
+ * bindings, so `upload` reads what it sends on every call, and never sends a list read before the wait.
  *
  * `mayRetry` is asked after the wait. False stops, and the refusal is thrown: the script may have been
  * given a newer version meanwhile, which this older upload must not replace.
  */
-export function retryingSlowStartup(
-  deploy: DeployVerticalFn,
+export async function retryingSlowStartup<T>(
+  upload: () => Promise<T>,
   opts: {
     waits?: readonly number[];
     /** Told of each refusal that is followed by a wait, before the wait. */
     onRefused: (refusal: { error: unknown; attempt: number; attempts: number; waitMs: number }) => void;
     mayRetry: () => Promise<boolean>;
   },
-): DeployVerticalFn {
+): Promise<T> {
   const waits = opts.waits ?? STARTUP_RETRY_WAITS_MS;
-  return async (ref, bundle, inPlace) => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await deploy(ref, bundle, inPlace);
-      } catch (error) {
-        const waitMs = waits[attempt - 1];
-        if (waitMs === undefined || !isStartupTooSlow(error)) throw error;
-        opts.onRefused({ error, attempt, attempts: waits.length + 1, waitMs });
-        await new Promise((resolve) => setTimeout(resolve, waitMs));
-        if (!(await opts.mayRetry().catch(() => false))) throw error;
-      }
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await upload();
+    } catch (error) {
+      const waitMs = waits[attempt - 1];
+      if (waitMs === undefined || !isStartupTooSlow(error)) throw error;
+      opts.onRefused({ error, attempt, attempts: waits.length + 1, waitMs });
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      if (!(await opts.mayRetry().catch(() => false))) throw error;
     }
-  };
+  }
 }
