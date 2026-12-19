@@ -3,6 +3,7 @@ import type { Tenant, TenantId, Vertical, VerticalSource } from '@substrat-run/c
 import { Badge, Button, Card, Dialog, Input, RequestError, Select, Skeleton, SkeletonRegion, Table, Tabs, Tag, useRequest, valueOr } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
+import { SUBTABS } from '../lib/nav';
 import type { Api } from '../lib/api';
 import { MigrationProgressCard } from '../patterns/MigrationProgressCard';
 import { VerticalDetail } from './VerticalDetail';
@@ -22,6 +23,8 @@ export interface VerticalsProps {
   tenants: Map<TenantId, Tenant>;
   /** The slug whose detail is open (App owns the URL); undefined = the list. */
   openSlug?: string;
+  /** The tab to open on, from the search palette. */
+  initialTab?: string;
   onOpen: (slug: string) => void;
   onBack: () => void;
   /** Jump to Operations → Failures pre-narrowed to one vertical (#559). */
@@ -29,7 +32,7 @@ export interface VerticalsProps {
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailures, onToast }: VerticalsProps) {
+export function Verticals({ api, tenants, openSlug, initialTab, onOpen, onBack, onOpenFailures, onToast }: VerticalsProps) {
   // The registry is small: walked to the end, like Tenants, Domains and App do, so search,
   // paging and the deep-link resolve all see every row. Held as a request (#3244): read as
   // a bare `[]`, a deep link drew the whole list saying "No verticals registered yet." until
@@ -58,7 +61,7 @@ export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailur
     [openSlug, verticals],
   );
 
-  const [tab, setTab] = useState('apps');
+  const [tab, setTab] = useState(initialTab ?? 'apps');
   const [showRegister, setShowRegister] = useState(false);
   const [reg, setReg] = useState<{ slug: string; name: string; source: VerticalSource }>({
     slug: '',
@@ -175,10 +178,7 @@ export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailur
       <Tabs
         value={tab}
         onChange={setTab}
-        tabs={[
-          { value: 'apps', label: 'Apps' },
-          { value: 'migrations', label: 'Migrations' },
-        ]}
+        tabs={SUBTABS.verticals!}
       />
 
       {tab === 'migrations' && <MigrationProgressCard api={api} tenants={tenants} />}
