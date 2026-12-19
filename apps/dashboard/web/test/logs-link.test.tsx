@@ -42,12 +42,16 @@ describe('which version a period names', () => {
   });
 });
 
-it('the traffic card links to the logs of what it shows, and names the version of a pinned bar', async () => {
+it.each([
+  [true, '1.1.0'],
+  // Pinned or held elsewhere, the app did not run what prod's history says.
+  [false, undefined],
+])('the traffic card links to the logs of what it shows, where the app runs prod’s latest: %s, a pinned bar names %s', async (runsProdHead, named) => {
   const series: TrafficSeries = {
     window: { since: at(0), until: at(24) },
     buckets: Array.from({ length: 24 }, (_, i) => ({ start: at(i), requests: 10, errors: 0, green: 10, yellow: 0 })),
     markers: [goLive(6, '1.1.0')],
-    runsProdHead: true,
+    runsProdHead,
     bucketMinutes: 60,
     available: true,
   };
@@ -62,7 +66,7 @@ it('the traffic card links to the logs of what it shows, and names the version o
   act(() => {
     container.querySelectorAll('[data-traffic-plot] [role="button"]')[7]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   });
-  expect(Object.fromEntries(query())).toEqual({ app: 'app-a', view: 'logs', from: at(7), to: at(8), version: '1.1.0' });
+  expect(Object.fromEntries(query())).toEqual({ app: 'app-a', view: 'logs', from: at(7), to: at(8), ...(named ? { version: named } : {}) });
 });
 
 const windowQuery = `from=${at(6)}&to=${at(8)}`;

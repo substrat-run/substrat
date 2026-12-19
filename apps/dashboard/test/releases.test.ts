@@ -236,6 +236,18 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
     expect(series.markers[0]!.at < series.markers[1]!.at).toBe(true);
   });
 
+  it('says prod’s history is the app’s only while the app runs what prod was last moved to', () => {
+    const releases = releasesOf();
+    const series = (runningVersionId: string | null) =>
+      deriveTrafficSeries({ hours: 72, now, releases, prodHistory: history(), runningVersionId, buckets: [] });
+    expect(series(V2).runsProdHead).toBe(true);
+    // Something else than prod's newest, or unread: no claim, and the go-lives are still marked.
+    for (const other of [V1, null]) {
+      expect(series(other).runsProdHead).toBe(false);
+      expect(series(other).markers).toEqual(series(V2).markers);
+    }
+  });
+
   it('names the version that was already live when the window opened', () => {
     const prodHistory = [
       { versionId: V2, at: '2026-09-08T11:00:00.000Z' },
@@ -250,12 +262,10 @@ describe('deriveTrafficSeries (#1236) — the chart series and its markers', () 
     const early = { since: '2026-08-01T00:00:00.000Z', until: '2026-08-02T00:00:00.000Z' };
     expect(deriveTrafficSeries({ hours: 24, now, window: early, releases, prodHistory, runningVersionId: V2, buckets: [] })).not.toHaveProperty('liveAtStart');
     // An app that runs something else than prod's newest, or whose version could not be read, is
-    // told no version: the go-lives are still marked, as prod's.
+    // told no version.
     for (const runningVersionId of [V1, null]) {
       const other = deriveTrafficSeries({ hours: 6, now, releases, prodHistory, runningVersionId, buckets: [] });
       expect(other).not.toHaveProperty('liveAtStart');
-      expect(other.runsProdHead).toBe(false);
-      expect(other.markers).toEqual(series.markers);
     }
   });
 
