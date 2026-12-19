@@ -441,7 +441,8 @@ export function settledAnswer(steps: readonly AskStep[], modelText: string): { r
   });
   const read = asked.some((r) => !r.failed);
   if (!read && missing.size > 0) return { text: `No answer: the console could not read ${[...missing].join(', ')}.`, answered: false };
-  const text = cleanText(modelText).replace(ADDRESS, '[link removed]');
+  // The one cleaning. A direction mark goes first: left open, it would draw the note backwards.
+  const text = cleanText(modelText.replace(/\p{Bidi_Control}/gu, '')).replace(ADDRESS, '[link removed]');
   if (!text) return { text, answered: false };
   const note = !read ? ' (No records were read for this answer.)' : missing.size > 0 ? ` (Not read: ${[...missing].join(', ')}.)` : '';
   // The note is kept whole: it has its room, and the turn is told not to clean the two together.

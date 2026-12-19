@@ -304,6 +304,32 @@ describe('POST /assistant/ask', () => {
     expect(usage).toMatchObject({ reads: 2, readsFailed: 1 });
   });
 
+  it('keeps the note whole whatever the answer ends with, and never ends a turn as done with no answer', async () => {
+    const rtl = String.fromCodePoint(0x202e);
+    const endings = [
+      '[details](', '![x](', '[a](b)[c](', '<https://', '<mailto:', 'https://evil.test/(', '```', '```\n', '`', '**', '_', '\n# ', '\n- ', '\n> ', '<!--', '[', '(Not read: nothing.', '…', rtl,
+    ];
+    const texts = [...endings.map((end) => `Two tenants. ${end}`), ...endings, '- ## Two tenants.', '# Two tenants.', '- - # x', 'x'.repeat(5000), `${'x'.repeat(TEXT_MAX)}[a](`, ' \n '];
+    const reads: Array<[ReadonlyArray<readonly [AssistantReadName, unknown]>, string]> = [
+      // A tenant that does not exist beside a read that worked, and no read at all.
+      [[['list_tenants', {}], ['get_tenant', { tenantId: tenantId.parse(ulid()) }]], ' (Not read: tenant.)'],
+      [[], ' (No records were read for this answer.)'],
+    ];
+    for (const [calls, note] of reads) {
+      for (const text of texts) {
+        const turn = await turnOf(await ask(apiFor(scripted(calls, text).assistant), 'Anything?'));
+        if (turn.end === 'done') {
+          expect([text, turn.answer.endsWith(note), turn.answer.length > note.length, turn.answer.length <= TEXT_MAX, turn.answer.includes(rtl)]).toEqual([text, true, true, true, false]);
+        } else {
+          // Nothing but markup: no answer, and the turn says so.
+          expect([text, turn.answer, turn.error]).toEqual([text, '', 'The assistant did not get to an answer; try a narrower question.']);
+        }
+      }
+      const plain = await turnOf(await ask(apiFor(scripted(calls, 'Two tenants. [details](').assistant), 'Anything?'));
+      expect(plain).toMatchObject({ end: 'done', answer: `Two tenants. [details](${note}` });
+    }
+  });
+
   it(`stops reading after ${ASSISTANT_MAX_READS} reads`, async () => {
     const listTenants = vi.fn(async () => []);
     const model = scripted(Array.from({ length: ASSISTANT_MAX_READS + 1 }, () => ['list_tenants', {}] as const));
