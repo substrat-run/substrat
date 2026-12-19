@@ -92,16 +92,20 @@ Every phase's code merges with its switch off, or its route answering 404, so th
 
 **Phases 1 and 2b end on checks, not on a number of days.** The owner decided on 2026-12-19 that the 7-day waits both had are replaced by the checks each names below, done in the test environment first and then in production. A check that fails stops the phase where it stands: nothing further is switched on in that environment or the next, the cause is found and fixed, and every check of the phase is done again from the first. Production starts only when the owner says so, whatever the test environment showed. The waits of phase 6 (14 days with no fallback) and before 7b (at least 30 days) are not changed: they watch for a person who signs in seldom, which no check can stand in for.
 
+**Each check names the answer that fails it.** A check that could not fail is no evidence, so each table below says what output stops the phase, and where a pass proves less than it seems, the check that covers the rest. A **whole walk** of a paged route is the first request without a cursor, then each with the `nextCursor` of the one before, until one answers null. Every answer is pasted back. A walk with a page that is not a 200, or whose last answer still carries a `nextCursor`, is not a pass.
+
 The **matrix** is the same walk each time, by hand, against the deployed dashboard, pass or fail per row:
 
-| Person or team | Expected |
-|---|---|
-| Owner | reads the team, and may manage apps and members |
-| Invited, after accepting | in the team at once, with the invited role and no more |
-| Removed | denied on the next request, and the team is gone from their switcher |
-| Left by themselves | denied on the next request, and not back after any later step |
-| Deleted team | nobody reaches it |
-| A permission-gated action | allowed to a role that holds the key, refused to one that does not |
+| Person or team | Expected | Fails when |
+|---|---|---|
+| Owner | reads the team, and may manage apps and members | any of the three is refused |
+| Invited, after accepting | in the team at once, with the invited role and no more | the team is missing or a read is refused: the role did not reach the scope. Or an action the role lacks goes through |
+| Removed | denied on the next request, and the team is gone from their switcher | any read of the team still answers, or the switcher lists it |
+| Left by themselves | denied on the next request, and not back after any later step | the same, also when tried again after the last step |
+| Deleted team | nobody reaches it | any read answers for its former owner |
+| A permission-gated action | allowed to a role that holds the key, refused to one that does not | either half: both people try the same action |
+
+**"Removed" and "left" do not show that the role is gone.** Both also sever the person's login in the team, and that alone denies them, so the two rows pass with their role still standing in the scope. The log check in phase 1, and the dry run after the matrix in phase 2b, are what would show it.
 
 ### Phase 0 — inventory, and an honest unlink
 
@@ -121,12 +125,14 @@ Exit check, in the test environment and then in production (the owner's decision
 
 | Check | When | Stops the phase |
 |---|---|---|
-| Reconcile over every page, until `nextCursor` is null: every active scope reads locally | right after the flag (production), and first in the test environment | a team in `failed`, `converged` below `reconciled`, or a page that did not answer |
+| Reconcile, a whole walk: every active scope reads locally | right after the flag (production), and first in the test environment | an answer of `enabled: false`: the flag is not on in the running build, nothing was projected, and no later check means anything. A team in `failed`. A walk that is not whole. `reconciled` 0 over the walk |
 | The matrix | after that reconcile | any row that fails |
 | No `substrat.projection-failed` line in the dashboard worker's log since the first reconcile, read as below | after the matrix, whose changes are the projections under test, and before the second reconcile, which repairs what it would show | any such line, or a log read that does not find the first reconcile's own line |
-| Reconcile over every page once more | last | the same as the first |
+| Reconcile once more, a whole walk | last | the same as the first. `enabled: false` here says the flag went off during the phase, and the matrix and the log are done again too |
 
-**Both phases' log check needs a build that writes the line** ([#4849](https://github.com/substrat-run/substrat/pull/4849)), running in that environment before the first reconcile. Before it, a projection that failed was answered to the caller as a 409 or retried as a delivery, and no log said so, so an empty log proved nothing. The line is written by the host for every projection that throws, whichever write, delivery or route asked for it. An empty result counts only if the same search, over the same period, finds the `dashboard.projection-reconcile` line the reconcile wrote: that shows the log was kept and read. One case leaves no line: a request cut off between its write and its projection. The second reconcile repairs it without showing it, and the matrix row for that person is what would.
+`converged` is not a check of its own: the route counts `reconciled` as `converged` plus `failed`, so it is below `reconciled` exactly when `failed` has a row. A team with no dashboard scope has nothing to project into and counts as converged; phase 2b's `noScope` is what names it.
+
+**Both phases' log check needs a build that writes the line** ([#4849](https://github.com/substrat-run/substrat/pull/4849)), running in that environment before the first reconcile: the deployed commit contains it, or the check is not done. Without it, a projection that failed was answered to the caller as a 409 or retried as a delivery, and no log said so, so an empty log proved nothing. The line is written by the host for every projection that throws, whichever write, delivery or route asked for it, with the team, the scopes that refused and an error code, and no person. An empty result counts only if the same search, over the same period, finds the `dashboard.projection-reconcile` line the reconcile wrote, with its counts: that shows the log was kept and read. The line the route writes with the flag off, `enabled: false`, does not count. One case leaves no line: a request cut off between its write and its projection. The second reconcile repairs it without showing it, and the matrix row for that person is what would.
 
 Rollback: re-run the reconcile; a misbehaving scope is repaired by reconciling its tenant, and a wrong projection is fixed in code and then reconciled. Not the flag.
 
@@ -155,13 +161,16 @@ Exit check, in the test environment and then in production (the owner's decision
 
 | Check | When | Stops the phase |
 |---|---|---|
-| The four conditions above, from one whole pass | before the switch goes on | a team in `failed`, a page that did not answer, or a row of `unmatched` or a skipped role nobody has reviewed: the switch stays off |
-| The catch-up, every page | at once after the switch, since an invite accepted or a team made after the last pass has no access until it runs | a team in `failed`, or a person skipped who should have access: switch off, by the steps below |
+| The four conditions above, from one whole walk | before the switch goes on | `dryRun: true` or `switchOn: true` in an answer: it is not the pass meant. A team in `failed`. A team in `noScope` nobody can explain. A row of `unmatched`, or a role with `skipped`, nobody has reviewed. A walk that is not whole. The switch stays off |
+| The catch-up, a whole walk | at once after the switch, since an invite accepted or a team made after the last pass has no access until it runs | `switchOn: false`: the switch is not on in the running build, and nothing after this would test it. A team in `failed`, or a role with `skipped` that was not reviewed before the switch: switch off, by the steps below |
 | The matrix | after the catch-up | any row that fails: switch off |
-| `GET /api/internal/scope-membership-owed`, every page: no copy waiting, retrying or given up | after the matrix, whose changes are the copies under test; a sweeper pass (two minutes) may be needed first | a copy in `gave-up`, one still there after ten minutes, or a team in `failed` |
-| No `substrat.projection-failed` line in the dashboard worker's log since the switch, read as in phase 1 against the `dashboard.scope-membership-convert` line the catch-up wrote | where scope-local permissions are on, after the copies have landed, since a copy is projected too, and before the reconcile below | any such line, or a log read that does not find the catch-up's line |
-| Reconcile over every page | last, where scope-local permissions are on | a team in `failed`, `converged` below `reconciled`, or a page that did not answer |
-| Off, by the steps below, and on again from the conversion, with the matrix after each | the test environment only, before production is asked for | any row that fails, or a copy the second read still names |
+| `GET /api/internal/scope-membership-owed`, a whole walk: no copy waiting, retrying or given up | after the matrix, whose changes are the copies under test; a sweeper pass (two minutes) may be needed first | `switchOn: false`. A copy in `gave-up`, or any still in `owed` after ten minutes. A team in `failed`. `checked` below the number of teams the catch-up converted, less those deleted since |
+| The conversion as a dry run, a whole walk: the matrix's changes are in the scope and in the copy | after `owed` is empty | the matrix's invited person without a row in `roles` that has both `tenantNode` and `scopeBefore` true: the scope did not write the role, or no copy of it was made. The removed person or the leaver in `roles` or `unmatched`: their role still stands on one side. `seated` above 0: somebody has no role in the scope |
+| No `substrat.projection-failed` line in the dashboard worker's log since the switch, read as in phase 1 against the `dashboard.scope-membership-convert` line the catch-up wrote (`dryRun: false`, `switchOn: true`) | where scope-local permissions are on, after the copies have landed, since a copy is projected too, and before the reconcile below | any such line, or a log read that does not find the catch-up's line |
+| Reconcile, a whole walk | last, where scope-local permissions are on | as in phase 1, `enabled: false` included |
+| Off, by the steps below, and on again from the conversion, with the matrix after each | the test environment only, before production is asked for | off: the second read of `owed` answers `switchOn: true`, or names a copy, or a row of the matrix fails. On again: any check from the catch-up down |
+
+Two of these need the others. The matrix passes with the switch off as well, so it says nothing about the switch without `switchOn: true` before and after it. An empty `owed` is also what a switch that recorded nothing would answer, so it counts only with the dry run after it, where the invited person's row can be there only if the scope took the role and its copy landed.
 
 Rollback: switch it off. While it is on, each decision is copied into the local directory as a versioned copy of the scope's state that the directory never re-decides, and a delivery counts as done only once its copy has landed, so off decides as the scope last decided; the switch-off step first confirms that no delivery is pending or dead-lettered (K-82).
 
