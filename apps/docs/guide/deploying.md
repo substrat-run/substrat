@@ -399,6 +399,13 @@ already admitted, so `--promote prod` succeeds immediately and the merge *is* th
 listed app's push lands pending instead, and the `--promote prod` in the same run is
 refused, naming the staff gate.)
 
+### A warning about startup memory {#startup-memory}
+
+The platform measures how much memory your app allocates while it starts, before its first request.
+Over 60 MB, the push prints a warning, because Cloudflare may refuse an app that takes too much
+processor time to start (error 10021). It is only a warning: the version is published. Build large
+schemas and tables on first use instead of at import, and bundle one copy of each library.
+
 ### The `<workspace>/` prefix
 
 You push a **bare** `--slug helpdesk`; the app's registry id is `acme-co/helpdesk` —

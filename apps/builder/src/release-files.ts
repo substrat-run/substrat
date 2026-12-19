@@ -28,13 +28,15 @@ export interface ReleasePart {
 export interface ReleaseIndex {
 	parts: ReleasePart[];
 	dataLoss: unknown;
+	/** What the app's startup allocates, when the build could measure it. */
+	startupHeapMB?: unknown;
 }
 
 export const releaseIndexPath = (dir: string): string => `${dir}/index.json`;
 export const releaseChunkPath = (dir: string, part: number, chunk: number): string => `${dir}/${part}.${chunk}.b64`;
 
 /** The release in `dir`, read through `read`, which answers a file's text. */
-export async function collectRelease(read: (path: string) => Promise<string>, dir = RELEASE_DIR): Promise<{ form: FormData; dataLoss: unknown }> {
+export async function collectRelease(read: (path: string) => Promise<string>, dir = RELEASE_DIR): Promise<Pick<ReleaseIndex, 'dataLoss' | 'startupHeapMB'> & { form: FormData }> {
 	const index = JSON.parse(await read(releaseIndexPath(dir))) as ReleaseIndex;
 	if (index.parts.reduce((sum, part) => sum + part.bytes, 0) > RELEASE_BYTES_MAX) throw new SourceBuildError('release output exceeds the build transfer limit');
 	const form = new FormData();
@@ -50,5 +52,5 @@ export async function collectRelease(read: (path: string) => Promise<string>, di
 		if (part.type === undefined) form.set(part.name, new TextDecoder().decode(bytes));
 		else form.set(part.name, new Blob([bytes], { type: part.type }), part.name);
 	}
-	return { form, dataLoss: index.dataLoss };
+	return { form, dataLoss: index.dataLoss, startupHeapMB: index.startupHeapMB };
 }

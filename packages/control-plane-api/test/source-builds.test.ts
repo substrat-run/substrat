@@ -81,6 +81,34 @@ describe('platform source releases', () => {
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
   });
 
+  it('warns a push whose app allocates over 60 MB while it starts, and publishes it all the same', async () => {
+    let startupHeapMB: unknown;
+    const service = sourceBuildService({
+      async fetch(request) {
+        const { request: input } = (await request.json()) as { request: { version: string; revision: string } };
+        const { form, ...result } = await build(tenant, 'acme/demo', input as never);
+        form.set('buildResult', JSON.stringify({ ...result, startupHeapMB }));
+        return new Response(form);
+      },
+    }, 'token');
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: service, deployVertical: deploy,
+    });
+    let patch = 0;
+    const warningsAt = async (heapMB: unknown) => {
+      startupHeapMB = heapMB;
+      const response = await push({ version: `1.0.${patch++}`, revision });
+      expect(response.status, await response.clone().text()).toBe(201);
+      return ((await response.json()) as { warnings?: string[] }).warnings;
+    };
+    expect(await warningsAt(77.4)).toEqual([expect.stringMatching(/allocates 77 MB of memory while it starts.*10021.*first use/)]);
+    expect(await warningsAt(60)).toBeUndefined();
+    // A builder that measured nothing, or answered something that is no size, costs no release.
+    expect(await warningsAt(undefined)).toBeUndefined();
+    expect(await warningsAt('much')).toBeUndefined();
+  });
+
   it('hands the build the body it received and no parsed snapshot, so a push holds its snapshot once', async () => {
     const body = '{ "snapshot": { "files": [{ "path": "package.json", "base64": "e30=", "executable": false }] }, "version": "1.0.0" }';
     const response = await app.request('/verticals/demo/deploy', { method: 'POST', headers: builderHeaders, body });

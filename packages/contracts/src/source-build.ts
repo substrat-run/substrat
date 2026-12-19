@@ -216,6 +216,11 @@ export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   dataLoss: sourceDataLossCheck,
+  /**
+   * What the app's startup allocates, in MB, when the build could measure it. It only feeds a warning,
+   * so a value that is no size is read as none and never refuses the release.
+   */
+  startupHeapMB: z.number().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -335,6 +340,7 @@ export interface BuiltSource {
   projectId: string;
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
+  startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
