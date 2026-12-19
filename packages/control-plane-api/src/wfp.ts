@@ -46,6 +46,7 @@ import {
 } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { DeployUploadError, nextMigrationTag } from './deploy.js';
+import { saysStartupTooSlow } from './startup-refusal.js';
 import { propsUnread } from './wire-settings.js';
 import { withPlatformEntry } from './platform-entry.js';
 import { CONNECT_STATE_KEY_NAME } from './connect-state.js';
@@ -707,6 +708,7 @@ export function createWfpUploader(opts: WfpUploaderOptions): DeployVerticalFn {
       throw new DeployUploadError(
         res.status,
         `WfP upload failed (${res.status}) for '${deploymentRef}': ${clip(body)}`,
+        saysStartupTooSlow(body),
       );
     }
     if (bundle.supplyPasses) await ensurePassBoxApplication(opts, deploymentRef);
