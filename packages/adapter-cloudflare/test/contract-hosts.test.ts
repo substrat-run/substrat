@@ -26,7 +26,7 @@ import {
   type RoleDefinition,
   type ScopeId,
 } from '@substrat-run/contracts';
-import { capabilityTokenHash, ulid, UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
+import { capabilityTokenHash, registerMembershipExecutor, ulid, UNSAFE_allowAllChecker, webCryptoSecretBox, type ExecutorOutcome } from '@substrat-run/kernel';
 import {
   atomicContractSuite,
   capabilityContractSuite,
@@ -43,7 +43,9 @@ import {
   connectLinkContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
+  INVITEFIX_A,
   membershipExecutorContractSuite,
+  membershipFixtureMod,
   scopeMembershipContractSuite,
   findingsContractSuite,
   supportGrantContractSuite,
@@ -1058,6 +1060,54 @@ membershipExecutorContractSuite('adapter-cloudflare', async () => {
 scopeMembershipContractSuite('adapter-cloudflare', async ({ ownRoles }) => {
   const host = new CloudflareScopeHost({ scope: ownRoles ? env.OWN_ROLES_SCOPE : env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
   return { host, cleanup: async () => host.close() };
+});
+
+// K-82, #1343 step 3: the switch rolling out. The worker already says the scope's roles are its own, the
+// scope's object does not yet (or no longer), which is what a deploy that moves the switch looks like.
+describe('a worker and a scope object on either side of the own-roles switch (K-82)', () => {
+  it('keeps an accepted invite and a removal for a retry, which lands at the level of the host that retries it', async () => {
+    const staff = platformActorId.parse(ulid());
+    const [t, s, org] = [tenantId.parse(ulid()), scopeId.parse(ulid()), orgId.parse(ulid())];
+    const [alice, joe] = [principalId.parse(ulid()), principalId.parse(ulid())];
+    const hostAt = (ownRoles: boolean) => {
+      const h = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
+      h.registerModule(membershipFixtureMod);
+      const retry = { baseDelayMs: 0 };
+      registerMembershipExecutor(h, ownRoles ? { actor: staff, level: 'scope', copy: true, retry } : { actor: staff, takeScopeSeats: true, retry });
+      return h;
+    };
+    const [ahead, settled] = [hostAt(true), hostAt(false)];
+    await settled.admin.createTenant(staff, { id: t, slug: `switching-${t.toLowerCase()}`, name: 'Switching' });
+    await settled.admin.grantEntitlement(staff, t, 'invitefix');
+    await settled.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'invitefix-vertical' });
+    await settled.admin.activateScope(staff, t, s);
+    await settled.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
+    // As the conversion leaves a member: the role at the tenant node and in the scope.
+    for (const scope of [null, s]) await settled.admin.assignRole(staff, { principalId: alice, roleKey: 'member', node: { tenantId: t, scopeId: scope } });
+
+    const ask = async (as: typeof alice, operation: string, input: unknown) => {
+      const outcomes: ExecutorOutcome[] = [];
+      await (await ahead.getScope(as, t, s)).invoke(operation, input, { onExecutorOutcomes: (o) => outcomes.push(...o) });
+      return outcomes.map((o) => o.outcome);
+    };
+    const holds = async () =>
+      ((await (await settled.getScope(joe, t, s)).invoke('invitefix/probe', { permission: INVITEFIX_A })) as { allowed: boolean }).allowed;
+    const settle = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      await settled.drainDue(t, s);
+    };
+
+    const invite = { invitationId: ulid(), orgId: org, roleKey: 'member' };
+    await ask(alice, 'invitefix/send', invite);
+    expect(await ask(joe, 'invitefix/accept', invite)).toEqual(['retrying']);
+    await settle();
+    expect(await holds()).toBe(true);
+
+    expect(await ask(alice, 'invitefix/remove', { principal: joe, orgId: org, roleKey: 'member' })).toEqual(['retrying']);
+    await settle();
+    expect(await holds()).toBe(false);
+    expect(await settled.executorDeadLetters(t, s)).toEqual([]);
+  });
 });
 
 // #2430: the role doors and the declared module list, on the default tuple checker. The ScopeDO's
