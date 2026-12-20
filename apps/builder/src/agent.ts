@@ -45,7 +45,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
-import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
+import { abandonedRecord, alreadyAccepted, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
 import { dropSource, dropUnfinished, keepSource, SourceNotKept, stagedDirectory, stageKeptSource } from './kept-source.js';
@@ -1386,6 +1386,9 @@ export class BuilderAgent extends DurableObject<Env> {
 			}
 			const { slug } = build;
 			try {
+				// D-66: the id a build credential carries is accepted once. Only storage is awaited from
+				// here to the writes below, so a second request with the id finds them.
+				if (await alreadyAccepted(this.ctx.storage, buildId)) return json(202, { buildId });
 				// A submitted snapshot is kept before the build is stored, so the answer below means the
 				// tree is durable here: no start, a restart after a reset included, needs the caller again.
 				try {

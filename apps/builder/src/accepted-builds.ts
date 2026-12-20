@@ -43,7 +43,7 @@
 import { problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
-import { interruptedRecord } from './build-log.js';
+import { interruptedRecord, RECORD_PREFIX } from './build-log.js';
 import { BUILD_WAIT_MS } from './build-queue.js';
 
 /** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
@@ -151,6 +151,14 @@ export interface AcceptedBuildsOptions {
 	heartbeatMs?: number;
 	expiryMs?: number;
 	now?: () => number;
+}
+
+/**
+ * Whether a build was accepted under this id before: it waits, runs or is being handed over, or it
+ * ended and its record is kept. Answering the id again then starts nothing (D-66).
+ */
+export async function alreadyAccepted(storage: Pick<AcceptedStorage, 'get'>, buildId: string): Promise<boolean> {
+	return (await storage.get(`${ACCEPTED_PREFIX}${buildId}`)) !== undefined || (await storage.get(`${RECORD_PREFIX}${buildId}`)) !== undefined;
 }
 
 export class AcceptedBuilds {

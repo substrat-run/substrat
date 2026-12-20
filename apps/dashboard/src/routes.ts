@@ -2571,6 +2571,8 @@ export const dashboardRoutes = defineRoutes({
     // when none was given; a repo not linked to this team reads as none. `pushBuildsOn`: whether
     // this environment starts builds from pushes at all, so the card can say when it does not.
     // `canSetPushBuilds`: whether the caller is the team owner, who alone changes the consent.
+    // `pushBuildsFrom`: the branch whose pushes can build, which is the app's project's and not
+    // the one setup or the card names; with no such branch, why.
     output: z.object({
       linked: z.boolean(),
       slug: z.string().nullable(),
@@ -2578,6 +2580,11 @@ export const dashboardRoutes = defineRoutes({
       pushBuilds: pushBuildConsent.nullable(),
       pushBuildsOn: z.boolean(),
       canSetPushBuilds: z.boolean(),
+      pushBuildsFrom: z.object({
+        branch: z.string().nullable(),
+        /** `no-project`, `elsewhere` (a hosted or another repository) or `unread` (it could not be asked); null with a branch. */
+        reason: z.enum(['no-project', 'elsewhere', 'unread']).nullable(),
+      }),
     }),
     http: { method: 'GET', path: '/github/repo-link' },
   },
@@ -2587,7 +2594,8 @@ export const dashboardRoutes = defineRoutes({
     // `on` names the branch whose pushes build; turning it on again for that branch keeps the
     // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
     // A flat object rather than a union on `on`, so the generated client can type it; turning
-    // it on without a branch is refused with a 400 by the handler.
+    // it on without a branch is refused with a 400 by the handler, and for a branch the app's
+    // project does not build from with a 409, since no push to it would ever build.
     input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
     output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'POST', path: '/github/push-builds' },

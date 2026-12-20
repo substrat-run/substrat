@@ -33,7 +33,7 @@ import { fetchMarkupSchedule, studioUsage } from './metering.js';
 import { listTurns, readTurn } from './record.js';
 import { listTurnsQuery, turnIdOfSegment, turnQueryRefusal } from './turns.js';
 import { STUDIO_MODULES } from './studio.js';
-import { acceptInterrupted, BUILD_ID_HEADER, interruptionOf, isBuildId, ulid } from './build-log.js';
+import { acceptInterrupted, BUILD_ID_HEADER, buildIdFrom, interruptionOf, isBuildId, ulid } from './build-log.js';
 import { pruneLegacySnapshots } from './build-snapshots.js';
 import { BUILDER_TOOLCHAIN } from './toolchain-version.js';
 import { heldFilesAnswer } from './held-files.js';
@@ -272,7 +272,8 @@ app.all('/internal/*', async (c) => {
 	const request = new Request(url, c.req.raw);
 	const agent = c.env.BUILDER_AGENT.get(c.env.BUILDER_AGENT.idFromName(agentName));
 	if (acceptBuild) {
-		const acceptId = ulid();
+		// The control plane's own id when the push's credential names the build (D-66), else a new one.
+		const acceptId = buildIdFrom(c.req.header(BUILD_ID_HEADER) ?? null);
 		request.headers.set(BUILD_ID_HEADER, acceptId);
 		try {
 			return await agent.fetch(request);
