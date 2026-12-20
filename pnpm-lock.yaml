@@ -2653,6 +2653,9 @@ importers:
       '@substrat-run/connector-woocommerce':
         specifier: workspace:^
         version: link:../../connectors/woocommerce
+      '@substrat-run/contract-tests':
+        specifier: workspace:^
+        version: link:../contract-tests
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../vertical-host

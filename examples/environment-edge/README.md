@@ -7,10 +7,12 @@ environment's calls and events reach its pair, or a recording, and never an inst
 Like `examples/environment-effects`, both install from npm and neither is a workspace member, so no
 workspace gate reads them.
 
-- [`ask`](ask) (`edge-ask`) calls `answer/give` directly (`POST /api/ask-now`) and through the queue
-  (`POST /api/questions`), and imports `answer.given`. `GET /api/state` shows its own scope id, what
+- [`ask`](ask) (`edge-ask`) calls `answer/peek` directly (`POST /api/ask-now`), a query that keeps
+  nothing, and queues `answer/give` (`POST /api/questions`), the write: a write in another app is
+  queued and a synchronous call reads (D-90). It imports `answer.given`. `GET /api/state` shows its own scope id, what
   became of each queued question, and each event received with the scope that answered.
 - [`answer`](answer) (`edge-answer`) answers, naming **its own scope id**, and exports `answer.given`.
+  `answer/peek` names it too, and writes nothing.
 - [`recordings/edge-answer.json`](recordings/edge-answer.json) is a recording for an environment with
   no pair. It answers the text `recorded` and nothing else.
 
@@ -25,9 +27,10 @@ Then, in both apps, `substrat preview create --tag edge --ttl none` and `substra
 | Queue | `ENVIRONMENT_QUEUED_PEER_CALLS` | `done`, answered by the same scope; off: not delivered |
 | Ask now, after `substrat environment pair edge edge-answer other` | `ENVIRONMENT_PAIRED_PEER_CALLS` | answered by `other`'s scope |
 | Ask now with `recorded`, from an environment with no pair, after `substrat environment record` | `ENVIRONMENT_RECORDED_PEER_CALLS` | the recording; any other text is refused |
-| State, after any answer | `ENVIRONMENT_BROKER_RELAY` in the router and the control plane, with the relay on for both apps | `received` holds the answer's id |
+| State, after a queued question is answered | `ENVIRONMENT_BROKER_RELAY` in the router and the control plane, with the relay on for both apps | `received` holds the answer's id |
 
 The last row needs `substrat environment effects edge own-connections` on edge-answer: an environment
 runs a broker only when it was given connections of its own. It needs no connection stored.
 
-In every row, `GET /api/answers` on edge-answer's **production** shows nothing new.
+In every row, `GET /api/answers` on edge-answer's **production** shows nothing new. The rows that ask
+now write nothing anywhere: the scope id they answer with is the proof of where the call went.
