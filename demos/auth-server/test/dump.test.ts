@@ -65,6 +65,21 @@ const rowOf = (t: ReturnType<typeof exportDump>[number], keyCol: string, key: st
 };
 
 describe('exportDump', () => {
+  it('fails the whole dump when a real issuer table cannot be read', () => {
+    const unreadable: SqlExec = {
+      exec(query, ...bindings) {
+        if (query.includes('FROM "account"')) throw new Error('account read failed');
+        return sql.exec(query, ...bindings);
+      },
+    };
+    expect(() => exportDump(unreadable)).toThrow('account read failed');
+  });
+
+  it('refuses a value that the JSON export would silently corrupt', () => {
+    db.exec("CREATE TABLE extra (value BLOB); INSERT INTO extra VALUES (x'0102')");
+    expect(() => exportDump(sql)).toThrow('Cannot export issuer table "extra" without losing data in JSON');
+  });
+
   it('covers every real table with DDL, and skips sqlite_* internals', () => {
     const tables = exportDump(sql);
     const names = tables.map((t) => t.name);
@@ -100,6 +115,7 @@ describe('exportDump', () => {
       const insert = replayed.prepare(`INSERT INTO "${t.name}" (${cols}) VALUES (${placeholders})`);
       for (const row of t.rows) insert.run(...(row as []));
     }
+    for (const t of tables) for (const object of t.objects ?? []) replayed.exec(object.ddl);
     replayed.exec('COMMIT');
     expect(exportDump(sqlExecOf(replayed))).toEqual(tables);
   });

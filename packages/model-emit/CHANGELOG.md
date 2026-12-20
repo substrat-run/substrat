@@ -1,5 +1,77 @@
 # @substrat-run/model-emit
 
+## 0.33.1
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+
+## 0.33.0
+
+### Minor Changes
+
+- 4e9ab92: An app's declarations, for an entry whose scopes and routes all run as facets (Track B, scope-facets.md §9): kernel's `appDeclarationsOf` states a provision module's modules, roles, grants, settings and service roles as data, `declaredApp` reads them back, and a module's declaration now carries the event payloads it states; `renderEntry` writes them into a `scopes: "supervised"` entry with `routesFacet`, which imports no provision module, and `substrat entry` makes them with the kernel the app pins.
+- 3792ee8: A delegation may name a contract the app offers instead of an app (`{ contract, permissions, channels: ['peer'] }`, D-89): whichever install a tenant binds to the app for that contract may act for a person there with those keys, and no other. The door hands the keys on as `bound`, and both scope hosts count them only once they find the calling install bound for the contract (`delegationThroughBindings`); the dashboard delivers the grant to each bound install (`GET /tenants/:t/scopes/:s/contract-bindings-to`), and `PERMISSIONS.md` names the row by its contract.
+- 40b9512: An offered operation names the output fields that are a person's data (D-89): those the entity it is about declares `erasable` or `outsideText` are found, and the offer's `personal` names the rest. They travel in `model.json`, the module manifest's offer and the permission registry, `PERMISSIONS.md` shows them in a Withheld column, and the promote diff and the bump classifier read a field no longer withheld as a widening. The platform's people contract withholds nothing. An output field is found under either spelling of the entity's column (`displayName` for `display_name`). The push boundary holds a registry offer row's `personal` to what the modules declare, as it holds the row's operations and keys.
+
+  Upgrading `@substrat-run/contracts` adds `personal` to an existing offer whose operation's entity declares such a field and whose output carries it: regenerating `model.json` after the upgrade then shows the field withheld, and the bump classifier ranks that change major.
+
+### Patch Changes
+
+- f57eef5: A module's `peers` may name an app by name only: no operation and no key (`{ operations: [], permissions: [] }`), which grants nothing and keeps a caller pushed pinned to its tenant read under the declared name, so its contract bindings and an operator's switch-off still apply. `PERMISSIONS.md` shows such a row as "none (name only)", holding nothing.
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+  - @substrat-run/contracts@0.265.0
+
+## 0.32.0
+
+### Minor Changes
+
+- fd59c8d: An upload carries a supervised delivery broker's facet, behind the switch that ships a scope's facet: `substrat push` packages it once the control plane lists `broker-facet`, the push route binds it beside a supervised scope's facet, the platform's broker forwards to the supervisor the generated entry registers, and the broker's relay goes through its supervisor's handle, pinned to its tenant.
+- c0e7cef: An export read can name a wanted type as a member of a contract (`ExportReadInput.offered`, D-89). The producer then releases it to an app bound to the scope for that contract, without the export's `readPermission`, and stamps each event with `offered`. A switched-off or unbound app gets what it always got. Nothing asks for it yet. `PERMISSIONS.md` lists the event members each offer releases, with the read key each skips, and refuses an offered event the module does not export. The release classifier reports events received through an offer separately from the permission keys a bound install holds.
+- ffc1fae: An app beside supervised scopes may run its own routes in their facet with `substrat.entry.routesFacet: true`, off by default: the generated entry imports no routes module, serves its door to the routes through handles pinned to the tenant, and runs the door module's hooks in the facet (`renderRoutesFacet`, `bridgedDoorOptions`, `localRoutesFacet`). `substrat push` packs the routes facet only for a platform that says it ships one, `--check` refuses it, and `substrat serve` binds it.
+
+### Patch Changes
+
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/contracts@0.264.0
+
 ## 0.31.0
 
 ### Minor Changes

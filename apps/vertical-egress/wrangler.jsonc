@@ -61,7 +61,10 @@
 	// (contracts' modelGateDailyBytes).
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
-		"PLATFORM_CP_URL": "https://console.substrat.net"
+		"PLATFORM_CP_URL": "https://console.substrat.net",
+		// #4846: every domain of the platform's own, which the address a connection's customer typed in may
+		// never name. Unset: no such address is reached.
+		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net"
 	},
 
 	// Egress metering (#303, D-30 "meter, don't bill"): one datapoint per subrequest
@@ -116,6 +119,7 @@
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
 				"PLATFORM_CP_URL": "https://console-test.substrat.net", // differs
+				"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 				// D-86: see the prod entry. On in TEST, for the evidence the prod switch waits on.
 				"PUBLIC_READ": "on", // differs
 				// D-91 (#3476): a request that names a credential gets it added here, at the exit. The control plane's

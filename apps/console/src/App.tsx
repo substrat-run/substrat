@@ -1,15 +1,24 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ScopeId, TenantId } from '@substrat-run/contracts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ScopeId, TenantId, Vertical } from '@substrat-run/contracts';
+import type { PlatformRetention } from '@substrat-run/control-plane-api/browser';
+import { AssistantModel } from '@substrat-run/elements/assistant-model';
 import { RequestError, Skeleton, SkeletonRegion } from '@substrat-run/ui/wa';
 import { Card, Input, SupportWidget, Toast, requestLoading, requestOk, settleFailure, useAutoRefresh, valueOr, type RequestState } from './components';
 import { scopeHandle, sidebarCounts, type Fleet } from './lib/fleet';
 import { navPath, parseNav, type Nav } from './lib/nav';
 import { ConsoleShell } from './ConsoleShell';
+import { CommandPalette } from './patterns/CommandPalette';
+import { isPaletteShortcut, modalIsOpen } from './lib/palette';
+import type { PaletteItem, PaletteTarget } from './lib/palette';
+import { clearRecents, readRecents, recordRecent } from './lib/recent';
+import type { Recent } from './lib/recent';
 import type { ViewKey } from './ConsoleShell';
 import type { BreadcrumbItem } from './components';
 import { createApi, walkAll } from './lib/api';
+import { askSource } from './lib/assistant';
 import type { PlatformRuntime } from './lib/cf-links';
-import { getSession, signIn, signOut, type StaffSession } from './lib/auth';
+import { useScopeRun } from './lib/use-scope-run';
+import { getSession, justSignedOut, returnHere, signIn, signOut, type StaffSession } from './lib/auth';
 import { AdminLog } from './views/AdminLog';
 import { Domains } from './views/Domains';
 import { Meters } from './views/Meters';
@@ -30,6 +39,7 @@ import { Settings } from './views/Settings';
 import { TenantDetail } from './views/TenantDetail';
 import { Tenants } from './views/Tenants';
 import { Verticals } from './views/Verticals';
+import { ScopeRunPanel } from './patterns/ScopeRunPanel';
 
 /**
  * The dev actor. Read from a query param, localStorage, or a build-time default
@@ -95,6 +105,10 @@ function writeNav(view: ViewKey, detail?: string): void {
 const DEV_ACTOR = import.meta.env.VITE_DEV_ACTOR as string | undefined;
 const devMode = !!DEV_ACTOR;
 
+/** How long the apps the palette read stay good before the next open reads them again. */
+const APPS_FRESH_MS = 5 * 60_000;
+
+const NO_APPS: Vertical[] = [];
 const NO_FLEET: Fleet = { tenants: [], scopes: [], hostnames: [], entitlements: new Map() };
 
 /** The fleet views' placeholder while the directory walk is out: a list-shaped skeleton. */
@@ -145,21 +159,22 @@ export function App() {
   // Cloudflare dashboard. Deployment-wide and immutable, so it is fetched once here rather
   // than per view; null (unconfigured, or the read failed) simply means no links.
   const [runtime, setRuntime] = useState<PlatformRuntime | null>(null);
+  // How long a deleted scope and a backup are kept, for the scope dialogs. Null: not known here.
+  const [retention, setRetention] = useState<PlatformRetention | null>(null);
 
   // Dev mode authenticates with the actor header; session mode with the cookie.
   const api = useMemo(() => createApi(devMode ? actor : null), [actor]);
   const authed = devMode ? !!actor : !!session;
 
   // Check for an existing staff session on load (session mode only). Signed out →
-  // hand straight off to the IdP (there is no local sign-in page). The one exception
-  // is a failed login round-trip (`?error=auth`), where redirecting again would
-  // loop — that renders the retry card instead.
+  // hand straight off to the IdP (there is no local sign-in page). Two exceptions render
+  // a card and wait for a click: a failed login round-trip (`?error=auth`), where
+  // redirecting again would loop, and a visit right after signing out, which it would undo.
   useEffect(() => {
     if (devMode) return;
     void getSession().then((s) => {
-      if (s === null && new URLSearchParams(window.location.search).get('error') !== 'auth') {
-        const here = `${window.location.pathname}${window.location.search}`;
-        signIn(here !== '/' ? { returnTo: here } : {});
+      if (s === null && new URLSearchParams(window.location.search).get('error') !== 'auth' && !justSignedOut()) {
+        signIn(returnHere());
         return; // session stays undefined → blank page while the browser navigates
       }
       setSession(s);
@@ -264,6 +279,14 @@ export function App() {
       .catch(() => {
         if (!cancelled) setRuntime(null);
       });
+    api
+      .platformRetention()
+      .then((r) => {
+        if (!cancelled) setRetention(r);
+      })
+      .catch(() => {
+        if (!cancelled) setRetention(null);
+      });
     return () => {
       cancelled = true;
     };
@@ -276,6 +299,9 @@ export function App() {
     [],
   );
 
+  // Held here and not in the Scopes view: a backup can take many minutes, and the operator moves on.
+  const scopeRuns = useScopeRun(() => void load());
+
   const tenantDetail = openTenant ? tenantMap.get(openTenant) : undefined;
   const scopeDetail = view === 'scopes' && openScope ? scopes.find((s) => s.id === openScope) : undefined;
 
@@ -285,6 +311,146 @@ export function App() {
     setOpenScope(undefined);
     setOpenVertical(undefined);
   };
+
+  // -- the search palette ---------------------------------------------------
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [recents, setRecents] = useState<Recent[]>([]);
+  // A tab asked for by the palette. Tabs are view state, so the view is remounted on `n` to take it.
+  const [tabRequest, setTabRequest] = useState<{ view: ViewKey; tab: string; n: number }>();
+  // The apps (verticals): the one list the palette needs that the fleet walk does not carry. Read
+  // through the same `listVerticals` the Apps view walks, on the first open and again only once
+  // it is old, never per keystroke. Held as a request, so a failed read is shown, not empty.
+  const [paletteApps, setPaletteApps] = useState<RequestState<Vertical[]>>(requestLoading);
+  // Set when a refresh of apps already shown failed: the answer stays, and this says it may be old.
+  const [appsStale, setAppsStale] = useState<string>();
+  const [appsTry, setAppsTry] = useState(0);
+  const appsReadAt = useRef(0);
+  // The walk in flight, so closing and reopening the palette meets it instead of starting a second.
+  const appsWalk = useRef<Promise<Vertical[]> | null>(null);
+  const paletteAppsNow = useRef(paletteApps);
+  paletteAppsNow.current = paletteApps;
+
+  useEffect(() => {
+    setPaletteApps(requestLoading());
+    setAppsStale(undefined);
+    appsReadAt.current = 0;
+    appsWalk.current = null;
+  }, [api]);
+
+  useEffect(() => {
+    if (!paletteOpen || !authed) return;
+    if (appsReadAt.current !== 0 && Date.now() - appsReadAt.current < APPS_FRESH_MS) return;
+    let cancelled = false;
+    const walk = (appsWalk.current ??= walkAll((p) => api.listVerticals(p)).finally(() => {
+      appsWalk.current = null;
+    }));
+    walk.then(
+      (list) => {
+        if (cancelled) return;
+        appsReadAt.current = Date.now();
+        setPaletteApps(requestOk(list));
+        setAppsStale(undefined);
+      },
+      (e) => {
+        if (cancelled) return;
+        setPaletteApps(settleFailure<Vertical[]>(e));
+        // An answer already shown is kept (`settleFailure`), so the failure is said beside it.
+        if (paletteAppsNow.current.state === 'ok') setAppsStale((e as Error).message);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [paletteOpen, authed, api, appsTry]);
+
+  // The assistant: offered only where the plane says it has one, asked when the palette first opens. A
+  // plane without one, or a read that failed, offers no row; the next opening asks again.
+  const [assistant, setAssistant] = useState(false);
+  useEffect(() => setAssistant(false), [api]);
+  useEffect(() => {
+    if (!paletteOpen || !authed || assistant) return;
+    let cancelled = false;
+    api.assistantStatus().then(
+      (s) => {
+        if (!cancelled) setAssistant(s.available);
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [paletteOpen, authed, api, assistant]);
+  // Read when an answer lands, so the conversation is not started over each time the directory is.
+  const placesNow = useRef({ tenants, scopes, apps: valueOr(paletteApps, NO_APPS) });
+  placesNow.current = { tenants, scopes, apps: valueOr(paletteApps, NO_APPS) };
+  const conversation = useMemo(
+    () =>
+      new AssistantModel({
+        source: askSource(
+          (messages, signal) => api.askAssistant(messages, { signal }),
+          () => ({ ...placesNow.current, origin: window.location.origin, search: window.location.search }),
+        ),
+      }),
+    [api],
+  );
+
+  const openPalette = useCallback(() => {
+    setRecents(readRecents());
+    setPaletteOpen(true);
+  }, []);
+  // ⌘K and Ctrl+K, wherever focus is, and the browser's own binding for them is taken over.
+  useEffect(() => {
+    if (!authed) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isPaletteShortcut(e)) return;
+      // A modal dialog makes everything outside it inert: a palette opened over one could not be
+      // typed into or clicked, and would be waiting, unfocused, when the dialog closed.
+      if (modalIsOpen(document)) return;
+      e.preventDefault();
+      if (!e.repeat) openPalette();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [authed, openPalette]);
+
+  // Where a place was opened from, any way it was reached, is what the palette offers as recent.
+  useEffect(() => {
+    if (tenantDetail) recordRecent({ kind: 'tenant', id: tenantDetail.id, name: tenantDetail.name });
+  }, [tenantDetail?.id, tenantDetail?.name]);
+  useEffect(() => {
+    if (scopeDetail) recordRecent({ kind: 'scope', id: scopeDetail.id, name: scopeHandle(scopeDetail, tenantMap) });
+  }, [scopeDetail?.id, scopeDetail && scopeHandle(scopeDetail, tenantMap)]);
+  // On opening an app only, not on every later read of the list: the name is the app's own when
+  // the list is known, else what an earlier visit stored, and the slug only as a last resort.
+  useEffect(() => {
+    if (view !== 'verticals' || !openVertical) return;
+    const now = paletteAppsNow.current;
+    const known = now.state === 'ok' ? now.value.find((v) => v.slug === openVertical)?.name : undefined;
+    const earlier = readRecents().find((r) => r.kind === 'app' && r.id === openVertical)?.name;
+    recordRecent({ kind: 'app', id: openVertical, name: known ?? earlier ?? openVertical });
+  }, [view, openVertical]);
+
+  // A tab the palette asked for belongs to that one visit: leaving the view by any route ends it.
+  useEffect(() => {
+    setTabRequest((t) => (t && t.view !== view ? undefined : t));
+  }, [view]);
+
+  const goTo = (target: PaletteTarget) => {
+    setView(target.view);
+    setFailuresVertical(undefined);
+    setFailuresFingerprint(undefined);
+    setFailuresQuery(undefined);
+    clearDetail();
+    setTabRequest(target.tab ? { view: target.view, tab: target.tab, n: (tabRequest?.n ?? 0) + 1 } : undefined);
+    if (target.view === 'tenants') setOpenTenant(target.detail as TenantId | undefined);
+    else if (target.view === 'scopes') setOpenScope(target.detail as ScopeId | undefined);
+    else if (target.view === 'verticals') setOpenVertical(target.detail);
+  };
+  const goFromPalette = (item: PaletteItem, { newTab }: { newTab: boolean }) => {
+    if (newTab && item.href) window.open(item.href, '_blank', 'noopener,noreferrer');
+    else goTo(item.target);
+  };
+  const tabFor = (v: ViewKey) => (tabRequest?.view === v ? { initialTab: tabRequest.tab, key: tabRequest.n } : { key: 0 });
   const detailCrumb: BreadcrumbItem | undefined = tenantDetail
     ? { label: tenantDetail.slug, mono: true }
     : scopeDetail
@@ -338,7 +504,9 @@ export function App() {
   return (
     <ConsoleShell
       active={view}
+      onSearch={openPalette}
       onNav={(v) => {
+        setTabRequest(undefined);
         setView(v);
         setFailuresVertical(undefined);
         setFailuresFingerprint(undefined);
@@ -349,7 +517,15 @@ export function App() {
       crumbs={crumbs}
       {...sidebarCounts(fleet)}
       identityLabel={devMode ? undefined : session?.email}
-      onSignOut={devMode ? undefined : () => signOut()}
+      onSignOut={
+        devMode
+          ? undefined
+          : () => {
+              // The recent places are tenant and scope names: not left in this browser for the next person.
+              clearRecents();
+              signOut();
+            }
+      }
     >
       {/*
         The support desk, with this staff member already vouched for — the control
@@ -361,6 +537,25 @@ export function App() {
         earlier, and neither has an identity to vouch for.
       */}
       <SupportWidget />
+
+      {paletteOpen && (
+        <CommandPalette
+          fleet={fleet}
+          fleetStale={fleet.state === 'ok' ? error : undefined}
+          apps={paletteApps}
+          appsStale={appsStale}
+          recents={recents}
+          search={window.location.search}
+          onRetryFleet={retryFleet}
+          onRetryApps={() => {
+            setPaletteApps((prev) => (prev.state === 'error' ? requestLoading() : prev));
+            setAppsTry((n) => n + 1);
+          }}
+          onGo={goFromPalette}
+          onClose={() => setPaletteOpen(false)}
+          ask={assistant ? { model: conversation, onOpen: goTo } : null}
+        />
+      )}
 
       {fleet.state === 'error' ? (
         <Card padding={0} style={{ marginBottom: 16 }}>
@@ -385,6 +580,9 @@ export function App() {
         view === 'tenants' &&
         (tenantDetail ? (
           <TenantDetail
+            // Keyed by id: the palette can go from one tenant straight to another, and what one
+            // had typed (a grant, a principal id) must not be carried onto the next.
+            key={tenantDetail.id}
             api={api}
             tenant={tenantDetail}
             scopes={scopes.filter((s) => s.tenantId === tenantDetail.id)}
@@ -415,11 +613,15 @@ export function App() {
         view === 'scopes' &&
         (scopeDetail ? (
           <ScopeDetail
+            key={scopeDetail.id}
             api={api}
             scope={scopeDetail}
+            scopes={scopes}
             tenants={tenantMap}
             hostnames={hostnames}
             runtime={runtime}
+            retention={retention}
+            runs={scopeRuns}
             onBack={() => setOpenScope(undefined)}
             onChanged={() => void load()}
             onToast={notify}
@@ -429,11 +631,10 @@ export function App() {
             api={api}
             scopes={scopes}
             tenants={tenantMap}
-            entitlements={entitlements}
             hostnames={hostnames}
+            retention={retention}
+            runs={scopeRuns}
             onOpen={setOpenScope}
-            onChanged={() => void load()}
-            onToast={notify}
           />
         ))}
       {fleet.state === 'ok' && view === 'domains' && (
@@ -500,12 +701,12 @@ export function App() {
       {view === 'sweeps' && <SweepRuns api={api} tenants={tenantMap} />}
       {view === 'builder-turns' && <BuilderTurns api={api} tenants={tenantMap} />}
       {view === 'connections' && <ConnectionsHealth api={api} tenants={tenantMap} />}
-      {view === 'permissions' && <Permissions api={api} tenants={tenantMap} />}
+      {view === 'permissions' && <Permissions {...tabFor('permissions')} api={api} tenants={tenantMap} />}
       {view === 'regions' && fleet.state === 'ok' && (
         <Regions api={api} scopes={scopes} tenants={tenantMap} onToast={notify} />
       )}
       {view === 'members' && <Members api={api} onToast={notify} />}
-      {view === 'settings' && <Settings api={api} onToast={notify} />}
+      {view === 'settings' && <Settings {...tabFor('settings')} api={api} onToast={notify} />}
       {view === 'services' && (
         <Services
           api={api}
@@ -539,9 +740,11 @@ export function App() {
         />
       )}
 
+      <ScopeRunPanel runs={scopeRuns} tenants={tenantMap} />
+
       {toast && (
-        <div style={{ position: 'fixed', right: 24, bottom: 24, zIndex: 50 }}>
-          <Toast status={toast.status} title={toast.title} detail={toast.detail} />
+        <div className={scopeRuns.run ? 'action-toast beside-run' : 'action-toast'}>
+          <Toast status={toast.status} title={toast.title} detail={toast.detail} style={{ maxWidth: '100%', overflowWrap: 'anywhere' }} />
         </div>
       )}
     </ConsoleShell>

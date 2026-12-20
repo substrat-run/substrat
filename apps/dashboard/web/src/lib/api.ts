@@ -3,6 +3,7 @@ import { ApiError as GeneratedApiError, createClient, type AdminLogEntry, type A
 import { ApiError as AccountApiError, createClient as createAccountClient, type AccountView as Me, type OnboardingView as Onboarding, type TeamSummary as Team } from './account-api.generated';
 import { logsIncompleteOf } from '@substrat-run/control-plane-api/browser';
 import { tenantLogsQuery } from './logs-query';
+import { clearRememberedApps } from './last-app';
 import type { LineReadQuery, RequestReadQuery } from './requests';
 import type { CauseChain, DeadLetter, EffectsTree, InvocationEvents, EmittedModel, EventFacetResult, HistoryEntry, Page, PrincipalId, ScopeId, TenantId } from '@substrat-run/contracts';
 
@@ -35,10 +36,11 @@ export type PublicReadsView = Awaited<ReturnType<DashboardClient['publicReads']>
 export type PeopleMasterChoices = Awaited<ReturnType<DashboardClient['peopleMasterChoices']>>;
 /** App-contracts guard 2: what a new install would bind its contract uses to, for the form to ask. */
 export type ContractChoices = Awaited<ReturnType<DashboardClient['contractChoices']>>;
-/** The form's answer: a plugin's host, or the install each use binds to. */
+/** The form's answer: a plugin's host, or the install each use binds to, and the other installs' optional uses it showed (D-89). */
 export interface ContractChoice {
   host?: string;
   uses?: Record<string, string>;
+  hostUses?: { scopeId: string; contract: string }[];
 }
 export type BusinessVolumeRow = BusinessVolumesView['rows'][number];
 export type OverlayMarker = AppOverlays['markers'][number];
@@ -171,7 +173,8 @@ export interface PermissionRegistry {
   roles: RoleDefinition[];
   entityGrants: EntityGrantShape[];
   /** #3161: the apps that may act for a person here, with which keys, over which channels. */
-  delegations?: { actor: string; permissions: string[] | 'own'; channels?: string[]; declaredBy: string[] }[];
+  /** `actor` names an app, or `contract` (D-89, row 14) the contract whose bound installs may act. */
+  delegations?: { actor?: string; contract?: string; permissions: string[] | 'own'; channels?: string[]; declaredBy: string[] }[];
 }
 /** One version + its declared registry — a running or update target on the Permissions tab. */
 export interface VersionRegistry {
@@ -978,6 +981,13 @@ export const api = {
   /** #3628: one trace through the team's apps, read around the request's time. */
   trace: (teamId: string, traceId: string, atMs: number): Promise<TraceView> =>
     teamApi(teamId).getTrace({ traceId, at: new Date(atMs).toISOString() }),
+  /**
+   * D-92 Q3: a trace of another team's, read as the developer of one of its apps under the support
+   * grant that team gave. Only the granted app's hops come back; the plane refuses outside the
+   * grant's time.
+   */
+  supportTrace: (teamId: string, grantorTeamId: string, grantId: string, traceId: string, atMs: number) =>
+    teamApi(teamId).getSupportTrace({ traceId, grantorTeamId, grantId, at: new Date(atMs).toISOString() }),
   appInvocationEvents: (teamId: string, scopeId: string, invocationId: string) =>
     teamApi(teamId).readAppInvocation({ scopeId, invocationId }) as Promise<InvocationEvents>,
   appDenials: (teamId: string, scopeId: string, opts: { until?: string; limit?: number } = {}) =>
@@ -1002,7 +1012,7 @@ export const api = {
  * the default one (the server accepts that one value and ignores any other).
  */
 export const signIn = (
-  opts: { returnTo?: string; loginHint?: string; screenHint?: 'signup' | 'login'; prompt?: 'login' } = {},
+  opts: { returnTo?: string; loginHint?: string; screenHint?: 'signup' | 'login'; prompt?: 'login' | 'select_account' } = {},
 ) => {
   const p = new URLSearchParams();
   if (opts.returnTo) p.set('returnTo', opts.returnTo);
@@ -1018,8 +1028,65 @@ export const connectGithub = async (teamId: string) => {
   window.location.href = (await teamApi(teamId).connectGithub()).url;
 };
 export const signOut = (opts: { returnTo?: string } = {}) => {
+  clearRememberedApps();
   const rt = typeof opts?.returnTo === 'string' ? opts.returnTo : undefined;
-  // Always federated: signed-out visits redirect straight to the IdP, so a logout
-  // that left the IdP's SSO cookie alive would silently sign the user right back in.
+  // Always federated: without it the issuer keeps its session, and anyone opening another
+  // app that signs in through it on this browser is this person.
   window.location.href = `/api/auth/logout?federated${rt ? `&returnTo=${encodeURIComponent(rt)}` : ''}`;
 };
+
+/**
+ * The marker a "use another account" sign-out leaves on its return path. The sign-out ends
+ * the issuer's session, but an upstream provider behind it (Google, GitHub) keeps its own,
+ * so the page that follows must ask for the account chooser (`prompt=select_account`)
+ * rather than redirect plainly, or the same account is signed straight back in.
+ */
+export const SWITCH_ACCOUNT_PARAM = 'switch-account';
+
+type Where = Pick<Location, 'pathname' | 'search' | 'hash'>;
+
+/** `where` as a same-origin path, the marker removed; `null` when it carries none. */
+export function readSwitchAccount(where: Where = window.location): { returnTo: string } | null {
+  const q = new URLSearchParams(where.search);
+  if (!q.has(SWITCH_ACCOUNT_PARAM)) return null;
+  q.delete(SWITCH_ACCOUNT_PARAM);
+  const search = q.toString();
+  return { returnTo: `${where.pathname}${search ? `?${search}` : ''}${where.hash}` };
+}
+
+/**
+ * What a signed-out page asks the issuer for: back to here, and — right after a "use another
+ * account" sign-out — the account chooser, because an upstream provider's session (Google,
+ * GitHub) outlives the issuer's and would otherwise sign the same account straight back in.
+ */
+export function signedOutSignIn(where: Where = window.location): { returnTo?: string; prompt?: 'select_account' } {
+  const switching = readSwitchAccount(where);
+  const here = switching?.returnTo ?? `${where.pathname}${where.search}`;
+  return { ...(here !== '/' ? { returnTo: here } : {}), ...(switching ? { prompt: 'select_account' as const } : {}) };
+}
+
+/**
+ * Did somebody sign out here in the last few minutes? The server's logout route leaves this
+ * cookie (`SIGNED_OUT_COOKIE` in `@substrat-run/oidc-rp`, readable on purpose), and the next
+ * completed sign-in clears it. Such a visit gets the signed-out page rather than the automatic
+ * redirect, which would sign them straight back in. A "use another account" sign-out is the
+ * exception: that person has already said what comes next.
+ */
+export function showsSignedOut(where: Where = window.location, cookies: string = document.cookie): boolean {
+  return cookies.split('; ').some((c) => c.startsWith('sb_signed_out=')) && readSwitchAccount(where) === null;
+}
+
+/** Where a "use another account" sign-out returns to: this page, with the marker added. */
+export function switchAccountReturnTo(where: Where = window.location): string {
+  const q = new URLSearchParams(where.search);
+  q.set(SWITCH_ACCOUNT_PARAM, '1');
+  return `${where.pathname}?${q.toString()}${where.hash}`;
+}
+
+/**
+ * "Use another account": sign out at the issuer too, come back to the page the person is
+ * on (a pending invitation stays pending) carrying the marker above, and let the sign-in
+ * that follows show the account chooser. The path is the app's own — the server accepts
+ * nothing else as a `returnTo`.
+ */
+export const signOutToSwitchAccount = (where: Where = window.location): void => signOut({ returnTo: switchAccountReturnTo(where) });

@@ -11,7 +11,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { LIST_PAGE_MAX, platformActorId, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
+import { LIST_PAGE_MAX, platformActorId, SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
 import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
@@ -33,7 +33,9 @@ const WIRE = /^SUBSTRAT_WIRE_/;
 const SECRET_VALUE = 'injected-secret-value-never-echoed';
 
 /** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one: the claim and its table. */
-const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+const KEEPS_NONCES = "export default {}; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+/** One that only names the store, in a comment and a list, as every bundle importing contracts and the kernel does. */
+const NAMES_NONCES = "export default {}; /** Kept by `claimWireNonceLocal`. */ const NAMES = ['_substrat_wire_nonces'];";
 
 describe('the fleet walk', () => {
   let dir: string;
@@ -478,6 +480,123 @@ describe('the fleet walk', () => {
     expect(((await res.json()) as { scripts: { action: string }[] }).scripts.map((s) => s.action)).toEqual(['no-nonce-store', 'not-needed', 'not-needed']);
   });
 
+  it('the version script re-upload: a person’s act, a dry run by default; applied, a live version script gets its push’s bindings back, the door’s props included, and nothing minted', async () => {
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+      scopePrompts: { service: 'substrat-control-plane' },
+    });
+    const app = appWith(fleet(), { deployVertical });
+    const v = await vertical(app, await tenantOf('reupload'));
+    const [serving, servedOwn, version] = v.scripts as [string, string, string];
+    const door = (script: string) => (scripts.get(script) ?? []).find((b) => b.name === SCOPE_PROMPTS_BINDING);
+    const pushed = structuredClone(scripts.get(version)!);
+    expect(door(version)).toMatchObject({ type: 'service', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: v.slug } });
+    // A settings write sent the door back without its props, as the walk before #4792 did.
+    scripts.set(version, pushed.map((b) => (b.name === SCOPE_PROMPTS_BINDING ? Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'props')) : b) as ScriptBinding));
+    const before = { version: await host.admin.getVersion(person, (await recordsOf(v.slug))[version]!.versionId!, v.slug), serving: await host.admin.verticalServing(person, v.slug) };
+    const reupload = async (body: object, headers: Record<string, string> = { [DEV_ACTOR_HEADER]: person }) => {
+      const res = await app.request(`/verticals/${encodeURIComponent(v.slug)}/version-scripts/reupload`, {
+        method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return { status: res.status, body: (await res.json()) as { apply: boolean; scripts: { deploymentRef: string; action: string }[]; detail?: string } };
+    };
+    // The served version's own script was re-wrapped earlier: its record holds values of its own.
+    const rewrapped = (await recordsOf(v.slug))[servedOwn]!;
+    const perDeployment = { routerDigest: await deploymentCredentialDigest('own-router'), platformDigest: await deploymentCredentialDigest('own-platform') };
+    await host.admin.recordWireAuth!(person, { ...rewrapped, record: { ...rewrapped.record, perDeployment }, recordedAt: new Date().toISOString() });
+    const servedOwnBindings = structuredClone(scripts.get(servedOwn));
+    const uploads = () => [...migrationsSent.values()].flat().length;
+    const uploaded = uploads();
+    const rows = (await host.admin.auditLog(person, { action: 'recordWireAuth' })).length;
+
+    // A dry run names both live version scripts, the re-wrapped one as left alone, and uploads nothing.
+    const dry = await reupload({});
+    expect(dry.body).toEqual({ apply: false, scripts: [
+      { deploymentRef: servedOwn, versionId: v.served, action: 'own-values', reason: expect.stringContaining('values of its own') },
+      { deploymentRef: version, versionId: before.version!.id, action: 'would-reupload' },
+    ] });
+    expect(uploads()).toBe(uploaded);
+    expect(door(version)).not.toHaveProperty('props');
+    // A serving script, or a name that is not the app's, is refused before anything is uploaded.
+    for (const name of [serving, 'another-app-script']) {
+      const r = await reupload({ apply: true, scripts: [name] });
+      expect(r.status).toBe(422);
+      expect(r.body.detail).toContain(name);
+    }
+    // An actor that is not a staff person's sign-in (a service token) is refused.
+    expect((await reupload({ apply: true }, { [DEV_ACTOR_HEADER]: platformActorId.parse(ulid()) })).status).toBe(403);
+    expect(uploads()).toBe(uploaded);
+
+    // Applied to every live version script: the re-wrapped one keeps its own values and is not uploaded.
+    const applied = await reupload({ apply: true });
+    expect(applied.body.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied.body)).toEqual([[servedOwn, 'own-values'], [version, 'reuploaded']]);
+    expect(scripts.get(servedOwn)).toEqual(servedOwnBindings);
+    expect((await recordsOf(v.slug))[servedOwn]?.record.perDeployment).toEqual(perDeployment);
+    // Its push's bindings again, binding for binding: the door's props back, the shared values, nothing minted.
+    const key = (b: ScriptBinding) => JSON.stringify(Object.entries(b).sort(([a], [b2]) => a.localeCompare(b2)));
+    expect(new Set(scripts.get(version)!.map(key))).toEqual(new Set(pushed.map(key)));
+    expect(door(version)).toMatchObject({ entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: v.slug } });
+    const secret = (name: string) => scripts.get(version)!.find((b) => b.type === 'secret_text' && b.name === name)?.['text'];
+    expect([secret('ROUTER_SECRET'), secret('PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    expect((await recordsOf(v.slug))[version]?.record.perDeployment).toBeUndefined();
+    // In place: no migration, the version and the serving unmoved, and the record's row under the person.
+    expect(migrationsSent.get(version)!.at(-1)).toBeNull();
+    expect(await host.admin.getVersion(person, before.version!.id, v.slug)).toEqual(before.version);
+    expect(await host.admin.verticalServing(person, v.slug)).toMatchObject({ ref: before.serving!.ref, versionId: before.serving!.versionId });
+    const audited = await host.admin.auditLog(person, { action: 'recordWireAuth' });
+    expect(audited.length).toBe(rows + 1);
+    expect(JSON.stringify(audited)).not.toContain(shared.PLATFORM_SECRET);
+  });
+
+  it('the version script re-upload where the withdrawal names the app: each script is given values of its own again, as its push would be, a script holding its own included', async () => {
+    workerSource = KEEPS_NONCES;
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+      scopePrompts: { service: 'substrat-control-plane' },
+    });
+    const v = await vertical(appWith(fleet(), { deployVertical }), await tenantOf('reupload-own'));
+    const [, servedOwn, version] = v.scripts as [string, string, string];
+    // The served version's own script holds values of its own (its push's, under the withdrawal).
+    const held = (await recordsOf(v.slug))[servedOwn]!;
+    const perDeployment = { routerDigest: await deploymentCredentialDigest('own-router'), platformDigest: await deploymentCredentialDigest('own-platform') };
+    await host.admin.recordWireAuth!(person, { ...held, record: { ...held.record, perDeployment }, recordedAt: new Date().toISOString() });
+    // A settings write took the door's props off the other.
+    scripts.set(version, scripts.get(version)!.map((b) => (b.name === SCOPE_PROMPTS_BINDING ? Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'props')) : b) as ScriptBinding));
+    const app = appWith(fleet(), { deployVertical, wireCredentialWithdraw: 'fleet' });
+    const reupload = async (body: object, plane = app) => {
+      const res = await plane.request(`/verticals/${encodeURIComponent(v.slug)}/version-scripts/reupload`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return (await res.json()) as { scripts: { deploymentRef: string; action: string; ownValues?: true }[] };
+    };
+    expect((await reupload({})).scripts.map((s) => [s.deploymentRef, s.action, s.ownValues])).toEqual([
+      [servedOwn, 'would-reupload', true],
+      [version, 'would-reupload', true],
+    ]);
+    // Where the script could not hold new values (no key lists while the rollout is off), it is not given the shared ones.
+    const bindingsBefore = structuredClone(scripts.get(servedOwn));
+    const unheld = await reupload({ apply: true, scripts: [servedOwn] }, appWith(off(), { deployVertical, wireCredentialWithdraw: 'fleet' }));
+    expect(unheld.scripts).toEqual([expect.objectContaining({ deploymentRef: servedOwn, action: 'failed', reason: expect.stringContaining('cannot hold values of its own') })]);
+    expect(scripts.get(servedOwn)).toEqual(bindingsBefore);
+    expect((await recordsOf(v.slug))[servedOwn]!.record.perDeployment).toEqual(perDeployment);
+    const applied = await reupload({ apply: true });
+    expect(applied.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied)).toEqual([[servedOwn, 'reuploaded'], [version, 'reuploaded']]);
+    const records = await recordsOf(v.slug);
+    expect(records[servedOwn]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    expect(records[servedOwn]!.record.perDeployment).not.toEqual(perDeployment);
+    expect(records[version]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    for (const script of [servedOwn, version]) {
+      expect((scripts.get(script) ?? []).find((b) => b.name === SCOPE_PROMPTS_BINDING)).toMatchObject({ props: { app: v.slug } });
+      const values = (scripts.get(script) ?? []).filter((b) => b.type === 'secret_text').map((b) => b['text']);
+      expect(values).not.toContain(shared.ROUTER_SECRET);
+      expect(values).not.toContain(shared.PLATFORM_SECRET);
+    }
+  });
+
   it('WIRE_CREDENTIAL_WITHDRAW: every script of an app it names, its version’s own included, holds values of its own; any other or a refused setting keeps the shared ones (K-58 step 7, W6; row 11 step 1)', async () => {
     workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
@@ -486,9 +605,9 @@ describe('the fleet walk', () => {
       legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     });
     const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
-    const served = async (tenant: string, setting: (slug: string) => string) => {
+    const served = async (tenant: string, setting: (slug: string) => string, fresh = true) => {
       // The setting names the app by its registry slug, which the push mints: read it off a first push.
-      const t = await tenantOf(tenant);
+      const t = fresh ? await tenantOf(tenant) : tenant;
       const slug = (await push(appWith(fleet(), { deployVertical }), t)).verticalSlug;
       const withdrawing = appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(slug) });
       const pushed = await push(withdrawing, t);
@@ -518,6 +637,15 @@ describe('the fleet walk', () => {
     // with the shared value and be refused against a value of its own, so it keeps the shared ones.
     workerSource = 'export default {}';
     const storeless = await served('withdraw-storeless', (slug) => `canary:${slug}`);
+    // Nor does one that held values of its own, pushed again on a bundle that only names the store, as an
+    // auth server's does: its serving script gets the shared ones back, and its record says neither.
+    expect((await recordsOf(named.slug))[named.serving]?.record.nonceStore).toBe(1);
+    workerSource = NAMES_NONCES;
+    const renamed = await served('withdraw-named', (slug) => `canary:${slug}`, false);
+    expect(renamed.serving).toBe(named.serving);
+    expect([secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    const after = (await recordsOf(named.slug))[named.serving]?.record;
+    expect([after?.perDeployment, after?.nonceStore]).toEqual([undefined, undefined]);
     const others: [string, (slug: string) => string][] = [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug) => `canary:${slug},x`]];
     for (const [tenant, setting] of others) {
       const other = await served(tenant, setting);
@@ -792,6 +920,16 @@ describe('the fleet walk', () => {
     expect(stripped.released).toBeUndefined();
     expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
     expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    // Released while it holds its wire state as a secret: written as plain text, it would replace the
+    // secret, and the read after could never match. Named, nothing written, still held.
+    scripts.set(odd, [...kept.filter((b) => b.name !== 'SUBSTRAT_WIRE_STATE'), { type: 'secret_text', name: 'SUBSTRAT_WIRE_STATE', text: 'hidden' }]);
+    calls.length = 0;
+    const secret = (await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)!;
+    expect(secret).toMatchObject({ action: 'failed', reason: 'secret-held' });
+    expect(secret.released).toBeUndefined();
+    expect(calls.filter((c) => c.script === odd && c.kind === 'write')).toEqual([]);
+    expect((await recordsOf(v.slug))[odd]?.record.walkHold).toBeDefined();
+    expect((await failuresOf(v.slug)).find((f) => f.stage === 'secret-held')?.message).toMatch(/holds SUBSTRAT_WIRE_STATE as a secret binding/);
     // Its positive twin: the write confirmed, released.
     scripts.set(odd, [...kept, scope]);
     expect((await walkAll(appWith(fleet()), { apply: true, limit: 10, release: [odd] })).find((s) => s.deploymentRef === odd)).toMatchObject({
@@ -1004,7 +1142,10 @@ describe('the fleet walk', () => {
     const hold = (await recordsOf(v.slug))[odd]?.record.walkHold;
     expect(hold?.bindings).toHaveLength(64);
     expect(hold?.more).toBe(6);
-    expect((await failuresOf(v.slug)).find((f) => f.message.includes(`'${odd}'`))?.message).toMatch(/and 6 more; held until a person looks/);
+    const message = (await failuresOf(v.slug)).find((f) => f.message.includes(`'${odd}'`))?.message;
+    expect(message).toMatch(/and 6 more; held until a person looks; their types: EXTRA_00 expected plain_text, read none; /);
+    // The types of the first eight, and a count of the rest.
+    expect(message).toMatch(/EXTRA_07 expected plain_text, read none; and 62 more$/);
 
     // A hold write that fails is tried once more, and the failure says it could not be written.
     writeHook = null;

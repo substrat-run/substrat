@@ -59,6 +59,8 @@ import {
   traceHop,
   traceIdSchema,
   traceView,
+  supportGrantEntry,
+  SUPPORT_GRANT_MAX_DAYS,
   LIST_PAGE_MAX,
   MAIL_IN_MAX_ALLOWLIST,
   mailInAddress,
@@ -105,7 +107,7 @@ import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser'
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { logOutputDrift } from './output-drift.js';
 import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, installStep, memberRow } from './rows.js';
-import { ASK_TURN_MAX, ASK_TURNS_MAX } from './ask.js';
+import { ASK_TURN_MAX, ASK_TURNS_MAX } from '@substrat-run/contracts/assistant-turn';
 
 // The rows the module shares, declared where module code may import them (`rows.ts`); the
 // browser client's schemas are read off this file's exports, so they stay exported here.
@@ -358,7 +360,12 @@ const findingRuleIn = z
 
 /** An install's contract choice, as the control plane's contract-bindings route takes it. */
 const contractChoice = z
-  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .object({
+    host: z.string().min(1).optional(),
+    uses: z.record(z.string(), z.string().min(1)).optional(),
+    /** D-89: the other installs' optional uses the form showed (`contractChoices.hostUses`), which the install binds. */
+    hostUses: z.array(z.object({ scopeId: z.string().min(1), contract: z.string().min(1) }).strict()).max(50).optional(),
+  })
   .strict();
 
 /** What the install form posts. */
@@ -401,13 +408,21 @@ export const peopleMasterChoices = z.object({
  * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
  * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
  * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
- * `plugin: false` and nothing to choose.
+ * `plugin: false` and nothing to choose. An `optional` use (D-89) owes no choice: left unchosen, the
+ * install leaves it unbound.
  */
 export const contractChoices = z.object({
   plugin: z.boolean(),
   hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
-  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  uses: z.array(z.object({ contract: z.string(), optional: z.boolean().optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
   refusal: z.string().nullable(),
+  /**
+   * D-89 (owner decision 2026-12-17): the other installs' optional uses this install would be bound for,
+   * the one install that fits each. Shown with how each calls (`as`, `personalData`); the install binds them.
+   */
+  hostUses: z.array(
+    z.object({ scopeId: z.string(), name: z.string(), contract: z.string(), as: z.string().optional(), personalData: z.boolean().optional() }),
+  ),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -709,6 +724,10 @@ export const trafficSeries = z.object({
   bucketMinutes: z.number(),
   /** False = the plane cannot bucket; the chart says so instead of drawing silence. */
   available: z.boolean(),
+  /** The version prod was running when the window opened. */
+  liveAtStart: z.object({ version: z.string(), versionId: z.string() }).optional(),
+  /** True = the app runs prod's newest version; only then may the history name what it ran. */
+  runsProdHead: z.boolean().optional(),
 });
 
 const flowNode = z.object({
@@ -1468,6 +1487,45 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ traceId: traceIdSchema, at: z.string().datetime({ offset: true }) }),
     output: dashboardTraceView,
     http: { method: 'GET', path: '/traces/{traceId}' },
+  },
+  // D-92 Q3: the team's support grants, each a time-bound read of its traces for one app's developer.
+  'dashboard/list-support-grants': {
+    summary: "This team's support grants, newest first: each lets one app's developer read the team's traces until it ends",
+    input: z.object({ active: z.enum(['true', 'false']).optional() }),
+    output: z.object({ entries: z.array(supportGrantEntry) }),
+    http: { method: 'GET', path: '/support-grants' },
+  },
+  'dashboard/give-support-grant': {
+    summary: `Give the developer of one of this team's apps a read of the team's traces, from \`readsFrom\` until \`expiresAt\` (at most ${SUPPORT_GRANT_MAX_DAYS} days): owners and admins only`,
+    input: z.object({
+      vertical: z.string().min(1).max(200),
+      readsFrom: z.string().datetime({ offset: true }),
+      expiresAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(1).max(500),
+    }),
+    output: supportGrantEntry,
+    http: { method: 'POST', path: '/support-grants' },
+  },
+  'dashboard/revoke-support-grant': {
+    summary: "End one of this team's support grants now: owners and admins only",
+    input: z.object({ grantId: z.string().min(1).max(64) }),
+    output: supportGrantEntry,
+    http: { method: 'DELETE', path: '/support-grants/{grantId}' },
+  },
+  'dashboard/get-support-trace': {
+    summary:
+      "One trace of another team, read under a support grant that team gave one of this team's apps: only the app's own hops, inside the grant's window, and recorded in that team's admin log",
+    input: z.object({
+      traceId: traceIdSchema,
+      grantorTeamId: z.string().min(1).max(64),
+      grantId: z.string().min(1).max(64),
+      at: z.string().datetime({ offset: true }),
+    }),
+    output: z.object({
+      grant: z.object({ id: z.string(), tenantId: z.string(), vertical: z.string(), readsFrom: z.string(), expiresAt: z.string() }),
+      trace: dashboardTraceView,
+    }),
+    http: { method: 'GET', path: '/support-traces/{traceId}' },
   },
   'dashboard/fleet-health': {
     summary: "Every app of this team with its health verdict, worst first",

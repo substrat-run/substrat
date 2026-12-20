@@ -3,6 +3,7 @@ import type { RedactionSql } from './subject-redaction.js';
 import type { HostAdmin } from './scope-host.js';
 import { assertRowLimit } from './retention.js';
 import { projectDirectoryLakeRow } from './directory-lake-projection.js';
+import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive } from './directory-lake-archive.js';
 
 /**
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
@@ -136,6 +137,13 @@ export const DIRECTORY_LAKE_DDL = `
     backfill_after INTEGER NOT NULL DEFAULT 0,
     backfilled_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS _substrat_directory_archive (
+    dataset TEXT PRIMARY KEY,
+    since TEXT NOT NULL,
+    backfill_until INTEGER NOT NULL DEFAULT 0,
+    backfill_after INTEGER NOT NULL DEFAULT 0,
+    backfilled_at TEXT
+  );
 `;
 
 /** One outbox row, or one backfilled source row in the same shape (`seq` null: it never queued). */
@@ -154,6 +162,12 @@ export interface DirectoryLakeRow {
    * (`DIRECTORY_LAKE_PROJECTED`), whose free-form columns keep only what their projection names.
    */
   row: string;
+  /**
+   * The source row before its projection, only where the reader asked for it (`{ whole: true }`) and
+   * only for the admin log: what `sealAdminArchive` seals into the lake row's `_archive` (K-70). Never
+   * shipped as it is: the sink ships `row`, and the sweep drops this before the batch leaves.
+   */
+  whole?: string;
 }
 
 /**
@@ -167,6 +181,24 @@ export interface DirectoryLakeCaptureState {
   backfillUntil: number;
   backfillAfter: number;
   backfilledAt: string | null;
+  /** The admin log's whole archive (K-70), while it is on; ABSENT otherwise and for every other data set. */
+  archive?: DirectoryLakeArchiveState;
+}
+
+/**
+ * The admin log's whole archive (`directory-lake-archive.ts`), as the directory records it
+ * (`_substrat_directory_archive`). On since `since`: every admin row written after that is captured
+ * and drained with its sealed whole copy, so only the rows up to `backfillUntil` (the table's last
+ * rowid when it turned on) need the archive's own backfill, which `backfilledAt` says reached the
+ * end. Switched off, or the admin log's capture switched off or reset, the record is dropped: the
+ * rows written meanwhile reached the lake without their whole copy, or not at all, so only a new
+ * backfill can vouch for them.
+ */
+export interface DirectoryLakeArchiveState {
+  since: string;
+  backfillUntil: number;
+  backfillAfter: number;
+  backfilledAt: string | null;
 }
 
 /** What one reconcile of the capture switch changed. */
@@ -176,6 +208,8 @@ export interface DirectoryLakeCaptureResult {
   current: DirectoryLakeCaptureState[];
   /** Triggers rebuilt because the table they copy no longer had the columns they named. */
   rebuilt: number;
+  /** What the reconcile did to the admin log's archive record. ABSENT when nothing. */
+  archive?: 'enabled' | 'disabled';
 }
 
 /** One page of a backfill: the rows in outbox shape, and the cursor after them. */
@@ -186,6 +220,22 @@ export interface DirectoryLakeBackfillPage {
   next: number | null;
   /** Whether the walk reached the table's end with this page. */
   done: boolean;
+  /**
+   * The admin archive's walk only (`{ archive: true }`): which archive record the page was read
+   * against. Its advance hands it back, so a page read before the archive was switched off and on
+   * again cannot move, or finish, the new record's walk. ABSENT otherwise.
+   */
+  archive?: DirectoryLakeArchiveWalk;
+}
+
+/**
+ * One archive record, as a walk of it names it: when it began and the last admin rowid it must walk
+ * to. A record dropped and recorded again differs in both, since the reconcile that records it again
+ * writes an admin row of its own and runs later.
+ */
+export interface DirectoryLakeArchiveWalk {
+  since: string;
+  until: number;
 }
 
 /**
@@ -269,7 +319,26 @@ function ensureTriggers(sql: RedactionSql, dataset: DirectoryLakeDataset): numbe
 const maxRowid = (sql: RedactionSql, dataset: DirectoryLakeDataset): number =>
   (sql(`SELECT COALESCE(MAX(rowid), 0) AS m FROM ${quoteIdent(DIRECTORY_LAKE_DATASETS[dataset].table)}`, []) as { m: number }[])[0]?.m ?? 0;
 
+interface MarkRow { dataset: string; since: string; backfill_until: number; backfill_after: number; backfilled_at: string | null }
+
+const markOf = (r: MarkRow): DirectoryLakeArchiveState => ({
+  since: r.since,
+  backfillUntil: r.backfill_until,
+  backfillAfter: r.backfill_after,
+  backfilledAt: r.backfilled_at,
+});
+
+/** The admin log's archive record, or undefined while the archive is off. */
+export function readDirectoryLakeArchive(sql: RedactionSql): DirectoryLakeArchiveState | undefined {
+  const [r] = sql(
+    `SELECT dataset, since, backfill_until, backfill_after, backfilled_at FROM _substrat_directory_archive WHERE dataset = ?`,
+    [DIRECTORY_LAKE_ARCHIVED],
+  ) as MarkRow[];
+  return r ? markOf(r) : undefined;
+}
+
 export function readDirectoryLakeCapture(sql: RedactionSql): DirectoryLakeCaptureState[] {
+  const archive = readDirectoryLakeArchive(sql);
   return (sql(`SELECT dataset, since, backfill_until, backfill_after, backfilled_at FROM _substrat_directory_capture ORDER BY dataset`, []) as {
     dataset: string; since: string; backfill_until: number; backfill_after: number; backfilled_at: string | null;
   }[])
@@ -280,6 +349,7 @@ export function readDirectoryLakeCapture(sql: RedactionSql): DirectoryLakeCaptur
       backfillUntil: r.backfill_until,
       backfillAfter: r.backfill_after,
       backfilledAt: r.backfilled_at,
+      ...(archive && r.dataset === DIRECTORY_LAKE_ARCHIVED ? { archive } : {}),
     }));
 }
 
@@ -295,16 +365,30 @@ export function ensureDirectoryLakeTriggers(sql: RedactionSql): number {
   return written;
 }
 
+/** How a reconcile of the capture switch treats the admin log's archive. */
+export interface DirectoryLakeCaptureOptions {
+  /**
+   * K-70: whether the admin log's whole archive is on. Undefined leaves its record as it is, unless
+   * the admin log's capture is off, which drops it.
+   */
+  archive?: boolean;
+}
+
 /**
  * Reconcile the capture switch to `wanted`, in the caller's transaction. A data set switched on
  * gets its triggers and `since = now`; one switched off loses them (its queued rows stay queued and
  * still drain). Switching one back on resets `since` and its backfill mark: the rows written while
  * it was off reached no outbox, so only a new backfill can vouch for them.
+ *
+ * The admin log's archive record follows in the same transaction (`reconcileArchive`): it exists
+ * only while the archive is on AND the admin log captures, and only from a capture that began no
+ * later than it did.
  */
 export function setDirectoryLakeCapture(
   sql: RedactionSql,
   wanted: readonly DirectoryLakeDataset[],
   now: string,
+  options: DirectoryLakeCaptureOptions = {},
 ): DirectoryLakeCaptureResult {
   for (const d of wanted) if (!isDirectoryLakeDataset(d)) throw new Error(`directory lake: no data set named ${String(d)}`);
   const before = new Set(readDirectoryLakeCapture(sql).map((c) => c.dataset));
@@ -333,7 +417,33 @@ export function setDirectoryLakeCapture(
       dropTriggers(sql, dataset);
     }
   }
-  return { enabled, disabled, current: readDirectoryLakeCapture(sql), rebuilt };
+  const archive = reconcileArchive(sql, options.archive, now);
+  return { enabled, disabled, current: readDirectoryLakeCapture(sql), rebuilt, ...(archive ? { archive } : {}) };
+}
+
+/**
+ * The archive record, held to its rule. Recorded on, it vouches that every admin row after
+ * `backfillUntil` reached the outbox (capture was on from before the record) and will drain with its
+ * sealed copy (the drain seals while the archive is on, and the record goes the moment it is off).
+ * So it is dropped in the same transaction as the admin log's capture, and a capture switched on again
+ * starts a new record, with a new walk.
+ */
+function reconcileArchive(sql: RedactionSql, wanted: boolean | undefined, now: string): DirectoryLakeCaptureResult['archive'] {
+  const capture = (sql(`SELECT since FROM _substrat_directory_capture WHERE dataset = ?`, [DIRECTORY_LAKE_ARCHIVED]) as { since: string }[])[0];
+  const held = readDirectoryLakeArchive(sql);
+  const on = capture !== undefined && (wanted ?? held !== undefined);
+  if (!on) {
+    if (!held) return undefined;
+    sql(`DELETE FROM _substrat_directory_archive WHERE dataset = ?`, [DIRECTORY_LAKE_ARCHIVED]);
+    return 'disabled';
+  }
+  if (held) return undefined;
+  // Read and written in one transaction with the capture it relies on: no admin row lands between.
+  sql(
+    `INSERT INTO _substrat_directory_archive (dataset, since, backfill_until, backfill_after, backfilled_at) VALUES (?, ?, ?, 0, NULL)`,
+    [DIRECTORY_LAKE_ARCHIVED, now, maxRowid(sql, DIRECTORY_LAKE_ARCHIVED)],
+  );
+  return 'enabled';
 }
 
 interface OutboxRow {
@@ -341,8 +451,14 @@ interface OutboxRow {
   at: string; kind: string | null; actor: string | null; captured_at: string; row: string;
 }
 
+/** How a reader of the outbox wants its rows. */
+export interface DirectoryOutboxReadOptions {
+  /** Also hand back each admin row whole (`DirectoryLakeRow.whole`), for the archive (K-70). */
+  whole?: boolean;
+}
+
 /** One outbox (or backfilled) row as the lake gets it: projected, where its data set is (#3481). */
-const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
+const fromOutbox = (r: OutboxRow, options: DirectoryOutboxReadOptions = {}): DirectoryLakeRow => ({
   seq: r.seq,
   dataset: r.dataset as DirectoryLakeDataset,
   rowKey: r.row_key,
@@ -353,16 +469,17 @@ const fromOutbox = (r: OutboxRow): DirectoryLakeRow => ({
   actor: r.actor,
   capturedAt: r.captured_at,
   row: projectDirectoryLakeRow(r.dataset, r.row),
+  ...(options.whole && r.dataset === 'admin_log' ? { whole: r.row } : {}),
 });
 
 /** The oldest `limit` queued rows, in the order they were written. */
-export function readDirectoryOutbox(sql: RedactionSql, limit: number): DirectoryLakeRow[] {
+export function readDirectoryOutbox(sql: RedactionSql, limit: number, options: DirectoryOutboxReadOptions = {}): DirectoryLakeRow[] {
   assertRowLimit('limit', limit);
   return (sql(
     `SELECT seq, dataset, row_key, tenant_id, scope_id, at, kind, actor, captured_at, row
        FROM _substrat_directory_outbox ORDER BY seq LIMIT ?`,
     [limit],
-  ) as OutboxRow[]).map(fromOutbox);
+  ) as OutboxRow[]).map((r) => fromOutbox(r, options));
 }
 
 /**
@@ -379,6 +496,16 @@ export function ackDirectoryOutbox(sql: RedactionSql, upToSeq: number, keep: rea
   return n;
 }
 
+/** How a backfill page is read. */
+export interface DirectoryLakeBackfillReadOptions {
+  /**
+   * K-70: the admin archive's own backfill. The walk ends where the archive began
+   * (`DirectoryLakeArchiveState.backfillUntil`) rather than where capture did, and each row comes
+   * with its whole copy (`DirectoryLakeRow.whole`) for `sealAdminArchive`. Refused while the archive is off.
+   */
+  archive?: boolean;
+}
+
 /**
  * One page of the rows a data set already held, in the outbox's shape, read by rowid after
  * `after` and up to the rowid its capture began at (or the table's end, for a data set not
@@ -392,13 +519,24 @@ export function readDirectoryLakeBackfill(
   dataset: DirectoryLakeDataset,
   after: number,
   limit: number,
+  options: DirectoryLakeBackfillReadOptions = {},
 ): DirectoryLakeBackfillPage {
   assertRowLimit('limit', limit);
   if (!isDirectoryLakeDataset(dataset)) throw new Error(`directory lake: no data set named ${String(dataset)}`);
   if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: after must be a whole number, got ${after}`);
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
   const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
-  const until = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)?.backfillUntil ?? maxRowid(sql, dataset);
+  let until: number;
+  let walk: DirectoryLakeArchiveWalk | undefined;
+  if (options.archive) {
+    if (dataset !== DIRECTORY_LAKE_ARCHIVED) throw new Error(`directory lake: only ${DIRECTORY_LAKE_ARCHIVED} has a whole archive, not ${dataset}`);
+    const archive = readDirectoryLakeArchive(sql);
+    if (!archive) throw new Error('directory lake: the admin archive is off, so there is nothing for its backfill to walk to');
+    until = archive.backfillUntil;
+    walk = { since: archive.since, until };
+  } else {
+    until = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)?.backfillUntil ?? maxRowid(sql, dataset);
+  }
   const rows = sql(
     `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.tenant} AS tenant_id, ${e.scope} AS scope_id, ${e.at} AS at,
             ${e.kind} AS kind, ${e.actor} AS actor, ${CAPTURED_AT} AS captured_at, ${e.row} AS row
@@ -407,9 +545,10 @@ export function readDirectoryLakeBackfill(
   ) as (Omit<OutboxRow, 'seq' | 'dataset'> & { rid: number })[];
   return {
     dataset,
-    rows: rows.map(({ rid: _rid, ...r }) => fromOutbox({ ...r, seq: null as unknown as number, dataset })),
+    rows: rows.map(({ rid: _rid, ...r }) => fromOutbox({ ...r, seq: null as unknown as number, dataset }, { whole: options.archive === true })),
     next: rows.length === 0 ? null : rows[rows.length - 1]!.rid,
     done: rows.length < limit || rows[rows.length - 1]!.rid >= until,
+    ...(walk ? { archive: walk } : {}),
   };
 }
 
@@ -428,21 +567,69 @@ export function advanceDirectoryLakeBackfill(
 ): { state: DirectoryLakeCaptureState; changed: boolean } {
   const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
   if (!held) throw new Error(`directory lake: ${dataset} is not capturing, so a backfill of it vouches for nothing`);
+  const changed = advanceMark(sql, '_substrat_directory_capture', dataset, dataset, held, page, now);
+  return { state: changed ? readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)! : held, changed };
+}
+
+/** One shipped page of the admin archive's walk, with the record it was read against. */
+export interface DirectoryLakeArchivePage {
+  after: number;
+  next: number | null;
+  done: boolean;
+  archive: DirectoryLakeArchiveWalk;
+}
+
+/**
+ * `advanceDirectoryLakeBackfill`, for the admin archive's own backfill (`readDirectoryLakeBackfill`
+ * with `{ archive: true }`): records that a page of whole admin rows, each sealed under its owner's
+ * key, shipped. The same rules: no gap, and refused while the archive is off (a record dropped and
+ * started again begins its walk at rowid 0). And refused for a page read against another record
+ * (`page.archive`): a page shipped while the archive went off and on again starts at rowid 0 like the
+ * new walk does, and would otherwise move it, or finish it short of the rows the new record covers.
+ */
+export function advanceDirectoryLakeArchiveBackfill(
+  sql: RedactionSql,
+  page: DirectoryLakeArchivePage,
+  now: string,
+): { state: DirectoryLakeArchiveState; changed: boolean } {
+  const held = readDirectoryLakeArchive(sql);
+  if (!held) throw new Error('directory lake: the admin archive is off, so a backfill of it vouches for nothing');
+  if (page.archive?.since !== held.since || page.archive.until !== held.backfillUntil) {
+    throw new Error(
+      `directory lake: the page was read against the admin archive recorded ${page.archive?.since ?? '(unnamed)'} up to rowid ` +
+        `${page.archive?.until ?? '?'}, and the archive now is the one recorded ${held.since} up to rowid ${held.backfillUntil}; read the page again`,
+    );
+  }
+  const { after, next, done } = page;
+  const changed = advanceMark(sql, '_substrat_directory_archive', DIRECTORY_LAKE_ARCHIVED, 'admin archive', held, { after, next, done }, now);
+  return { state: changed ? readDirectoryLakeArchive(sql)! : held, changed };
+}
+
+/** One backfill mark moved past one shipped page, without a gap. Returns whether it wrote. */
+function advanceMark(
+  sql: RedactionSql,
+  table: '_substrat_directory_capture' | '_substrat_directory_archive',
+  dataset: DirectoryLakeDataset,
+  name: string,
+  held: { backfillAfter: number; backfilledAt: string | null },
+  page: { after: number; next: number | null; done: boolean },
+  now: string,
+): boolean {
   // Once it reached the end, a later page vouches for nothing new: rows written since are captured.
-  if (held.backfilledAt !== null) return { state: held, changed: false };
+  if (held.backfilledAt !== null) return false;
   const to = page.next ?? page.after;
   if (page.after !== held.backfillAfter) {
-    throw new Error(`directory lake: the ${dataset} backfill resumes after rowid ${held.backfillAfter}, not ${page.after}`);
+    throw new Error(`directory lake: the ${name} backfill resumes after rowid ${held.backfillAfter}, not ${page.after}`);
   }
   if (to < page.after) throw new Error(`directory lake: a backfill page cannot end (${to}) before it starts (${page.after})`);
   const backfilledAt = page.done ? now : null;
-  if (to === held.backfillAfter && backfilledAt === null) return { state: held, changed: false };
-  sql(`UPDATE _substrat_directory_capture SET backfill_after = ?, backfilled_at = COALESCE(backfilled_at, ?) WHERE dataset = ?`, [to, backfilledAt, dataset]);
-  return { state: readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)!, changed: true };
+  if (to === held.backfillAfter && backfilledAt === null) return false;
+  sql(`UPDATE ${table} SET backfill_after = ?, backfilled_at = COALESCE(backfilled_at, ?) WHERE dataset = ?`, [to, backfilledAt, dataset]);
+  return true;
 }
 
 /** Why a prune of a data set did nothing this time, when it did nothing for a reason. */
-export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'queued-before-window';
+export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'not-archived' | 'queued-before-window';
 
 /**
  * What a prune of one data set to `before` would rest on, read without writing. Each fact is one of
@@ -463,6 +650,13 @@ export interface DirectoryLakePruneVerdict {
   capturing: boolean;
   /** When its backfill reached the end, while it captures; null until then. */
   backfilledAt: string | null;
+  /**
+   * The admin log only (K-70, the owner's decision of 2026-12-08): when its whole archive's backfill
+   * reached the end, while the archive is on; null until then, and null while it is off. ABSENT for
+   * every other data set. Until it is set, a prune of the admin log is refused (`not-archived`): the
+   * lake would hold the projection of a pruned row but not the row.
+   */
+  archivedAt?: string | null;
   /** Whether any of its rows older than the cut is still queued, so not yet confirmed by the sink. */
   queuedBeforeCut: boolean;
   refused: DirectoryLakePruneRefusal | null;
@@ -474,14 +668,22 @@ export function directoryLakePruneVerdict(sql: RedactionSql, dataset: DirectoryL
   const cut = spec.at === 'day' ? before.slice(0, 10) : before;
   const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
   const queuedBeforeCut = sql(`SELECT 1 AS q FROM _substrat_directory_outbox WHERE dataset = ? AND at < ? LIMIT 1`, [dataset, cut]).length > 0;
+  const archived = dataset === DIRECTORY_LAKE_ARCHIVED;
+  const archivedAt = held?.archive?.backfilledAt ?? null;
   const refused: DirectoryLakePruneRefusal | null = !held
     ? 'not-capturing'
     : held.backfilledAt === null
       ? 'not-backfilled'
-      : queuedBeforeCut
-        ? 'queued-before-window'
-        : null;
-  return { dataset, cut, capturing: held !== undefined, backfilledAt: held?.backfilledAt ?? null, queuedBeforeCut, refused };
+      : archived && archivedAt === null
+        ? 'not-archived'
+        : queuedBeforeCut
+          ? 'queued-before-window'
+          : null;
+  return {
+    dataset, cut, capturing: held !== undefined, backfilledAt: held?.backfilledAt ?? null,
+    ...(archived ? { archivedAt } : {}),
+    queuedBeforeCut, refused,
+  };
 }
 
 /**
@@ -541,6 +743,9 @@ export function readDirectoryLakeCensus(
  * - and none of its queued rows is older than `before`, so every such row has been confirmed by
  *   the sink and acknowledged out of the outbox. A row changed after it shipped (an erasure's
  *   in-place redaction) is queued again with its own time, so it holds the prune until it ships.
+ * - and, for the admin log, its whole archive is on and its own backfill reached the end
+ *   (`DirectoryLakePruneVerdict.archivedAt`), so the lake holds every pruned admin row sealed whole,
+ *   not only its projection (K-70, the owner's decision of 2026-12-08).
  *
  * Otherwise it deletes nothing and says why (`directoryLakePruneVerdict`, the same reads). A delete
  * queues nothing (no delete trigger), so the lake keeps every pruned row. Day-keyed data sets
@@ -617,6 +822,9 @@ export function directoryLakeWindowStart(dataset: DirectoryLakeDataset, nowMs: n
 export const DIRECTORY_LAKE_BATCH = 500;
 export const DIRECTORY_LAKE_BATCHES_PER_PASS = 8;
 
+/** Per data set, a window in days other than the default (`DirectoryLakeSweepOptions.windows`). */
+export type DirectoryLakeWindows = Partial<Record<DirectoryLakeDataset, number>>;
+
 export interface DirectoryLakeSweepOptions {
   sink: DirectoryLakeSink;
   /** The data sets that capture. Empty switches capture off; queued rows still drain. */
@@ -629,10 +837,22 @@ export interface DirectoryLakeSweepOptions {
   prune?: readonly DirectoryLakeDataset[];
   /** The window, in days; `DIRECTORY_LAKE_WINDOW_DAYS` by default. Meter days keep their billing periods. */
   windowDays?: number;
+  /**
+   * A data set's own window, in days, over `windowDays`. The admin log is never pruned on the default:
+   * its window is the owner's choice (K-70), so it is pruned only with its own entry here, and listed
+   * in `prune` without one it is left alone (`no-window`).
+   */
+  windows?: DirectoryLakeWindows;
   /** The pass's clock, for the window's start. */
   nowMs?: number;
   batch?: number;
   batchesPerPass?: number;
+  /**
+   * K-70: ship each admin row with its whole copy sealed under its owner's archive key
+   * (`sealAdminArchive`). Off by default. On, a batch is never shipped without it: a host that cannot
+   * seal (no `sealAdminArchive`, no key in its box) ships nothing and the rows stay queued.
+   */
+  archiveAdminLog?: boolean;
 }
 
 export interface DirectoryLakeSweepReport {
@@ -644,7 +864,9 @@ export interface DirectoryLakeSweepReport {
   /** Rows the lake cannot hold, still queued after this pass. ABSENT when none. They are offered again on every pass. */
   refused?: number;
   /** Per data set listed for pruning: rows pruned this pass, or why none were. */
-  pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal>>;
+  pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal | 'no-window'>>;
+  /** With the archive on: admin rows shipped with their sealed whole copy, and those whose owner's key was shredded. ABSENT when off. */
+  archive?: { archived: number; shredded: number };
 }
 
 /**
@@ -662,10 +884,21 @@ export async function sweepDirectoryLake(
   const batch = options.batch ?? DIRECTORY_LAKE_BATCH;
   const batches = options.batchesPerPass ?? DIRECTORY_LAKE_BATCHES_PER_PASS;
   assertRowLimit('batch', batch);
-  out.capture = await admin.setDirectoryLakeCapture(actor, options.capture);
+  const archive = options.archiveAdminLog === true;
+  out.capture = await admin.setDirectoryLakeCapture(actor, options.capture, { archive });
+  if (archive && !admin.sealAdminArchive) throw new Error('directory lake: the admin archive is on, and this host cannot seal it');
+  if (archive) out.archive = { archived: 0, shredded: 0 };
   for (let i = 0; i < batches; i++) {
-    const pending = await admin.directoryOutbox(actor, batch);
-    if (pending.length === 0) return;
+    const read = await admin.directoryOutbox(actor, batch, archive ? { whole: true } : undefined);
+    // `break`, never `return`: an empty outbox is a quiet directory, and its prune still runs.
+    if (read.length === 0) break;
+    let pending = read;
+    if (archive) {
+      const sealed = await sealAdminArchive(read, (items) => admin.sealAdminArchive!(actor, items));
+      pending = sealed.rows;
+      out.archive!.archived += sealed.archived;
+      out.archive!.shredded += sealed.shredded;
+    }
     const { ref, refused = [] } = await options.sink.ship(pending);
     // Refused rows are the oldest from here on, so every later batch of this pass meets them again.
     if (refused.length > 0) out.refused = refused.length;
@@ -679,7 +912,12 @@ export async function sweepDirectoryLake(
   if (options.prune && options.prune.length > 0 && admin.pruneDirectoryLakeWindow) {
     out.pruned = {};
     for (const dataset of options.prune) {
-      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), options.windowDays);
+      const own = options.windows?.[dataset];
+      if (dataset === DIRECTORY_LAKE_ARCHIVED && own === undefined) {
+        out.pruned[dataset] = 'no-window';
+        continue;
+      }
+      const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), own ?? options.windowDays);
       let total = 0;
       let refused: DirectoryLakePruneRefusal | null = null;
       for (let i = 0; i < batches; i++) {

@@ -48,7 +48,7 @@ export { concurrencyContractSuite } from './concurrency-suite.js';
 export { emittedReportContractSuite } from './emitted-suite.js';
 export { deliveryBrokerContractSuite, type DeliveryBrokerFixture } from './delivery-broker-suite.js';
 // #3471 (A5): the broker in shadow beside the drain, and the switch to it and back.
-export { brokerShadowContractSuite, type BrokerShadowFixture, type DriveHandler } from './broker-shadow-suite.js';
+export { brokerModeContractSuite, type BrokerModeFixture, type DriveHandler } from './broker-mode-suite.js';
 // A6 (#3472): the lake as one subscriber of the broker.
 export { brokerLakeContractSuite, type BrokerLakeFixture, type LakeShipAsk, type LakeShipHandler } from './broker-lake-suite.js';
 export { lakeSealContractSuite, type LakeSealFixture } from './lake-seal-suite.js';
@@ -143,6 +143,7 @@ export { causedByContractSuite, scopeCausedByContractSuite } from './caused-by-s
 export { causedByMod } from './caused-by-module.js';
 // #1184: the membership executor — accept, redelivery, rollback, and the authority bound.
 export { membershipExecutorContractSuite } from './membership-executor-suite.js';
+export { scopeMembershipContractSuite } from './scope-membership-suite.js';
 // #2430: a key reserved to a system principal at the role doors, and the declared module list.
 export { reservedRoleContractSuite } from './reserved-role-suite.js';
 export { roleStateContractSuite } from './role-state-suite.js';
@@ -152,6 +153,7 @@ export { sizeReadsContractSuite } from './size-reads-suite.js';
 export { wireNonceContractSuite } from './wire-nonce-suite.js';
 export { introspectionReadsContractSuite, introspectionReadsOf, introspectionReadCalls, type IntrospectionReads } from './introspection-reads-suite.js';
 export { findingsContractSuite } from './findings-suite.js';
+export { supportGrantContractSuite, supportGrantExpirySuite, type SupportGrantClockFixture } from './support-grant-suite.js';
 export { directoryCrossingContractSuite, type DirectoryCrossingFixture } from './directory-crossing-suite.js';
 export { scopeStoreContractSuite } from './scope-store-suite.js';
 export { storeProofContractSuite, type StoreProofFixture } from './store-proof-suite.js';

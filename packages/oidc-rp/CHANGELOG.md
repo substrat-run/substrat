@@ -1,5 +1,11 @@
 # @substrat-run/oidc-rp
 
+## 0.17.0
+
+### Minor Changes
+
+- 5e96143: Signing in again within ten minutes of signing out asks the issuer which account to use (`prompt=select_account`), instead of letting a session further up sign the same person straight back in. Logout sets a `sb_signed_out` cookie the page can read.
+
 ## 0.16.0
 
 ### Minor Changes

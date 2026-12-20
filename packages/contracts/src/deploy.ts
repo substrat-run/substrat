@@ -4,6 +4,7 @@ import { peopleDeclaration, type PeopleDeclaration } from './people.js';
 import { PEER_CALLS_MAX, appDependencies } from './dependencies.js';
 import { envVarSpec, capability, lifecycleHold, declaredEntityType, freshnessSpec, manifestDelegation, permissionDeclaration, receiverDelivery, scheduleSpec, PLATFORM_BINDING_PREFIX, type ModuleManifest } from './manifest.js';
 import { eventType } from './events.js';
+import { offerSpec } from './peer.js';
 import { roleDefinition, type RoleDefinition } from './permission.js';
 import { declaredSurface } from './routing.js';
 import { emittedModel } from './model.js';
@@ -19,7 +20,7 @@ import { connectionProvider } from './connections.js';
 import { outboundHost } from './outbound-host.js';
 import { PUBLIC_READ_MAX_BYTES_CEILING } from './public-read.js';
 import { credentialBindingProblems, type BoundField } from './credential-binding.js';
-import { verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
+import { typedHostFieldOf, verticalConnectorDeclarations, verticalConnectorProvider, type VerticalConnectorDeclaration } from './vertical-connector.js';
 import { issuerScopes } from './machine-client.js';
 import { MAX_DELEGATED_PERMISSIONS, OWN_KEYS, delegationChannels } from './delegations.js';
 import { delegationOffenceLine, delegationOffences } from './delegation-surface.js';
@@ -1978,6 +1979,13 @@ export const deployModuleDeclaration = z.object({
    * module delegates nothing; absent means a CLI that predates it.
    */
   delegations: z.array(manifestDelegation).optional(),
+  /**
+   * D-89 (row 14 step 3-2): the module's `offers`, so the control plane can hold `registry.offers` to
+   * what the modules declare ({@link pushedOfferProblems}) and read, per module, the keys an offer
+   * opens to an install a tenant binds for it. A current CLI sends it on every module, empty when the
+   * module offers nothing; absent means a CLI that predates it.
+   */
+  offers: z.array(offerSpec).optional(),
 });
 export type DeployModuleDeclaration = z.infer<typeof deployModuleDeclaration>;
 
@@ -2234,9 +2242,13 @@ export type PermissionRegistryConnection = z.infer<typeof permissionRegistryConn
  * One vertical-defined connector and its connections' standing grants (vertical-connectors.md
  * §7.1): authority handed to whoever holds the provider's credential, so it is in the digest a
  * promote acknowledges. Every declared provider has a row, an empty `grants` included.
+ *
+ * `reachesTypedHost` (D-98, #4846): a field of the connector declares `reaches`, so a connection may
+ * call the address its customer typed in. In the digest because no host list shows it, and omitted
+ * when no field does, so a connector without one keeps the digest it had.
  */
 export const permissionRegistryConnector = z
-  .object({ provider: verticalConnectorProvider, grants: z.array(permissionKey).max(16) })
+  .object({ provider: verticalConnectorProvider, grants: z.array(permissionKey).max(16), reachesTypedHost: z.literal(true).optional() })
   .strict();
 export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConnector>;
 
@@ -2252,7 +2264,9 @@ export type PermissionRegistryConnector = z.infer<typeof permissionRegistryConne
  * ceiling past what the person holds here, so it is the widest row an actor can have.
  */
 export const permissionRegistryDelegation = z.object({
-  actor: verticalSlug,
+  /** One of `actor` and `contract` (D-89, row 14): an app by slug, or whichever install is bound here for a contract. */
+  actor: verticalSlug.optional(),
+  contract: z.string().min(1).optional(),
   permissions: z.union([z.array(permissionKey).min(1).max(MAX_DELEGATED_PERMISSIONS), z.literal(OWN_KEYS)]),
   channels: delegationChannels.optional(),
   declaredBy: z.array(moduleId).min(1),
@@ -2273,6 +2287,10 @@ export const permissionRegistryOffer = z.object({
   operations: z.array(z.string().min(1)),
   permissions: z.array(permissionKey),
   events: z.array(eventType).min(1).optional(),
+  // D-89 (row 14 step 3-3): per operation, the output fields withheld from a use without personal
+  // data. Omitted when none, so an offer that withholds nothing keeps its digest; unmarking a field
+  // is a widening, so it moves the digest and a promote asks.
+  personal: z.array(z.object({ operation: z.string().min(1), fields: z.array(z.string().min(1)).min(1) })).min(1).optional(),
   declaredBy: z.array(moduleId).min(1),
 });
 export type PermissionRegistryOffer = z.infer<typeof permissionRegistryOffer>;
@@ -2398,16 +2416,24 @@ export const pushedPermissionRegistry = permissionRegistry
     // #3161: a delegated key is one the registry declares and does not reserve, each once, one row per actor.
     // The person's own keys (#3360) name none: what the person holds here is all a person can hold.
     const actors = new Set<string>();
+    const offered = new Set((registry.offers ?? []).map((o) => o.contract));
     for (const d of registry.delegations ?? []) {
-      const where = `delegations '${d.actor}'`;
+      // D-89 (row 14): a row names an app or a contract this registry offers, never both or neither.
+      const named = d.actor ?? d.contract ?? '';
+      const where = `delegations '${named}'`;
+      if ((d.actor === undefined) === (d.contract === undefined)) {
+        ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: names one app (\`actor\`) or one contract (\`contract\`)` });
+      } else if (d.contract !== undefined && !offered.has(d.contract)) {
+        ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates through a contract the registry does not offer` });
+      }
       for (const p of d.permissions === OWN_KEYS ? [] : d.permissions) {
         const key = keys.get(p);
         if (!key) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which the registry does not declare` });
         else if (key.holder === 'system') ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: delegates ${p}, which is reserved to a system principal` });
       }
       if (d.permissions !== OWN_KEYS && new Set(d.permissions).size !== d.permissions.length) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: lists a key more than once` });
-      if (actors.has(d.actor)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
-      actors.add(d.actor);
+      if (actors.has(named)) ctx.addIssue({ code: 'custom', path: ['delegations'], message: `${where}: declared more than once` });
+      actors.add(named);
     }
   });
 
@@ -2450,7 +2476,8 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * standing grant must be a key the registry declares, and one it does not reserve to a system
  * principal, since a connection acts for the external provider holding its token. And the
  * declarations must agree with `registry.connectors`, the copy the permission digest covers, so a
- * grant cannot widen without the digest moving. A function beside {@link pushedOwnerGrantProblems},
+ * grant cannot widen, nor a connector start reaching a typed address (D-98), without the digest
+ * moving. A function beside {@link pushedOwnerGrantProblems},
  * not a refinement, for the same reason as that one.
  *
  * D-81: every secret field names the hosts its value may be sent to (`sentTo`), each one inside the
@@ -2458,7 +2485,7 @@ export function pushedOwnerGrantProblems(manifest: { ownerGrants?: readonly stri
  * schema, so a version stored before the binding existed still parses.
  */
 export function pushedConnectorProblems(manifest: {
-  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly BoundField[] })[];
+  connectors?: readonly (Pick<VerticalConnectorDeclaration, 'provider' | 'grants'> & { fields?: readonly (BoundField & { reaches?: true })[] })[];
   registry?: Pick<PermissionRegistry, 'permissions' | 'connectors'>;
   outbound?: readonly string[];
 }): string[] {
@@ -2477,6 +2504,9 @@ export function pushedConnectorProblems(manifest: {
     const row = registered.find((r) => r.provider === c.provider);
     if (!row) problems.push(`connector ${c.provider}: absent from registry.connectors`);
     else if (!sameSet(row.grants, c.grants)) problems.push(`connector ${c.provider}: its grants disagree with registry.connectors`);
+    if (row && (row.reachesTypedHost ?? false) !== (typedHostFieldOf(c) !== undefined)) {
+      problems.push(`connector ${c.provider}: whether it reaches a typed address (reaches) disagrees with registry.connectors`);
+    }
   }
   for (const r of registered) {
     if (!connectors.some((c) => c.provider === r.provider)) problems.push(`registry.connectors ${r.provider}: no connector declares it`);
@@ -2584,13 +2614,48 @@ export function pushedDelegationProblems(
     JSON.stringify([sortedKeys(a.permissions), [...(a.channels ?? [])].sort(), [...a.declaredBy].sort()]) ===
     JSON.stringify([sortedKeys(b.permissions), [...(b.channels ?? [])].sort(), [...b.declaredBy].sort()]);
   const problems: string[] = [];
+  // D-89 (row 14): a row names an app or a contract, and is matched by whichever it names.
+  const named = (d: { actor?: string; contract?: string }) => (d.actor !== undefined ? `actor ${d.actor}` : `contract ${d.contract ?? ''}`);
+  const label = (d: { actor?: string; contract?: string }) => d.actor ?? d.contract ?? '';
   for (const row of rows) {
-    const declared = expected.find((e) => e.actor === row.actor);
-    if (!declared) problems.push(`delegations '${row.actor}': registry lists a delegation no module declares`);
-    else if (!same(row, declared)) problems.push(`delegations '${row.actor}': registry row disagrees with module declarations`);
+    const declared = expected.find((e) => named(e) === named(row));
+    if (!declared) problems.push(`delegations '${label(row)}': registry lists a delegation no module declares`);
+    else if (!same(row, declared)) problems.push(`delegations '${label(row)}': registry row disagrees with module declarations`);
   }
   for (const e of expected) {
-    if (!rows.some((r) => r.actor === e.actor)) problems.push(`delegations '${e.actor}': module declaration is absent from registry`);
+    if (!rows.some((r) => named(r) === named(e))) problems.push(`delegations '${label(e)}': module declaration is absent from registry`);
+  }
+  return problems;
+}
+
+/**
+ * D-89 (row 14 step 3-2): `registry.offers` against the offers the module declarations carry, so the
+ * copy the permission digest covers cannot say other than what the modules declare: each contract's
+ * row is the one {@link offerRowsOf} builds from them. Checked only when every module carries the
+ * field, as a current CLI sends it; an older CLI's push cannot be cross-checked.
+ */
+export function pushedOfferProblems(
+  modules: readonly DeployModuleDeclaration[] | undefined,
+  registry: Pick<PermissionRegistry, 'offers'>,
+): string[] {
+  if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return [];
+  const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
+  const rows = registry.offers ?? [];
+  // `personal` too: a row dropping a field the modules mark would let a door hand it to a use without
+  // personal data (D-89 row 14 step 3-3).
+  const personal = (o: PermissionRegistryOffer) =>
+    (o.personal ?? []).map((p) => [p.operation, [...p.fields].sort()] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const shape = (o: PermissionRegistryOffer) => JSON.stringify([
+    [...o.operations].sort(), [...o.permissions].sort(), [...(o.events ?? [])].sort(), [...o.declaredBy].sort(), personal(o),
+  ]);
+  const problems: string[] = [];
+  for (const row of rows) {
+    const declared = expected.find((e) => e.contract === row.contract);
+    if (!declared) problems.push(`offers '${row.contract}': registry lists an offer no module declares`);
+    else if (shape(row) !== shape(declared)) problems.push(`offers '${row.contract}': registry row disagrees with module declarations`);
+  }
+  for (const e of expected) {
+    if (!rows.some((r) => r.contract === e.contract)) problems.push(`offers '${e.contract}': module declaration is absent from registry`);
   }
   return problems;
 }
@@ -2607,7 +2672,8 @@ export function delegationsOf(manifest: {
 }): ManifestDelegationRow[] | null {
   if (manifest.registry?.delegations) {
     return manifest.registry.delegations.map((d) => ({
-      actor: d.actor,
+      ...(d.actor !== undefined ? { actor: d.actor } : {}),
+      ...(d.contract !== undefined ? { contract: d.contract } : {}),
       permissions: d.permissions === OWN_KEYS ? OWN_KEYS : [...d.permissions],
       ...(d.channels ? { channels: [...d.channels] } : {}),
     }));
@@ -3038,14 +3104,22 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  */
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
   const cmp = (a: string, b: string) => a.localeCompare(b);
-  const rows = new Map<string, { operations: Set<string>; permissions: Set<string>; events: Set<string>; declaredBy: Set<string> }>();
+  const rows = new Map<
+    string,
+    { operations: Set<string>; permissions: Set<string>; events: Set<string>; personal: Map<string, Set<string>>; declaredBy: Set<string> }
+  >();
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const o of m.manifest.offers ?? []) {
-      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), declaredBy: new Set() };
+      const row = rows.get(o.contract) ?? { operations: new Set(), permissions: new Set(), events: new Set(), personal: new Map(), declaredBy: new Set() };
       for (const op of o.operations) row.operations.add(op);
       for (const p of o.permissions) row.permissions.add(p);
       for (const type of o.events ?? []) row.events.add(type);
+      for (const p of o.personal ?? []) {
+        const fields = row.personal.get(p.operation) ?? new Set<string>();
+        for (const f of p.fields) fields.add(f);
+        row.personal.set(p.operation, fields);
+      }
       row.declaredBy.add(m.manifest.id);
       rows.set(o.contract, row);
     }
@@ -3057,6 +3131,13 @@ function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | '
       operations: [...r.operations].sort(cmp),
       permissions: [...r.permissions].sort(cmp).map((p) => permissionKey.parse(p)),
       ...(r.events.size ? { events: [...r.events].sort(cmp) } : {}),
+      ...(r.personal.size
+        ? {
+            personal: [...r.personal.entries()]
+              .sort(([a], [b]) => cmp(a, b))
+              .map(([operation, fields]) => ({ operation, fields: [...fields].sort(cmp) })),
+          }
+        : {}),
       declaredBy: [...r.declaredBy].sort(cmp).map((id) => moduleId.parse(id)),
     }));
 }
@@ -3065,22 +3146,26 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
   const cmp = (a: string, b: string) => a.localeCompare(b);
   const rows = new Map<string, { own: boolean; permissions: Set<string>; channels: string[]; declaredBy: string[] }>();
   const problems: string[] = [];
+  // D-89 (row 14): an app and a contract are two kinds of row, so the key says which. A slug holds no
+  // `@` and a canonical contract name starts with one, so the two can never meet.
+  const keyOf = (d: { actor?: string; contract?: string }) => d.actor ?? d.contract ?? '';
   // `?? []` although parsed manifests carry the field: the CLI imports a vertical's modules as plain JS.
   for (const m of modules) {
     for (const d of m.manifest.delegations ?? []) {
       const channels = [...(d.channels ?? DEFAULT_DELEGATION_CHANNELS)].sort(cmp);
       const own = d.permissions === OWN_KEYS;
-      const row = rows.get(d.actor);
+      const key = keyOf(d);
+      const row = rows.get(key);
       if (!row) {
-        rows.set(d.actor, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
+        rows.set(key, { own, permissions: new Set(own ? [] : d.permissions), channels, declaredBy: [m.manifest.id] });
       } else if (row.own !== own) {
         problems.push(
-          `delegations '${d.actor}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
+          `delegations '${key}' (${m.manifest.id}): declares ${own ? "the person's own keys" : 'a key list'} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.own ? "the person's own keys" : 'a key list'}; one actor has one form, so declare the same form in both`,
         );
       } else if (row.channels.join() !== channels.join()) {
         problems.push(
-          `delegations '${d.actor}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
+          `delegations '${key}' (${m.manifest.id}): declares channels ${channels.join(', ')} where ${row.declaredBy.join(', ')} ` +
             `declares ${row.channels.join(', ')}; one actor has one set of channels, so declare the same channels in both`,
         );
       } else {
@@ -3097,8 +3182,8 @@ function delegationRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id
   if (problems.length > 0) throw new Error(`buildPermissionRegistry: ${problems.join('; ')}`);
   return [...rows.entries()]
     .sort(([a], [b]) => cmp(a, b))
-    .map(([actor, row]) => ({
-      actor: actor as PermissionRegistryDelegation['actor'],
+    .map(([key, row]) => ({
+      ...(key.startsWith('@') ? { contract: key } : { actor: key as NonNullable<PermissionRegistryDelegation['actor']> }),
       permissions: row.own ? OWN_KEYS : ([...row.permissions].sort(cmp) as PermissionRegistryDelegation['permissions']),
       ...(row.channels.join() === DEFAULT_DELEGATION_CHANNELS.join() ? {} : { channels: row.channels as PermissionRegistryDelegation['channels'] }),
       declaredBy: [...new Set(row.declaredBy)].sort(cmp) as PermissionRegistryDelegation['declaredBy'],
@@ -3493,6 +3578,20 @@ export async function migrationDigestOf(input: {
 }
 
 /**
+ * `digests.permission` (D-39): what the promotion gate compares to say "permissions changed". A
+ * content hash of the registry, so it moves iff a key, description, role or grant shape moves.
+ *
+ * One function on both ends: `substrat push` computes it, and the control plane computes it again
+ * from the registry the push carries and stores that one. Give it the registry AS SENT, not as a
+ * schema parsed it: a parse drops a field this build does not know and fills in a default, and the
+ * digest would then differ from the one an unchanged app stored before. Hashed as JSON carries it,
+ * so a member set to `undefined` counts as absent on both ends.
+ */
+export async function permissionDigestOf(registry: unknown): Promise<string> {
+  return (await sha256Hex(stableJson(JSON.parse(JSON.stringify(registry))))).slice(0, 32);
+}
+
+/**
  * The stored migration digest of a version whose migrations the control plane does not hold
  * (#2339): pushed before manifests carried them, over the caps a manifest carries, or with no
  * manifest at all. Nothing can re-derive its digest, and the gate never trusts the pushed one,
@@ -3780,7 +3879,7 @@ export const deployManifest = z.object({
    *  vertical's `definePermissions(...)` entry. REQUIRED: a deployable vertical must declare its
    *  surface (an explicit empty registry for one that genuinely exposes nothing), so absence is a
    *  parse error at the trust boundary rather than a silent empty surface. `digests.permission` is
-   *  its content hash. */
+   *  its content hash ({@link permissionDigestOf}), which the platform computes itself. */
   registry: pushedPermissionRegistry,
   /** Computed by the builder's toolchain; what the promotion checkpoint compares. */
   digests: z.object({

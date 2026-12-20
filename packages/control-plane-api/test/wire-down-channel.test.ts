@@ -1,12 +1,14 @@
 /**
  * RFC wire-signing follow-on 7, the flip: the pure halves of its gate. How the down-channel setting is
- * read, how the cutover counts are tallied and judged (RFC §8), which walk row admits the flip, and what
+ * read, how the cutover counts are tallied and judged (RFC §8), what admits the flip, and what
  * a script's own bundle must carry. The walk and the upload over a real fleet are in
  * `wire-readiness.test.ts`, beside the report that shows the same gate.
  */
 import { describe, expect, it } from 'vitest';
 import {
   readWireCounts,
+  wireCountsCache,
+  WIRE_COUNTS_TTL_MS,
   wireCutoverHolds,
   wireScriptCutoverHolds,
   wireCutoverTally,
@@ -19,6 +21,7 @@ import {
   type WireCounts,
 } from '../src/wire-down-channel.js';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { PlatformActorId } from '@substrat-run/contracts';
 import { PLATFORM_ENTRY_MODULE } from '../src/platform-entry.js';
 import { wireNonceStoreOf, wireSignedOnlyHolds, WIRE_SIGNED_ONLY_SCRIPT_HOLDS as S } from '../src/wire-upload.js';
 
@@ -129,34 +132,83 @@ describe('the cutover counts (RFC §8)', () => {
   });
 });
 
+describe('the counts an isolate keeps', () => {
+  it('are read once a window within five minutes, again after, a failed read every time, and each window apart', async () => {
+    let at = 0;
+    let reads = 0;
+    const cache = wireCountsCache({ now: () => at });
+    const load = <T extends object>(value: T) => async () => (reads++, value);
+    const first = counts([row('signed-accepted', 'valid', 1)]);
+    expect(await cache.read(['fleet', 24], load(first))).toBe(first);
+    at = WIRE_COUNTS_TTL_MS - 1;
+    expect(await cache.read(['fleet', 24], load(counts([])))).toBe(first);
+    expect(reads).toBe(1);
+    // Another window is its own read.
+    expect(await cache.read(['fleet', 1], load(counts([])))).not.toBe(first);
+    at = WIRE_COUNTS_TTL_MS;
+    const fresh = counts([]);
+    expect(await cache.read(['fleet', 24], load(fresh))).toBe(fresh);
+    expect(reads).toBe(3);
+    // The log store busy is not kept: the next pass reads again.
+    const unread = { unread: `${H.unread}: the log store was busy` };
+    expect(await cache.read(['traffic', 24, ['acme']], load(unread))).toBe(unread);
+    expect(await cache.read(['traffic', 24, ['acme']], load(first))).toBe(first);
+    expect(reads).toBe(5);
+    // Two requests missed the same window: the one that fails last leaves the counts the other kept.
+    let fail!: (value: typeof unread) => void;
+    const failing = cache.read(['traffic', 24, ['beta']], () => new Promise<typeof unread>((resolve) => (fail = resolve)));
+    expect(await cache.read(['traffic', 24, ['beta']], load(first))).toBe(first);
+    fail(unread);
+    expect(await failing).toBe(unread);
+    expect(await cache.read(['traffic', 24, ['beta']], load(fresh))).toBe(first);
+    expect(WIRE_COUNTS_TTL_MS).toBe(300_000);
+    // Past its size, the oldest window goes first.
+    const one = wireCountsCache({ max: 1, now: () => 0 });
+    await one.read(['fleet', 1], load(first));
+    await one.read(['fleet', 2], load(first));
+    expect(await one.read(['fleet', 1], load(fresh))).toBe(fresh);
+  });
+});
+
 describe('the flip admitted by a walk', () => {
-  const pass = (after: unknown) => ({ after });
-  it('is the newest applied pass’s, dry runs passed over; it fails closed', () => {
-    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(true);
-    expect(wireDownChannelAdmitted([pass({ apply: true, downChannel: 'dual' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
+  const record = (downChannel: 'dual' | 'signed-only' | null) => ({ wireDownChannel: async () => ({ downChannel, adminId: '01JA01', at: '2026-12-01T00:00:00.000Z' }) });
+  it('is the down channel’s own record, never the admin log; it fails closed', async () => {
+    const actor = 'staff' as PlatformActorId;
+    expect(await wireDownChannelAdmitted(record('signed-only'), actor)).toBe(true);
+    expect(await wireDownChannelAdmitted(record('dual'), actor)).toBe(false);
     // A refused pass, or one written before the flip existed, names no state.
-    expect(wireDownChannelAdmitted([pass({ apply: true }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([pass({ apply: 'yes' }), pass({ apply: true, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([pass({ apply: false, downChannel: 'signed-only' })])).toBe(false);
-    expect(wireDownChannelAdmitted([])).toBe(false);
+    expect(await wireDownChannelAdmitted(record(null), actor)).toBe(false);
+    expect(await wireDownChannelAdmitted({ wireDownChannel: async () => null }, actor)).toBe(false);
+    expect(await wireDownChannelAdmitted({}, actor)).toBe(false);
   });
 });
 
 describe('what a script’s own bundle must carry for signed-only', () => {
   const kind = 'application/javascript+module';
   const mod = (name: string, text: string) => ({ name, content: new TextEncoder().encode(text), contentType: kind });
-  const host = "class Host { claimWireNonceLocal() {} }; const ddl = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+  const claim = 'class Host { async claimWireNonceLocal(_tenant, scopeId, nonce, until) { return true; } }';
+  const ddl = "const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
+  const registers = "globalThis[Symbol.for('substrat.scope-sweep-host')] = () => new Host();";
+  const host = [claim, ddl, registers].join('\n');
 
-  it('the nonce store is read from the vertical’s own modules, both marks, never from the platform’s entry', () => {
+  it('the nonce store is read from the vertical’s own modules, all three marks, never from the platform’s entry', () => {
     expect(wireNonceStoreOf([mod('worker.js', host)])).toBe(true);
-    expect(wireNonceStoreOf([mod('worker.js', 'class Host { claimWireNonceLocal() {} }')])).toBe(false);
+    // Wrangler may split a bundle: the marks need not share a module.
+    expect(wireNonceStoreOf([mod('worker.js', registers), mod('chunk.js', `${claim}\n${ddl}`)])).toBe(true);
+    for (const missing of [claim, ddl, registers]) expect(wireNonceStoreOf([mod('worker.js', host.replace(missing, ''))]), missing).toBe(false);
+    // What every bundle that imports contracts and kernel carries: the method’s name in a comment, the table’s in a list.
+    const named = "/** Kept by `claimWireNonceLocal` on the scope host. */ const NAMES = ['_substrat_wire_nonces'];";
+    expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}`)])).toBe(false);
+    expect(wireNonceStoreOf([mod('worker.js', `${named}\n${registers}\n${claim}`)])).toBe(false);
+    expect(wireNonceStoreOf([mod('worker.js', `${registers}\nhost.claimWireNonceLocal(tenant, scope, nonce, until);\n${ddl}`)])).toBe(false);
     expect(wireNonceStoreOf([mod(PLATFORM_ENTRY_MODULE, host), mod('worker.js', 'export default {}')])).toBe(false);
     expect(wireNonceStoreOf([{ name: 'data.txt', content: new TextEncoder().encode(host), contentType: 'text/plain' }])).toBe(false);
   });
 
-  it('an entry, one that verifies the stream marker, and the nonce store; a version 1 entry is not held here', () => {
+  it('an entry that verifies version 2, one that verifies the stream marker, and the nonce store; a version 1 entry is held', () => {
     expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1, nonceStore: 1 })).toEqual([]);
-    expect(wireSignedOnlyHolds({ envelope: 1, streamMarker: 1, nonceStore: 1 })).toEqual([]);
+    // It refuses the signers' version 2 as malformed: the shared credential is all that serves it.
+    expect(wireSignedOnlyHolds({ envelope: 1, streamMarker: 1, nonceStore: 1 })).toEqual([S.versionOne]);
     expect(wireSignedOnlyHolds({ envelope: null })).toEqual([S.envelope, S.streamMarker, S.nonceStore]);
     expect(wireSignedOnlyHolds({ envelope: 2, streamMarker: 1 })).toEqual([S.nonceStore]);
   });

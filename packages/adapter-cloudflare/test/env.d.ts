@@ -47,6 +47,7 @@ declare namespace Cloudflare {
     LISTED_LIVE_SCOPE: DurableObjectNamespace;
     /** #4361 row 6: the contract-test scope with signals for reads on — read-signals.test.ts. */
     SIGNALS_SCOPE: DurableObjectNamespace;
+    OWN_ROLES_SCOPE: DurableObjectNamespace;
     /** #2055: the scope class carrying only `causedByMod` — the caused-by contract suite. */
     CAUSED_BY_SCOPE: DurableObjectNamespace;
     /** #1705: the cross-vertical suite's two deployments and their own directory. */

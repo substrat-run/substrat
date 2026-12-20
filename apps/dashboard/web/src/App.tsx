@@ -2,7 +2,7 @@ import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
 import { Toast, Dialog, Input, RequestError, mapOk, requestFailed, requestLoading, requestOk, settleFailure, valueOr, type RequestState } from '@substrat-run/ui/wa';
-import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
+import { api, signIn, signOut, teamApi, isApiError, needsOnboarding, readSwitchAccount, showsSignedOut, signedOutSignIn, signOutToSwitchAccount, type AppRow, type PeopleMasterChoices, type ContractChoices, type CatalogEntry, type Deployment, type GitReposResult, type Me, type MeResult, type Member, type InviteRole } from './lib/api';
 import { DEV_MOCK, MOCK_APPS, MOCK_CATALOG, MOCK_GIT_REPOS, MOCK_ME, MOCK_MEMBERS } from './lib/mock';
 import { act, answered, goLive, reads, refreshLive, requestOf, useLive } from './lib/live';
 import { mockPromote, mockRemove, mockTeam } from './lib/mock-live';
@@ -12,6 +12,7 @@ import { navigate as go, appPagePath, obsPath, setTeamSlug, teamPath } from './l
 import { verticalMeta } from './lib/demo';
 import { DashShell, type Crumb, type NavKey } from './components/DashShell';
 import { canManageFindings } from './lib/findings';
+import { rememberApp, rememberedApp } from './lib/last-app';
 import { sectionLabel, sectionOf, sectionQuery } from './lib/obs-sections';
 import { CommandPalette, type AskFn } from './components/CommandPalette';
 import { mockAsk } from './lib/ask';
@@ -22,7 +23,7 @@ import { StudioApprovals } from './components/StudioApprovals';
 import { NotificationsPopover } from './components/NotificationsPopover';
 import { PromoteDialog } from './components/PromoteDialog';
 import { failureDetail } from './components/RequestIdNote';
-import { SignIn, Interstitial, InviteBlocked } from './views/SignIn';
+import { SignIn, SignedOut, Interstitial, InviteBlocked } from './views/SignIn';
 import { Onboarding } from './views/Onboarding';
 import { Apps } from './views/Apps';
 import { Overview } from './views/Overview';
@@ -39,16 +40,22 @@ import { Observability } from './views/Observability';
 import { AuditLog } from './views/Audit';
 import { Settings } from './views/Settings';
 import { PreviewRequest } from './views/PreviewRequest';
+import { SupportTrace } from './views/SupportTrace';
 
 /** The path route, parsed. `section` maps to the sidebar; `app`/`tab`/`vertical` drive detail. */
 interface Route {
-  section: NavKey | 'verticals' | 'new' | 'preview-request';
+  section: NavKey | 'verticals' | 'new' | 'preview-request' | 'support-trace';
   /**
    * For `preview-request`, the pull request a "No preview yet" comment links to. `team` is
    * the team's id: the link is written by the repo's link DO, which knows the team's id and
    * not its URL slug, so it rides the query string.
    */
   request?: { team?: string; repo: string; pr: number };
+  /**
+   * For `support-trace` (D-92 Q3), the support grant another team gave one of this team's apps:
+   * the link that team's admin sends names that team's id and the grant's, and may name the trace.
+   */
+  support?: { grantor: string; grant: string; trace?: string; at?: string };
   /** For `apps`, the scope id in the path. For `audit` and `observability`, the OPTIONAL
    *  app filter the query string carries — the page is team-level, so the app narrows it,
    *  not addresses it. */
@@ -102,11 +109,18 @@ function parsePath(): Route {
   // `/analytics` would otherwise be read as a team called "analytics" and land on the
   // overview, and the alias would be unreachable.
   let team: string | undefined;
-  if (parts[0] && !SECTIONS.includes(parts[0] as Route['section']) && !['invite', 'deployments', 'analytics', 'api', 'preview-request'].includes(parts[0])) {
+  if (parts[0] && !SECTIONS.includes(parts[0] as Route['section']) && !['invite', 'deployments', 'analytics', 'api', 'preview-request', 'support-trace'].includes(parts[0])) {
     team = parts[0];
     parts = parts.slice(1);
   }
   if (parts[0] === 'apps' && parts[1] === 'new') return { section: 'new', team };
+  if (parts[0] === 'support-trace') {
+    const q = new URLSearchParams(window.location.search);
+    const grantor = q.get('grantor') ?? '';
+    const grant = q.get('grant') ?? '';
+    if (grantor && grant) return { section: 'support-trace', team, support: { grantor, grant, trace: q.get('trace') ?? undefined, at: q.get('at') ?? undefined } };
+    return { section: 'overview', team };
+  }
   if (parts[0] === 'preview-request') {
     const q = new URLSearchParams(window.location.search);
     const pr = Number(q.get('pr'));
@@ -329,7 +343,7 @@ export function App() {
   const loadContractChoices = useCallback(
     (verticalSlug: string): Promise<ContractChoices> =>
       DEV_MOCK || !currentTeamId
-        ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null })
+        ? Promise.resolve({ plugin: false, hosts: [], uses: [], refusal: null, hostUses: [] })
         : teamApi(currentTeamId).contractChoices({ verticalSlug }),
     [currentTeamId],
   );
@@ -462,16 +476,21 @@ export function App() {
       }
 
       // 2. Normal session load. Signed out → hand straight off to the IdP (there is
-      //    no local sign-in page). The one exception is a failed login round-trip
-      //    (`?error=auth`), where redirecting again would loop — that renders the
-      //    retry card instead.
+      //    no local sign-in page). Two exceptions render a card and wait for a click: a
+      //    failed login round-trip (`?error=auth`), where redirecting again would loop, and
+      //    a visit right after signing out, where it would undo the sign-out.
       let m = await api.me();
       if (!live) return;
-      if (m === null && new URLSearchParams(window.location.search).get('error') !== 'auth') {
-        const here = `${window.location.pathname}${window.location.search}`;
-        signIn(here !== '/' ? { returnTo: here } : {});
+      if (m === null && new URLSearchParams(window.location.search).get('error') !== 'auth' && !showsSignedOut()) {
+        // After a "use another account" sign-out this asks for the chooser (and returns to a
+        // path without the marker), so a plain sign-in never signs the old account back in.
+        signIn(signedOutSignIn());
         return; // `me` stays undefined → interstitial while the browser navigates
       }
+      // Signed in with the marker still on the URL (the sign-out did not happen, or the
+      // chooser returned the same account's session): the marker has done its work.
+      const stale = m ? readSwitchAccount() : null;
+      if (stale) window.history.replaceState(null, '', stale.returnTo);
       // A team-prefixed deep link (`/other-team/apps`) may name a DIFFERENT team than the
       // one `/api/me` opened on (the last team used) — switch BEFORE the fetch burst below
       // so the tab adopts the team the URL asks for. An unknown slug is left alone here;
@@ -984,6 +1003,12 @@ export function App() {
   );
 
   const openApp = useMemo(() => (route.app ? apps.find((a) => a.app_scope_id === route.app) : undefined), [apps, route.app]);
+  // The app a reader is looking at is the one the menu's Logs opens next.
+  const viewedApp = (route.section === 'apps' || route.section === 'observability') && openApp ? openApp.app_scope_id : null;
+  const viewingTeam = me && !needsOnboarding(me) ? me.currentTeamId : undefined;
+  useEffect(() => {
+    if (viewingTeam && viewedApp) rememberApp(viewingTeam, viewedApp);
+  }, [viewingTeam, viewedApp]);
   // Retry after a failed first read (#3244): back to the skeleton, then the read again.
   const retryApps = useCallback(() => {
     setAppsError(null);
@@ -1064,8 +1089,8 @@ export function App() {
   // Billing's meters key rows by registry id; the catalog holds the team's own and listed names.
   const verticalNames = useMemo(() => new Map(catalog.map((entry) => [entry.slug, entry.name])), [catalog]);
 
-  // Session mode: checking → interstitial; signed out → redirect to the IdP (only a
-  // failed round-trip renders the retry card); signed in but teamless → onboarding
+  // Session mode: checking → interstitial; signed out → redirect to the IdP (a failed
+  // round-trip renders the retry card, a sign-out the signed-out page); signed in but teamless → onboarding
   // (name your first team).
   if (inviteBlock) {
     return (
@@ -1083,7 +1108,7 @@ export function App() {
   if (me === undefined) return <Interstitial />;
   if (me === null) {
     const failed = new URLSearchParams(window.location.search).get('error') === 'auth';
-    return <SignIn error={failed} />;
+    return failed ? <SignIn error /> : <SignedOut onSignIn={() => signIn({ ...signedOutSignIn(), prompt: 'select_account' })} />;
   }
   if (needsOnboarding(me)) {
     // The bubble rides along here too. Someone signed in with no team yet is stuck on
@@ -1092,7 +1117,7 @@ export function App() {
     // team, precisely so this screen can carry it.
     return (
       <>
-        <Onboarding name={me.name} busy={creatingTeam} onCreate={(n) => void createTeam(n)} />
+        <Onboarding name={me.name} email={me.email} busy={creatingTeam} onCreate={(n) => void createTeam(n)} onUseAnotherAccount={() => signOutToSwitchAccount()} />
         <SupportWidget />
       </>
     );
@@ -1102,7 +1127,8 @@ export function App() {
   const org = currentTeam?.name ?? orgFrom(me.email);
   // One object, the app (#3530): an install, an app across its installs and a preview request
   // are all under Apps.
-  const activeNav: NavKey = route.section === 'new' || route.section === 'preview-request' || route.section === 'verticals' ? 'apps' : route.section;
+  const activeNav: NavKey =
+    route.section === 'new' || route.section === 'preview-request' || route.section === 'verticals' ? 'apps' : route.section === 'support-trace' ? 'observability' : route.section;
 
   const authServers = apps.filter((a) => oidcProviderSlugs.has(a.vertical_slug) && a.status === 'active' && a.hostname);
 
@@ -1111,6 +1137,7 @@ export function App() {
   if (route.section === 'new') crumbs.push({ label: 'New app' });
   if (route.section === 'apps' && openApp) crumbs.push({ label: openApp.name });
   if (route.section === 'preview-request') crumbs.push({ label: 'Apps', onClick: () => go('/apps') }, { label: 'Build preview' });
+  if (route.section === 'support-trace') crumbs.push({ label: 'Support trace' });
   if (route.section === 'verticals') {
     crumbs.push({ label: 'Apps', onClick: route.vertical ? () => go('/apps') : undefined });
     if (openVertical) crumbs.push({ label: openVertical.name });
@@ -1133,7 +1160,12 @@ export function App() {
       active={activeNav}
       onNav={(k) => go(`/${k}`)}
       obsSection={obsSection}
-      onObsNav={(s) => go(obsPath(sectionQuery(window.location.search, s)))}
+      logsApp={viewedApp ?? rememberedApp(me.currentTeamId)}
+      onObsNav={(s) => {
+        const q = sectionQuery(window.location.search, s);
+        const last = s === 'logs' && !q.app ? rememberedApp(me.currentTeamId) : null;
+        go(obsPath(last ? { ...q, app: last } : q));
+      }}
       org={org}
       teams={me.teams ?? []}
       currentTeamId={me.currentTeamId}
@@ -1285,6 +1317,8 @@ export function App() {
           onNav={(q) => go(obsPath(q))}
           teamId={me.currentTeamId}
           canManageFindings={canManageFindings(members, me.principal)}
+          appsComplete={DEV_MOCK || (appsReq.state === 'ok' && !appsLoading && appsCursor === null)}
+          teamName={org}
         />
       ) : route.section === 'preview-request' && route.request ? (
         // Keyed by the request: another PR is another page, never this one's state and polls.
@@ -1295,7 +1329,17 @@ export function App() {
           pr={route.request.pr}
         />
       ) : route.section === 'settings' ? (
-        <Settings org={org} teamId={me.currentTeamId} slug={currentTeam?.slug ?? ''} name={me.name} email={me.email} isTeamAdmin={isTeamAdmin} />
+        <Settings org={org} teamId={me.currentTeamId} slug={currentTeam?.slug ?? ''} name={me.name} email={me.email} isTeamAdmin={isTeamAdmin} apps={apps} />
+      ) : route.section === 'support-trace' && route.support ? (
+        <SupportTrace
+          key={`${route.support.grantor}/${route.support.grant}`}
+          teamId={me.currentTeamId}
+          grantorTeamId={route.support.grantor}
+          grantId={route.support.grant}
+          traceId={route.support.trace}
+          at={route.support.at}
+          canRead={isTeamAdmin}
+        />
       ) : null}
 
       {palette && (

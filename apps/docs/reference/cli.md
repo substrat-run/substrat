@@ -1195,9 +1195,15 @@ an app it can install declares and no plan fields (`--plan`, `--quota`, `--expir
 and `revoke` is staff-only. A key containing a slash (a legacy `t-…/name` grant) is passed as written.
 
 A grant or revoke changes the workspace's list at once, but a running install reads the keys
-projected into its own scope, and those follow at the scope's next reconcile. To apply a change now,
-run `substrat scope provision <scopeId>` for each install; `substrat scope status <scopeId>` lists
-the scope's projected keys next to the workspace's and names any that differ.
+projected into its own scope. The platform reconciles each of the workspace's active installs to
+deliver the change, right after a grant or revoke made here, and again on its scheduled pass for an
+install that was not reached or a change made another way. `substrat scope status <scopeId>` lists
+the scope's projected keys next to the workspace's and names any that differ, and
+`substrat scope provision <scopeId>` applies them by hand. A preview takes them at its next push.
+
+Its `schema` lines say how many of the running version's migrations the scope has recorded, and
+name those it has not. The app is asked for this when the command runs. A scope migrates on its
+next use, so a missing migration is not by itself a failure. `unknown` comes with the reason.
 
 ### `publish` / `unpublish`
 

@@ -155,7 +155,7 @@ describe('the connector worker protocol, held by a fixture outside release (#261
     expect((await route('POST', `/connectors/outside/${PROVIDER}/releases/${probeOnly}/revoke`, { reason: 'withdrawn' })).status).toBe(200);
     await expect(callWith(calls.probe, { digest: probeOnly })).rejects.toMatchObject({ code: 'forbidden', extensions: { reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON } });
     // A log that cannot be read refuses, and never reads as approved.
-    const unreadable = { auditLog: async () => { throw new Error('directory unreachable'); } } as unknown as HostAdmin;
+    const unreadable = { outsideConnectorReleases: async () => { throw new Error('directory unreachable'); } } as unknown as HostAdmin;
     await expect(callWith(calls.probe, { admin: unreadable })).rejects.toMatchObject({ status: 503 });
     expect(sent).toBe(before + 1);
   });

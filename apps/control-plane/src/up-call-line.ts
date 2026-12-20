@@ -33,7 +33,8 @@
  * the script serving the named scope, which for an unproven refusal is the app the call claimed to
  * be for: the one to look at when the switch refuses something it should not.
  */
-import { WIRE_UP_CALLS, type WireUpCall } from '@substrat-run/contracts';
+import type { WireUpCall } from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { relayCallerOf, type DeploymentScript, type DeploymentValues, type PlatformCallAdmission } from './relay-caller.js';
 
 /** The family a route path belongs to, from the table the uploader reads route text with. */

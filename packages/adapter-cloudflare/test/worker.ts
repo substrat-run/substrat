@@ -330,6 +330,20 @@ function withSignals(Base: ScopeDOClass): ScopeDOClass {
 export const SignalsScopeDO = withSignals(ScopeDO);
 
 /**
+ * K-82: the contract-test scope with its roles declared its own, read from env as a deployed host's
+ * switch is (`ownRoles` as a function of env), so `scopeMembershipContractSuite` drives that path.
+ */
+const OwnRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string }>(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  ownRoles: (env) => env.OWN_ROLES === 'on',
+});
+export class OwnRolesScopeDO extends OwnRolesBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, { ...env, OWN_ROLES: 'on' } as ScopeDoEnv);
+  }
+}
+
+/**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
  * listed-object suite holds requests, the alarm and the hibernatable sockets to the same answers.
  */
@@ -947,8 +961,8 @@ export class DeliveryLakePipelineBrokerDO extends DeliveryLakePipelineBrokerBase
 /** …and scopes with no broker bound: the switch off. */
 export const UnbrokeredScopeDO = defineScopeDO([], contractTestBareOps);
 /**
- * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the recorder, the
- * live receiver reading the scope's state, the witness — and its scopes, which hand off by mode.
+ * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the live receiver
+ * reading the scope's state, and the lake receiver — and its scopes, which hand off by mode.
  * The live receiver's ask of the control plane is recorded (`brokerShadowTest().asks`) and answered
  * by the suite after the pass: workerd refuses I/O made inside one object on another's behalf, and
  * the suite's drain reaches the scopes. The real ask and its answer are the supplied class's test.

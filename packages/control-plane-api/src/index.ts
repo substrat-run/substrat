@@ -25,7 +25,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -51,7 +51,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
-export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, VerticalConnectorDeclarationOf } from './connection-relay.js';
+export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
   verifyConnectState,
@@ -128,6 +128,7 @@ export * from './browser.js';
 export {
   VerticalClient,
   AUDITED_CALL_DEADLINE_MS,
+  FACET_ROLLBACK_DEADLINE_MS,
   COPY_MAX_BYTES,
   STREAMED_ATTACHMENT_UNVERIFIED,
   StreamedUploadMismatch,
@@ -215,6 +216,7 @@ export {
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
+export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   pauseManagedSignIn,
@@ -307,6 +309,7 @@ export { dependentsOf, erasePersonAtScope } from './dependent-people.js';
 export { installPreflightOf, namedAppsOf, LIVE_INSTALL_STATUSES, type InstallPreflight, type InstalledAs, type NamedApp, type NamedVia } from './install-preflight.js';
 export {
   contractBindingTargets,
+  hostUsesBoundBy,
   offeredHostsOf,
   oneInstallChoice,
   refusalText,
@@ -315,7 +318,10 @@ export {
   type ContractBindingDecision,
   type ContractBindingPlan,
   type ContractBindingRefusal,
+  type StandingBinding,
   type ContractBindingTarget,
+  type HostUse,
+  type HostUseRef,
   type InstallChoice,
   type PeopleChoice,
   type PlannedUse,
@@ -362,24 +368,64 @@ export {
 // #2614: an outside connector's release, stored and approved on the same digest.
 export {
   OUTSIDE_CONNECTOR_APPROVAL_SCAN,
+  OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON,
+  OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON,
+  OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
   OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON,
   OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
   OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  OUTSIDE_CONNECTOR_SELECTED_REASON,
+  OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
+  OUTSIDE_CONNECTOR_START_EXPIRED_REASON,
+  OUTSIDE_CONNECTOR_REVOKE_WAIT_MS,
   admitOutsideConnectorRelease,
+  awaitOutsideConnectorStarts,
   approveOutsideConnectorRelease,
   callOutsideConnector,
   decodeOutsideConnectorRelease,
   liveOutsideConnectorApproval,
+  outsideConnectorMoveProblems,
   outsideConnectorReleaseKey,
+  outsideConnectorReleaseOf,
   readOutsideConnectorRelease,
   revokeOutsideConnectorRelease,
+  selectOutsideConnectorRelease,
   storeOutsideConnectorRelease,
   type OutsideConnectorApproval,
   type OutsideConnectorRelease,
   type OutsideConnectorReleaseBytes,
   type OutsideConnectorTransport,
 } from './outside-connectors.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+// #2614 (RFC Q1): where an approved release runs, a script of its own per digest behind the relay.
+export {
+  OUTSIDE_CONNECTOR_COMPATIBILITY_DATE,
+  OUTSIDE_CONNECTOR_NOT_DEPLOYED_REASON,
+  OUTSIDE_CONNECTOR_START_MODULE,
+  createOutsideConnectorScriptUploader,
+  outsideConnectorStartModule,
+  outsideConnectorScriptMetadata,
+  outsideConnectorWorkerTransport,
+  type OutsideConnectorNamespace,
+  type OutsideConnectorScriptUploader,
+  type OutsideConnectorScriptUploaderOptions,
+} from './outside-connector-worker.js';
+// #2614 (RFC §3): a routed event delivered to the release its connection selects, stamped on the delivery.
+export {
+  outsideConnectorDeliveryKey,
+  outsideConnectorDispatchHandler,
+  type OutsideConnectorDispatchDeps,
+} from './outside-connector-dispatch.js';
+// #2614 (RFC §3, §5): an outside connection bound and polled by the release it runs.
+export {
+  bindOutsideConnectorScope,
+  outsideConnectorBinder,
+  outsideConnectorBindings,
+  outsideConnectorSweeper,
+  unbindOutside,
+  type OutsideBindTarget,
+  type OutsideConnectorRunDeps,
+} from './outside-connector-bindings.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
@@ -391,6 +437,7 @@ export {
 export { STORE_CALL_PERSON_SETTING, storeCallPersonApps } from './store-call-person.js';
 export { INTENT_CAPS_SETTING, intentCapsBrokerApps } from './intent-caps.js';
 export { READ_SIGNALS_SETTING, readSignalsApps } from './read-signals-setting.js';
+export { SCOPE_FACET_MOVE_SETTING, scopeFacetMoveApps } from './scope-facet-move-setting.js';
 export type { AppSelection } from './app-selection.js';
 export {
   SNAPSHOT_STORE_JOBS_SETTING,
@@ -456,6 +503,8 @@ export {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';
+// What the uploader reads out of a bundle's text: exported for a vertical's own suite to hold its real bundle to.
+export { wireNonceStoreOf, wireUpCallsOf } from './wire-upload.js';
 export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,
@@ -482,6 +531,17 @@ export {
   collectTenantStoreHandles,
   tenantStoreBindings,
 } from './tenant-stores.js';
+export {
+  ASSISTANT_MAX_READS,
+  ASSISTANT_MAX_STEPS,
+  ASSISTANT_READS,
+  ASSISTANT_TIMEOUT_MS,
+  type AssistantReadName,
+  type AssistantTool,
+  type AssistantUsage,
+  type StaffAssistant,
+  type StaffAssistantRun,
+} from './assistant.js';
 export {
   auditedChange,
   settleUnrecordedOutcomes,
@@ -585,7 +645,7 @@ export {
   readStoragePage,
 } from './storage-meter.js';
 export type { StoragePageInput, StorageScope } from './storage-meter.js';
-export type { PlatformRuntime } from './platform-runtime.js';
+export type { PlatformRetention, PlatformRuntime } from './platform-runtime.js';
 export { createCfDoNamespaceReader, namespacesForScript } from './do-namespaces.js';
 export type { DoNamespaceReader, DoNamespaceRecord, CfDoNamespaceOptions } from './do-namespaces.js';
 export {
@@ -653,6 +713,7 @@ export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
+  parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,
@@ -684,6 +745,9 @@ export { maskDump, maskRecords, MASKED } from './mask.js';
 export { createPseudonymizer, kindOf, kindUnder } from './pseudonymize.js';
 export type { PiiKind, Pseudonymizer } from './pseudonymize.js';
 
+// D-90: the read of which deployed apps make a synchronous call that is not a query.
+export { peerCallReport, peerCallVerdict, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
+export type { PeerCallCountRow, PeerCallCounts, PeerCallQueuedRow, PeerCallReport, PeerCallUnnamedRow, PeerCallVerdict } from './peer-call-read.js';
 export { resolveObservabilityWindow, observabilityBucketMinutes } from './observability-window.js';
 export type { ObservabilityWindow, ObservabilityWindowInput } from './observability-window.js';
 

@@ -3,20 +3,20 @@
  * classified, so the pilot cannot show that the lake's payload is sealed per subject on the broker's
  * path (#3464). Todo can: `todo/join` by a person commits exactly one event, `todo.owner-joined`,
  * `pseudonymous`, whose subject is the person joining. Joined as a test person, that is a synthetic
- * subject by construction. `docs/architecture/broker-lake-pilot.md` §3 is the protocol that uses it.
+ * subject by construction. `docs/architecture/broker-lake-pilot.md` §3 is the protocol that used it.
  *
  * The path, as hosted: Todo's own modules, a scope handing off by mode (live, with the lake the
  * broker's), the platform's lake receiver on the tenant's broker, the control plane's answer to its
  * ask (a ship through `drainScopeEvents`, the function the drain object runs), and the production
- * Pipelines sink over a stream that records. The row the stream took is then judged by the pilot's
- * own rules (`scripts/lake/pilot-judge.mjs`), so what passes here is what the production check reads.
+ * Pipelines sink over a stream that records. The row the stream took is then judged by the lake's
+ * own rule for a payload's shape (`scripts/lake/seal-rules.mjs`), the one the seal census reads.
  *
  * What it holds:
  *   - sealing on: the event reaches the lake once, on the broker's ask, its payload a sealed cell
- *     (the pilot's `once` and `sealed` pass), the drain then ships nothing, the cell opens under the
+ *     (one row, its shape `sealed`), the drain then ships nothing, the cell opens under the
  *     subject's key to the event's payload, and after the subject is shredded it opens to nothing;
- *   - sealing off, the control: the same event lands in clear, and the pilot's `sealed` fails, so a
- *     pass above is the seal's doing and not the rule passing anything.
+ *   - sealing off, the control: the same event lands in clear, and its shape is `clear`, so a pass
+ *     above is the seal's doing and not the rule passing anything.
  *
  * The shared suite (`broker-lake-suite.ts`) holds the same path on both adapters with a test module;
  * this file holds it on a vertical's real operation, the one a person can run on a deployed install.
@@ -29,7 +29,7 @@ import { lakeSealedPayload, principalId, scopeId as scopeIdOf, tenantId as tenan
 import { brokerName, drainScopeEvents, lakeEventReceiver, ulid, webCryptoSecretBox } from '@substrat-run/kernel';
 import { InProcessDeliveryBroker, SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { createPipelinesEventSink } from '@substrat-run/control-plane-api';
-import { judgePilot } from '../../../scripts/lake/pilot-judge.mjs';
+import { payloadShape } from '../../../scripts/lake/seal-rules.mjs';
 import { MODULES, permissions } from '../src/provision.js';
 import { seed, type World } from '../src/seed.js';
 
@@ -54,7 +54,6 @@ function brokerOf(t: string): InProcessDeliveryBroker {
   if (!b) {
     b = new InProcessDeliveryBroker({
       file: join(dir, `broker-${brokerName(t, 'todo').replace(/[/@]/g, '_')}.sqlite`),
-      shadow: true,
       lakeEvents: {
         receiver: lakeEventReceiver({
           state: (m) => host.eventLakeState(tenantIdOf.parse(m.tenantId), scopeIdOf.parse(m.scopeId), m.id),
@@ -68,7 +67,6 @@ function brokerOf(t: string): InProcessDeliveryBroker {
           sleep: async () => {},
         }),
       },
-      ids: { tenantId: t, app: 'todo' },
     });
     brokers.set(t, b);
   }
@@ -116,21 +114,17 @@ async function trial(t: TenantId, s: ScopeId, seal: boolean) {
   await brokerOf(t).deliverDue();
   await brokerOf(t).deliverDue();
   const rows = stream.filter((r) => r.id === event.id);
-  // The lake read's columns, from what the stream took (`pilotQueries().eventRows`).
-  const eventRows = rows.map((r) => ({ ...r, has_subject: r.subject_id !== null }));
-  const verdict = judgePilot({ scopeId: s, eventId: event.id, since: event.occurredAt, now: Date.now(), committedAt: event.occurredAt, eventRows });
-  const check = (id: string) => verdict.checks.find((c) => c.id === id)?.verdict;
-  return { person, event, rows, check };
+  return { person, event, rows };
 }
 
 describe('the seal proof’s controlled event: todo/join through the broker to the lake (#3472)', () => {
   it('sealing on: lands once on the broker’s ask, sealed under the subject’s key, and the shred reaches the lake copy', async () => {
     const { tenant: t, scope: s } = world;
-    const { person, event, rows, check } = await trial(t, s, true);
+    const { person, event, rows } = await trial(t, s, true);
 
     expect(asked).toContain(event.id);
-    expect(rows).toHaveLength(1);
-    expect([check('once'), check('sealed')]).toEqual(['pass', 'pass']);
+    // Once, in the scope it came from, with its subject beside a sealed cell.
+    expect(rows.map((r) => [r.scope_id, r.subject_id, payloadShape(r.payload)])).toEqual([[s, person, 'sealed']]);
     // Stamped by that ship: the drain has nothing of this scope's left.
     expect((await ship(t, s)).shipped).toBe(0);
 
@@ -142,11 +136,11 @@ describe('the seal proof’s controlled event: todo/join through the broker to t
     expect(await open()).toEqual([null]);
   });
 
-  it('sealing off, the control: the same event lands in clear, and the pilot’s sealed check fails', async () => {
+  it('sealing off, the control: the same event lands in clear, and its shape says so', async () => {
     const { otherTenant: t, otherScope: s } = world;
-    const { event, rows, check } = await trial(t, s, false);
+    const { event, rows } = await trial(t, s, false);
     expect(asked).toContain(event.id);
     expect(rows.map((r) => r.payload)).toEqual([event.payload]);
-    expect([check('once'), check('sealed')]).toEqual(['pass', 'fail']);
+    expect(rows.map((r) => payloadShape(r.payload))).toEqual(['clear']);
   });
 });

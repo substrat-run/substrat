@@ -8,7 +8,7 @@ import { button, choose, disabled } from './wa';
 const [a, b, other] = ['01JTODOA00000000000000000A', '01JTODOB00000000000000000B', '01JTEAM00000000000000000C'];
 const candidates = [{ scopeId: a, name: 'Todo' }, { scopeId: b, name: 'Todo' }];
 const people: PeopleMasterChoices = { master: 'todo', candidates };
-const plugin: ContractChoices = { plugin: true, hosts: [...candidates, { scopeId: other, name: 'Team' }], uses: [], refusal: null };
+const plugin: ContractChoices = { plugin: true, hosts: [...candidates, { scopeId: other, name: 'Team' }], uses: [], refusal: null, hostUses: [] };
 
 let container: HTMLDivElement;
 let root: Root;

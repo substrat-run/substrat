@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { scopeId, tenantId, verticalSlug } from './ids.js';
 import { eventType } from './events.js';
 import { receiverDelivery } from './manifest.js';
+import { offeredMember } from './vertical-events.js';
 
 // The broker relay's hosted transport under Track B (#3491, rfc/broker-and-tenant-isolation.md §6):
 // how a delivery broker's pass, run by the platform supervisor that owns the broker's alarm,
@@ -86,3 +87,11 @@ export type RelaySubscriber = z.infer<typeof relaySubscriber>;
  * list. Absent from a router built before it, and read as "not known" (`ExportReadInput.due`).
  */
 export const relaySubscribedTypes = z.record(z.string(), z.array(eventType));
+
+/**
+ * D-89 (row 14 step 2): the types each listed app takes as a member of a contract it is bound to the
+ * calling app for, by app: the answer's `offered`, beside the list as `types` is, which an older
+ * broker ignores. The sending broker hands it to the producer's export read
+ * (`ExportReadInput.offered`), which releases such a type to the bound app without the export's key.
+ */
+export const relayOfferedTypes = z.record(z.string(), z.array(offeredMember));

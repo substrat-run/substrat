@@ -111,6 +111,7 @@ export function ClientsPanel() {
                   </td>
                   <td>
                     {client.disabled ? <span className="tag warn">disabled</span> : 'active'}
+                    {client.no_sign_in_method && <span className="tag warn">nobody can sign in</span>}
                     {!client.builtin && !client.client_secret_set && <span className="tag">public</span>}
                   </td>
                 </tr>

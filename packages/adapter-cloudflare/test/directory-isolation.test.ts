@@ -62,6 +62,8 @@ const SHARED_SCOPES = [
   'METERED_SCOPE',
   'NARROWED_PEER_SCOPE',
   'OWN_PARENT_SCOPE',
+  // K-82: scopes whose roles are their own (scope-membership suite in contract-hosts.test.ts) — the worker's own directory.
+  'OWN_ROLES_SCOPE',
   // K-69: scopes whose ordinary schedules run from their own alarm (cadence-due.test.ts) — CP-less as well.
   'CADENCE_DUE_SCOPE',
   // #3540: scopes whose purges are due by event (purge-due.test.ts) — a CP-less host, so no directory is read.
@@ -70,9 +72,9 @@ const SHARED_SCOPES = [
   // #2993 part 3: scopes of a class that declares scope types (scope-types.test.ts) — the worker's own directory.
   'SCOPE_TYPES_SCOPE',
   'SET_CHECK_SCOPE',
-  // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-shadow.test.ts).
+  // #3471 (A5): scopes that hand off by mode, to the platform's broker wiring and to the supplied class (broker-mode.test.ts).
   'SHADOW_BROKER_SCOPE',
-  // #3704: scopes whose version the test moves, handing off to that same broker (broker-shadow.test.ts) — the worker's own directory.
+  // #3704: scopes whose version the test moves, handing off to that same broker (broker-mode.test.ts) — the worker's own directory.
   'SHADOW_WAKE_SCOPE',
   // #4361 row 6: scopes with the signal socket on (read-signals.test.ts) — the worker's own directory.
   'SIGNALS_SCOPE',

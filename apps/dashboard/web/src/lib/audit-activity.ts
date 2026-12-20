@@ -17,15 +17,15 @@ import { shortId } from './format';
 // wrong ("admited", "begined"). A test holds this map to the enum.
 const PAST: Record<string, string> = {
   activate: 'activated', add: 'added', admit: 'admitted', approve: 'approved', archive: 'archived', assign: 'assigned', backfill: 'backfilled',
-  begin: 'began', bind: 'bound', clear: 'cleared', confirm: 'confirmed', consume: 'consumed', create: 'created', define: 'defined', delete: 'deleted',
-  discard: 'discarded', drain: 'drained', end: 'ended', erase: 'erased', grant: 'granted', import: 'imported', link: 'linked',
+  begin: 'began', bind: 'bound', clear: 'cleared', confirm: 'confirmed', consume: 'consumed', copy: 'copied', create: 'created', define: 'defined', delete: 'deleted',
+  discard: 'discarded', drain: 'drained', end: 'ended', erase: 'erased', give: 'gave', grant: 'granted', import: 'imported', link: 'linked',
   manage: 'managed', mark: 'marked', mint: 'minted', move: 'moved', promote: 'promoted', provision: 'provisioned',
   prune: 'pruned', publish: 'published', put: 'put', reap: 'reaped', reassert: 'reasserted', reconcile: 'reconciled', record: 'recorded',
   rebuild: 'rebuilt', redrain: 'redrained', redrive: 'redrove', register: 'registered', reject: 'rejected', remove: 'removed', roll: 'rolled',
   request: 'requested', resend: 'resent', reset: 'reset', resolve: 'resolved', restore: 'restored', resume: 'resumed', revoke: 'revoked', rewind: 'rewound',
-  send: 'sent', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
+  send: 'sent', select: 'selected', set: 'set', shred: 'shredded', suspend: 'suspended', sweep: 'swept', transfer: 'transferred', unarchive: 'unarchived',
   unassign: 'unassigned', unbind: 'unbound', unlink: 'unlinked', unsuspend: 'unsuspended', update: 'updated', upload: 'uploaded',
-  walk: 'walked',
+  walk: 'walked', withdraw: 'withdrew',
 };
 
 /** A sentence written for an action: its words, and the word joining the install's name (`app`) or the app's (`vertical`). */
@@ -45,6 +45,8 @@ export const WRITTEN_SENTENCES: ReadonlyMap<string, WrittenSentence> = new Map<s
   ['subjectAccess', { words: 'downloaded personal data about one person', app: 'from' }],
   ['setStoreSettings', { words: 'sent new settings to a store', app: 'in' }],
   ['setModelBudget', { words: 'changed the daily model budget', vertical: 'of' }],
+  // D-92 Q3: an app's developer read one of the team's traces under a support grant the team gave.
+  ['readUnderSupportGrant', { words: 'read a trace under a support grant', app: 'in' }],
 ]);
 
 /** An action key split into lower-case words: `bindScopeVersion` → `['bind', 'scope', 'version']`. */

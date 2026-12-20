@@ -139,6 +139,9 @@ export function storeDriverReleaseContractSuite(adapterName: string, makeFixture
       const plain = await host.admin.beginStoreDriverRollout(staff, { driver, sha256: sha('1'), action: 'rollout', holder });
       const plainRows = (await host.admin.auditLog(staff, { action: 'rollOutStoreDriver' })).filter((e) => (e.after as { seq?: number; driver?: string }).driver === driver && (e.after as { seq?: number }).seq === plain.seq);
       expect(plainRows.map((e) => e.after)).toEqual([expect.not.objectContaining({ registrationDigest: expect.anything() })]);
+      // The good end is kept in a record of its own (K-70); a rollout still rolling has none.
+      expect(await host.admin.storeDriverGoodRollout!(staff, driver, begun.seq)).toEqual({ adminId: rows[1]!.id, registrationDigest: digest });
+      expect(await host.admin.storeDriverGoodRollout!(staff, driver, plain.seq)).toBeNull();
       await host.admin.releaseStoreDriverHold(staff, { driver, holder });
     });
 
@@ -523,6 +526,12 @@ export function storeDriverReleaseContractSuite(adapterName: string, makeFixture
       );
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ actor: staff, after: { driver, outcome: 'paused', walked: ['acme'], uploaded: [] } });
+      // Only a run attesting a finished deploy under a digest is kept as an attestation (K-70).
+      const digest = 'e'.repeat(64);
+      expect(await host.admin.storeDriverAttestation!(staff, driver, digest)).toBeNull();
+      await host.admin.recordStoreDriverRebuildRun(staff, { driver, outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest: digest });
+      const [attested] = await host.admin.auditLog(staff, { action: 'rebuildStoreDriver', order: 'desc', limit: 1 });
+      expect(await host.admin.storeDriverAttestation!(staff, driver, digest)).toEqual({ adminId: attested!.id, actor: staff, at: attested!.at });
     });
 
     describe('a rollout paged over several requests walks from its ledger (#2312)', () => {

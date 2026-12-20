@@ -61,6 +61,10 @@
 	// `api.scrive.com` does not resolve.
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
+		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
+		// connection's customer types in may never name. Unset: no such address is saved.
+		// CONNECTION_TYPED_HOSTS (`on`) is what sends one, and is set nowhere: see src/typed-hosts.ts.
+		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
 		"SCRIVE_BASE_URL": "https://scrive.com",
@@ -149,6 +153,11 @@
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
+		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
+		// that reads this API as the person asking. "on" sends the records a question reads to the model
+		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
+		// AI_ASSISTANT_DAILY_LIMIT (200 questions over 24 hours when unset) and AI_ASSISTANT_MODEL tune it.
+		"AI_ASSISTANT": "off",
 		// #1054: the scheduled pass reconciles each closed UTC day of the model usage ledger against
 		// AI Gateway and Workers AI analytics, and files the gaps for staff (sweep.model-reconcile).
 		// Production only: the environments share one Cloudflare account, so the account-wide
@@ -237,8 +246,8 @@
 			// when CONNECTOR_SWEEP_OWNER is `connection`. Its address and its alarm, nothing else.
 			{ "name": "CONNECTION_SWEEP", "class_name": "ConnectionSweepDO" },
 			{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
-			// K-69's safety net (#3540): one index of the tenants' earliest due rows. Bound and EMPTY
-			// unless TENANT_DUE_INDEX_NOTES is `on`: nothing notes into it or reads it otherwise.
+			// K-69's safety net (#3540): one index of the tenants' earliest due rows, which the tenants'
+			// due-work objects note into and the pass reads.
 			{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 			// K-69 (rfc/tenant-scale.md §7.5): one per vertical, where a promote's warm-up steps from its
 			// alarm. Bound and idle unless PROVISION_RECONCILE_WARMUP is `on`: nothing starts one otherwise.
@@ -488,6 +497,7 @@
 			// TEST talks to Scrive's testbed — stated, not defaulted, for the reason above.
 			"vars": {
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
+				"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
 				// absent in prod, which mints under the first base domain.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
@@ -524,6 +534,12 @@
 				"VERTICAL_TRACE_SAMPLING": "1",
 				// Must match the test `dispatch_namespaces` binding below — see its hazard note.
 				"DISPATCH_NAMESPACE": "substrat-verticals-test",
+				// #2614, TEST only (owner decision 2026-12-17): a person may upload and approve an outside
+				// connector release, and an approved one goes up as its own script in the namespace named here,
+				// which must be the `OUTSIDE_CONNECTORS` binding's below and never the verticals'. Production
+				// leaves both unset (off). Off again: remove both lines and the binding.
+				"OUTSIDE_CONNECTOR_RELEASES": "on", // differs
+				"OUTSIDE_CONNECTOR_NAMESPACE": "substrat-outside-connectors-test", // differs
 				"SOCIAL_RELAY_ORIGIN": "https://id-test.substrat.net", // differs
 				// The TEST router’s own dataset — see the prod entry for why this is stated and
 				// never defaulted.
@@ -540,6 +556,8 @@
 				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
+				// See the prod entry. On for TEST, off in production until the owner turns it on.
+				"AI_ASSISTANT": "on", // differs
 				// K-68, TEST plan step 1 (#3627): the directory's dual-write, the backfill of what it held before,
 				// and the comparison, for every TEST tenant. No tenant reads from its object yet: DIRECTORY_CUTOVER
 				// stays unset. Never take the mirror off while a tenant is on or draining.
@@ -642,7 +660,18 @@
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test
-			"dispatch_namespaces": [{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" }], // differs
+			"dispatch_namespaces": [
+				{ "binding": "DISPATCH", "namespace": "substrat-verticals-test" },
+				// #2614: the outside connectors' own namespace, through which the control plane alone calls a
+				// release. Every request a release makes goes to the relay (apps/vertical-egress's
+				// wrangler.outside-connector.jsonc) with the call's `OUTSIDE_CONNECTOR` parameter. Create:
+				// wrangler dispatch-namespace create substrat-outside-connectors-test
+				{
+					"binding": "OUTSIDE_CONNECTORS",
+					"namespace": "substrat-outside-connectors-test",
+					"outbound": { "service": "substrat-outside-connector-egress-test", "parameters": ["OUTSIDE_CONNECTOR"] }
+				}
+			], // differs
 			"services": [
 				{ "binding": "SOURCE_BUILDER", "service": "substrat-builder-test" },
 				{ "binding": "STUDIO_ACCESS", "service": "substrat-dashboard-test", "entrypoint": "StudioAccess" },

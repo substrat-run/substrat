@@ -1,5 +1,157 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.272.0
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/kernel@0.272.0
+
+## 0.271.0
+
+### Minor Changes
+
+- cfb8a60: K-70: a tenant's reap destroys its admin archive key in the same transaction and keeps the tombstone, so the tenant's archive lives exactly as long as the tenant.
+- ab1d8f4: K-70: the directory records where the admin log's whole archive began, its own backfill walks the admin rows before that sealed per owner (`backfill` with `archive: true`, the `backfillAdminArchive` admin action), and the admin log's prune is refused (`not-archived`) until that walk has ended.
+- 8ff7946: The directory lake can carry the admin log's whole archive (K-70). With the archive switched on, each admin row ships beside its projection with the whole row sealed under its owner's archive key. `shredAdminArchive` destroys one owner's key for good.
+- 8a22d8a: A contract binding names the contracts its caller's running version uses with personal data, and the offering install marks each one beside its bound marker (D-89, row 14 step 3-3).
+- 03e79cf: kernel: `HostAdmin.seatScopeRoleUnlessRemoved` and `scopeMembershipTakenIn`: a scope role is seated only while the person's latest membership record at the scope is not a take, judged in the seat's own unit (K-82).
+  adapter-sqlite: the conditional seat, in the scope's role unit.
+  adapter-cloudflare: the conditional seat, through the scope object's `writeRoleTupleUnlessRemoved`.
+  contract-tests: `scopeMembershipContractSuite` holds that the conditional seat refuses after a removal at the scope and seats after a later grant.
+- 3792ee8: A delegation may name a contract the app offers instead of an app (`{ contract, permissions, channels: ['peer'] }`, D-89): whichever install a tenant binds to the app for that contract may act for a person there with those keys, and no other. The door hands the keys on as `bound`, and both scope hosts count them only once they find the calling install bound for the contract (`delegationThroughBindings`); the dashboard delivers the grant to each bound install (`GET /tenants/:t/scopes/:s/contract-bindings-to`), and `PERMISSIONS.md` names the row by its contract.
+- 26f948f: A directory object in a jurisdiction exports to that jurisdiction's own destinations (`DIRECTORY_BACKUPS_EU`, `DIRECTORY_BACKUPS_US` and their own outside copies), never to `global`'s, and is expired and restored from there (D-78).
+- 353e209: kernel: `registerMembershipExecutor`'s `copy` (level `'scope'` only) sends K-82's rollback copy after every recorded membership write, journaled as delivered only once it lands; `membershipCopiesOwed` is the switch-off read. `ScopeHost.executorOwed` lists the events an executor has not delivered, and `ExecutorScope.scopeMembershipOf` reads a person's scope roles with their position.
+  adapter-sqlite: `executorOwed` and `scopeMembershipOf`.
+  adapter-cloudflare: `executorOwed` and `scopeMembershipOf`, each one task of the scope's object.
+  contract-tests: `scopeMembershipContractSuite` holds the delivered copy: every write copied, a copy that has not landed owed until its retry lands.
+- d26478d: contracts: `membershipCopyInput` and the `copyScopeMembership` admin action (K-82).
+  kernel: `HostAdmin.copyScopeMembership`, K-82's rollback copy: a person's tenant-node roles set to what a scope whose roles are its own decided, applied only at a later position, with no bound and no fence. The `_substrat_membership_copies` table and its statements.
+  adapter-sqlite: the directory builds `_substrat_membership_copies` and takes the copy in one transaction.
+  adapter-cloudflare: the directory builds `_substrat_membership_copies` and takes the copy in one unit; a tenant cut over to its own object (K-68 step 3e) refuses it.
+  contract-tests: `scopeMembershipContractSuite` holds the copy: a stale or repeated copy changes nothing, a refusal records no position, and the copy raises no fence.
+- 9dd7fe1: K-70: an outside connector release keeps its own record (`outside_connector_releases`): its newest upload and its newest approval or revoke, caught up from each admin row in the unit that writes it, on every start and after a restore. A live approval, a provider's current release, the catalog's providers and a repeat upload are read from it (`HostAdmin.outsideConnectorReleases`), so none lapses with the admin log's window.
+- ebf6798: kernel: `withoutTenantRoles` drops a person's role tuples held at the tenant node, the read rule of a scope whose roles are its own (K-82).
+  adapter-sqlite: a host with `ownRoles` reads no tenant-node role when it checks a scope.
+  adapter-cloudflare: a scope whose roles are its own reads no tenant-node role from its directory.
+  contract-tests: `scopeMembershipContractSuite` holds that a tenant-node role confers nothing at an own-roles scope, while a tenant-level grant of one permission still does.
+- 1c80600: K-70: the reconcile parity reading judges each pass receipt's kind from the row before it kept in a record of its own (`pass_receipt_priors`, `HostAdmin.passReceiptPrior`), taken when the receipt is written from each scope's newest receipt or kill-switch row (`scope_reconcile_marks`), caught up in the unit that writes each row, on every start and after a restore, and kept as long as the admin log keeps the receipt. A receipt whose previous row the admin log's window has pruned is judged as before, not read as the install's first.
+- 126ac06: contracts: `membership.roles-changed` carries `causedBy`, the request a scope-level executor write answers.
+  kernel: `registerMembershipExecutor` takes `level: 'scope'` on a host that declares its scopes' roles their own (K-82): an add or a removal is effected in the scope it was asked in, with the fence, the bound and the role in one task, and a retry finds its own record. `orgs: 'join'` is refused at that level.
+  adapter-sqlite: an `ownRoles` host effects a scope-level executor's adds and removals in the scope.
+  adapter-cloudflare: an `ownRoles` scope class effects them in its own object; `CloudflareScopeHost` takes `ownRoles` to declare it.
+  contract-tests: `scopeMembershipContractSuite` holds the scope-level executor: fenced adds through every removal door, no skew, every role taken, a committed retry writing nothing new.
+- 4f2c4fe: contracts: `membership.roles-changed`, a kernel-authored event a scope whose roles are its own records on the person's `membership` entity (K-82).
+  kernel: `recordScopeMembership` writes that event, the scope admin rows and, on a take, the removal fence at the event's id; `changeScopeRole` and `revokeScopeRoles` take a hook that runs in their transaction.
+  adapter-sqlite: `ownRoles` declares a host's scopes' roles their own; every scope-role door then records the write in its own transaction. Off by default.
+  adapter-cloudflare: `defineScopeDO`'s `ownRoles` (a boolean, or a function of env) does the same for a scope class; the tuple RPCs carry who wrote a role and for which tenant. Off by default.
+  contract-tests: `scopeMembershipContractSuite`, every scope-role door's write recorded at an own-roles scope and nowhere else.
+- 5d4144b: K-70: a store driver's first-rollout gate reads its own records — the newest finished-deploy attestation per driver and registration digest (`store_driver_attestations`, `HostAdmin.storeDriverAttestation`) and the row each rollout ended good on (`store_driver_good_rollouts`, `HostAdmin.storeDriverGoodRollout`) — caught up from each admin row in the unit that writes it, on every start and after a restore. The gate's verdict no longer depends on how much of the admin log is kept, and it reads no bounded scan of it.
+- c00fc0c: K-70: a scope's studio admission keeps its own record (`scope_studio_admissions`), caught up from each admission row in the unit that writes it, on every start and after a restore, and gone when the scope is reaped or its row deleted. A reap reads it (`HostAdmin.studioAdmission`) to know whether the scope's studio workspace goes with it, so a scope admitted before the admin log's window is reaped with its workspace.
+- 69cc2ac: Support grants (D-92 Q3): a tenant gives one app's developer team a time-bound read of its traces, stored in the directory on both adapters, with every give, revoke and read in the tenant's admin log.
+- 6b3df3e: K-70: the down channel a fleet walk admitted has a record of its own (`_substrat_wire_down_channel`), written with the walk's admin row and caught up from the newest applied one on every start and restore, so the wire's signed-only admission no longer reads the admin log and survives its window. `HostAdmin.wireDownChannel` reads it.
+- aae44b9: K-70: the wire readiness report judges the last confirming fleet walk from the walk's own record (`wire_walk_passes`, `HostAdmin.wireWalkPasses`), which keeps every pass that is not a dry run since the newest one the judgement stops at, caught up in the unit that writes each walk row, on every start and after a restore. A confirmed walk stays confirmed however much of the admin log is kept, and a dry run no longer takes room the walk's passes need.
+- 3bcad30: A bound install whose use takes no personal data is answered without the fields an offered operation names personal, on its own call and on a person's call or read through it, at both scope hosts' doors (D-89, row 14 step 3-3). A caller the offering app names in `peers` is answered whole, and so is a person question.
+
+### Patch Changes
+
+- d5b3442: Authorize direct peer writes for a person under D-96 using the plugin's people binding in the K-72 read model. Person calls read only KV and a separate 10-second isolate cache. A rebind takes effect after KV propagation and at most another 10 seconds of isolate caching. The publisher seeds routes for peer delegations and marked people bindings. A missing KV route answers unavailable for 10 seconds per isolate and peer key, with one background publication request per window. The router carries the write facts in the signed peer invocation body, including in signed-only mode. The local serve broker marks calls from the served people master.
+
+  Deploy the publisher and complete the K-63 people-binding backfill before deploying the router's KV-only person path. Verify that the routes and write facts are published before rebuilding a dependent that relies on them. Run `POST /people-bindings/backfill` as a dry run first, then apply it with `dryRun: false` while `PEOPLE_BINDING_BACKFILL=on`. Follow `nextCursor` for each pass and have tenants choose a master for any undecided installs that need direct writes.
+
+- d5d73ac: An entitlement grant or revoke now reaches a tenant's existing installs: a revoked key was honoured until something else reconciled them (#4795).
+
+  `provisionReconcileTarget` and `reconcileProgressOf` take the tenant's list, and `HostAdmin` gains `fleetEntitlements`.
+
+- 8be9e6c: K-69: the lake drain is the scheduled pass's, fixed in code (`LAKE_DRAIN_OWNER`), and `SCOPE_WAKE_PHASES` is no longer read. A scope's own kick for its lake is answered `pass` and ships nothing, whatever value an environment still holds, and the `scope-wake-check` line no longer carries a lake count. A scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`) is shipped from its drain object as before.
+- caa692f: Every scope now has the storage a scope-level membership executor needs (K-82): a removal fence keyed by the position of the removal's own scope event rather than a time, and an admin log kept beside the role. The kernel exports the tables and the functions that raise and read the fence and record a row; both adapters build them. Nothing writes to them yet.
+- fce5762: K-70: a scope's system and peer switch status read explains a module or peer that is off (who switched it off, why, when) from the switch's own record (`switchedOffByOf`), never from the admin log, so the explanation stays however much of the log is kept.
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [fce5762]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+- Updated dependencies [3bcad30]
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/kernel@0.271.0
+  - @substrat-run/model-view@0.17.0
+
+## 0.270.0
+
+### Minor Changes
+
+- fd59c8d: An upload carries a supervised delivery broker's facet, behind the switch that ships a scope's facet: `substrat push` packages it once the control plane lists `broker-facet`, the push route binds it beside a supervised scope's facet, the platform's broker forwards to the supervisor the generated entry registers, and the broker's relay goes through its supervisor's handle, pinned to its tenant.
+- c29549e: The delivery broker's shadow recorder is deleted, with its comparison: `ShadowRecorder`, `compareDeliveries`, `witnessQueries`, `comparisonSince`, the `shadow` delivery mode, `/internal/delivery-comparison` (`DELIVERY_COMPARISON_PATH`) and the control plane's `/delivery-broker/comparison` are gone. A scope hands an event to its broker only where its mode owes it the lake or the relay, so a live scope owing neither hands off its intents alone. A control plane from before that still says shadow is read as off. The recorder's tables stay, unread, and their rows are pruned.
+- 7250c66: A connection keeps the outside connector release it runs, by digest (`Connection.releaseDigest`), and staff move it between approved releases. A normal revoke is refused while a connection holds the release (#2614).
+- c0e7cef: An export read can name a wanted type as a member of a contract (`ExportReadInput.offered`, D-89). The producer then releases it to an app bound to the scope for that contract, without the export's `readPermission`, and stamps each event with `offered`. A switched-off or unbound app gets what it always got. Nothing asks for it yet. `PERMISSIONS.md` lists the event members each offer releases, with the read key each skips, and refuses an offered event the module does not export. The release classifier reports events received through an offer separately from the permission keys a bound install holds.
+- 5603d00: An app bound to another for a contract is told that app's events of a member it uses: the directory lists it as a subscriber with the member beside the list, and the relay hands that to the producer's export read (D-89).
+- fc055b6: An outside connector release is held around every call: a start lease written before the approval is read, a revoke that waits for earlier starts, a script entry that refuses a lapsed lease, and a delivery that keeps the release its first attempt ran until it settles.
+- 7f597c6: Process v1 holds on every host (K-77): a write a process's hold admitted fails the process at its next step, and a process that holds nothing has a deadline. The resume switch that held both back is removed: `PROCESS_RESUME_BINDING` and `PROCESS_RESUME_ON` are no longer exported, `SqliteScopeHostOptions.processResume` and the uploader's `processResume` option are gone, and a scope no longer reads `SUBSTRAT_PROCESS_RESUME`.
+- 4a254e8: An app's routes in a routes facet reach the rest of the platform's door (`child`, `attachments`, `storeCall`, `peerAs`, the service accounts, the invite desk, `grantDeclaredShape`) through the door handle, and the door's hooks run in the routes facet (`routesDoorHooks`, `routesFacetHooks`, `defineRoutesHooks`, `loadRoutesFacetHooks`); called by nothing yet.
+- 9a80216: An app's routes in a loaded isolate, its door (Track B, RFC §6.4): vertical-host's `routesFacetDispatch`, `RoutesDoorCalls` and `pinnedNodeFor` on the new `./routes-door` subpath, and `routesThrough` and `routesFacetApp` on `./routes-facet`; the adapter's door handle `defineRoutesDoor`, which `loadRoutesFacet` now binds as `SUBSTRAT_DOOR`. Nothing calls them yet.
+- c72ebd3: An app's routes facet reaches the network only through the platform's egress gate, behind the scope facet's switch (off everywhere), through an exit (`SubstratRoutesEgress`) that writes the asserted tenant as the claim over whatever the routes wrote.
+- ffc1fae: An app beside supervised scopes may run its own routes in their facet with `substrat.entry.routesFacet: true`, off by default: the generated entry imports no routes module, serves its door to the routes through handles pinned to the tenant, and runs the door module's hooks in the facet (`renderRoutesFacet`, `bridgedDoorOptions`, `localRoutesFacet`). `substrat push` packs the routes facet only for a platform that says it ships one, `--check` refuses it, and `substrat serve` binds it.
+- 72f95ec: The platform's side of an app's routes in a loaded isolate (Track B, RFC §6.4): `loadRoutesFacet`, the live-read handle `defineRoutesLiveDoor`, and `liveReadsThrough` on the new `./routes-facet` subpath. Nothing calls them yet.
+- d561e17: A release whose scopes are supervised may carry its routes as a routes facet: behind the control plane's own `routesFacets` switch, off by default, the uploader puts the platform's routes module in front of the app's entry, which hands each routed request to the routes facet with the tenant pinned before any of the app's code runs (`platformRoutesFacetDecision`, `registerRoutesDoor`, `routesFacetHooksFrom`, contracts' `./routes-dispatch`). The door's own paths (`ROUTES_DOOR_PATHS`) never reach the routes, and a request handed on keeps the platform's records of it.
+- 5b6b6a7: Track B: the platform can register, read, withdraw and roll back a move of one existing scope into a facet on a deployed app, behind `SCOPE_FACET_MOVE_APPS` (unset everywhere); each staff move is written to the admin log.
+- cbe21a1: A scope's move into a facet continues across wakes: a wake copies for its budget, pauses at a page boundary with the capture and the stage held open, and the next wake reads on from there (`FacetMovePaused`, `defineScopeDO`'s `facetMoveWake`).
+- 186bf65: A supervised scope can hold the control plane's export, restore, rewind, redaction and delete to its own check of the control plane's version 2 signature, arguments included, behind `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM`, off by default (#3466). The platform entry now hands the control plane's verified call envelope and signature on to the app's door. A held restore's dump travels once, in the signed body.
+
+### Patch Changes
+
+- d6aa6cf: K-69: every script the hosted uploader uploads or serves is bound `SUBSTRAT_CADENCE_DUE=alarm`, so a schedule with a fixed cadence runs from its scope's own alarm with no setting. The `VERTICAL_CADENCE_DUE` switch, on in production since 12 December with no rollback, is no longer read. A script uploaded before keeps its bindings until its app is pushed or served again.
+- 3816de8: K-69: a scope's own wake drains its platform requests wherever the control plane binds the drain object, and the tenant due index is noted into, read and nudged from wherever it is bound. `SCOPE_WAKE_PHASES` now names only the lake drain (`events`; `platform-requests` is accepted and changes nothing), and `TENANT_DUE_INDEX_NOTES` is no longer read. Both were on in production since 9 and 11 December with no rollback.
+- 119f85d: A signed delete retried on a warm object form whose storage a first delete already wiped reaches the delete again, instead of failing on the missing meta table until the object restarts. A rewind the supervisor refuses for its signature is a definite refusal (`rewind refused: `), so the host drops the switch-hold claim it wrote for it rather than arming it.
+- Updated dependencies [05217cb]
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [7f597c6]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/kernel@0.270.0
+  - @substrat-run/contracts@0.264.0
+  - @substrat-run/model-view@0.16.0
+
 ## 0.269.0
 
 ### Minor Changes

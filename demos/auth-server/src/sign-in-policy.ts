@@ -202,7 +202,12 @@ export function readSignInPolicy(sql: SqlExec, clientId: string | null | undefin
   const row = sql
     .exec('SELECT metadata, disabled FROM oauth_client WHERE client_id = ?', clientId)
     .toArray()[0] as { metadata: string | null; disabled: number | null } | undefined;
-  if (!row || row.disabled || !row.metadata) return undefined;
+  return row && policyOfRow(row);
+}
+
+/** `readSignInPolicy` for a row already in hand. */
+export function policyOfRow(row: { metadata: string | null; disabled: number | null }): SignInPolicy | undefined {
+  if (row.disabled || !row.metadata) return undefined;
   try {
     return sanitizeSignInPolicy((JSON.parse(row.metadata) as Record<string, unknown> | null)?.signIn);
   } catch {
@@ -240,7 +245,8 @@ export function policyAdmits(policy: SignInPolicy | undefined, method: string | 
 }
 
 /** Does this policy leave no way in at all? Refused at save time; the runtime can still meet
- *  one whose only provider was deleted afterwards, and says so on the screen instead. */
+ *  one whose provider was never configured, or that the platform switched off afterwards, and
+ *  says so on the screen instead. */
 export function permitsNothing(policy: SignInPolicy): boolean {
   return !policy.password && policy.providers !== null && policy.providers.length === 0 && !policy.domainRoutes?.length;
 }
@@ -374,6 +380,44 @@ export function clientSignIn(
   issuerProviders: readonly { id: string; label: string }[],
 ): EffectiveSignIn {
   return effectiveSignIn(readSignInPolicy(sql, clientId), issuerProviders);
+}
+
+/**
+ * Can anyone sign in to a client with this policy, through what this issuer offers now?
+ *
+ * The login screen's own answer: it is false exactly when `SignIn.tsx` draws "accepts no
+ * sign-in method". A domain route is a way in only behind the identifier-first step, since no
+ * other screen asks for the address a route is chosen by.
+ */
+export function hasSignInMethod(
+  policy: SignInPolicy | undefined,
+  issuerProviders: readonly { id: string; label: string }[],
+): boolean {
+  if (!policy) return true;
+  const effective = effectiveSignIn(policy, issuerProviders);
+  if (effective.password || effective.providers.length > 0) return true;
+  return Boolean(policy.identifierFirst && policy.domainRoutes?.some((r) => issuerProviders.some((p) => p.id === r.provider)));
+}
+
+/**
+ * The enabled clients that can be signed in to through `before` and not through `after`: the
+ * ones a change to this issuer's providers would lock everyone out of. A client that already
+ * has no method is not among them, so it never stands in the way of the change that repairs it.
+ */
+export function clientsLosingSignIn(
+  sql: SqlExec,
+  before: readonly { id: string; label: string }[],
+  after: readonly { id: string; label: string }[],
+): { clientId: string; name: string }[] {
+  const rows = sql
+    .exec('SELECT client_id, name, metadata, disabled FROM oauth_client WHERE metadata IS NOT NULL ORDER BY created_at')
+    .toArray() as unknown as { client_id: string; name: string | null; metadata: string | null; disabled: number | null }[];
+  return rows
+    .filter((row) => {
+      const policy = policyOfRow(row);
+      return hasSignInMethod(policy, before) && !hasSignInMethod(policy, after);
+    })
+    .map((row) => ({ clientId: row.client_id, name: row.name ?? row.client_id }));
 }
 
 /**

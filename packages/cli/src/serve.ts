@@ -129,11 +129,12 @@ import {
   type EmittedAppContracts,
   type TenantId,
   foldDependencies,
+  peopleDeclaration,
 } from '@substrat-run/contracts';
 import { deployConfigIfAny, deriveRegistry, readAssetsNeed, readDeclaredModel, readRuntimeNeeds, readVerticalMeta, resolveWrangler, wranglerEnv } from './push.js';
 import { bundleBrokerFacet } from './broker-facet.js';
-import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesScopesSupervised } from './entry.js';
-import { bundleScopeFacet } from './scope-facet.js';
+import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesRoutesFacet, servesScopesSupervised } from './entry.js';
+import { bundleRoutesFacet, bundleScopeFacet } from './scope-facet.js';
 import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
@@ -142,6 +143,9 @@ import type { LocalOutbound } from './local-egress.js';
 
 /** The Worker Loader binding a supervised entry loads its scope facet through (`ScopeSupervisorEnv`). */
 export const SCOPE_LOADER_BINDING = 'SCOPE_LOADER';
+
+/** The var a routes-facet entry reads its routes' bundle from in a local run (`routesFacetCodeFrom`, 25d A). */
+export const ROUTES_FACET_VAR = 'ROUTES_FACET';
 
 /** The var a supervised entry reads its facet bundle from, as text (`scopeFacetCodeFrom`). */
 export const SCOPE_FACET_VAR = 'SCOPE_FACET';
@@ -321,6 +325,10 @@ function localSecret(): string {
  * `SUBSTRAT_DELIVERY_BROKER` and a local migration creating it. Only beside a scope facet: the broker's
  * supervisor loads through the same loader. Without it the config is what it was: no broker is bound
  * locally, as before. An authored binding under any of those names is refused.
+ *
+ * `routesFacet` is the packaged routes of an entry that declares `substrat.entry.routesFacet` (25d A):
+ * bound as `ROUTES_FACET`, which the entry loads through the same loader when no platform routes module
+ * stands in front of it, as none does locally. Only beside a scope facet.
  */
 export function localConfigFor(
   project: string,
@@ -328,6 +336,7 @@ export function localConfigFor(
   modelVars: Record<string, string> = {},
   scopeFacet?: string,
   brokerFacet?: string,
+  routesFacet?: string,
 ): Record<string, unknown> {
   const cfg = deployConfigIfAny(project);
   if (!cfg) {
@@ -359,6 +368,12 @@ export function localConfigFor(
         'loads its scope facet through, which substrat serve binds itself. Rename the binding.',
     );
   }
+  if (routesFacet !== undefined) {
+    if (scopeFacet === undefined) throw new Error(`a routes facet is loaded only beside supervised scopes, and ${project} packages no scope facet`);
+    if (ROUTES_FACET_VAR in vars) {
+      throw new Error(`the deploy config in ${project} binds '${ROUTES_FACET_VAR}', the name its entry loads the routes facet from, which substrat serve binds itself. Rename the binding.`);
+    }
+  }
   const { objects, bindings, migrations } = brokerNamesOf(cfg);
   assertNoAuthoredLocalServeMarker(project, cfg);
   if (brokerFacet !== undefined) {
@@ -389,6 +404,7 @@ export function localConfigFor(
       ...vars,
       ...modelVars,
       ...(scopeFacet !== undefined ? { [SCOPE_FACET_VAR]: scopeFacet } : {}),
+      ...(routesFacet !== undefined ? { [ROUTES_FACET_VAR]: routesFacet } : {}),
       // #3466: with the broker's facet, the mark a scope supervisor reads beside the local credential
       // below as a standalone script's (`localServeStandalone`): no control plane, the dev node pinned.
       ...(brokerFacet !== undefined ? { [BROKER_FACET_VAR]: brokerFacet, [LOCAL_SERVE_MARKER_VAR]: LOCAL_SERVE_MARKER } : {}),
@@ -947,7 +963,7 @@ export function parsePeerSpec(spec: string): ServePeer {
  * identity for the worker, never anything the worker says. `calls` undeclared is `[]`, which a push
  * sends too, so such a vertical's every peer call is refused.
  */
-export function servedIdentity(project: string): { slug: string; calls: string[] } {
+export function servedIdentity(project: string): { slug: string; calls: string[]; peopleMaster?: string } {
   const meta = readVerticalMeta(project);
   if (!meta.slug) throw new Error(`nothing names ${project}: declare substrat.slug in its package.json`);
   // Target §3: a dependency on an app is a peer call to it, here as at push.
@@ -955,7 +971,8 @@ export function servedIdentity(project: string): { slug: string; calls: string[]
   if (folded.problems.length > 0) throw new Error(`${project}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
   const declared = folded.calls;
   const calls = Array.isArray(declared) ? declared.filter((c): c is string => typeof c === 'string') : [];
-  return { slug: meta.slug, calls };
+  const people = peopleDeclaration.safeParse(folded.people);
+  return { slug: meta.slug, calls, ...(people.success ? { peopleMaster: people.data.master } : {}) };
 }
 
 /** What a project's `model.json` offers and uses. One that cannot be read is a push's refusal, not this run's: it binds nothing. */
@@ -1005,6 +1022,7 @@ interface Served {
   project: string;
   slug: string;
   calls: string[];
+  peopleMaster?: string;
   secret: string;
   innerPort: number;
   publicPort: number | undefined;
@@ -1048,7 +1066,7 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     ];
     const innerPorts = await chooseInnerPorts(projects.map((p) => p.publicPort), issuer);
     for (const [i, p] of projects.entries()) {
-      const { slug, calls } = servedIdentity(p.dir);
+      const { slug, calls, peopleMaster } = servedIdentity(p.dir);
       // #3466: the broker opt-in alone, or a name serve binds the broker under already taken, refuses here.
       const broker = servesBrokerLocally(p.dir);
       // A declared generated entry is held to its declarations before workerd starts (#3525): a
@@ -1059,10 +1077,10 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       mkdirSync(p.local, { recursive: true });
       const { outbound, problem } = localOutboundOf(p.dir);
       if (problem !== undefined && !anyOutbound) process.stderr.write(`warning: ${slug}: ${problem}; it is refused every host\n`);
-      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(anyOutbound ? {} : { outbound }) });
+      served.push({ project: p.dir, slug, calls, secret: localSecret(), innerPort: innerPorts[i]!, publicPort: p.publicPort, local: p.local, outboxDir: p.outboxDir, broker, contracts: servedContracts(p.dir), ...(peopleMaster ? { peopleMaster } : {}), ...(anyOutbound ? {} : { outbound }) });
     }
     const peers = localPeerRouter(
-      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.outbound ? { outbound: s.outbound } : {}) })),
+      served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
       { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
     );
     const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
@@ -1087,10 +1105,13 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       if (brokerFacet !== undefined) {
         process.stdout.write(`${s.slug}: the broker served through the supervisor too, its facet packaged once\n`);
       }
+      // 25d A: the app's routes in their facet, which the entry loads itself in a local run.
+      const routesFacet = facet !== undefined && servesRoutesFacet(s.project) ? await bundleRoutesFacet(s.project) : undefined;
+      if (routesFacet !== undefined) process.stdout.write(`${s.slug}: routes run in their facet, packaged once\n`);
       // #4361 row 6: the signal socket is off here as everywhere, unless this run is started with it on.
       const signals: Record<string, string> = process.env['SUBSTRAT_READ_SIGNALS'] === 'on' ? { SUBSTRAT_READ_SIGNALS: 'on' } : {};
       if ('SUBSTRAT_READ_SIGNALS' in signals) process.stdout.write(`${s.slug}: signals for reads are on\n`);
-      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet), null, 2)}\n`);
+      writeFileSync(configFile, `${JSON.stringify(localConfigFor(s.project, s.secret, { ...models?.vars, ...signals }, facet, brokerFacet, routesFacet), null, 2)}\n`);
       const worker = await startWorker({
         config: configFile,
         dev: {

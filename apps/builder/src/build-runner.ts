@@ -56,6 +56,6 @@ const result = await buildRelease({
   ...meta, dir, slug: input.slug, version: request.version, name: request.name ?? meta.name,
   tenant: undefined, controlPlaneUrl: 'https://build.invalid', authHeader: {},
   allowUnservedUi: request.allowUnservedUi, allowUnsweptSchedules: request.allowUnsweptSchedules,
-  requireDataLossCheck: request.requireDataLossCheck,
+  requireDataLossCheck: request.requireDataLossCheck, measureStartup: true,
 });
-await writeRelease(result.form, result.dataLoss, process.argv[3]!);
+await writeRelease(result.form, result.dataLoss, process.argv[3]!, result.startupHeapMB);

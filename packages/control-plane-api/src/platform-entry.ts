@@ -32,6 +32,8 @@
 import {
   PLATFORM_BROKER_BINDING,
   PLATFORM_BROKER_CLASS,
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
   PLATFORM_PASS_BOX_CLASS,
@@ -42,6 +44,8 @@ import {
   PLATFORM_SCOPE_FACET_KEY,
   PLATFORM_SCOPE_FACET_MODULE,
   PLATFORM_SCOPE_LOADER_BINDING,
+  PLATFORM_ROUTES_DOOR_KEY,
+  PLATFORM_ROUTES_FACET_MODULE,
   SCOPE_DUE_HOST_KEY,
   PLATFORM_SWEEPER_BINDING,
   PLATFORM_SWEEPER_CLASS,
@@ -63,9 +67,12 @@ import {
   PLATFORM_BROKER_SOURCE,
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_PASS_BOX_SOURCE,
+  PLATFORM_ROUTES_COMPATIBILITY,
+  PLATFORM_ROUTES_MODULE,
+  PLATFORM_ROUTES_SOURCE,
 } from './platform-entry.generated.js';
 
-export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, PLATFORM_SWEEPER_MODULE };
+export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, PLATFORM_ROUTES_MODULE, PLATFORM_SWEEPER_MODULE };
 
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
 export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
@@ -73,6 +80,7 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_SWEEPER_MODULE,
   PLATFORM_BROKER_MODULE,
   PLATFORM_PASS_BOX_MODULE,
+  PLATFORM_ROUTES_MODULE,
 ]);
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
@@ -83,15 +91,18 @@ const SHARES_THE_STAMP = 'substrat.invocation-stamp';
 const isScript = (m: VerticalBundle['modules'][number]) =>
   m.contentType.includes('javascript') || /\.(m?js|cjs)$/.test(m.name);
 
+/** The facets a supervised release carries as text (#3466): a scope's, its broker's, and its routes' (25d A). */
+const FACET_MODULES: ReadonlySet<string> = new Set([PLATFORM_SCOPE_FACET_MODULE, PLATFORM_BROKER_FACET_MODULE, PLATFORM_ROUTES_FACET_MODULE]);
+
 /**
  * The text of each of the vertical's OWN script modules — never ours, never an asset, and never a
- * supervised scope's facet (#3466), which the script holds as text, by name too, since a copy read
- * back from the archive with no type would otherwise pass for script.
+ * supervised scope's or broker's facet (#3466), which the script holds as text, by name too, since a
+ * copy read back from the archive with no type would otherwise pass for script.
  */
-function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
+export function* ownScripts(bundle: Pick<VerticalBundle, 'modules'>): Generator<string> {
   const decoder = new TextDecoder();
   for (const m of bundle.modules) {
-    if (!PLATFORM_MODULES.has(m.name) && m.name !== PLATFORM_SCOPE_FACET_MODULE && isScript(m)) yield decoder.decode(m.content);
+    if (!PLATFORM_MODULES.has(m.name) && !FACET_MODULES.has(m.name) && isScript(m)) yield decoder.decode(m.content);
   }
 }
 
@@ -131,7 +142,7 @@ export function platformEntrySkipReason(bundle: Pick<VerticalBundle, 'entry' | '
  * when it can find it, only without `--allow-unswept-schedules`, and only from a CLI that has the
  * check — so the push route is where it holds for every push.
  */
-function registersSweepHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
+export function registersScopeHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
   for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_SWEEP_HOST_KEY)) return true;
   return false;
 }
@@ -160,7 +171,7 @@ function registersSweepHost(bundle: Pick<VerticalBundle, 'modules'>): boolean {
  * platform entry would not wrap (`platformEntrySkipReason`) cannot carry the sweeper the entry
  * re-exports, and recording "supplied" for it would be a lie every later upload repeats — and
  * neither can a bundle that registers no scope host for that sweeper to run
- * (`registersSweepHost`, #1646).
+ * (`registersScopeHost`, #1646).
  */
 export function platformSweeperDecision(
   /** The push's manifest, or the part of it the decision reads: only whether it declares schedules. */
@@ -216,7 +227,7 @@ export function platformSweeperDecision(
         `Update @substrat-run/kernel and @substrat-run/vertical-host, or export your own sweeper`,
     );
   }
-  if (!registersSweepHost(bundle)) {
+  if (!registersScopeHost(bundle)) {
     return refuse(
       `the platform supplies a sweeper that runs the scope host your mountPlatformSurface registers, and this ` +
         `bundle registers none — its @substrat-run/vertical-host predates that registration, or the worker never ` +
@@ -378,6 +389,75 @@ export function platformScopeFacetDecision(
 }
 
 /**
+ * Whether the platform uploads a version's supervised broker facet (#3466, scope-facets.md §8). Read
+ * from the bundle, as the scope facet's decision is, so every upload of the version gives the same
+ * answer: the bundle carries {@link PLATFORM_BROKER_FACET_MODULE} exactly when `substrat push` built an
+ * entry declaring `substrat.entry.broker: "supervised"`. The broker's class is the platform's supplied
+ * one (`supplyBroker`), which forwards to the supervisor that entry registers, so the relay, lake and
+ * telemetry bindings that follow the broker decision carry over unchanged. Whether this plane ships
+ * facets at all is the push route's switch, not this. Refused, never uploaded with every broker call
+ * failing, when:
+ *
+ * - the version's scopes are not supervised (`facet`): the broker's supervisor loads through the scope
+ *   facet's Worker Loader, and reaches the app's scopes through their supervisor;
+ * - the platform supplies no broker (`broker`): nothing would forward to the supervisor;
+ * - or its adapter-cloudflare predates reading the text the platform entry publishes: no own script
+ *   carries {@link PLATFORM_BROKER_FACET_KEY}, the `Symbol.for` key `brokerFacetCodeFrom` reads.
+ */
+export function platformBrokerFacetDecision(
+  bundle: Pick<VerticalBundle, 'modules'>,
+  broker: { supply: boolean },
+  facet: { supply: boolean },
+): { supply: boolean } | { refuse: string } {
+  if (!bundle.modules.some((m) => m.name === PLATFORM_BROKER_FACET_MODULE)) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot serve this version's supervised broker: ${why}` });
+  if (!facet.supply) return refuse('its scopes are not served through the supervisor, whose loader the broker\'s facet is loaded through');
+  if (!broker.supply) {
+    return refuse(
+      "the platform's broker forwards to the supervisor the entry registers, and this version takes no platform broker: " +
+        'its worker binds a broker of its own, or its @substrat-run/adapter-cloudflare predates the broker',
+    );
+  }
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_BROKER_FACET_KEY)) return { supply: true };
+  return refuse('its @substrat-run/adapter-cloudflare predates reading the broker facet the platform entry hands over: update it');
+}
+
+/** The compatibility flags a release with a routes facet may not declare ({@link platformRoutesFacetDecision}). */
+const ROUTES_FACET_REFUSED_FLAGS: readonly string[] = ['disable_ctx_exports', 'disallow_importable_env'];
+
+/**
+ * Whether the platform puts its routes module in front of a version's entry (25d A, scope-facets.md §9).
+ * Read from the bundle, as the scope facet's decision is, so every upload of the version gives the same
+ * answer: the bundle carries {@link PLATFORM_ROUTES_FACET_MODULE} exactly when the release packed its
+ * routes as a routes facet. Whether this plane takes one at all is the push route's switch
+ * (`routesFacets`), not this. Refused, never uploaded with its routes unservable, when:
+ *
+ * - the version's scopes are not supervised (`facet`): the routes facet is loaded through the scope
+ *   facet's Worker Loader, and the switch applies only to an app on Track B;
+ * - its compatibility flags take away what the platform's routes module runs on: `disable_ctx_exports`
+ *   (the routes' handles are the module's loopback exports) or `disallow_importable_env` (the door
+ *   hooks' loader reads the script's env from `cloudflare:workers`, where no request's is in reach);
+ * - or its adapter-cloudflare predates registering the routes handles the platform's module forwards
+ *   to: no own script carries {@link PLATFORM_ROUTES_DOOR_KEY}, the `Symbol.for` key
+ *   `registerRoutesDoor` writes.
+ */
+export function platformRoutesFacetDecision(
+  bundle: Pick<VerticalBundle, 'modules'> & { readonly compatibilityFlags?: readonly string[] },
+  facet: { supply: boolean },
+): { supply: boolean } | { refuse: string } {
+  if (!bundle.modules.some((m) => m.name === PLATFORM_ROUTES_FACET_MODULE)) return { supply: false };
+  const refuse = (why: string) => ({ refuse: `cannot serve this version's routes facet: ${why}` });
+  if (!facet.supply) return refuse('its scopes are not served through the supervisor, whose loader the routes facet is loaded through');
+  for (const flag of ROUTES_FACET_REFUSED_FLAGS) {
+    if (bundle.compatibilityFlags?.includes(flag)) {
+      return refuse(`it declares the compatibility flag '${flag}', and the platform's routes module needs what it turns off: remove it`);
+    }
+  }
+  for (const text of ownScripts(bundle)) if (text.includes(PLATFORM_ROUTES_DOOR_KEY)) return { supply: true };
+  return refuse('its @substrat-run/adapter-cloudflare predates registering the routes door the platform\'s routes module forwards to: update it');
+}
+
+/**
  * The Durable Object classes an upload of a version actually DEPLOYS (#1902): the ones its
  * manifest declares, plus the platform's sweeper class when the version's recorded decision
  * supplies it, and the platform's broker class when its decision supplies that (A5). The one answer for every reader — `withPlatformEntry` builds the upload from
@@ -445,20 +525,33 @@ export function withPlatformEntry<
     Partial<
       Pick<
         VerticalBundle,
-        'doClasses' | 'bindings' | 'supplySweeper' | 'supplyBroker' | 'supplyPasses' | 'supplyScopeFacet' | 'compatibilityFlags' | 'compatibilityDate'
+        | 'doClasses'
+        | 'bindings'
+        | 'supplySweeper'
+        | 'supplyBroker'
+        | 'supplyPasses'
+        | 'supplyScopeFacet'
+        | 'supplyBrokerFacet'
+        | 'supplyRoutesFacet'
+        | 'compatibilityFlags'
+        | 'compatibilityDate'
       >
     >,
 >(bundle: B): B {
   const supply = bundle.supplySweeper === true;
   const facet = bundle.supplyScopeFacet === true;
+  const brokerFacet = bundle.supplyBrokerFacet === true;
   const broker = bundle.supplyBroker === true;
   const passes = bundle.supplyPasses === true;
+  // 25d A: only beside a supervised scope's facet, whose loader binding it loads through.
+  const routes = bundle.supplyRoutesFacet === true && facet;
   if (platformEntrySkipReason(bundle) !== undefined) return bundle;
   const own = bundle.modules.filter((m) => !PLATFORM_MODULES.has(m.name));
   const encode = (text: string) => new TextEncoder().encode(text);
   const { flags, asyncLocalStorage } = platformEntryFlags(bundle.compatibilityFlags);
   // Module names are paths from the script root, where the platform entry sits too.
-  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(`./${bundle.entry}`);
+  // 25d A: with a routes facet, the platform's routes module stands between the entry and the app's.
+  let source = PLATFORM_ENTRY_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER).join(`./${routes ? PLATFORM_ROUTES_MODULE : bundle.entry}`);
   if (!asyncLocalStorage) source = source.split(PLATFORM_ENTRY_ALS_IMPORT).join(PLATFORM_ENTRY_ALS_FALLBACK);
   if (supply) source += `export { ${PLATFORM_SWEEPER_CLASS} } from "./${PLATFORM_SWEEPER_MODULE}";\n`;
   if (broker) source += `export { ${PLATFORM_BROKER_CLASS} } from "./${PLATFORM_BROKER_MODULE}";\n`;
@@ -477,7 +570,22 @@ export function withPlatformEntry<
     source += `import __substratScopeFacet from "./${PLATFORM_SCOPE_FACET_MODULE}";\n`;
     source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)}), { value: __substratScopeFacet });\n`;
   }
+  // #3466 (scope-facets.md §8): a supervised broker's facet, published the same way, where
+  // `brokerFacetCodeFrom` reads it. The supplied broker class forwards to the supervisor the entry registers.
+  if (brokerFacet) {
+    source += `import __substratBrokerFacet from "./${PLATFORM_BROKER_FACET_MODULE}";\n`;
+    source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)}), { value: __substratBrokerFacet });\n`;
+  }
   const kind = 'application/javascript+module';
+  // 25d A: the app's routes run under the compatibility its release declares, and the module reaches
+  // its handles through `ctx.exports`.
+  const routesSource = routes
+    ? PLATFORM_ROUTES_SOURCE.split(PLATFORM_ENTRY_PLACEHOLDER)
+        .join(`./${bundle.entry}`)
+        .split(PLATFORM_ROUTES_COMPATIBILITY)
+        .join(JSON.stringify({ date: bundle.compatibilityDate ?? '', flags: bundle.compatibilityFlags ?? [] }))
+    : undefined;
+  if (routes && (bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
   return {
     ...bundle,
     entry: PLATFORM_ENTRY_MODULE,
@@ -488,9 +596,10 @@ export function withPlatformEntry<
       ...(broker ? [{ name: PLATFORM_BROKER_MODULE, content: encode(PLATFORM_BROKER_SOURCE), contentType: kind }] : []),
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
-      // The facet is the vertical's own module, kept in the archive script; it is always a Text module,
+      ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
+      // A facet is the vertical's own module, kept in the archive script; it is always a Text module,
       // whatever type a copy read back from the archive came with.
-      ...own.map((m) => (m.name === PLATFORM_SCOPE_FACET_MODULE ? { ...m, contentType: TEXT_MODULE } : m)),
+      ...own.map((m) => (FACET_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
     ],
     ...(facet && !(supply || broker || passes)
       ? { bindings: [...(bundle.bindings ?? []), scopeLoaderBinding] }

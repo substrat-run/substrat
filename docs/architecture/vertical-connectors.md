@@ -150,6 +150,17 @@ A secret field names where its value may be sent (`sentTo`, D-81): the hosts, an
 methods and path prefixes; `hosts: []` is a value sent nowhere. The vocabulary is
 `credentialBinding` in `@substrat-run/contracts`.
 
+**A server only the customer can name** ([D-98](../decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md)).
+One field may say `reaches: true`: it holds the address of the customer's own server, and a call for
+that connection may reach that host beside the declared ones. It is required and not secret, and a
+connector has at most one. What the decision asks of the address, and what it does not protect
+against, is in the record; what is built is in
+[target-architecture.md](../target-architecture.md#8-egress-credentials-and-connectors). A connector
+that signs with its secret says `sentTo: { hosts: [] }` on it, since a secret may still be sent only
+to a declared host. Such a connector is connected in the dashboard or through a `connect-credential`
+request; `/internal/connections/upsert`, the app's own server's door, answers `403` for it. An address a
+connection held before its version declared the field is not reached until a person types it in again.
+
 ### 5.2 The capability a connector is handed
 
 > **Target architecture — the target changes this contract.** `secret` in `ConnectionContext` goes
@@ -340,16 +351,19 @@ version that declares it again.
 - lacks `probe` or `probeCandidate`;
 - has a secret field that names no host it may be sent to (`sentTo`), or names one the version's
   `outbound` does not declare (D-81). A version pushed before the binding still parses; its unbound
-  fields are not watched by `fetch`.
+  fields are not watched by `fetch`;
+- says `reaches` on a secret or optional field, or on more than one (D-98).
 
 The control plane re-parses the manifest (`deployManifest`) and repeats the reserved-key and
 credential-host refusals, since the CLI is the builder's machine.
 
 A connector's standing grants are lifted into the permission registry (`registry.connectors`), so
-they move the permission digest a promote acknowledges, and `push --check` prints them. They are
+they move the permission digest a promote acknowledges, and `push --check` prints them. Whether a
+connector reaches a typed address (`reachesTypedHost`, D-98) is in the same row, so it moves the digest
+too; it is left out when no field says `reaches`, so every other connector keeps its digest. They are
 **not** yet rendered into an app's `PERMISSIONS.md`: `lint:permissions` builds from the
 app's modules and roles and never loads the connectors entry. Until it does, a reviewer sees a
-widened connector grant in the digest and the CLI's output, not in the checked-in file.
+widened connector in the digest, the CLI's output and the permission diff, not in the checked-in file.
 
 ### 7.2 The dashboard door
 

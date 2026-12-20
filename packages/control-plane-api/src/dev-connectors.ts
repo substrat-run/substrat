@@ -30,6 +30,10 @@ import {
   instant,
   permissionKey,
   platformRequestId,
+  typedAddressHost,
+  typedHostFieldOf,
+  VERTICAL_CONNECTOR_HOST_KEY,
+  verticalConnectorHost,
   type ConnectionId,
   type ConnectionProbe,
   type ConnectorCallRequest,
@@ -53,6 +57,9 @@ import {
 
 /** The deployment a local call names: there is one, the dev server's own process. */
 export const DEV_CONNECTOR_DEPLOYMENT = 'local';
+
+/** The platform's own domains, as the hosted environments name them: an address they refuse is refused here too. */
+const DEV_PLATFORM_DOMAINS = ['substrat.run', 'substrat.net'] as const;
 
 export interface DevConnectorPlatformOptions {
   /** The dev server's scope host, which holds the connection, its grants, bindings and state. */
@@ -125,6 +132,8 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
     host,
     actor,
     now,
+    // D-98 (#4846): a call carries the address typed at `connect()`, judged by the rule a hosted one meets.
+    typedHosts: DEV_PLATFORM_DOMAINS,
     call: options.call,
     // The hosted resolution reads the running version's stored manifest; here the declaration is
     // the one the dev server was started with. The scope checks are the hosted ones.
@@ -238,8 +247,12 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
   return {
     async connect({ tenantId, scopeId, provider, secret, label, externalAccountRef }) {
       const driver = driverOf(provider);
+      const declaration = declared.get(provider);
+      const addressField = declaration && typedHostFieldOf(declaration);
+      const address = addressField && typedAddressHost(secret[addressField.key] ?? '', DEV_PLATFORM_DOMAINS);
+      if (address && 'refused' in address) throw new Error(`${addressField!.label}: ${address.refused}`);
       const probe = await driver.probeCandidate(tenantId, secret);
-      if (!probe.ok) throw new Error(`the ${provider} connector refused the credential: ${probe.error ?? 'its probe did not pass'}`);
+      if (!probe.ok) throw new Error(`the ${provider} connection was not made: ${probe.error ?? 'its probe did not pass'}`);
       // A platform connector's connection is keyed on the account, and its probe says whose the credential is.
       if (platformConnectors.has(provider) && externalAccountRef !== undefined && probe.accountRef && probe.accountRef !== externalAccountRef) {
         throw new Error(`this credential belongs to ${provider} account ${probe.accountRef}, not ${externalAccountRef}; nothing was stored`);
@@ -258,6 +271,7 @@ export function devConnectorPlatform(options: DevConnectorPlatformOptions): DevC
         await host.admin.updateConnectionSecret(actor, id, secret, undefined, { tenantId });
         created = false;
       }
+      if (address) await host.admin.putConnectorState(id, VERTICAL_CONNECTOR_HOST_KEY, verticalConnectorHost.parse({ host: address.host, typedAt: now() }), { tenantId });
       for (const permission of driver.grants) {
         await host.admin.grantToConnection(actor, { connectionId: id, permission: permissionKey.parse(permission), node: { tenantId, scopeId }, grantedBy: actor });
       }

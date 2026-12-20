@@ -27,8 +27,13 @@ import type { HostnameBindingRow, TenantPlane } from './tenant-plane.js';
 
 export * from './tenant-plane.js';
 
+// Keep the scope resumable until the publisher ships a version that can confirm setup.
+export class UnsupportedIssuerVersion extends Error {}
+
 /** What an install on the plane needs: the app, the names it goes by, and who owns it. */
 export interface PlaneInstallInput {
+  /** The dashboard requires explicit administrator confirmation for this install. */
+  issuer?: boolean | undefined;
   /** The version whose settings the CLI install validated before provisioning. */
   expectedProdVersionId?: string;
   /** An active, unbound home already completed provisioning and activation. */
@@ -208,7 +213,8 @@ export async function bindPeopleMasterStep(
  * a control plane without the route (404, 501). A refusal records a FAILED step carrying the control
  * plane's words, and the install still completes, as the people step's does: the install route
  * refused, before anything was made, what the plan refused then, so this one is something that moved
- * since, or a resume, and the app's peers panel is where the binding is made.
+ * since, or a resume, and the app's peers panel is where the binding is made. Another install's optional
+ * use the install form said this install is bound for, and that was not bound (`hostUses`), fails it too.
  */
 export async function bindContractsStep(
   cp: TenantPlane,
@@ -225,8 +231,17 @@ export async function bindContractsStep(
     await step('contracts', () => Promise.reject(e)).catch(() => {});
     return;
   }
-  if (answer.outcome === 'no-uses') return;
-  await step('contracts', async () => {}).catch(() => {});
+  // D-89: a host use the install form promised and the write did not bind (`left`, `failed`) fails the
+  // step by name, whatever the install's own uses came to, so the admin learns which wait on a peers panel.
+  const unbound = (answer.hostUses ?? []).filter((u) => u.outcome !== 'bound');
+  if (answer.outcome === 'no-uses' && unbound.length === 0) return;
+  await step('contracts', async () => {
+    if (unbound.length > 0) {
+      throw new Error(
+        `not bound, choose on each app's peers panel: ${unbound.map((u) => `${u.contract} for ${u.scopeId} (${u.outcome}${u.reason ? `: ${u.reason}` : ''})`).join('; ')}`,
+      );
+    }
+  }).catch(() => {});
 }
 
 /**
@@ -279,6 +294,7 @@ export async function provisionOnPlane(
   cp: TenantPlane,
   input: PlaneInstallInput,
   step: RunInstallStep = unrecorded,
+  resume = false,
 ): Promise<ProvisionOutcome> {
   const nameSlug = slugify(input.name);
   const scopeTail = input.appScopeId.toLowerCase().slice(-6);
@@ -314,15 +330,29 @@ export async function provisionOnPlane(
   // The vertical round-trip: tenant stores minted + bound and /internal/provision called
   // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
   // recorded on this step, so the diagnosis survives the toast.
-  const provision = (ownerEmail?: string) =>
-    cp.provisionInstance(input.verticalSlug, {
+  const provision = async (ownerEmail?: string) => {
+    const issuer = input.issuer;
+    const send = (deliver: boolean) => cp.provisionInstance(input.verticalSlug, {
       scopeId: input.appScopeId,
       owner: input.owner,
       slug,
       name: input.name,
-      ...(Object.keys(config).length > 0 ? { config } : {}),
+      ...(deliver && Object.keys(config).length > 0 ? { config } : {}),
       ...(ownerEmail ? { ownerEmail } : {}),
     });
+    // A previous attempt can already be live. Ask before replaying any settings
+    // so edits made directly in the issuer are kept even after a lost response.
+    const probe = issuer && resume;
+    let ack = await send(!probe);
+    if (probe && ack?.result?.administratorReady === 'false') ack = await send(true);
+    if (issuer && ack?.result?.administratorReady === undefined) {
+      throw new UnsupportedIssuerVersion('This issuer version does not support administrator confirmation. Update the issuer and resume installation.');
+    }
+    if (issuer && ack?.result?.administratorReady !== 'true') {
+      throw new Error('The issuer did not confirm administrator setup. Check the installed version and retry.');
+    }
+    return ack;
+  };
   // #3723: the seat is reserved for the installer's verified address, so their first sign-in
   // claims it whenever it comes, with no window to miss. A vertical that cannot reserve refuses
   // with 501 before it writes a seat, or after recording a window; either way provisioning again
@@ -456,7 +486,18 @@ export interface InstallCandidate {
  */
 export interface InstallChoices {
   people: { master: string | null; candidates: InstallCandidate[] };
-  contracts: { plugin: boolean; hosts: InstallCandidate[]; uses: Array<{ contract: string; candidates: InstallCandidate[] }>; refusal: string | null };
+  /**
+   * A use marked `optional` (D-89) owes no choice: with several candidates and none chosen, the install leaves it unbound.
+   * `hostUses` are the other installs' optional uses this install would be bound for (D-89, owner decision 2026-12-17),
+   * each named as the Apps list names it, with how the use calls: the form shows them, and the install binds them.
+   */
+  contracts: {
+    plugin: boolean;
+    hosts: InstallCandidate[];
+    uses: Array<{ contract: string; optional?: true; candidates: InstallCandidate[] }>;
+    refusal: string | null;
+    hostUses: Array<InstallCandidate & { contract: string; as?: 'person'; personalData?: true }>;
+  };
 }
 
 /**
@@ -465,7 +506,7 @@ export interface InstallChoices {
  * alone, so a contract choice never waits on it.
  */
 export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, only?: 'people' | 'contracts'): Promise<InstallChoices> {
-  const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null } };
+  const none: InstallChoices = { people: { master: null, candidates: [] }, contracts: { plugin: false, hosts: [], uses: [], refusal: null, hostUses: [] } };
   const preflight = await cp.installPreflight(verticalSlug).catch((e: unknown) => {
     if (only && e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return null;
     throw e;
@@ -473,10 +514,12 @@ export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, on
   if (!preflight) return none;
   const master = only === 'contracts' ? null : (preflight.named.find((n) => n.via.includes('people'))?.app ?? null);
   const plan = only === 'people' ? undefined : preflight.contracts;
-  if (!master && !plan) return none;
+  const hostUses = only === 'people' ? [] : (preflight.hostUses ?? []);
+  if (!master && !plan && hostUses.length === 0) return none;
   const [tenantRow, scopes] = await Promise.all([master ? cp.getTenant() : null, cp.listActiveScopes()]);
   const named = (scopeId: string): InstallCandidate => ({ scopeId, name: scopes.find((s) => s.id === scopeId)?.name ?? scopeId });
   const tenant = { id: cp.tenantId, slug: tenantRow?.slug ?? null };
+  const shown = hostUses.map((u) => ({ ...named(u.scopeId), contract: u.contract, ...(u.as ? { as: u.as } : {}), ...(u.personalData ? { personalData: u.personalData } : {}) }));
   return {
     people: {
       master,
@@ -490,10 +533,15 @@ export async function installChoicesOn(cp: TenantPlane, verticalSlug: string, on
           hosts: offeredHostsOf(plan).map(named),
           uses: plan.plugin
             ? []
-            : plan.uses.map((u) => ({ contract: u.contract, candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)) })),
+            : plan.uses.map((u) => ({
+                contract: u.contract,
+                ...(u.optional ? { optional: true as const } : {}),
+                candidates: u.candidates.filter((x) => x.misfits.length === 0).map((x) => named(x.scopeId)),
+              })),
           refusal: plan.refusals.length > 0 ? plan.refusals.map(refusalText).join('; ') : null,
+          hostUses: shown,
         }
-      : none.contracts,
+      : { ...none.contracts, hostUses: shown },
   };
 }
 

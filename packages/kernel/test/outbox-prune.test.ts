@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { ENTITY_STATE_MOVE_TYPES } from '@substrat-run/contracts';
+import { ENTITY_STATE_MOVE_TYPES, MEMBERSHIP_ROLES_CHANGED } from '@substrat-run/contracts';
 import { describe, expect, it } from 'vitest';
 import { ENTITY_SEQ_SQL, entitySeqParams, rowSequencesOf } from '../src/entity-seq.js';
 import { OUTBOX_PRUNED_DDL, outboxPruneDue, pruneDrainedOutbox, walkCursorAt, walkCursorPastFloor, WatermarkPruned, type OutboxPruneInput } from '../src/outbox-prune.js';
@@ -101,6 +101,10 @@ describe('pruneDrainedOutbox (#1334)', () => {
     ['it is the newest of its type', (s) => {
       s.sql.run('DELETE FROM _substrat_outbox WHERE id = ?', 'E09');
       put(s.db, { id: 'E09', type: 'y.happened', drainedAt: null });
+    }],
+    ["it is the person's latest scope-role record, though a request about them and another person's record are newer", (s) => {
+      s.sql.run('UPDATE _substrat_outbox SET type = ? WHERE id = ?', MEMBERSHIP_ROLES_CHANGED, T);
+      put(s.db, { id: 'E08', type: MEMBERSHIP_ROLES_CHANGED, entity: 'b' });
     }],
     ['its cause chain reaches an import', (s) => {
       s.sql.run("INSERT INTO _substrat_imports (event_id, hops) VALUES ('I01', 1)");

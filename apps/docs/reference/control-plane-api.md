@@ -39,7 +39,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
 - **Tenants** — `/tenants` (+ `/status`, `/reap`, `/identities`, `/entitlements`): the
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
-  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`, `reap`), the
+  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
+  `migration-status`, `reap`), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it
@@ -49,7 +50,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which the scope's outbox is replayed against for the process map — edge counts, instances
   per state, time in state, the longest stuck, the funnel; `operation-series`, a POST carrying
   `(entityType, operation)` pairs and a window of at most seven days, answered with the calls
-  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
+  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`
+  (which answers `501` on a control plane that runs no app modules, the hosted one included,
+  because nothing records the migrations a hosted app has run). The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
   scope record, then ask the app's own `/internal/*` route when one is bound and the
@@ -65,6 +68,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
+  `migration-status` asks the app for its journal, under a five second deadline, and compares it
+  with the migration list the running version was pushed with: `{ known: true, applied, total,
+  missing, versionId, version }`, or `{ known: false, reason }` with `no-deployment`,
+  `version-unnamed`, `no-migration-list`, `app-no-answer` or `app-refused`. A scope migrates on
+  its next use, so a missing entry is not by itself a failure, and a full count does not say the
+  scope is healthy. It runs no migration and stores nothing.
   Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link
@@ -416,6 +425,25 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `PUT …/peer-bindings`), `no-master` and `no-version`. A `targetScopeId` that is not a live
   install of the master in the tenant is refused `409 conflict`, writing nothing. The tenant's
   own credential only; staff are refused 403.
+- **Contract bindings** — `POST /tenants/:t/scopes/:s/contract-bindings` (D-84, D-89): binds
+  each contract the app's running version uses to one live install that offers it with a
+  fitting shape, written as the scope's peer binding for that install's app and admin-logged.
+  The body names the admin's choice: `{ "host": … }` for a plugin, or `{ "uses": { contract:
+  scopeId } }` for an app; without one, a use binds only where a single install fits. A use
+  declared `optional` never refuses the call: where nothing fits, several do and none was
+  chosen, or its single candidate would contradict another use's install of the same app, a
+  row the app already holds (one whose install is gone included) or the install its people
+  come from, it is left unbound. Anything else the plan refuses, a choice it does not offer,
+  two installs of one app, or a row already held to another install is `409 conflict`, writing
+  nothing; a held row is changed on the peers panel (`PUT …/peer-bindings`). Answers
+  `{ "outcome": "no-uses" }`, or `bound` with each binding, its admin-log write (`null` where
+  the row was already current) and whether the offering install was `seated` now or is
+  `pending` for the sweep. The body may also carry `hostUses`, `[{ scopeId, contract }]`: the
+  other installs' optional uses the tenant's install review (`GET /tenants/:t/install-review`,
+  its `hostUses`) showed this install alone fitting. Each still so is bound as that install's
+  row, audited and removable on its peers panel; one that no longer is answered `left`; the
+  answer's `hostUses` gives each line's outcome. The tenant's own credential only. Staff backfill the rows of
+  installs made before this route with `POST /contract-bindings/backfill`, a dry run by default.
 - **Denials** — `/tenants/:t/scopes/:s/denials` and `…/denials/summary`: the refusals a
   scope recorded (K-35). The third log beside the two above — the admin log holds staff
   *mutations*, the K-24 access log staff *reads*, and this one the operations that were

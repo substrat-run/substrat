@@ -75,6 +75,8 @@ import {
   PEER_CALL_HOLD_HEADER,
   PEER_CALL_HOLD_QUERY,
   PEER_CALL_ONE_OWNER,
+  PEER_CALL_PLACED_HEADER,
+  PEER_CALL_PLACED_QUEUE,
   PEER_CALL_OWNER_HEADER,
   parentRequestIdOf,
   nextTraceparent,
@@ -323,6 +325,12 @@ interface OutboundPolicy {
    * are out of the dispatched script's reach. Absent on every other dispatch.
    */
   candidate?: string;
+  /**
+   * #4846: the host of the address the customer of the one connection this call is made for typed in.
+   * The egress worker admits it beside `hosts`, by a rule of its own. It is on this dispatch alone, so
+   * no other connection's call and no request the app serves gets it. Absent on every other dispatch.
+   */
+  connectionHost?: string;
   calls: string[] | null;
   /**
    * Scope stores the dispatched version declares (#2207). The egress worker
@@ -582,13 +590,12 @@ const resolverFor = (
 };
 
 /**
- * The peer resolver's read-model options (#3395 follow-up, K-72): memory → KV → the directory, which
- * answers every key not published yet and is asked to publish it. None when `ROUTES` is unbound, so
- * the directory answers every call. Shares the routes' memory: a vertical's serving policy read for
- * a route serves its peer calls too.
+ * The peer resolver's read-model options (#3395 follow-up, K-72). App calls can fill missing keys
+ * from the directory and share cached serving policies with routes. Person calls use published
+ * entries and a separate, shorter cache. On a miss they can ask for publication in the background.
  */
-const peerReadModelOf = (env: Env): PeerReadModelOptions | undefined =>
-  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on' } : undefined;
+const peerReadModelOf = (env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>): PeerReadModelOptions | undefined =>
+  env.ROUTES ? { kv: env.ROUTES, cache: routeMemory, mode: 'on', ...(ctx ? { waitUntil: (work) => ctx.waitUntil(work) } : {}) } : undefined;
 
 /**
  * #3395: one isolate's memory of routes, kept across requests. Unlike the memoised resolver the
@@ -1245,6 +1252,7 @@ export async function handlePeerCall(
    * the control plane adds `queued: true` for a call it places from a scope's queue.
    */
   rawContext?: unknown,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
 ): Promise<PeerCallOutcome> {
   const secret = env.PLATFORM_SECRET;
   if (!secret) {
@@ -1260,7 +1268,8 @@ export async function handlePeerCall(
   // the install it serves as any named call does, so the resolver is not told what it serves.
   const { serving: _serving, ...unserving } = caller;
   const resolveAs = request.onBehalf === undefined ? caller : unserving;
-  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId);
+  const personCall = request.onBehalf !== undefined;
+  const decision = await createPeerCallResolver(env.CONTROL_PLANE, peerReadModelOf(env, ctx), recordedPeerCallsOf(env))(resolveAs, request.vertical, request.scopeId, personCall);
   if (decision.outcome === 'refused') {
     return {
       ok: false,
@@ -1302,7 +1311,8 @@ export async function handlePeerCall(
   const heldToQueries = env.PEER_CALLS_QUERY_ONLY === 'on' && !queued && request.onBehalf === undefined;
   // D-96: a person's call between two apps of one owner, as the directory says it, may write there.
   // Said only beside a person's token: a call as the app is judged by D-90 above, whoever owns it.
-  const oneOwner = request.onBehalf !== undefined && decision.oneOwner === true;
+  const oneOwner = personCall && decision.oneOwner === true;
+  const boundHost = personCall && decision.boundHost === true;
   // A fresh Request per attempt: a POST body is a stream and is consumed by the first one.
   const unsigned = (): Request =>
     new Request('https://vertical/internal/vertical-invoke', {
@@ -1319,6 +1329,8 @@ export async function handlePeerCall(
         ...(parent ? { [PARENT_REQUEST_ID_HEADER]: parent } : {}),
         ...(heldToQueries ? { [PEER_CALL_HOLD_HEADER]: PEER_CALL_HOLD_QUERY } : {}),
         ...(oneOwner ? { [PEER_CALL_OWNER_HEADER]: PEER_CALL_ONE_OWNER } : {}),
+        // For the target's line only, so the D-90 read counts it queued; it starts no process there.
+        ...(queued ? { [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE } : {}),
         [TRACEPARENT_HEADER]: traceparent,
       },
       body: JSON.stringify({
@@ -1327,6 +1339,10 @@ export async function handlePeerCall(
           vertical: caller.vertical,
           scope: caller.scopeId,
           ...(decision.callerTenantSlug ? { tenantSlug: decision.callerTenantSlug } : {}),
+          // Both versions of the envelope bind the body. An older door strips unknown fields inside caller.
+          ...(oneOwner || boundHost ? {
+            personWrite: { ...(oneOwner ? { oneOwner: true } : {}), ...(boundHost ? { boundHost: true } : {}) },
+          } : {}),
         },
         // D-96: the resolver reached the target only as the install this caller serves. A field of
         // the body, never of `caller`: the door's body is strict, so a door from before it answers 400
@@ -1727,6 +1743,7 @@ export async function handleConnectorCall(
     // the typed credential sealed instead, where its connector's code is not handed it.
     ...(target.scopeId === null && 'connection' in request ? { connection: request.connection.id } : {}),
     ...(target.candidate !== undefined ? { candidate: target.candidate } : {}),
+    ...(target.connectionHost !== undefined ? { connectionHost: target.connectionHost } : {}),
     // A connector makes no peer calls. `[]`, not `null`: `null` is a pre-#1706 version, unenforced.
     calls: [],
     stores: null,
@@ -1923,7 +1940,7 @@ function refusedShape(what: 'target' | 'request', issues: readonly { path: Prope
 
 /** Why a target and a request do not describe the same call, or null when they do. */
 function incoherenceOf(
-  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string },
+  target: { slug: string; tenantId: string; scopeId: string | null; candidate?: string; connectionHost?: string },
   request: ConnectorCallRequest,
 ): string | null {
   // Any other role's credential is a stored connection's, which the policy names instead.
@@ -1933,6 +1950,14 @@ function incoherenceOf(
   if ('connection' in request) {
     if (request.connection.tenantId !== target.tenantId) return 'the connection belongs to another tenant than the target';
     if (request.connection.vertical !== target.slug) return 'the connection belongs to another app than the target';
+  }
+  // #4846: the host must be one the credential in this very request names, so one connection's address
+  // is never opened for a call that carries another's.
+  if (target.connectionHost !== undefined) {
+    const carried = 'connection' in request ? request.connection.secret : request.secret;
+    if (!Object.values(carried).some((value) => hostTyped(value) === target.connectionHost)) {
+      return 'the target names a host that no field of the connection holds';
+    }
   }
   // One shape per role: a connection-level role names no scope, and every other role names exactly
   // the target's.
@@ -1948,6 +1973,15 @@ function incoherenceOf(
     return `a ${request.role} call names another scope than the target`;
   }
   return null;
+}
+
+/** The host of a typed address, or null for a value that is no URL. */
+function hostTyped(value: string): string | null {
+  try {
+    return new URL(value).hostname;
+  } catch {
+    return null;
+  }
 }
 
 /** The connection-level roles, which serve no scope and change nothing in the vertical. */

@@ -245,10 +245,12 @@ export type MigrationStraggler = z.infer<typeof migrationStraggler>;
  * questions never fan out). `release` is the deployed migration frontier's
  * label: the registered (module, version) count, the same number
  * `scope.schemaVersion` counts toward, so the comparison needs no second
- * bookkeeping. `complete` is the expand–contract gate: the skew window is
- * closed — and a destructive follow-up release is shippable — only when it is
- * true. `stragglers` is capped by the producer (failed first); the counts are
- * always the whole truth.
+ * bookkeeping. `stragglers` is capped by the producer (failed first).
+ *
+ * It only knows about the modules the computing host runs. A hosted app migrates
+ * in its own deployment and writes neither `schemaVersion` nor `migrationFailure`,
+ * so for one of those neither `complete` nor a zero `failed` says anything, and
+ * neither may be used to decide that a destructive follow-up release can ship.
  */
 export const migrationProgress = z.object({
   release: z.string(),
@@ -326,16 +328,21 @@ export const scope = z.object({
    * App contracts step 5b: `contracts` is the contract bindings that reconcile delivered to the scope,
    * one line per (calling install, contract); absent for none. It is compared with the directory's
    * list now, so an install whose bindings moved since is reconciled again.
+   *
+   * `entitlements` is the tenant's list that reconcile delivered, one line per grant, compared with the
+   * directory's the same way. Absent reads as unknown, and the install is reconciled again.
    */
   boundShapes: z.object({
     versionId: z.string().min(1),
     types: z.array(z.string().min(1)),
     contracts: z.array(z.string().min(1)).optional(),
+    entitlements: z.array(z.string().min(1)).optional(),
   }).nullish(),
   // The scope's migration state: the count of applied (module, version) pairs,
-  // as a string. Written host-side after migrations apply — never caller-supplied.
-  // '0' means "provisioned, nothing applied yet". Comparing it against the host's
-  // registered migration total is what answers §5.4's "which scopes are behind".
+  // as a string. Written host-side after migrations apply — never caller-supplied —
+  // and only by a host that runs the scope's modules: comparing it against that
+  // host's registered total answers §5.4's "which scopes are behind". A hosted
+  // app's scope stays at '0' with a null `migrationFailure` whatever ran or failed.
   schemaVersion: z.string(),
   migrationFailure,
   /**

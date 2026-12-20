@@ -22,8 +22,9 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
+import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
@@ -36,6 +37,7 @@ import {
   installEntitlements,
   primarySurface,
   provisionOnPlane,
+  UnsupportedIssuerVersion,
   slugify,
   unrecorded,
   updateOnPlane,
@@ -195,6 +197,16 @@ export async function provisionDashboard(
     roleKey: 'owner',
     node: { tenantId: input.tenantId, scopeId: null },
   });
+  // K-82 (#1343 step 3): where the scope's roles are its own, a tenant-node role confers nothing
+  // there, so the owner is seated in the scope too. The tenant-node seat above stays, as the
+  // rollback copy a switch back reads.
+  if (host.declaresOwnRoles?.() === true) {
+    await host.admin.assignRole(staff, {
+      principalId: input.owner,
+      roleKey: 'owner',
+      node: { tenantId: input.tenantId, scopeId: input.scopeId },
+    });
+  }
   return { tenantId: input.tenantId, scopeId: input.scopeId, principal: input.owner };
 }
 
@@ -220,6 +232,8 @@ export async function provisionDashboard(
 export async function createApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     /** The caller's dashboard node — ambient, from their session. The tenant comes from HERE. */
     node: DashboardNode;
     /** The app's own scope id (minted by the caller). */
@@ -316,7 +330,19 @@ export async function createApp(
   //    "can they?" half of §4 — the kernel's permission check, in the caller's scope
   //    — and it runs the same in both modes, before any effect.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+  const entries = input.appConfig ?? [];
+  if (issuer && entries.some((e) => e.key === 'ADMIN_PASSWORD') && !input.installBox) {
+    throw new Error('Administrator settings require encrypted dashboard storage.');
+  }
+  // Plain settings are read from Environment at retry time. Secret fields are
+  // write-only there, so keep a sealed copy while the installation is pending.
+  const secrets = entries.filter((e) => e.secret || (issuer && e.key === 'ADMIN_PASSWORD'));
+  const sealedInstall = input.installBox && secrets.length ? JSON.stringify(await input.installBox.seal(JSON.stringify({
+    tenant: input.node.tenantId, scope: input.appScopeId, vertical: input.verticalSlug, entries: secrets,
+  }))) : undefined;
   await scope.invoke('dashboard/provision-app', {
+    ...(sealedInstall ? { sealedInstall } : {}),
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     name: input.name,
@@ -326,11 +352,11 @@ export async function createApp(
   });
 
   // 1.5. AUTHOR the install form's config before any platform effect (#426), so what
-  //      the user typed survives even a failed install (visible on the Env tab, ready
-  //      for a retry) — the whole point of the form is that these values never exist
-  //      only in one in-flight request.
-  if (input.appConfig?.length) {
-    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: input.appConfig, modelKeys: input.modelKeys ?? [], embeddingKeys: input.embeddingKeys ?? [] });
+  //      the user typed survives a failed install. The bootstrap password belongs
+  //      exclusively in the encrypted retry payload, never in Environment.
+  const authored = issuer ? entries.filter((e) => e.key !== 'ADMIN_PASSWORD') : entries;
+  if (authored.length) {
+    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: authored, modelKeys: input.modelKeys ?? [], embeddingKeys: input.embeddingKeys ?? [] });
   }
 
   // 2. Effect the app scope IN THE CALLER'S OWN TENANT (node.tenantId, ambient —
@@ -342,9 +368,10 @@ export async function createApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnPlane(input.controlPlane, { ...input, owner: input.node.principal }, step)
+      ? await provisionOnPlane(input.controlPlane, { ...input, issuer: input.issuer ?? input.verticalSlug === 'auth-server', owner: input.node.principal }, step)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
     // not just the toast — so the failure is visible on the app's Activity panel afterward.
     const reason = e instanceof Error ? e.message : String(e);
@@ -731,6 +758,52 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+type InstallEntry = NonNullable<CreateAppInput['appConfig']>[number];
+
+async function openPending(box: SecretBox | undefined, sealed: string, node: DashboardNode, scope: string, vertical: string) {
+  if (!box) throw new Error('Encrypted installation settings are unavailable.');
+  const saved = JSON.parse(await box.open(JSON.parse(sealed)));
+  if (saved.scope !== scope || saved.tenant !== node.tenantId || saved.vertical !== vertical) {
+    throw new Error('These settings belong to a different install.');
+  }
+  return saved.entries as InstallEntry[];
+}
+
+/** Replace edited write-only fields in the same Environment save. Never expose them to the tab. */
+export async function updatedPendingSecrets(
+  host: ScopeHost, node: DashboardNode, appScopeId: string, vertical: string, box: SecretBox | undefined,
+  changes: Array<{ key: string; value: string; secret?: boolean }>,
+) {
+  if (!box || !changes.some((e) => e.value && e.secret)) return undefined;
+  const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  const entries = sealed ? await openPending(box, sealed, node, appScopeId, vertical) : [];
+  const next = new Map(entries.filter((e) => e.secret).map((e) => [e.key, e]));
+  for (const e of changes) if (e.value && e.secret) next.set(e.key, { ...e, secret: true });
+  return JSON.stringify(await box.seal(JSON.stringify({ tenant: node.tenantId, scope: appScopeId, vertical, entries: [...next.values()] })));
+}
+
+async function pendingSettings(
+  host: ScopeHost,
+  input: Pick<CreateAppInput, 'node' | 'verticalSlug' | 'installBox' | 'issuer'>,
+  appScopeId: ScopeId,
+): Promise<Pick<CreateAppInput, 'appConfig'>> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  const secrets = sealed ? await openPending(input.installBox, sealed, input.node, appScopeId, input.verticalSlug) : [];
+  const current = await walkAll(scope, 'dashboard/list-app-env', { appScopeId });
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+  const appConfig: InstallEntry[] = [];
+  for (const row of current) {
+    if (issuer && row.key === 'ADMIN_PASSWORD') continue;
+    const value = row.isSecret ? secrets.find((e) => e.key === row.key)?.value : row.value;
+    if (value) appConfig.push({ key: row.key, value, secret: row.isSecret });
+  }
+  const password = secrets.find((e) => e.key === 'ADMIN_PASSWORD');
+  if (issuer && password) appConfig.push(password);
+  return { appConfig };
+}
+
 /**
  * Retry a FAILED app: best-effort tear down the failed attempt, then re-provision
  * fresh under a NEW scope with the same vertical + name. Composing the proven
@@ -746,6 +819,8 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
 export async function retryApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The failed app's current scope, released (with its hostnames) before the fresh attempt. */
     failedScopeId: ScopeId;
@@ -768,6 +843,7 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
     appScopeId: input.failedScopeId,
@@ -776,6 +852,9 @@ export async function retryApp(
     if (isInstallBound(e)) throw e;
   });
   return createApp(host, {
+    ...settings,
+    issuer: input.issuer,
+    installBox: input.installBox,
     node: input.node,
     appScopeId: input.newScopeId,
     verticalSlug: input.verticalSlug,
@@ -809,6 +888,8 @@ export async function retryApp(
 export async function resumeApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The stuck app's scope — resumed in place, never re-minted. */
     appScopeId: ScopeId;
@@ -846,9 +927,15 @@ export async function resumeApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnPlane(input.controlPlane, { ...input, owner: input.node.principal }, step)
+      ? await provisionOnPlane(input.controlPlane, {
+          ...input,
+          ...await pendingSettings(host, input, input.appScopeId),
+          issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+          owner: input.node.principal,
+        }, step, true)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
     // and record why on the Activity trail, exactly like a failed create.
     const reason = e instanceof Error ? e.message : String(e);

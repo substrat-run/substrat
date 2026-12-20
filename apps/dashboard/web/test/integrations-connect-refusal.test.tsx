@@ -52,7 +52,7 @@ it('shows the provider refusal and probe facts from the generated client error',
     error: 'Provider rejected the credential',
     probe: { ok: false, refused: true, accountRef: null, accountLabel: null, facts: [{ label: 'Reason', value: 'Invalid' }], error: 'Invalid' },
   }, { status: 422 }));
-  expect(dialog.textContent).toContain('rejected these credentials — nothing was saved');
+  expect(dialog.textContent).toContain('The check with Docbox did not pass — nothing was saved');
   expect(dialog.textContent).toContain('Provider rejected the credential');
   expect(dialog.textContent).toContain('Reason');
   expect(dialog.textContent).toContain('Invalid');

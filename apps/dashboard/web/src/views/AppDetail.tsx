@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, Dropdown, IconButton, Input, Select, Switch, Table, Tabs, Textarea, type TableColumn } from '@substrat-run/ui/wa';
 import { ApiError as TeamApiError } from '../lib/api.generated';
 import { api, teamApi, isApiError, type FieldCoverageView, type AppRow, type AppDeployments, type AppEvent, type AppAuthChoice, type AppAuthView, type AppHostnameRow, type AppHostnamesView, type AppEnvironmentRow, type DeclaredSurface, type AppModelView, type AppPermissionsView, type AppScope, type AssetEntry, type DeployAssets, type Deployment, type DeploymentVersion, type DumpTable, type DumpStore, type MigrationBookmark, type PermissionRegistry, type PermissionRegistryEntry, type ScopeTable, type ScopeTablePage, type ScopeQueryResult, type AppEnvView, type SnapshotRow, type VerticalPreview, type OwnerSeatView, type OwnerClaimLinkView, type EmittedLifecycle, type AppMembersView, type MemberInviteView, type AuditedAnswerView } from '../lib/api';
-import { delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
+import { connectorNote, delegationNote, diffRegistries, grantShapeHolderNotes, hasRegistryChange, offerNote, RESERVED_KEY_MARK, reservationNote, roleHolderNote, scopeTypeNote } from '../lib/registry-diff';
 import { timelineTargets, type TimelineTarget } from '../lib/history';
 import { readOwnerSeat } from '../lib/owner-seat';
 import { identitySummary, signInSetupFromViews } from '../lib/sign-in-setup';
@@ -191,6 +191,8 @@ export function AppDetail({
   onPromote?: (versionId: string) => Promise<void>;
 }) {
   const meta = verticalMeta(app.vertical_slug);
+  const steps = useLive(app.status === 'provisioning' ? reads.getAppInstallSteps({ scopeId: app.app_scope_id }) : undefined);
+  const attention = steps.data?.find((step) => step.status === 'failed')?.last_error;
   const statusKind = app.status === 'provisioning' ? 'info' : app.status === 'failed' ? 'danger' : 'success';
   const statusLabel = app.status === 'provisioning' ? 'Provisioning' : app.status === 'failed' ? 'Failed' : 'Active';
   const [main, sub] = resolveTab(tab).split('/');
@@ -286,6 +288,11 @@ export function AppDetail({
         shownEnvironment={shown.kind === 'production' ? PRODUCTION_ENVIRONMENT : shown.name}
         onEnvironment={(name) => onEnvironment?.(name)}
       />
+
+      {attention && <div role="alert">Installation needs attention. {attention}</div>}
+      {app.status === 'failed' && (
+        <div role="alert">Installation needs attention. Check the provision step in Activity before retrying.</div>
+      )}
 
       <Tabs
         tabs={APP_TABS.map((t) => ({ value: t.value, label: t.label, ...(t.count !== undefined ? { count: t.count } : {}) }))}
@@ -1971,6 +1978,13 @@ export function AppPermissions({ teamId, app }: { teamId: string; app: AppRow })
                 </Pill>
                 <MonoTag>{tc.name}</MonoTag>
                 <span style={{ color: 'var(--text-secondary)' }}>{scopeTypeNote(tc)}</span>
+              </div>
+            ))}
+            {diff!.connectorChanges.map((cc) => (
+              <div key={cc.provider} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Pill kind="warning">connector</Pill>
+                <MonoTag>{cc.provider}</MonoTag>
+                <span style={{ color: 'var(--text-secondary)' }}>{connectorNote(cc)}</span>
               </div>
             ))}
           </div>

@@ -11,6 +11,7 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import {
   bareSlug, declarableEntitlementKey,
   migrationDigestOf,
+  permissionDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -42,6 +43,10 @@ import {
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   SUPERVISED_SCOPE_CLASS,
   PNPM_LOCKFILE_REQUIRED,
@@ -65,6 +70,8 @@ import {
   storeNamesOfBindings,
   manifestStoresOf,
   pushedConnectorProblems,
+  REACHES_TYPED_HOST_NOTE,
+  typedHostFieldOf,
   pushedScopeTypeProblems,
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
@@ -99,6 +106,7 @@ import {
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
+import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
@@ -688,7 +696,8 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     // function of content. Absent when there are none: a digest must not move for a vertical
     // without connectors.
     registry.connectors = connectors
-      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort() }))
+      // D-98: a connector reaching the address its customer types moves the digest too, for the same reason.
+      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort(), ...(typedHostFieldOf(c) ? { reachesTypedHost: true as const } : {}) }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
     // D-81: a secret field's hosts are judged against the outbound the push sends, `[]` when undeclared.
     const outbound = (pkg.substrat as { outbound?: unknown } | undefined)?.outbound;
@@ -708,9 +717,19 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
       connections: (manifest.connections ?? []).map(({ provider, bind }) => ({ provider, ...(bind === 'on-request' ? { bind } : {}) })),
       // #3161: the delegations, so the control plane can hold registry.delegations to them and tell
       // "delegates to nobody" from an older CLI. Sent on every module, empty when it delegates nothing.
-      delegations: (manifest.delegations ?? []).map(({ actor, permissions, channels }) => ({
+      delegations: (manifest.delegations ?? []).map(({ actor, contract, permissions, channels }) => ({
+        // D-89 (row 14): a delegation names one app (`actor`) or one contract the vertical offers
+        // (`contract`); the control plane refuses a row carrying neither, so both are sent as written.
+        ...(actor !== undefined ? { actor } : {}),
+        ...(contract !== undefined ? { contract } : {}),
         // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
-        actor, permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
+        permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
+      })),
+      // D-89 (row 14 step 3-2): the offers, so the control plane can hold registry.offers to them and
+      // read the keys each opens. Sent on every module, empty when it offers nothing.
+      offers: (manifest.offers ?? []).map(({ contract, operations, permissions, copied, events }) => ({
+        contract, operations: [...operations], permissions: [...permissions],
+        ...(copied ? { copied: [...copied] } : {}), ...(events ? { events: [...events] } : {}),
       })),
     })),
     envSpec: spec,
@@ -896,10 +915,10 @@ export function resolveDeclaredEnvSpec(
  * The permission digest (D-39): a content hash of the vertical's declared permission surface —
  * what the promotion checkpoint compares to fire "permissions changed". A pure function of the
  * registry CONTENT (formatting-independent), so it moves iff a key, description, role, or grant
- * shape moves.
+ * shape moves. `permissionDigestOf`, the one function the control plane also stores by.
  */
 export async function permissionDigest(registry: PermissionRegistry): Promise<string> {
-  return sha256(Buffer.from(stableStringify(registry)));
+  return permissionDigestOf(registry);
 }
 
 /** The declared permission surface as `substrat push --check` reports it: the registry the
@@ -1017,7 +1036,7 @@ export function formatPermissionSurface(surface: PermissionSurface, label?: stri
   if (registry.connectors?.length) {
     lines.push('', 'connector standing grants:');
     for (const c of registry.connectors) {
-      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}`);
+      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}${c.reachesTypedHost ? `; ${REACHES_TYPED_HOST_NOTE}` : ''}`);
     }
   }
   if (surface.envSpec) {
@@ -1689,20 +1708,76 @@ export function declaresSupervisedScopes(dir: string): boolean {
 }
 
 /**
- * #3466: refuse an entry that serves its broker through the supervisor (`substrat.entry.broker`), on
- * every push path and before anything is built or uploaded. It is a local run's opt-in: no plane
- * uploads the broker's facet or binds its supervisor yet. Read here rather than through entry.ts,
- * which imports this module.
+ * #3466: whether the project at `dir` serves its broker through the supervisor
+ * (`substrat.entry.broker: "supervised"`), so its release carries the broker's facet. Read here rather
+ * than through entry.ts, which imports this module. Whether the declaration holds together (only beside
+ * supervised scopes) is `substrat entry`'s to refuse, and the entry check runs before any push.
  */
-export function assertNoSupervisedBroker(dir: string): void {
+export function declaresSupervisedBroker(dir: string): boolean {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return;
+  if (!existsSync(pkgPath)) return false;
   const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { broker?: unknown } } }).substrat;
-  if (s?.entry?.broker === undefined) return;
+  return s?.entry?.broker !== undefined;
+}
+
+/**
+ * 25d A: whether the project at `dir` runs its routes in their facet (`substrat.entry.routesFacet`), so
+ * its release carries the routes facet. Read here rather than through entry.ts, which imports this
+ * module; whether the declaration holds together is `substrat entry`'s to refuse.
+ */
+export function declaresRoutesFacet(dir: string): boolean {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { routesFacet?: unknown } } }).substrat;
+  return s?.entry?.routesFacet !== undefined;
+}
+
+/**
+ * Does the target control plane put its routes module in front of an app's routes facet (25d A,
+ * scope-facets.md §9)? A release whose entry declares `substrat.entry.routesFacet` no longer imports
+ * its routes: a plane that does not load the facet would deploy a script whose own routes answer
+ * nothing. A plane says so with `PLATFORM_FEATURE_ROUTES_FACET`, behind a switch of its own. Silence is
+ * a refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsRoutesFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_ROUTES_FACET)) return;
   throw new Error(
-    'substrat push refused: substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, ' +
-      "and no platform uploads the broker's facet yet (scope-facets.md §8).\n" +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+    `substrat.entry.routesFacet runs the app's routes in their facet, and the control plane at ${opts.controlPlaneUrl} does not say it ` +
+      `ships one (no '${PLATFORM_FEATURE_ROUTES_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      "Without it the release would deploy and the app's own routes would answer nothing (scope-facets.md §9).\n\n" +
+      '  Remove substrat.entry.routesFacet, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+  );
+}
+
+/**
+ * Does the target control plane upload a supervised broker's facet (#3466, scope-facets.md §8)? A
+ * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
+ * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
+ * that does not publish the text would deploy a script whose every broker call fails. A plane says so
+ * with `PLATFORM_FEATURE_BROKER_FACET`, listed behind the same switch as the scope facet. Silence is a
+ * refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsBrokerFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_BROKER_FACET)) return;
+  throw new Error(
+    `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+      `supervised broker's facet (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
   );
 }
 
@@ -1888,6 +1963,8 @@ export interface PushOptions {
    * --require-data-loss-check. A refusal by the fence itself refuses every push regardless.
    */
   requireDataLossCheck?: boolean;
+  /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
+  measureStartup?: boolean;
   /**
    * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
    * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
@@ -2305,10 +2382,12 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // declaration they fold into are judged here, before upload.
   checkedDependencies(opts);
   checkedProtocolContracts(opts);
-  // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
-  // says it uploads the facet with its loader.
-  assertNoSupervisedBroker(opts.dir);
+  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
+  // a supervised broker only to one that says it uploads the broker's facet too.
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
+  if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
+  // 25d A: and routes run in their facet only on a plane that says it loads them.
+  if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
@@ -2323,10 +2402,8 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
 
 export async function buildRelease(
   opts: PushOptions,
-): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
+): Promise<{ form: FormData; dataLoss: DataLossCheck; startupHeapMB?: number }> {
   const concept = readPublishedConcept(opts.dir);
-  // #3466: a supervised broker is a local run's only, refused before anything is built.
-  assertNoSupervisedBroker(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
   // after a wrangler build whose output was never going to be admissible. Skipped only for
@@ -2368,6 +2445,11 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  // In a process of its own while the surface and the migrations are read, so it adds no time of its
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on.
+  const startup = opts.measureStartup
+    ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
+    : undefined;
 
   const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
@@ -2389,6 +2471,24 @@ export async function buildRelease(
     const facet = new TextEncoder().encode(await bundleScopeFacet(opts.dir));
     modules.push({ name: PLATFORM_SCOPE_FACET_MODULE, content: facet, type: 'text/plain' });
     console.log(`packaged the scope facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's supervisor`);
+  }
+  // #3466 (scope-facets.md §8): a supervised broker's facet, the platform's broker bundled from the
+  // adapter-cloudflare and kernel the vertical pins, as a second Text module. The platform entry publishes
+  // it where the broker's supervisor reads it. Part of the bundle, so part of its digest.
+  if (declaresSupervisedBroker(opts.dir)) {
+    const { bundleBrokerFacet } = await import('./broker-facet.js');
+    const facet = new TextEncoder().encode(await bundleBrokerFacet(opts.dir));
+    modules.push({ name: PLATFORM_BROKER_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the broker facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the broker's supervisor`);
+  }
+  // 25d A (scope-facets.md §9): the app's routes, bundled from the versions the vertical pins, as a Text
+  // module the script never imports. The platform's routes module loads it per (release, tenant, app).
+  // Part of the bundle, so part of its digest.
+  if (declaresRoutesFacet(opts.dir)) {
+    const { bundleRoutesFacet } = await import('./scope-facet.js');
+    const facet = new TextEncoder().encode(await bundleRoutesFacet(opts.dir));
+    modules.push({ name: PLATFORM_ROUTES_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the routes facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's routes module`);
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 
@@ -2648,7 +2748,8 @@ export async function buildRelease(
     form.set(part, new Blob([a.content], { type: a.entry.contentType }), part);
   }
 
-  return { form, dataLoss };
+  const startupHeapMB = await startup;
+  return { form, dataLoss, ...(startupHeapMB !== undefined ? { startupHeapMB } : {}) };
 }
 
 /**

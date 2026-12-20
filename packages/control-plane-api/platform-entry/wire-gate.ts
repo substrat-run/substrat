@@ -49,6 +49,8 @@ import {
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
   WIRE_ENVELOPE_MIN_VAR,
+  WIRE_SIGNATURE_HEADER,
+  WIRE_FAULT_ERROR_NAMES,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
@@ -58,11 +60,13 @@ import {
   wireRequestBinding,
   wireStateOf,
   wireStreamCallOf,
+  wireSignedTargetHeadersOf,
   wireUnsignedHeadersOf,
   wireVerificationKeys,
   type WireClaims,
   type WireExpectation,
   type WireFault,
+  type WireFaultThrown,
   type WireLegacyCredential,
   type WireNonceCache,
   type WireOutcome,
@@ -148,9 +152,27 @@ const ROUTER_CREDENTIAL = 'x-substrat-router';
 
 /** The deployment's own fault, by kind. Thrown inside the gate, never past it. */
 class GateFault extends Error {
-  constructor(readonly fault: WireFault) {
+  constructor(
+    readonly fault: WireFault,
+    /** What the fault was made of. Not `cause`: `Error` has one of its own. */
+    readonly thrown?: WireFaultThrown,
+  ) {
     super(fault);
   }
+}
+
+/**
+ * What was thrown, as its line says it: the name, off the closed list, and Cloudflare's three flags as
+ * plain booleans. Never its message or stack, and never a name nobody listed.
+ */
+function thrownOf(error: unknown, cause?: 'timeout'): WireFaultThrown {
+  const e = (error ?? {}) as Record<string, unknown>;
+  return {
+    cause: cause ?? WIRE_FAULT_ERROR_NAMES.find((name) => name === e['name']) ?? 'other',
+    remote: e['remote'] === true,
+    retryable: e['retryable'] === true,
+    overloaded: e['overloaded'] === true,
+  };
 }
 
 /**
@@ -166,8 +188,8 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
       let cache: WireNonceCache | undefined;
       try {
         cache = reach();
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw new GateFault('nonce-store', thrownOf(error));
       }
       // `== null`: an untyped `null` says the same as `undefined`, as it did when the seam was read up front.
       if (cache == null) throw new GateFault('no-nonce-store');
@@ -176,11 +198,11 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
         return await Promise.race([
           cache.claim(nonce, until),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('the nonce store did not answer in time')), timeoutMs);
+            timer = setTimeout(() => reject(new GateFault('nonce-store', thrownOf(null, 'timeout'))), timeoutMs);
           }),
         ]);
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw error instanceof GateFault ? error : new GateFault('nonce-store', thrownOf(error));
       } finally {
         clearTimeout(timer);
       }
@@ -292,8 +314,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         /* a counter is never a failed request */
       }
     };
-    const faulted = (fault: WireFault, legacy: WireLegacyCredential) => {
-      line('fault', legacy, { fault });
+    const faulted = (fault: WireFault, legacy: WireLegacyCredential, thrown?: WireFaultThrown) => {
+      line('fault', legacy, { fault, ...thrown });
       return problem(WIRE_FAULT_BODY, 503);
     };
 
@@ -396,12 +418,14 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // the claim, so the envelope passed every other check. `dual` would have served this valid
         // legacy credential with no envelope beside it, so it does here: the fault is counted, which
         // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
-        line('fault', 'valid', { fault: 'nonce-store', ...servedAs(legacy.identity ?? claimed ?? null) });
+        line('fault', 'valid', { fault: 'nonce-store', ...error.thrown, ...servedAs(legacy.identity ?? claimed ?? null) });
         return serve(downstream, env, ctx);
       } else {
         // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
         // of the verifier in every state: the platform's failure, answered.
-        return faulted(error instanceof GateFault ? error.fault : 'verifier', legacy.credential);
+        return error instanceof GateFault
+          ? faulted(error.fault, legacy.credential, error.thrown)
+          : faulted('verifier', legacy.credential, thrownOf(error));
       }
     }
     // An envelope that passed everything else, on a call that keeps nonces with no store to keep
@@ -482,7 +506,15 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
  * the vertical as the platform's word. The one exception is the headers listed as carrying no
  * authority (RFC §5, contracts' `WIRE_UNSIGNED_HEADERS`): each is handed on, on its own kind of
  * request, when its value passes its reader's own check, and dropped otherwise. `bound` is what the
- * envelope signed besides: on a streamed call, the metadata header its marker binds.
+ * envelope signed besides: on a streamed call, the metadata header its marker binds. And a mark the
+ * signed target carries is handed on as the header its reader reads (contracts'
+ * `wireSignedTargetHeadersOf`): the queued mark of K-81, which a header alone never proves (#4732).
+ *
+ * The control plane's call keeps its envelope and signature, exactly as verified (#3466, Track B row
+ * 25): they assert nothing a reader does not verify for itself, and a scope's supervisor verifies them
+ * again, since the app's own code runs in this isolate. Without them a supervisor that holds the control
+ * plane's calls to their signature would refuse every one the envelope alone admitted. Only the
+ * platform's: a router's call (a peer invocation) is held to nothing further down, so it carries none.
  */
 function provenAs<Env>(
   request: Request,
@@ -495,6 +527,13 @@ function provenAs<Env>(
   for (const name of [...headers.keys()]) if (name.startsWith(ASSERTED_PREFIX)) headers.delete(name);
   for (const [name, value] of wireUnsignedHeadersOf(claims.kind, request.headers)) headers.set(name, value);
   for (const [name, value] of bound) headers.set(name, value);
+  for (const [name, value] of wireSignedTargetHeadersOf(claims, request.url)) headers.set(name, value);
+  if (claims.kind === 'call' && claims.iss === 'platform') {
+    for (const name of [WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER]) {
+      const value = request.headers.get(name);
+      if (value !== null) headers.set(name, value);
+    }
+  }
   const put = (name: string, value: string | null | undefined) => {
     if (value) headers.set(name, value);
   };

@@ -208,6 +208,52 @@ export interface ScopeHealthRecord {
   entitlements?: { enforced: boolean; projected: string[] };
 }
 
+/**
+ * How far one scope has migrated, measured when asked, as `GET …/scopes/:id/migration-status`
+ * answers it: the app's own migration journal against the list stored for the version the scope
+ * runs. Nothing is stored.
+ *
+ * `missing` are the list's entries the journal does not record, in the order they run. A scope
+ * migrates on its next use, so a missing entry is not by itself a failure, and a full journal does
+ * not say the scope is healthy. The answer carries no error text.
+ */
+export type ScopeMigrationStatus =
+  | {
+      known: true;
+      versionId: string;
+      /** The version's label, or null when the registry no longer has it. */
+      version: string | null;
+      applied: number;
+      total: number;
+      missing: { moduleId: string; version: string }[];
+    }
+  | { known: false; reason: ScopeMigrationUnknownReason };
+
+/**
+ * Why a scope's migrations cannot be told:
+ * - `no-deployment` — no running app resolves for the scope.
+ * - `version-unnamed` — the platform cannot name the version the app that answers runs.
+ * - `no-migration-list` — the version stores no list: pushed before lists were stored, or its
+ *   migrations exceeded what a push carries.
+ * - `app-no-answer` — the app did not answer in time.
+ * - `app-refused` — the app answered with an error, for one because it does not hold the scope.
+ */
+export type ScopeMigrationUnknownReason =
+  | 'no-deployment'
+  | 'version-unnamed'
+  | 'no-migration-list'
+  | 'app-no-answer'
+  | 'app-refused';
+
+/** One sentence for each reason, so the CLI and the console say the same thing. */
+export const SCOPE_MIGRATION_UNKNOWN_REASONS: Record<ScopeMigrationUnknownReason, string> = {
+  'no-deployment': 'no running app resolves for this scope',
+  'version-unnamed': 'the platform cannot name the version the app runs',
+  'no-migration-list': 'this version stores no migration list: an old push, or too many migrations for one push',
+  'app-no-answer': 'the app did not answer in time',
+  'app-refused': 'the app answered with an error, or with no readable journal',
+};
+
 /** What a move's refusal may ask the caller to acknowledge (#1756). */
 export interface ExportBreakAck {
   acknowledge?: { exportBreak: true };

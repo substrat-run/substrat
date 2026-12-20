@@ -18,11 +18,14 @@ import {
 import {
   DIRECTORY_LAKE_DATASETS,
   DIRECTORY_LAKE_DATASET_NAMES,
+  DIRECTORY_LAKE_ARCHIVED,
   DIRECTORY_LAKE_PROJECTED,
+  DIRECTORY_LAKE_WINDOW_DAYS,
   directoryLakeWindowStart,
   ulidFloor,
   type AuditLogFilter,
   type DirectoryLakeDataset,
+  type DirectoryLakeWindows,
   type HostAdmin,
   type ModelUsageFilter,
   type OpsFailureFilter,
@@ -53,7 +56,10 @@ import type { LakeQueryEngine } from './lake-gateway.js';
  * (`ops_failures:on,model_usage:compare`), and one it does not name is `off`.
  *
  * A data set whose lake row is a projection (the admin log, #3481) is read as `compare` under `on`:
- * its lake copy is not the whole row, so it never answers for the directory.
+ * its lake copy is not the whole row, so it never answers for the directory. Once the admin log is
+ * windowed (`DirectoryHistoryDeps.windows` names it, which only an allowed prune does,
+ * `prunableDirectoryDatasets`), the rows before its window are no longer in the directory, and `on`
+ * reads them from the lake: each as its projection, the whole row being in the sealed archive.
  *
  * **Isolation**, as `lake-gateway.ts` holds it for events: no caller supplies SQL; every value is a
  * literal from `LAKE_LITERAL`'s alphabet or refused; the data set and, for a tenant's read, the
@@ -264,6 +270,12 @@ export interface DirectoryHistoryDeps {
   report?: (line: Record<string, unknown>) => void;
   /** The lake scan's bound; `DIRECTORY_LAKE_SCAN_PAGE` rows a step, `DIRECTORY_LAKE_SCAN_PAGES` steps. */
   scan?: { page: number; pages: number };
+  /**
+   * The data sets pruned to a window of their own (the admin log's, K-70), in days: the read splits
+   * there, as the prune does. A projected data set named here is read `on` under `on`, since the
+   * directory no longer holds its rows before the window.
+   */
+  windows?: DirectoryLakeWindows;
 }
 
 /** The name #3405 shipped, kept for its callers. */
@@ -402,12 +414,13 @@ export async function readDirectoryHistory<E, F extends DirectoryHistoryFilter>(
   // #3481: a projected data set's lake row is not the whole row (`DIRECTORY_LAKE_PROJECTED`), so the
   // lake never answers for it. `on` reads it as `compare`: the directory answers, and the lake is
   // still checked for holding every row.
-  const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset);
+  const own = deps.windows?.[spec.dataset];
+  const projected = (DIRECTORY_LAKE_PROJECTED as readonly string[]).includes(spec.dataset) && own === undefined;
   const wanted = directoryLakeReadsFor(deps.mode, spec.dataset);
   const mode = wanted === 'on' && projected ? 'compare' : wanted;
   const whole = async (): Promise<DirectoryHistoryPage<E>> => ({ entries: await read(filter), resume: null });
   if (mode === 'off' || !lake) return whole();
-  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs);
+  const ws = directoryLakeWindowStart(spec.dataset, deps.nowMs, own);
   if (filter.since !== undefined && filter.since >= ws) return whole();
   const order = filter.order ?? spec.defaultOrder;
 
@@ -647,9 +660,10 @@ export async function readWholeAdminLog(deps: DirectoryHistoryDeps, filter: Audi
  *
  * Not listed, and why:
  * - `admin_log`: its lake row is a projection that leaves out the free text and the external ids in
- *   `before` and `after` (#3481), so the directory keeps the whole record and is never pruned to its
- *   window on the strength of the lake. Its history reads go through this file all the same, and
- *   `on` reads it as `compare`.
+ *   `before` and `after` (#3481), so the directory keeps the whole record until the lake holds it
+ *   whole too, in the admin archive (K-70, the owner's decision of 2026-12-08). It is allowed on its own
+ *   terms (`prunableDirectoryDatasets`'s `adminLog`). Its history reads go through this file all the
+ *   same, and `on` reads it as `compare` until its window is allowed.
  * - `access_log`: windowed on its lake copy instead (`DIRECTORY_LAKE_WINDOWED_ON_COPY`).
  */
 export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
@@ -675,23 +689,67 @@ export const DIRECTORY_LAKE_HISTORY_READ: readonly DirectoryLakeDataset[] = [
 export const DIRECTORY_LAKE_WINDOWED_ON_COPY: readonly DirectoryLakeDataset[] = ['access_log'];
 
 /**
+ * The decisions that read the admin log as their own record, not as history: each asks for the newest
+ * row of an action, or walks every row, with no `since` the window would keep. A pruned row changes
+ * what they decide, and none of them reads through `readDirectoryHistory`, so `DIRECTORY_LAKE_READS`
+ * does not reach them. While any is listed the admin log is not pruned, whatever the switches say
+ * (`prunableDirectoryDatasets`). A reader leaves the list when what it decides from has a record of its
+ * own that no window prunes, written in the same unit as its admin row.
+ *
+ * Moved to a record of their own: the down channel the newest applied fleet walk gave
+ * (`wireDownChannel`, `_substrat_wire_down_channel`), and an outside connector release's upload and
+ * approval (`outsideConnectorReleases`, `outside_connector_releases`), and whether a reaped scope was
+ * ever let into the studio (`studioAdmission`, `scope_studio_admissions`), and a store driver's deploy
+ * attestation and good rollout (`storeDriverAttestation`, `storeDriverGoodRollout`), and the fleet walk's
+ * passes the last confirming walk is judged from (`wireWalkPasses`, `wire_walk_passes`), and the row
+ * before each provision receipt (`passReceiptPrior`, `pass_receipt_priors` and `scope_reconcile_marks`),
+ * and who switched a module's system or peer authority off, which the status read takes from the switch
+ * records (`switchedOffByOf`).
+ *
+ * The readers that ask for a `since` inside the window (the sweep's dry-run check, the serving rows the
+ * wire's down channel counts, the audited-change feed and the outcome settle it drives) are not listed:
+ * the directory keeps those rows. Nor are the one-time backfills that built a table from the admin log
+ * when the table was created (the membership fences, the system and peer switch records).
+ */
+export const ADMIN_LOG_RECORD_READERS: readonly { reader: string; decides: string }[] = [
+  { reader: 'backfillScopeScriptCopies (scope-copy-backfill.ts)', decides: "each scope's provisioning, binding and serving rows, from which its copies are placed" },
+];
+
+/**
  * Of the data sets the prune switch lists, those that may be pruned now: the access log, windowed on
  * its lake copy (`DIRECTORY_LAKE_WINDOWED_ON_COPY`), and those whose history is read from the lake
  * (`DIRECTORY_LAKE_HISTORY_READ`) while reads are `on`. The rest are refused with the reason, so a
  * switch set ahead of its reader prunes nothing a console still needs. `spelledAll` says the switch
  * read `all` rather than a list: a data set windowed on its copy is then refused, since only a
  * switch that names it says its census was read.
+ *
+ * The admin log (K-70) is allowed only when all of these hold, and refused with the first that does not:
+ * the switch names it (`all` does not, as for the access log: its census is read first); its whole
+ * archive is on (`adminLog.archive`); its window has been chosen (`adminLog.windowDays`, which has no
+ * default); and its reads are `on`, so a staff read of its history turns to the lake for the rows the
+ * prune takes. And it stays refused while any decision reads it as its own record
+ * (`ADMIN_LOG_RECORD_READERS`), which today is always. The kernel then still refuses it (`not-archived`)
+ * until the archive's own backfill has walked every admin row the lake held only as a projection.
  */
 export function prunableDirectoryDatasets(
   wanted: readonly DirectoryLakeDataset[],
   setting: DirectoryLakeReadsSetting,
   spelledAll = false,
+  adminLog: { archive: boolean; windowDays: number | null } = { archive: false, windowDays: null },
 ): { allowed: DirectoryLakeDataset[]; refused: { dataset: DirectoryLakeDataset; reason: string }[] } {
   const allowed: DirectoryLakeDataset[] = [];
   const refused: { dataset: DirectoryLakeDataset; reason: string }[] = [];
   for (const dataset of wanted) {
     const reads = directoryLakeReadsFor(setting, dataset);
-    if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
+    if (dataset === DIRECTORY_LAKE_ARCHIVED) {
+      if (spelledAll) refused.push({ dataset, reason: 'the admin log is pruned only when the switch names it, after its census; all does not' });
+      else if (!adminLog.archive) refused.push({ dataset, reason: 'its whole archive is off (DIRECTORY_LAKE_ADMIN_ARCHIVE), so the lake holds only its projection (#3481)' });
+      else if (adminLog.windowDays === null) refused.push({ dataset, reason: 'no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)' });
+      else if (reads !== 'on') refused.push({ dataset, reason: `DIRECTORY_LAKE_READS is ${reads} for it, not on` });
+      else if (ADMIN_LOG_RECORD_READERS.length > 0) {
+        refused.push({ dataset, reason: `decisions still read it as their own record: ${ADMIN_LOG_RECORD_READERS.map((r) => r.reader).join('; ')}` });
+      } else allowed.push(dataset);
+    } else if (DIRECTORY_LAKE_WINDOWED_ON_COPY.includes(dataset)) {
       if (spelledAll) refused.push({ dataset, reason: 'it is windowed on its lake copy, so the switch must name it after the census; all does not' });
       else allowed.push(dataset);
     }
@@ -702,4 +760,20 @@ export function prunableDirectoryDatasets(
     else allowed.push(dataset);
   }
   return { allowed, refused };
+}
+
+/**
+ * The admin log's window, as the environment spells it (`DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`): unset,
+ * empty or `off` is no window, so nothing of the admin log is pruned. Otherwise a whole number of days,
+ * at least the window every other data set keeps (`DIRECTORY_LAKE_WINDOW_DAYS`) and at most ten years.
+ * The owner chose 35 days (2026-12-17, K-70); anything else is refused, so a typo cannot read as a window.
+ */
+export function parseDirectoryLakeAdminWindow(value: string | undefined): number | null {
+  const v = (value ?? '').trim();
+  if (v === '' || v === 'off') return null;
+  const days = /^[0-9]+$/.test(v) ? Number(v) : NaN;
+  if (!Number.isSafeInteger(days) || days < DIRECTORY_LAKE_WINDOW_DAYS || days > 3650) {
+    throw new Error(`directory lake: the admin window is a whole number of days from ${DIRECTORY_LAKE_WINDOW_DAYS} to 3650, or off; got ${v}`);
+  }
+  return days;
 }

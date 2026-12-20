@@ -109,6 +109,17 @@ export const DASHBOARD_PERM = {
    * a raise spends the team's money. A read and a raise need the same key.
    */
   modelBudget: dashboardKey('dashboard:model-budget'),
+  /**
+   * D-92 Q3: give one app's developer a time-bound read of the team's traces, and revoke it. Owner
+   * and admin only: the grant lets people outside the team see how the team's requests ran.
+   */
+  giveSupportAccess: dashboardKey('dashboard:give-support-access'),
+  /**
+   * D-92 Q3: read another team's trace under a support grant that team gave one of this team's apps.
+   * Owner and admin only (the owner's decision, 2026-12-17): what another team let the app's
+   * developer see is read by the people who answer for the app, not by everyone who runs it.
+   */
+  readSupportTraces: dashboardKey('dashboard:read-support-traces'),
 };
 
 /**
@@ -124,8 +135,8 @@ export const DASHBOARD_PERM = {
  * but cannot manage the team or replace an app's data; `viewer` is read-only.
  */
 export const MEMBER_ROLES: Record<string, PermissionKey[]> = {
-  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
-  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  owner: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
+  admin: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.manageMembers, DASHBOARD_PERM.manageIntegrations, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings, DASHBOARD_PERM.restoreAppData, DASHBOARD_PERM.readEventLake, DASHBOARD_PERM.subjectAccess, DASHBOARD_PERM.manageDeadLetters, DASHBOARD_PERM.storeSettings, DASHBOARD_PERM.modelBudget, DASHBOARD_PERM.giveSupportAccess, DASHBOARD_PERM.readSupportTraces, INVITES_PERM.send, INVITES_PERM.read, INVITES_PERM.revoke],
   // A member runs the apps, so triaging what they do wrong is theirs too; a viewer only reads.
   member: [DASHBOARD_PERM.provisionApp, DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings, DASHBOARD_PERM.manageFindings],
   viewer: [DASHBOARD_PERM.read, DASHBOARD_PERM.readFindings],
@@ -178,6 +189,14 @@ export const dashboardManifest = moduleManifest.parse({
     {
       key: 'dashboard:model-budget',
       description: 'Read an app’s daily model budget and raise it for a limited time',
+    },
+    {
+      key: 'dashboard:give-support-access',
+      description: 'Give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    },
+    {
+      key: 'dashboard:read-support-traces',
+      description: 'Read another team’s trace under a support grant that team gave one of this team’s apps',
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
@@ -631,7 +650,21 @@ function keysetPage<R>(
 
 const envKey = z.string().regex(/^[A-Z][A-Z0-9_]*$/, 'env keys are UPPER_SNAKE_CASE');
 
+// Encrypted by the worker before it enters the dashboard scope. This reserved row is
+// never part of Environment, and is needed only until activation or deletion.
+const PENDING_INSTALL = 'substrat:pending-install';
+const pendingInstallInput = z.object({ appScopeId: z.string().min(1) });
+const pendingInstallOp: OperationHandler<z.infer<typeof pendingInstallInput>, { sealed: string | null }> = async (ctx, input) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
+  return { sealed: storedEnvValue(ctx, input.appScopeId, PENDING_INSTALL) ?? null };
+};
+
+function clearPendingInstall(ctx: OperationContext, scope: string) {
+  ctx.sql.exec('DELETE FROM dashboard_app_env WHERE app_scope_id = ? AND key = ?', [scope, PENDING_INSTALL]);
+}
+
 const provisionAppInput = z.object({
+  sealedInstall: z.string().optional(),
   /** The scope id the app will run under (minted by the caller). */
   appScopeId: z.string().min(1),
   /** Which vertical this app runs — 'meridian', 'callout', … (catalog slug). */
@@ -661,6 +694,12 @@ const provisionAppOp: OperationHandler<z.infer<typeof provisionAppInput>, Dashbo
      VALUES (?, ?, ?, ?, 'provisioning', NULL, ?, ?)`,
     [id, input.appScopeId, input.verticalSlug, input.name, ctx.principal, ctx.now()],
   );
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      'INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)',
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, ctx.now()],
+    );
+  }
   if (input.modelKeys?.length) rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys ?? []);
   recordAppEvent(ctx, input.appScopeId, 'created', input.verticalSlug);
   return ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE id = ?', [id])[0]!;
@@ -714,6 +753,7 @@ const markAppActiveOp: OperationHandler<z.infer<typeof markAppActiveInput>, Dash
        provision_result = COALESCE(?, provision_result) WHERE app_scope_id = ?`,
     [input.hostname ?? null, input.provisionResult ? JSON.stringify(input.provisionResult) : null, input.appScopeId],
   );
+  clearPendingInstall(ctx, input.appScopeId);
   recordAppEvent(ctx, input.appScopeId, 'active', input.hostname ?? null);
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
     input.appScopeId,
@@ -892,6 +932,12 @@ const authorizeSubjectAccessOp = checkOnly(DASHBOARD_PERM.subjectAccess);
 
 /** Whether the caller may see an app's dead letter with content and move it (#3474). The read and the move are the plane's. */
 const authorizeDeadLettersOp = checkOnly(DASHBOARD_PERM.manageDeadLetters);
+
+/** D-92 Q3: whether the caller may give and revoke the team's support grants. The grant and its admin row are the plane's. */
+const authorizeSupportGrantsOp = checkOnly(DASHBOARD_PERM.giveSupportAccess);
+
+/** D-92 Q3: whether the caller may read another team's trace under a support grant. The grant is judged by the plane. */
+const authorizeSupportTraceReadOp = checkOnly(DASHBOARD_PERM.readSupportTraces);
 
 /** Whether the caller may read the team's lake events (#1334). The read is the plane's. */
 const authorizeEventLakeReadOp = checkOnly(DASHBOARD_PERM.readEventLake);
@@ -1085,6 +1131,7 @@ const deleteAppOp: OperationHandler<z.infer<typeof deleteAppInput>, DashboardApp
     ctx.now(),
     named,
   ]);
+  clearPendingInstall(ctx, named);
   // Only record on the transition (first delete), not on an idempotent repeat.
   if (wasLive && !wasLive.deleted_at) recordAppEvent(ctx, named, 'deleted');
   const row = ctx.sql.query<DashboardAppRow>('SELECT * FROM dashboard_apps WHERE app_scope_id = ?', [
@@ -1187,6 +1234,7 @@ function rememberModelKeys(
 }
 
 const setAppEnvInput = z.object({
+  sealedInstall: z.string().optional(),
   appScopeId: z.string().min(1),
   /**
    * The vertical's `kind: 'model'` keys, from its env-spec — required, so no caller can leave the
@@ -1215,6 +1263,15 @@ const setAppEnvOp: OperationHandler<z.infer<typeof setAppEnvInput>, { saved: num
   assertAllowed(await ctx.check(DASHBOARD_PERM.provisionApp));
   const input = setAppEnvInput.parse(raw);
   const now = ctx.now();
+  if (input.sealedInstall) {
+    ctx.sql.exec(
+      `INSERT INTO dashboard_app_env (id, app_scope_id, key, value, is_secret, updated_by, updated_at)
+       SELECT ?, ?, ?, ?, 1, ?, ? WHERE EXISTS (
+         SELECT 1 FROM dashboard_apps WHERE app_scope_id = ? AND status IN ('failed', 'provisioning') AND deleted_at IS NULL
+       ) ON CONFLICT (app_scope_id, key) DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+      [ulid(), input.appScopeId, PENDING_INSTALL, input.sealedInstall, ctx.principal, now, input.appScopeId],
+    );
+  }
   const saved: string[] = [];
   rememberModelKeys(ctx, input.appScopeId, input.modelKeys, input.embeddingKeys, input.entries);
   for (const e of input.entries) {
@@ -2060,9 +2117,17 @@ export const DASHBOARD_PERMISSIONS = [
   DASHBOARD_PERM.manageDeadLetters,
   DASHBOARD_PERM.storeSettings,
   DASHBOARD_PERM.modelBudget,
+  DASHBOARD_PERM.giveSupportAccess,
+  DASHBOARD_PERM.readSupportTraces,
 ] as const;
 
 export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
+  'dashboard/pending-install': {
+    summary: 'Read the sealed configuration for an unfinished installation',
+    permission: DASHBOARD_PERM.provisionApp,
+    input: pendingInstallInput,
+    output: z.object({ sealed: z.string().nullable() }),
+  },
   'dashboard/provision-app': {
     summary: 'Record a new app in this team, before its scope is provisioned',
     permission: DASHBOARD_PERM.provisionApp,
@@ -2162,6 +2227,16 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
   'dashboard/authorize-dead-letters': {
     summary: 'Answer whether the caller may see an app’s undelivered messages with content, and resend or discard them',
     permission: DASHBOARD_PERM.manageDeadLetters,
+    output: ok,
+  },
+  'dashboard/authorize-support-grants': {
+    summary: 'Answer whether the caller may give an app’s developer a time-bound read of the team’s traces, and revoke it',
+    permission: DASHBOARD_PERM.giveSupportAccess,
+    output: ok,
+  },
+  'dashboard/authorize-support-trace-read': {
+    summary: 'Answer whether the caller may read another team’s trace under a support grant',
+    permission: DASHBOARD_PERM.readSupportTraces,
     output: ok,
   },
   'dashboard/authorize-rewind': {
@@ -2426,6 +2501,7 @@ export const dashboardModule: ModuleRegistration = {
   manifest: dashboardManifest,
   migrations: dashboardMigrations,
   ...operationsFor(dashboardOperations)({
+    'dashboard/pending-install': pendingInstallOp,
     'dashboard/provision-app': provisionAppOp,
     'dashboard/adopt-app': adoptAppOp,
     'dashboard/mark-app-active': markAppActiveOp,
@@ -2444,6 +2520,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/authorize-restore': authorizeRestoreOp,
     'dashboard/authorize-subject-access': authorizeSubjectAccessOp,
     'dashboard/authorize-dead-letters': authorizeDeadLettersOp,
+    'dashboard/authorize-support-grants': authorizeSupportGrantsOp,
+    'dashboard/authorize-support-trace-read': authorizeSupportTraceReadOp,
     'dashboard/authorize-rewind': authorizeRewindOp,
     'dashboard/authorize-store-settings': authorizeStoreSettingsOp,
     'dashboard/authorize-model-budget': authorizeModelBudgetOp,

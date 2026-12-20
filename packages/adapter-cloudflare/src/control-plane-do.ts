@@ -4,6 +4,9 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
+  MEMBERSHIP_COPIES_DDL,
+  type MembershipCopy,
+  type MembershipCopyResult,
   MEMBERSHIP_FENCES_TABLE,
   membershipFencesTableExists,
   type MembershipChange,
@@ -13,6 +16,7 @@ import {
   ISSUE_RETENTION_DAYS,
   telemetryRetentionStatements,
   FINDINGS_DDL,
+  SUPPORT_GRANTS_DDL,
   SCOPE_STORAGE_DDL,
   retireScopeStorage,
   storageRetentionHorizon,
@@ -75,6 +79,7 @@ import {
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
+  advanceDirectoryLakeArchiveBackfill,
   advanceDirectoryLakeBackfill,
   pruneDirectoryLakeWindow,
   type DirectoryLakePruneRefusal,
@@ -82,9 +87,17 @@ import {
   readDirectoryLakeCensus,
   readDirectoryLakeCapture,
   readDirectoryOutbox,
+  ADMIN_ARCHIVE_KEYS_DDL,
+  adminArchiveKeyRecords,
+  adminArchiveOwnerOf,
+  type DirectoryOutboxReadOptions,
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeArchiveState,
+  type DirectoryLakeArchivePage,
+  type DirectoryLakeBackfillReadOptions,
+  type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
   type DirectoryLakeDataset,
@@ -94,10 +107,41 @@ import {
   type MeterDayTakeInput,
   type MeterDayTakeResult,
   CONNECT_LINKS_DDL,
+  OUTSIDE_CONNECTOR_HOLD_DDL,
+  OUTSIDE_CONNECTOR_RELEASES_DDL,
+  SCOPE_STUDIO_ADMISSIONS_DDL,
+  PASS_RECEIPT_RECORDS_DDL,
+  readPassReceiptPrior,
+  type PassReceiptPriorRecord,
+  readStudioAdmission,
+  type StudioAdmissionRecord,
+  STORE_DRIVER_DEPLOY_RECORDS_DDL,
+  WIRE_WALK_PASSES_DDL,
+  readWireWalkPasses,
+  type WireWalkPassRecord,
+  readStoreDriverAttestation,
+  readStoreDriverGoodRollout,
+  type StoreDriverAttestationRecord,
+  type StoreDriverGoodRolloutRecord,
+  ALL_ADMIN_RECORD_CATCH_UPS,
+  adminRecordCatchUpsOf,
+  readOutsideConnectorReleases,
+  type OutsideConnectorReleaseFilter,
+  type OutsideConnectorReleaseRecord,
+  beginOutsideConnectorStartIn,
+  endOutsideConnectorStartIn,
+  outsideConnectorStartsPendingIn,
+  outsideReleaseHoldersIn,
+  settleOutsideConnectorDeliveryIn,
   type ConnectLinkKeyRow,
   assertFindingPage,
   assertFindingRuleExpiry,
   createFindingRule,
+  giveSupportGrant,
+  listSupportGrants,
+  openSupportRead,
+  revokeSupportGrant,
+  type SupportGrantAudit,
   FINDING_RETENTION_DAYS,
   pruneFindings,
   listFindingRules,
@@ -120,6 +164,8 @@ import {
   PEER_BINDINGS_DDL,
   contractBindingTargetsIn,
   contractBindingsToIn,
+  withPersonalUses,
+  withPersonalUsesOfTargets,
   type ContractBindingTo,
   type ContractBindingsOfTarget,
   APP_ENVIRONMENTS_DDL,
@@ -159,6 +205,7 @@ import {
   scopesSwitchedOffFor,
   switchRecordStatesOf,
   switchRecordsOf,
+  switchedOffByOf,
   switchesBackfillSqlOf,
   switchesDdlOf,
   switchesTableExists,
@@ -167,6 +214,9 @@ import {
   VERSION_MIGRATIONS_DDL,
   VERTICAL_SCOPE_STORES_DDL,
   DEPLOYMENT_WIRE_AUTH_DDL,
+  WIRE_DOWN_CHANNEL_CATCH_UP_SQL,
+  readWireDownChannel,
+  type WireDownChannelRecord,
   deploymentWireAuthOf,
   forgetVerticalWireAuth,
   writeDeploymentWireAuth,
@@ -547,6 +597,7 @@ import {
   revokeConnectionIn,
   swapConnectorStateIn,
   tombstoneConnectionGrantsIn,
+  selectConnectorReleaseIn,
   updateConnectionSecretIn,
   type ConnectionAdminEntry,
   type ConnectionFilter,
@@ -561,6 +612,7 @@ import {
 // K-68 step 3e, the second family: a tenant's tuples and removal fences (directory-tenant-tuples.ts).
 import {
   applyMembershipIn,
+  copyMembershipIn,
   assignTenantRoleIn,
   dumpTenantTupleRows,
   listMemberRows,
@@ -656,9 +708,9 @@ import type {
   VerticalResolution,
   ErrorCode,
 } from '@substrat-run/contracts';
-import type { DependentErasure, ModelBudgetView, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
-import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
-import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput } from '@substrat-run/contracts';
+import type { DependentErasure, ModelBudgetView, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
 /**
@@ -727,6 +779,7 @@ export interface ConnectionDoRow {
   created_at: string;
   revoked_at: string | null;
   owner_scope_id: string | null;
+  release_digest: string | null;
 }
 
 /** `grantToConnection`'s directory half, as the coordinator hands it in (#2526). */
@@ -1662,7 +1715,8 @@ const DIRECTORY_DDL = `
     created_by           TEXT NOT NULL,
     created_at           TEXT NOT NULL,
     revoked_at           TEXT,
-    owner_scope_id       TEXT
+    owner_scope_id       TEXT,
+    release_digest       TEXT
   );
   -- One LIVE connection per (tenant, vertical, provider, account, owner): see the
   -- kernel's fragment. Held back by planDirectoryDdl until owner_scope_id exists; on a
@@ -1727,6 +1781,19 @@ const DIRECTORY_DDL = `
   -- A vertical's mailed connect links (connections.md §3.5.4) — kernel-owned DDL, so
   -- both adapters build the same table.
   ${CONNECT_LINKS_DDL}
+  -- #2614: the provider's hold around an outside connector release, and the release stamped on
+  -- each delivery still owed (outside-connectors.md §3) — kernel-owned DDL, as above.
+  ${OUTSIDE_CONNECTOR_HOLD_DDL}
+  -- K-70: each outside connector release's own record, caught up from its admin rows.
+  ${OUTSIDE_CONNECTOR_RELEASES_DDL}
+  -- K-70: each live scope's studio admission, caught up from its admin rows (after scopes, which its trigger reads).
+  ${SCOPE_STUDIO_ADMISSIONS_DDL}
+  -- K-70: the row before each provision receipt, and each scope's newest receipt or switch.
+  ${PASS_RECEIPT_RECORDS_DDL}
+  -- K-70: a store driver's attestations and good rollouts, caught up from their admin rows.
+  ${STORE_DRIVER_DEPLOY_RECORDS_DDL}
+  -- K-70: the fleet walk's passes the last confirming walk is judged from.
+  ${WIRE_WALK_PASSES_DDL}
   CREATE TABLE IF NOT EXISTS _substrat_identities (
     provider     TEXT NOT NULL,
     external_id  TEXT NOT NULL,
@@ -1770,9 +1837,14 @@ const DIRECTORY_DDL = `
   -- #3464: the canary every seal opens first when the host is told a mode (kernel secret-box-canary.ts).
   -- One row, sealed by the coordinator's SecretBox; this object holds only its ciphertext.
   ${SECRET_BOX_CANARY_DDL}
+  -- K-70: one key per owner of the admin log's whole archive in the lake (kernel directory-lake-archive.ts).
+  -- Wrapped by the coordinator's SecretBox; a shred keeps the row as the tombstone.
+  ${ADMIN_ARCHIVE_KEYS_DDL}
   ${IMPERSONATION_DDL}
   ${SYSTEM_SWITCHES_DDL}
   ${MEMBERSHIP_FENCES_DDL}
+  -- K-82: the position of each person's rollback copy from a scope whose roles are its own.
+  ${MEMBERSHIP_COPIES_DDL}
   ${PEER_SWITCHES_DDL}
   ${SWITCH_OWED_DDL}
   -- K-63 (#3624): erasures owed to a master's dependents, kept until each door answers.
@@ -1856,6 +1928,8 @@ const DIRECTORY_DDL = `
   CREATE INDEX IF NOT EXISTS _substrat_issues_seen ON _substrat_issues (last_seen);
   -- #1748: tenant findings and their suppress rules - kernel-owned DDL (findings.ts).
   ${FINDINGS_DDL}
+  -- D-92 Q3: support grants - kernel-owned DDL (support-grants.ts).
+  ${SUPPORT_GRANTS_DDL}
   -- The durable sweep record (#1232): one row per unit outcome per pass - a
   -- connection swept/skipped/failed, a schedule fired/skipped/failed. What makes
   -- "when was this last swept" answerable after the log line rolls off. Pruned on
@@ -2164,6 +2238,9 @@ export const REPLIED_METHODS = [
   'linkIdentity',
   // #1748: refuses an expiry outside its bounds with validation_failed.
   'createFindingRule',
+  // D-92 Q3: refuses a window out of bounds or an app with no other developer (validation_failed),
+  // an app the tenant has no scope of (not_found), and one live grant too many (conflict).
+  'giveSupportGrant',
   // #2286: refuses a scope-store binding moved to another driver with conflict, and an unreadable manifest with unavailable.
   'insertVersion',
   'verticalScopeStores',
@@ -2247,6 +2324,8 @@ export const REPLIED_METHODS = [
   'insertConnectionAndAudit',
   'updateConnectionSecretAndAudit',
   'revokeConnectionAndAudit',
+  'selectConnectorReleaseAndAudit',
+  'revokeOutsideReleaseUnlessSelected',
   'linkIdentityAndAudit',
   'unlinkIdentityAndAudit',
   'markAccessLogDrainedAndAudit',
@@ -2255,6 +2334,7 @@ export const REPLIED_METHODS = [
   'setDirectoryLakeCapture',
   'ackDirectoryOutbox',
   'advanceDirectoryLakeBackfill',
+  'advanceDirectoryLakeArchiveBackfill',
   'pruneDirectoryLakeWindow',
   'writeImpersonationAndAudit',
   'endImpersonationAndAudit',
@@ -3224,6 +3304,10 @@ export class ControlPlaneDO extends DurableObject {
         this.sql.exec(membershipFencesBackfillSql(new Date().toISOString()));
       });
     }
+    // K-70: the down channel's own record, caught up from the newest applied walk row it lacks.
+    this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+    // K-70: every record an admin row is the source of, caught up the same way.
+    for (const stmt of ALL_ADMIN_RECORD_CATCH_UPS) this.sql.exec(stmt);
     // K-70: a capture trigger held to its table as built (a column a deploy added ships from the
     // first write). Writes nothing while capture is off, or when every trigger already matches.
     ensureDirectoryLakeTriggers(doRedactionSql(this.sql));
@@ -3499,6 +3583,9 @@ export class ControlPlaneDO extends DurableObject {
     // existing row, which is a tenant-owned connection, keyed exactly as before.
     this.addColumn('_substrat_connections', 'owner_scope_id TEXT');
     this.ensureConnectionsLiveIndex();
+    // #2614: the outside connector release a connection chose. Null on every existing row, which runs
+    // the connector compiled into the platform.
+    this.addColumn('_substrat_connections', 'release_digest TEXT');
     // builder-plane.md: which tenant owns a vertical (NULL = platform-owned).
     this.addColumn('verticals', 'owner_tenant TEXT');
     // The vertical's declared env-spec (moduleManifest.envSpec) as JSON, for config forms.
@@ -4428,6 +4515,7 @@ export class ControlPlaneDO extends DurableObject {
         'orgs', // K-22 org records
         '_substrat_system_switches', // #1674: the schedule switch's record, per scope
         '_substrat_membership_fences', // #1184: the latest removal, per principal
+        '_substrat_membership_copies', // K-82: each person's rollback copy position, per scope
         '_substrat_peer_switches', // #2029: the peer switch's record, per scope
         'peer_bindings', // #1720: a tenant's explicit caller-to-target choices
         'app_environments', // D-83: the names over the tenant's pinned previews
@@ -4443,6 +4531,9 @@ export class ControlPlaneDO extends DurableObject {
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
+      // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
+      // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
+      adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
       const reaped = this.sql.exec(
         "UPDATE tenants SET status = 'reaped', deleting_at = NULL WHERE tenant_id = ?",
         tenantId,
@@ -5708,14 +5799,25 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** App contracts step 5: the live contract bindings pointing at a scope, which its provision seats. */
+  // D-89 (row 14 step 3-3): each with the contracts its caller runs a use of with personal data, read
+  // here from the versions, which the tenant's own object does not hold (`withPersonalUses`).
   contractBindingsTo(tenantId: string, targetScopeId: string): ContractBindingTo[] | Promise<ContractBindingTo[]> {
-    if (this.peersCutOver(tenantId)) return this.peerRead(tenantId, { kind: 'contractsTo', targetScopeId });
-    return this.whenLevel(tenantId, () => contractBindingsToIn(this.kernelSql, tenantId, targetScopeId));
+    if (this.peersCutOver(tenantId)) {
+      return this.peerRead<ContractBindingTo[]>(tenantId, { kind: 'contractsTo', targetScopeId }).then((rows) => withPersonalUses(this.kernelSql, rows));
+    }
+    return this.whenLevel(tenantId, () => withPersonalUses(this.kernelSql, contractBindingsToIn(this.kernelSql, tenantId, targetScopeId)));
   }
 
   /** The same for every install that holds one: what the provision reconcile compares each receipt with. */
+  /** #4795: every tenant's entitlements, from the directory's own rows (a cut-over tenant's copy included). */
+  fleetEntitlements(): (EntitlementRow & { tenant_id: string })[] {
+    return this.sql
+      .exec(`SELECT tenant_id, entitlement_key, expires_at, quota, plan, granted_at, granted_by FROM _substrat_entitlements`)
+      .toArray() as unknown as (EntitlementRow & { tenant_id: string })[];
+  }
+
   contractBindingTargets(): ContractBindingsOfTarget[] {
-    return contractBindingTargetsIn(this.kernelSql);
+    return withPersonalUsesOfTargets(this.kernelSql, contractBindingTargetsIn(this.kernelSql));
   }
 
   /** #3625 (K-64): the home scope of (tenant, app, environment), or null (kernel `homeScopeIn`). */
@@ -6695,6 +6797,23 @@ export class ControlPlaneDO extends DurableObject {
    */
   recordWireAuth(row: DeploymentWireAuth, audit?: AdminEntryInput): boolean {
     return this.writeAndAudit(() => writeDeploymentWireAuth(this.kernelSql, row), audit);
+  }
+
+  /**
+   * One pass of the fleet walk's `walkWireAuth` row, and the down channel's own record caught up from
+   * it, in one unit (K-70). Its own method: on the code before it, the host's `recordAdmin` wrote the
+   * row alone, and the next construction's catch-up moves the record.
+   */
+  recordWireWalk(audit: AdminEntryInput): void {
+    this.ctx.storage.transactionSync(() => {
+      this.recordAdmin(audit);
+      this.sql.exec(WIRE_DOWN_CHANNEL_CATCH_UP_SQL);
+    });
+  }
+
+  /** The down channel the newest applied walk pass gave, from its own record (K-70). */
+  wireDownChannel(): WireDownChannelRecord | null {
+    return readWireDownChannel(this.kernelSql);
   }
 
   /**
@@ -7694,7 +7813,7 @@ export class ControlPlaneDO extends DurableObject {
    * for a repair that failed, which is the one outcome that must keep being retried.
    */
   markScopeProvisioned(scopeId: string, versionId: string | null, retirementsFinished?: boolean, boundShapes?: string[],
-    audit?: AdminEntryInput, contracts?: string[]): void | Promise<void> {
+    audit?: AdminEntryInput, contracts?: string[], entitlements?: string[]): void | Promise<void> {
     // #2045: a scope owed a switch re-assert keeps no receipt, so the sweep reconciles it again
     // until its re-assert has settled every mark — including a mark written while this
     // reconcile ran, after its re-assert had read none.
@@ -7711,12 +7830,13 @@ export class ControlPlaneDO extends DurableObject {
         const kept = versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId) ? null : versionId;
         return this.scopeFirst<boolean>(cut, {
           kind: 'provisioned', scopeId, versionId: kept, retirementsFinished: retirementsFinished ?? null, boundShapes: boundShapes ?? null, contracts: contracts ?? null,
+          entitlements: entitlements ?? null,
           audit: (audit ?? null) as unknown as ScopeAdminEntry | null,
         });
       }).then(() => undefined), scopeId, { receipt });
     }
     if (versionId !== null && scopeOwesSwitch(this.kernelSql, scopeId)) versionId = null;
-    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts), audit);
+    this.writeAndAudit(() => markScopeProvisionedIn(this.scopeStore(), scopeId, versionId, retirementsFinished, boundShapes, null, contracts, entitlements), audit);
     return this.armingReconcile(undefined, scopeId, { receipt });
   }
 
@@ -7953,6 +8073,25 @@ export class ControlPlaneDO extends DurableObject {
     }
     return this.ctx.storage.transactionSync(() =>
       applyMembershipIn(this.tupleStore(), change, row as unknown as TupleAdminEntry, orgRow as unknown as TupleAdminEntry | undefined, reserved),
+    );
+  }
+
+  /**
+   * K-82's rollback copy as ONE DO unit — `HostAdmin.copyScopeMembership`, synchronous: the position
+   * held, each role's reservation (`reserved`, #2430), then the person's tenant-node roles set to the
+   * scope's, the position and, when a role moved, the coordinator's row with its `before`/`after`
+   * filled here. A cut-over tenant's copy is refused: its tuples are written in its object first
+   * (K-68 step 3e), and no family carries the copy table there yet, so the directory keeps it alone.
+   */
+  copyScopeMembership(copy: MembershipCopy, row: AdminEntryInput, reserved: readonly string[] = []): MembershipCopyResult {
+    const parsed = membershipCopyInput.parse(copy);
+    if (this.tuplesCutOver(parsed.tenantId)) {
+      throw new Error(
+        `the membership copy (K-82) is kept in the directory alone, and ${parsed.tenantId}'s tuples are its object's (K-68 step 3e)`,
+      );
+    }
+    return this.ctx.storage.transactionSync(() =>
+      copyMembershipIn(this.tupleStore(), parsed, row as unknown as TupleAdminEntry, reserved),
     );
   }
 
@@ -8721,6 +8860,59 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
+   * #2614 (outside-connectors.md §3, Q2): a connection's move to a release, when it is live and still
+   * holds `from`. False writes nothing, the admin row included. A cut-over tenant's moves in its object.
+   */
+  selectConnectorReleaseAndAudit(id: string, from: string | null, to: string, audit: AdminEntryInput): boolean | Promise<boolean> {
+    const cut = this.connectionCutOverTenant(id);
+    if (cut !== null) {
+      return this.connectionFirst(cut, { kind: 'selectConnectorRelease', id, from, to, audit: audit as unknown as ConnectionAdminEntry })
+        .then((r) => 'changed' in r && r.changed);
+    }
+    return this.writeAndAudit(() => selectConnectorReleaseIn({ sql: this.sql }, id, from, to), audit);
+  }
+
+  /**
+   * A normal revoke of an outside release (§3): its row, only while no live connection holds the digest,
+   * judged and written in one unit. Answers the holders, at most `max`; none is a written revoke. For a
+   * cut-over tenant this reads the directory's copy of its connections, behind by at most a write still
+   * owed: a selection that slips past it is refused at every use, since the digest has no live approval.
+   */
+  revokeOutsideReleaseUnlessSelected(provider: string, digest: string, max: number, audit: AdminEntryInput): { connections: string[]; deliveries: string[] } {
+    let holders: { connections: string[]; deliveries: string[] } = { connections: [], deliveries: [] };
+    this.writeAndAudit(() => {
+      const held = outsideReleaseHoldersIn(this.kernelSql, provider, digest, max, Date.now());
+      holders = { connections: [...held.connections], deliveries: [...held.deliveries] };
+      return holders.connections.length === 0 && holders.deliveries.length === 0;
+    }, audit);
+    return holders;
+  }
+
+  /**
+   * #2614 (outside-connectors.md §3): a start of a call into an outside release, the provider's shared
+   * hold. Its statements run in one turn with no await between them, so they commit together. Fleet
+   * machinery, unaudited, as the drain is.
+   */
+  beginOutsideConnectorStart(ask: OutsideConnectorStartAsk): OutsideConnectorStart {
+    return beginOutsideConnectorStartIn(this.kernelSql, ask, { nowMs: Date.now(), startId: ulid() });
+  }
+
+  /** #2614: a start's call returned. */
+  endOutsideConnectorStart(startId: string): void {
+    endOutsideConnectorStartIn(this.kernelSql, startId);
+  }
+
+  /** #2614: a delivery settled, and the release it was stamped with is no longer held by it. */
+  settleOutsideConnectorDelivery(key: string): void {
+    settleOutsideConnectorDeliveryIn(this.kernelSql, key);
+  }
+
+  /** #2614: what a written revoke waits for, the latest lease end of the release's starts in flight. */
+  outsideConnectorStartsPending(provider: string, digest: string): string | null {
+    return outsideConnectorStartsPendingIn(this.kernelSql, provider, digest, Date.now());
+  }
+
+  /**
    * Tombstone the connection and DELETE the sealed blob.
    *
    * The row is evidence that a grant existed (K-21); the usable credential would
@@ -9153,6 +9345,16 @@ export class ControlPlaneDO extends DurableObject {
     return [...switchRecordsOf(this.kernelSql, kind, tenantId, scopeId)];
   }
 
+  /** K-70: who switched each subject of one kind off on one scope, why and when, from the record — the status read's explanation. */
+  switchedOffByOf(
+    kind: SwitchKind,
+    tenantId: string,
+    scopeId: string,
+  ): [string, { actor: string; reason: string; at: string }][] | Promise<[string, { actor: string; reason: string; at: string }][]> {
+    if (this.switchesCutOver(tenantId)) return this.switchRead(tenantId, { kind: 'switchedOffBy', switchKind: kind, scopeId });
+    return [...switchedOffByOf(this.kernelSql, kind, tenantId, scopeId)];
+  }
+
   /** #2045: each record row's position and fence, by subject, read together — `switchRecordStatesOf`. */
   switchRecordStatesOf(
     kind: SwitchKind, tenantId: string, scopeId: string,
@@ -9412,12 +9614,20 @@ export class ControlPlaneDO extends DurableObject {
   // The writers take their admin entry as a required argument: a name an old DO does not know is
   // refused by `reply`, so none of them can be called on one that would drop the row.
 
-  setDirectoryLakeCapture(datasets: readonly DirectoryLakeDataset[], audit: AdminEntryInput): DirectoryLakeCaptureResult {
+  /** `options` last: an object on the code before it ignores it, and leaves the archive record off. */
+  setDirectoryLakeCapture(
+    datasets: readonly DirectoryLakeDataset[],
+    audit: AdminEntryInput,
+    options?: DirectoryLakeCaptureOptions,
+  ): DirectoryLakeCaptureResult {
     let result!: DirectoryLakeCaptureResult;
     this.writeAndAudit(() => {
-      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString());
-      return result.enabled.length > 0 || result.disabled.length > 0;
-    }, () => ({ ...audit, after: { enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset) } }));
+      result = setDirectoryLakeCapture(doRedactionSql(this.sql), datasets, new Date().toISOString(), options);
+      return result.enabled.length > 0 || result.disabled.length > 0 || result.archive !== undefined;
+    }, () => ({ ...audit, after: {
+      enabled: result.enabled, disabled: result.disabled, capturing: result.current.map((c) => c.dataset),
+      ...(result.archive ? { archive: result.archive } : {}),
+    } }));
     return result;
   }
 
@@ -9425,8 +9635,33 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryLakeCapture(doRedactionSql(this.sql));
   }
 
-  directoryOutbox(limit: number): DirectoryLakeRow[] {
-    return readDirectoryOutbox(doRedactionSql(this.sql), limit);
+  directoryOutbox(limit: number, options?: DirectoryOutboxReadOptions): DirectoryLakeRow[] {
+    return readDirectoryOutbox(doRedactionSql(this.sql), limit, options);
+  }
+
+  // -- K-70: the admin archive's keys. Storage only; the crypto is the coordinator's (`createSubjectKeys`).
+
+  readAdminArchiveKey(owner: string): { keyId: string | null; wrappedDek: string | null; shreddedAt: string | null } | undefined {
+    return adminArchiveKeyRecords(doRedactionSql(this.sql)).read(owner);
+  }
+
+  /** Several owners' rows at once; an owner with no row is absent. */
+  readAdminArchiveKeys(owners: readonly string[]): { owner: string; keyId: string | null; wrappedDek: string | null; shreddedAt: string | null }[] {
+    return [...adminArchiveKeyRecords(doRedactionSql(this.sql)).readMany(owners)].map(([owner, row]) => ({ owner, ...row }));
+  }
+
+  insertAdminArchiveKey(owner: string, row: { keyId: string; wrappedDek: string; createdAt: string }): void {
+    adminArchiveKeyRecords(doRedactionSql(this.sql)).insert(owner, row);
+  }
+
+  /** Destroy one owner's archive key and keep its tombstone, with its admin row in the same transaction. */
+  shredAdminArchiveKey(owner: string, at: string, audit: AdminEntryInput): { existed: boolean } {
+    let existed = false;
+    this.writeAndAudit(() => {
+      ({ existed } = adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(owner, at));
+      return true;
+    }, () => ({ ...audit, after: { owner, keyDestroyed: existed, tombstoned: true } }));
+    return { existed };
   }
 
   /** `upTo` is an object when the sink refused rows: see the host's `ackDirectoryOutbox`. */
@@ -9440,8 +9675,9 @@ export class ControlPlaneDO extends DurableObject {
     return acked;
   }
 
-  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number): DirectoryLakeBackfillPage {
-    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit);
+  /** `options` last: an object on the code before it ignores it and hands back no whole rows, which `sealAdminArchive` refuses. */
+  directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): DirectoryLakeBackfillPage {
+    return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit, options);
   }
 
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
@@ -9458,6 +9694,22 @@ export class ControlPlaneDO extends DurableObject {
       result = advanceDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, page, new Date().toISOString());
       return result.changed;
     }, () => ({ ...audit, after: { dataset, ...page } }));
+    return result.state;
+  }
+
+  /**
+   * The admin archive's own backfill mark. Its own method, never an option on the one above: an object
+   * on the code before it would ignore the option and move the capture mark instead.
+   */
+  advanceDirectoryLakeArchiveBackfill(
+    page: DirectoryLakeArchivePage,
+    audit: AdminEntryInput,
+  ): DirectoryLakeArchiveState {
+    let result!: ReturnType<typeof advanceDirectoryLakeArchiveBackfill>;
+    this.writeAndAudit(() => {
+      result = advanceDirectoryLakeArchiveBackfill(doRedactionSql(this.sql), page, new Date().toISOString());
+      return result.changed;
+    }, () => ({ ...audit, after: { ...page } }));
     return result.state;
   }
 
@@ -9640,6 +9892,39 @@ export class ControlPlaneDO extends DurableObject {
       entry.onBehalfOf == null ? null : JSON.stringify(entry.onBehalfOf),
       entry.at,
     );
+    // K-70: a row that is the source of a record of its own catches that record up in the same unit:
+    // synchronous statements with no await between them, inside whatever transaction the caller holds.
+    for (const stmt of adminRecordCatchUpsOf(entry.action)) this.sql.exec(stmt);
+  }
+
+  /** A store driver's newest attestation under one registration digest, from its own record (K-70). */
+  storeDriverAttestation(driver: string, registrationDigest: string): StoreDriverAttestationRecord | null {
+    return readStoreDriverAttestation(this.kernelSql, driver, registrationDigest);
+  }
+
+  /** The row a store driver's rollout ended good on, from its own record (K-70). */
+  storeDriverGoodRollout(driver: string, seq: number): StoreDriverGoodRolloutRecord | null {
+    return readStoreDriverGoodRollout(this.kernelSql, driver, seq);
+  }
+
+  /** The fleet walk's kept passes, newest first, from their own record (K-70). */
+  wireWalkPasses(limit: number): WireWalkPassRecord[] {
+    return readWireWalkPasses(this.kernelSql, limit);
+  }
+
+  /** A scope's newest studio admission, from its own record (K-70). */
+  studioAdmission(tenantId: string, scopeId: string): StudioAdmissionRecord | null {
+    return readStudioAdmission(this.kernelSql, tenantId, scopeId);
+  }
+
+  /** The row before a provision receipt on its install, from its own record (K-70). */
+  passReceiptPrior(tenantId: string, scopeId: string, receiptAdminId: string): PassReceiptPriorRecord | null {
+    return readPassReceiptPrior(this.kernelSql, tenantId, scopeId, receiptAdminId);
+  }
+
+  /** Outside connector releases' own records, as the filter confines them (K-70). */
+  outsideConnectorReleases(filter: OutsideConnectorReleaseFilter): OutsideConnectorReleaseRecord[] {
+    return readOutsideConnectorReleases(this.kernelSql, filter);
   }
 
   auditLog(query: AuditLogQuery): AdminLogEntry[] {
@@ -10235,7 +10520,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** #1748: a findings mutation and the audit rows it hands back, in ONE unit (`auditedFindings`). */
-  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit) => void) => R): R {
+  private audited<R>(audit: AdminEntryInput, run: (sql: RedactionSql, write: (row: FindingAudit | SupportGrantAudit) => void) => R): R {
     return this.ctx.storage.transactionSync(() => auditedFindings(this.ledgerStore(), entryOf(audit), run));
   }
 
@@ -10288,6 +10573,29 @@ export class ControlPlaneDO extends DurableObject {
       return this.ledgerFirst<FindingRuleChange | null>(tenantId, { kind: 'endFindingRule', ruleId, at, audit: entryOf(audit) }).then((c) => c ?? undefined);
     }
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
+  }
+
+  /**
+   * D-92 Q3: a tenant's support grant for one app's developer, audited in the same unit. Kept in this
+   * directory for a tenant cut over too: no ledger family carries it yet (`directory-placement.ts`).
+   */
+  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry {
+    return this.audited(audit, (sql, write) => giveSupportGrant(sql, tenantId, input, grantedBy, at, write));
+  }
+
+  /** D-92 Q3: end one of a tenant's support grants now, audited in the same unit. */
+  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry | undefined {
+    return this.audited(audit, (sql, write) => revokeSupportGrant(sql, tenantId, grantId, revokedBy, at, write));
+  }
+
+  /** D-92 Q3: a tenant's support grants, newest first. */
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): SupportGrantEntry[] {
+    return listSupportGrants(doRedactionSql(this.sql), tenantId, activeAt, limit);
+  }
+
+  /** D-92 Q3: judge one read under a support grant, and write its admin row in the same unit on a yes. */
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntryInput): SupportReadOpening {
+    return this.audited(audit, (sql, write) => openSupportRead(sql, input, now, write));
   }
 
   /** #1748: a tenant's suppress rules. */

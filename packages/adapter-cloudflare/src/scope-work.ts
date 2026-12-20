@@ -76,7 +76,7 @@ export const SCOPE_WORK_ORIGINS = {
     'redrainEvents', 'redrainCount', 'redrainCountIfHeld', 'exportedEventsRead',
   ],
   executor: [
-    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters',
+    'pendingExecutorDeliveries', 'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'executorDeadLetters', 'executorOwed',
     'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById', 'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
     'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery',
   ],
@@ -97,11 +97,11 @@ export const SCOPE_WORK_ORIGINS = {
     'switchHoldYoungestMs', 'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
   ],
   permissions: [
-    'writeTuple', 'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
+    'writeTuple', 'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
     'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld', 'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor',
     'revokeTuple', 'revokeTupleAndAuditIntent', 'setPermissionSource', 'applyProjection', 'applyProjectionReply',
     'applyJudgedProjectionReply', 'canAssignFor', 'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor',
-    'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',
+    'changeScopeRoleBoundedFor', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'reservedRoleRefusalFor', 'reservedRoleRefusalHere',
     'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere', 'reservationHere', 'reservedAmong',
     'hasSystemGrant', 'writeSystemGrant', 'writeSystemGrantAndAuditIntent', 'systemGrantsStatus', 'systemDoorState',
     'switchPeer', 'peerDoorState', 'peerCovers', 'peerGrantsStatus', 'principalHoldings', 'listConnectionGrants', 'exchangeCapability',

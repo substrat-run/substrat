@@ -1,5 +1,7 @@
 import {
   ADMISSIBLE_BINDING_TYPES,
+  permissionDigestOf,
+  UNHELD_MIGRATION_DIGEST_PREFIX,
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
@@ -48,7 +50,7 @@ import {
 // The manifest schema itself lives in @substrat-run/contracts (deploy.ts there) so the
 // CLI validates the exact shape this server parses — re-exported here so hosts keep
 // importing it from the transport package.
-export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
+export { deployManifest, delegationsOf, pushedConnectorProblems, pushedDependencyProblems, pushedDelegationProblems, pushedLandingProblems, pushedOfferProblems, pushedModuleRegistryProblems, pushedOwnerGrantProblems, pushedPermissionRegistry, pushedScopeTypeProblems, storedDeployManifest } from '@substrat-run/contracts';
 export type { DeclaredBinding, DeployManifest } from '@substrat-run/contracts';
 
 /** D-89: the model is outside the permission digest. Each widening must also reach the checkpoint. */
@@ -123,6 +125,18 @@ export interface VerticalBundle {
    * Loader it is loaded through.
    */
   supplyScopeFacet?: boolean;
+  /**
+   * Carry a supervised broker's facet (#3466, scope-facets.md §8): `platformBrokerFacetDecision` read
+   * from the bundle. The platform entry hands the facet's Text module to the broker's supervisor, which
+   * the supplied broker class forwards to; the scope facet's loader is the one it loads through.
+   */
+  supplyBrokerFacet?: boolean;
+  /**
+   * Carry an app's routes facet (25d A, scope-facets.md §9): `platformRoutesFacetDecision` read from the
+   * bundle. The platform's routes module stands in front of the app's entry and hands each routed request
+   * to the routes facet, loaded through the scope facet's Worker Loader.
+   */
+  supplyRoutesFacet?: boolean;
   /** The version REGISTRY id this bundle deploys (#1242) — injected as the
    *  `SUBSTRAT_VERSION_ID` plain-text binding so the running scope host can stamp the
    *  signals `version` dimension (#1231) on the records it writes. Optional: a caller
@@ -193,6 +207,8 @@ export class DeployUploadError extends Error {
   constructor(
     readonly upstreamStatus: number,
     message: string,
+    /** The runtime refused the script because it takes too long to start (`saysStartupTooSlow`). */
+    readonly startupTooSlow = false,
   ) {
     super(message);
     this.name = 'DeployUploadError';
@@ -314,6 +330,15 @@ export function verticalUploadBindings<B>(input: {
 }): (DeclaredBinding | B)[] {
   const plan = scopeStoreUploadPlan({ vertical: input.vertical, stores: input.manifest.scopeStores, drivers: input.drivers });
   return [...input.manifest.bindings, ...input.platformBindings, ...plan.bindings];
+}
+
+/**
+ * The permission digest a publish stores: the one its registry gives, whatever was sent beside it. A
+ * version that carries no registry gets a value no other version has, as one without its migrations
+ * does, so a promote to or over it always asks.
+ */
+export async function storedPermissionDigest(versionId: string, registry: unknown): Promise<string> {
+  return registry == null ? `${UNHELD_MIGRATION_DIGEST_PREFIX}${versionId}` : permissionDigestOf(registry);
 }
 
 /**

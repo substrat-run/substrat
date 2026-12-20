@@ -5,12 +5,14 @@
  * a change between reads, a moved serve and a read-after that differs are each caught.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT } from '@substrat-run/contracts';
 import { WIRE_AUDIENCE_VAR, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import {
   applyWireSettings,
   CONCURRENT_RETRIES,
   createWfpWireSettingsApi,
   SECRET_BINDING_TYPES,
+  UPLOAD_PROPS_BINDINGS,
   VERSION_ID_VAR,
   wireSettingsChanges,
   type ScriptBinding,
@@ -153,7 +155,15 @@ describe('applyWireSettings', () => {
       onWrite: (next) => next.filter((b) => b.name !== 'STORE_T1').map((b) => (b.name === WIRE_STATE_VAR ? { ...b, text: 'surprise-value' } : b)),
     });
     const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
-    expect(out).toEqual({ outcome: 'verify', bindings: ['STORE_T1', WIRE_STATE_VAR].sort() });
+    expect(out).toEqual({
+      outcome: 'verify',
+      bindings: ['STORE_T1', WIRE_STATE_VAR].sort(),
+      // The types say which is a binding gone and which is the same binding with another value.
+      types: [
+        { name: 'STORE_T1', expected: ['d1'], read: [] },
+        { name: WIRE_STATE_VAR, expected: ['plain_text'], read: ['plain_text'] },
+      ].sort((a, b) => a.name.localeCompare(b.name)),
+    });
     expect(JSON.stringify(out)).not.toMatch(/surprise-value|d1-id|digest-1|r1,r2/);
   });
 
@@ -183,11 +193,110 @@ describe('applyWireSettings', () => {
     expect((await applyWireSettings(older.api, SCRIPT, wanted, { apply: true, identity: { ...ID, versionId: 'V1' } })).outcome).toBe('updated');
   });
 
+  it('a read that lags the write is read again on the endpoint’s schedule: `updated` once it holds the write, `verify` if it never does', async () => {
+    /** An endpoint whose first `stale` reads after the write answer what it held before (a write that landed). */
+    const lagging = (stale: number, rereadAfterWriteMs?: readonly number[]): WireSettingsApi => {
+      const fake = fakeApi(others());
+      let before: readonly ScriptBinding[] | null = null;
+      let lagged = 0;
+      return {
+        read: async (script) => (before !== null && lagged < stale ? ((lagged += 1), before) : fake.api.read(script)),
+        write: async (script, body) => {
+          before = await fake.api.read(script);
+          await fake.api.write(script, body);
+        },
+        ...(rereadAfterWriteMs ? { rereadAfterWriteMs } : {}),
+      };
+    };
+    expect(await applyWireSettings(lagging(2, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'updated' });
+    expect(await applyWireSettings(lagging(4, [0, 0, 0]), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // Without a schedule the first read after decides, as before.
+    expect(await applyWireSettings(lagging(1), SCRIPT, wanted, { apply: true, identity: ID })).toMatchObject({ outcome: 'verify' });
+    // The hosted endpoint's own schedule.
+    expect(createWfpWireSettingsApi({ accountId: 'a', namespace: 'n', apiToken: 't' }).rereadAfterWriteMs).toEqual([1_000, 2_000, 4_000]);
+  });
+
   it('a secret dropped by the write is a verify failure too, named, its value nowhere', async () => {
     const fake = fakeApi(others(), { onWrite: (next) => next.filter((b) => b.type !== 'secret_text') });
     const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
-    expect(out).toEqual({ outcome: 'verify', bindings: ['PLATFORM_HELD'] });
+    expect(out).toEqual({ outcome: 'verify', bindings: ['PLATFORM_HELD'], types: [{ name: 'PLATFORM_HELD', expected: ['secret_text'], read: [] }] });
     expect(JSON.stringify(out)).not.toContain(SECRET_VALUE);
+  });
+});
+
+describe('applyWireSettings: a setting it owns held as a secret', () => {
+  // Written as plain text, it would replace the secret, and the read after could never be compared with it.
+  const asSecret = (): ScriptBinding[] => [...others(), { type: 'secret_text', name: WIRE_STATE_VAR, text: SECRET_VALUE }];
+
+  it('is `secret-held`, named, dry or applied, and nothing is written', async () => {
+    for (const apply of [false, true]) {
+      const fake = fakeApi(asSecret());
+      const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity: ID });
+      expect(out).toEqual({ outcome: 'secret-held', bindings: [WIRE_STATE_VAR] });
+      expect(JSON.stringify(out)).not.toContain(SECRET_VALUE);
+      expect(fake.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    }
+    // Stored as one between the two reads: caught before the write.
+    const between = fakeApi(others(), { beforeRead: (n, state) => (n === 2 ? asSecret() : state) });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'secret-held', bindings: [WIRE_STATE_VAR] });
+    expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
+  });
+});
+
+describe('applyWireSettings: the service bindings an upload gives with props', () => {
+  /** The drain door as the upload gives it: the control plane's entrypoint, the app in its props. */
+  const door: ScriptBinding = { type: 'service', name: SCOPE_PROMPTS_BINDING, service: 'substrat-control-plane', entrypoint: SCOPE_PROMPTS_ENTRYPOINT, props: { app: ID.vertical } };
+
+  it('a read showing one without its props, or without its entrypoint, is `props-unread`: nothing is written, dry or applied', async () => {
+    const { props: _props, ...noProps } = door;
+    const { props: _p, entrypoint: _e, ...bare } = door;
+    // Any entrypoint binding without props is held too: every one the platform gives carries them.
+    const other: ScriptBinding = { type: 'service', name: 'SUBSTRAT_SOMETHING_NEW', service: 'svc', entrypoint: 'Doors' };
+    for (const [binding, name] of [[noProps, SCOPE_PROMPTS_BINDING], [bare, SCOPE_PROMPTS_BINDING], [other, 'SUBSTRAT_SOMETHING_NEW']] as const) {
+      for (const apply of [false, true]) {
+        const fake = fakeApi([...others(), binding]);
+        expect(await applyWireSettings(fake.api, SCRIPT, wanted, { apply, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [name] });
+        expect(fake.calls.filter((c) => c.kind === 'write')).toEqual([]);
+      }
+    }
+    // Read so between the two reads: caught before the write.
+    const between = fakeApi([...others(), door], { beforeRead: (n, state) => (n === 2 ? [...others(), noProps] : state) });
+    expect(await applyWireSettings(between.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'props-unread', bindings: [SCOPE_PROMPTS_BINDING] });
+    expect(between.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    // A script whose settings already match is current: nothing would be written, so nothing is refused.
+    const current = fakeApi([...others(), noProps, ...asBindings(wanted)]);
+    expect(await applyWireSettings(current.api, SCRIPT, wanted, { apply: true, identity: ID })).toEqual({ outcome: 'unchanged' });
+    expect(current.calls.filter((c) => c.kind === 'write')).toEqual([]);
+    // A service binding with no entrypoint carries no props, and is written back as read.
+    const plain = fakeApi([...others(), { type: 'service', name: 'OWN', service: 'own-worker' }]);
+    expect((await applyWireSettings(plain.api, SCRIPT, wanted, { apply: true, identity: ID })).outcome).toBe('updated');
+  });
+
+  it('a write that loses their props is a verify failure, naming them', async () => {
+    const strip = (next: ScriptBinding[]) => next.map((b) => (b.type === 'service' ? Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'props')) : b) as ScriptBinding);
+    const fake = fakeApi([...others(), door], { onWrite: strip });
+    const out = await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID });
+    expect(out).toMatchObject({ outcome: 'verify', bindings: [SCOPE_PROMPTS_BINDING] });
+  });
+
+  it('a round trip brings back every binding exactly, each the upload gives with props among them; only the owned settings change', async () => {
+    const given: ScriptBinding[] = [
+      ...others(),
+      ...[...UPLOAD_PROPS_BINDINGS].map(([name, entrypoint]) => ({ type: 'service', name, service: 'substrat-control-plane', entrypoint, props: { app: ID.vertical, version: 'V1', hosts: ['a.example'] } })),
+      { type: 'service', name: 'OWN', service: 'own-worker' },
+      { type: 'kv_namespace', name: 'KV', namespace_id: 'kv-id' },
+      { type: 'r2_bucket', name: 'FILES', bucket_name: 'files' },
+      { type: 'pipelines', name: 'SUBSTRAT_OUTBOX_LAKE', stream: 'stream-id' },
+      { type: 'queue', name: 'Q', queue_name: 'q' },
+      { type: 'analytics_engine', name: 'AE', dataset: 'ds' },
+      { type: 'json', name: 'CONFIG', json: { nested: { list: [1, 2] } } },
+      { type: 'secret_key', name: 'KEY_HELD', algorithm: { name: 'HMAC' }, usages: ['sign'] },
+    ];
+    const fake = fakeApi([...given, ...asBindings(wanted).map((b) => ({ ...b, text: 'old' }))]);
+    expect((await applyWireSettings(fake.api, SCRIPT, wanted, { apply: true, identity: ID })).outcome).toBe('updated');
+    const key = (b: ScriptBinding) => JSON.stringify(Object.entries(b).sort(([a], [b2]) => a.localeCompare(b2)));
+    expect(new Set(fake.state().map(key))).toEqual(new Set([...given, ...asBindings(wanted)].map(key)));
+    expect(fake.state()).toHaveLength(given.length + wanted.length);
   });
 });
 

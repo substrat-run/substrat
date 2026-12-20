@@ -143,6 +143,19 @@ export const LOGGED_OUT_PATH = '/api/auth/logged-out';
 export const LOGOUT_RETURN_COOKIE = 'sb_oidc_return';
 /** Long enough for the issuer's confirmation page when there is no `id_token_hint`. */
 export const LOGOUT_RETURN_MAXAGE = 60 * 10;
+/**
+ * Set by the logout route, cleared by the callback: somebody signed out here a moment ago.
+ * While it stands, a sign-in that names no `prompt` of its own asks the issuer for one
+ * (`beginLogin`'s `signedOut`), because a session further up (the issuer's after a local
+ * logout, Google's or GitHub's behind it after a federated one) would otherwise sign the same
+ * person straight back in, and the sign-out would look like it never happened.
+ *
+ * The one cookie here a page may read: an app that starts sign-in by itself when nobody is
+ * signed in has to know not to. It says nothing about who was signed in. A cookie rather than
+ * a query string, because the issuer matches the post-logout URL exactly.
+ */
+export const SIGNED_OUT_COOKIE = 'sb_signed_out';
+export const SIGNED_OUT_MAXAGE = 60 * 10;
 /** Session lifetime; the flow (login round-trip) is deliberately short. */
 export const SESSION_MAXAGE = 60 * 60 * 24 * 7; // 7 days
 export const FLOW_MAXAGE = 60 * 10; // 10 minutes
@@ -195,6 +208,26 @@ export function forwardedPrompt(value: string | null | undefined): 'login' | 'se
 }
 
 /**
+ * The `prompt` for a sign-in that follows a sign-out: the account chooser, or `login` from an
+ * issuer that lists its values and does not list that one. An issuer listing neither is asked for
+ * nothing, since OIDC Core lets it refuse a value it does not support.
+ */
+function promptAfterSignOut(d: Discovery): 'select_account' | 'login' | undefined {
+  if (!Array.isArray(d.prompt_values_supported)) return 'select_account';
+  return (['select_account', 'login'] as const).find((value) => promptSupported(d, value));
+}
+
+/**
+ * Does a callback leave `SIGNED_OUT_COOKIE` standing? Only when the person backed out
+ * (`access_denied`): the next attempt should ask again. A sign-in that finished is past it, and
+ * any other failure may be the issuer refusing the very prompt the marker adds, which would
+ * refuse every retry the same way until the cookie lapsed.
+ */
+export function keepsSignedOutMarker(callback: URL): boolean {
+  return callback.searchParams.get('error') === 'access_denied';
+}
+
+/**
  * Begin login: the authorize-endpoint URL to redirect to, and the signed flow
  * cookie value that carries PKCE verifier + state + nonce across the round-trip.
  */
@@ -213,6 +246,12 @@ export async function beginLogin(
      * way, which asks the same of an issuer that reads that instead and is ignored by the rest.
      */
     prompt?: 'login' | 'select_account' | 'create';
+    /**
+     * This sign-in follows a sign-out (`SIGNED_OUT_COOKIE`). With no `prompt` of the caller's own
+     * the issuer is asked which account, so a session it or its upstream still holds does not
+     * answer for the person.
+     */
+    signedOut?: boolean;
     idp?: Idp;
     /**
      * Also ask for a refresh token (`offline_access`), for a caller that keeps one server-side
@@ -262,7 +301,8 @@ export async function beginLogin(
   // `prompt=login` forces re-authentication even when the IdP holds a live SSO
   // session — the "sign in as a different account" escape hatch (the IdP session
   // otherwise silently re-authenticates the old user, and no typed email can win).
-  if (opts.prompt && (opts.prompt !== 'create' || promptSupported(d, 'create'))) u.searchParams.set('prompt', opts.prompt);
+  const prompt = opts.prompt ?? (opts.signedOut ? promptAfterSignOut(d) : undefined);
+  if (prompt && (prompt !== 'create' || promptSupported(d, 'create'))) u.searchParams.set('prompt', prompt);
   return { location: u.toString(), flow };
 }
 
@@ -707,6 +747,7 @@ export function mountOidcRoutes<B extends OidcEnv>(app: Hono<{ Bindings: B }>, o
       loginHint: c.req.query('login_hint') || undefined,
       screenHint: screen === 'signup' || screen === 'login' ? screen : undefined,
       prompt: forwardedPrompt(prompt),
+      signedOut: getCookie(c, SIGNED_OUT_COOKIE) !== undefined,
       idp,
     });
     setCookie(c, FLOW_COOKIE, flow, cookieOpts(origin, FLOW_MAXAGE));
@@ -717,6 +758,9 @@ export function mountOidcRoutes<B extends OidcEnv>(app: Hono<{ Bindings: B }>, o
     const origin = new URL(c.req.url).origin;
     const flow = getCookie(c, FLOW_COOKIE);
     deleteCookie(c, FLOW_COOKIE, { path: '/' });
+    if (getCookie(c, SIGNED_OUT_COOKIE) !== undefined && !keepsSignedOutMarker(new URL(c.req.url))) {
+      deleteCookie(c, SIGNED_OUT_COOKIE, { path: '/' });
+    }
     try {
       const { session, returnTo, idToken } = await completeLogin(c.env, origin, new URL(c.req.url), flow);
       setCookie(c, SESSION_COOKIE, session, cookieOpts(origin, SESSION_MAXAGE));
@@ -752,13 +796,13 @@ export function mountOidcRoutes<B extends OidcEnv>(app: Hono<{ Bindings: B }>, o
     const idTokenHint = getCookie(c, LOGOUT_HINT_COOKIE);
     deleteCookie(c, SESSION_COOKIE, { path: '/' });
     deleteCookie(c, LOGOUT_HINT_COOKIE, { path: LOGOUT_PATH });
+    setCookie(c, SIGNED_OUT_COOKIE, '1', { ...cookieOpts(new URL(c.req.url).origin, SIGNED_OUT_MAXAGE), httpOnly: false });
     // A same-origin `returnTo` lets a "sign out and use another account" flow land
     // back where it started (e.g. an invite link) so the next login is scoped to it.
     const local = safePath(c.req.query('returnTo')) ?? onSuccess;
-    // `?federated` also ends the IdP's own SSO session (RP-initiated logout) — without
-    // it the IdP cookie silently signs the same user straight back in, so "use another
-    // account" never works. Opt-in per link: a plain logout stays local (other apps on
-    // the shared IdP session keep theirs). Requires the origin to be registered as an
+    // `?federated` also ends the IdP's own SSO session (RP-initiated logout). Opt-in per
+    // link: a plain logout stays local (other apps on the shared IdP session keep theirs),
+    // and the next sign-in here asks which account either way (`SIGNED_OUT_COOKIE`). Requires the origin to be registered as an
     // allowed logout URL on the IdP client; discovery failure falls back to local.
     if (c.req.query('federated') !== undefined) {
       const origin = new URL(c.req.url).origin;

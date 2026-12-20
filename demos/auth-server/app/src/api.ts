@@ -65,18 +65,6 @@ export async function setupState(): Promise<IssuerState> {
   // boundary-lint-end R14
 }
 
-/** Create the first administrator (only possible while there are no users). */
-export async function createFirstAdmin(body: { email: string; password: string; name: string }): Promise<void> {
-  // boundary-lint-allow R14 an issuer route; auth-server has no app model to generate a client from
-  const res = await fetch('/api/setup', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  // boundary-lint-end R14
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? 'setup failed');
-}
-
 /**
  * The current session (subject + role), or null for nobody signed in.
  *
@@ -1016,6 +1004,8 @@ export interface RegisteredClient {
    * has is the theme and the sign-in methods THIS screen is drawn with.
    */
   builtin?: boolean;
+  /** Nobody can sign in here: its sign-in policy accepts no method this issuer offers now. */
+  no_sign_in_method?: boolean;
 }
 
 /** The editable half of a relying party — what the new/edit form collects. */

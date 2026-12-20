@@ -26,7 +26,7 @@ import {
   type RoleDefinition,
   type ScopeId,
 } from '@substrat-run/contracts';
-import { capabilityTokenHash, ulid, UNSAFE_allowAllChecker, webCryptoSecretBox } from '@substrat-run/kernel';
+import { capabilityTokenHash, membershipCopiesOwed, membershipCopyExecutorId, registerMembershipExecutor, ulid, UNSAFE_allowAllChecker, webCryptoSecretBox, type ExecutorOutcome } from '@substrat-run/kernel';
 import {
   atomicContractSuite,
   capabilityContractSuite,
@@ -43,8 +43,12 @@ import {
   connectLinkContractSuite,
   causedByContractSuite,
   scopeCausedByContractSuite,
+  INVITEFIX_A,
   membershipExecutorContractSuite,
+  membershipFixtureMod,
+  scopeMembershipContractSuite,
   findingsContractSuite,
+  supportGrantContractSuite,
   scopeStoreContractSuite,
   storeProofContractSuite,
   findingsAtomicContractSuite,
@@ -905,6 +909,15 @@ findingsContractSuite('adapter-cloudflare', async () => {
   return { host, cleanup: async () => host.close() };
 });
 
+supportGrantContractSuite('adapter-cloudflare', async () => {
+  const host = new CloudflareScopeHost({
+    scope: env.SCOPE,
+    controlPlane: env.CONTROL_PLANE,
+    checker: UNSAFE_allowAllChecker,
+  });
+  return { host, cleanup: async () => host.close() };
+});
+
 // #1748: the evidence, the finding and the audit row commit together — the DO's own unit is
 // what holds it here. The faults are triggers on the directory singleton the host talks to.
 findingsAtomicContractSuite(
@@ -1040,6 +1053,123 @@ membershipExecutorContractSuite('adapter-cloudflare', async () => {
     secretBox: webCryptoSecretBox('test-key', new Uint8Array(32).fill(7)),
   });
   return { host, cleanup: async () => host.close() };
+});
+
+// K-82: every scope-role door's write recorded at a scope whose roles are its own (its class reads the
+// declaration from env), and nothing recorded through the same doors on the ordinary class.
+scopeMembershipContractSuite('adapter-cloudflare', async ({ ownRoles }) => {
+  const host = new CloudflareScopeHost({ scope: ownRoles ? env.OWN_ROLES_SCOPE : env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
+  return { host, cleanup: async () => host.close() };
+});
+
+// K-82, #1343 step 3: the switch rolling out. The worker already says the scope's roles are its own, the
+// scope's object does not yet (or no longer), which is what a deploy that moves the switch looks like.
+describe('a worker and a scope object on either side of the own-roles switch (K-82)', () => {
+  it('keeps an accepted invite and a removal for a retry, which lands at the level of the host that retries it', async () => {
+    const staff = platformActorId.parse(ulid());
+    const [t, s, org] = [tenantId.parse(ulid()), scopeId.parse(ulid()), orgId.parse(ulid())];
+    const [alice, joe] = [principalId.parse(ulid()), principalId.parse(ulid())];
+    const hostAt = (ownRoles: boolean) => {
+      const h = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles });
+      h.registerModule(membershipFixtureMod);
+      const retry = { baseDelayMs: 0 };
+      registerMembershipExecutor(h, ownRoles ? { actor: staff, level: 'scope', copy: true, retry } : { actor: staff, takeScopeSeats: true, retry });
+      return h;
+    };
+    const [ahead, settled] = [hostAt(true), hostAt(false)];
+    await settled.admin.createTenant(staff, { id: t, slug: `switching-${t.toLowerCase()}`, name: 'Switching' });
+    await settled.admin.grantEntitlement(staff, t, 'invitefix');
+    await settled.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'invitefix-vertical' });
+    await settled.admin.activateScope(staff, t, s);
+    await settled.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
+    // As the conversion leaves a member: the role at the tenant node and in the scope.
+    for (const scope of [null, s]) await settled.admin.assignRole(staff, { principalId: alice, roleKey: 'member', node: { tenantId: t, scopeId: scope } });
+
+    const ask = async (as: typeof alice, operation: string, input: unknown) => {
+      const outcomes: ExecutorOutcome[] = [];
+      await (await ahead.getScope(as, t, s)).invoke(operation, input, { onExecutorOutcomes: (o) => outcomes.push(...o) });
+      return outcomes.map((o) => o.outcome);
+    };
+    const holds = async () =>
+      ((await (await settled.getScope(joe, t, s)).invoke('invitefix/probe', { permission: INVITEFIX_A })) as { allowed: boolean }).allowed;
+    const settle = async () => {
+      await new Promise((r) => setTimeout(r, 10));
+      await settled.drainDue(t, s);
+    };
+
+    const invite = { invitationId: ulid(), orgId: org, roleKey: 'member' };
+    await ask(alice, 'invitefix/send', invite);
+    expect(await ask(joe, 'invitefix/accept', invite)).toEqual(['retrying']);
+    await settle();
+    expect(await holds()).toBe(true);
+
+    expect(await ask(alice, 'invitefix/remove', { principal: joe, orgId: org, roleKey: 'member' })).toEqual(['retrying']);
+    await settle();
+    expect(await holds()).toBe(false);
+    expect(await settled.executorDeadLetters(t, s)).toEqual([]);
+  });
+});
+
+// K-82: a rollback copy that ran out of attempts, put back by a person (`retryExecutorDeliveryLocal`).
+describe('a dead rollback copy, re-driven (K-82)', () => {
+  it("copies the person's roles as the scope has them when it runs, and changes nothing after a newer copy", async () => {
+    const staff = platformActorId.parse(ulid());
+    const [t, s] = [tenantId.parse(ulid()), scopeId.parse(ulid())];
+    const [joe, kim] = [principalId.parse(ulid()), principalId.parse(ulid())];
+    const copy = membershipCopyExecutorId();
+    let down = true;
+    const host = new CloudflareScopeHost({ scope: env.OWN_ROLES_SCOPE, controlPlane: env.CONTROL_PLANE, ownRoles: true });
+    host.registerModule(membershipFixtureMod);
+    // One attempt, so a copy made while the directory is down is dead at once.
+    registerMembershipExecutor(
+      new Proxy(host, {
+        get: (h, key) => {
+          if (key === 'registerExecutor') {
+            return (...[id, type, handler, retry]: Parameters<typeof host.registerExecutor>) =>
+              h.registerExecutor(id, type, async (admin, event, scope) => {
+                if (id === copy && down) throw new Error('directory unavailable');
+                return handler(admin, event, scope);
+              }, retry);
+          }
+          const v = Reflect.get(h, key) as unknown;
+          return typeof v === 'function' ? (v as (...a: unknown[]) => unknown).bind(h) : v;
+        },
+      }),
+      { actor: staff, level: 'scope', copy: true, retry: { maxAttempts: 1, baseDelayMs: 0 } },
+    );
+    await host.admin.createTenant(staff, { id: t, slug: `dead-copy-${t.toLowerCase()}`, name: 'Dead copy' });
+    await host.admin.grantEntitlement(staff, t, 'invitefix');
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'invitefix-vertical' });
+    await host.admin.activateScope(staff, t, s);
+    await host.admin.defineRole(staff, t, { key: 'member', permissions: [INVITEFIX_A], source: 'vertical' });
+
+    const seat = (who: typeof joe) => ({ principalId: who, roleKey: 'member', node: { tenantId: t, scopeId: s } });
+    const owed = () => membershipCopiesOwed(host, t, s);
+    const copied = async (who: typeof joe) =>
+      (await host.admin.auditLog(staff, { tenantId: t, action: 'copyScopeMembership' }))
+        .map((r) => r.after as { principal: string; roles: string[] })
+        .filter((r) => r.principal === who)
+        .map((r) => r.roles);
+
+    for (const who of [joe, kim]) await host.admin.assignRole(staff, seat(who));
+    await host.drainDue(t, s);
+    const dead = await owed();
+    expect(dead).toEqual([1, 2].map(() => ({ eventId: expect.any(String), attempts: 1, error: expect.stringMatching(/directory unavailable/), nextAttemptAt: null })));
+
+    // The directory is back, and joe is removed: that copy lands, and his dead one is older than it.
+    down = false;
+    await host.admin.unassignRole(staff, seat(joe));
+    await host.drainDue(t, s);
+    expect((await owed()).map((o) => o.eventId)).toEqual(dead.map((o) => o.eventId));
+    const joes = await copied(joe);
+
+    for (const { eventId } of dead) expect(await host.retryExecutorDeliveryLocal(t, s, eventId, copy)).toBe(true);
+    await host.drainDue(t, s);
+    expect(await owed()).toEqual([]);
+    expect(await copied(kim)).toEqual([['member']]);
+    expect(await copied(joe)).toEqual(joes);
+    expect(joes.flat()).toEqual([]);
+  });
 });
 
 // #2430: the role doors and the declared module list, on the default tuple checker. The ScopeDO's

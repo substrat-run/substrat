@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1874,13 +1875,9 @@ describe('the release routes: a person stores, approves and rolls out a release 
       await publish(app, 2);
       // It reads the registration the current release was rolled out under, finds this one, and
       // reads no attestation: with attestations unreadable, it still moves.
-      const read = host.admin.auditLog.bind(host.admin);
-      const spy = vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
-        if (filter?.action === 'rebuildStoreDriver') throw new Error('directory unavailable');
-        return read(actor, filter);
-      });
+      const spy = vi.spyOn(host.admin, 'storeDriverAttestation').mockRejectedValue(new Error('directory unavailable'));
       expect((await roll(2)).status).toBe(200);
-      expect(spy.mock.calls.map(([, filter]) => filter?.action)).not.toContain('rebuildStoreDriver');
+      expect(spy).not.toHaveBeenCalled();
       spy.mockRestore();
     });
 
@@ -1933,16 +1930,13 @@ describe('the release routes: a person stores, approves and rolls out a release 
       expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: null });
       await attestUnder(LIFTED);
       expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'basisChanged', attestation: { actor: person } });
-      const read = host.admin.auditLog.bind(host.admin);
-      const hide = (actions: string[]) =>
-        vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) =>
-          [filter?.action ?? []].flat().some((a) => actions.includes(a)) ? [] : read(actor, filter));
-      let spy = hide(['rollOutStoreDriver']);
+      // A record that holds no row: the good rollout's, then the attestation's too.
+      const rollouts = vi.spyOn(host.admin, 'storeDriverGoodRollout').mockResolvedValue(null);
       expect(await agree(onB, 3)).toMatchObject({ judged: true, reason: 'notFound', attestation: { actor: person } });
-      spy.mockRestore();
-      spy = hide(['rollOutStoreDriver', 'rebuildStoreDriver']);
+      const attestations = vi.spyOn(host.admin, 'storeDriverAttestation').mockResolvedValue(null);
       expect(await agree(onB, 2)).toMatchObject({ judged: true, reason: 'notFound', attestation: null });
-      spy.mockRestore();
+      rollouts.mockRestore();
+      attestations.mockRestore();
     });
 
     it('judges a rollout whose last good rollout is not among the rows it reads (fails closed)', async () => {
@@ -1951,32 +1945,47 @@ describe('the release routes: a person stores, approves and rolls out a release 
       await attestUnder(registration);
       expect((await rollTo(app, 2)).status).toBe(200);
       await publish(app, 3);
-      const read = host.admin.auditLog.bind(host.admin);
-      const hide = (actions: string[]) =>
-        vi.spyOn(host.admin, 'auditLog').mockImplementation(async (actor, filter) => {
-          const asked = [filter?.action ?? []].flat();
-          return asked.some((a) => actions.includes(a)) ? [] : read(actor, filter);
-        });
       // Attestations hidden, the rollout row found: not judged.
-      let spy = hide(['rebuildStoreDriver']);
+      const attestations = vi.spyOn(host.admin, 'storeDriverAttestation').mockResolvedValue(null);
       expect((await rollTo(app, 3)).status).toBe(200);
-      spy.mockRestore();
-      // The rollout rows hidden too: judged, and with no attestation in sight, refused.
-      spy = hide(['rebuildStoreDriver', 'rollOutStoreDriver']);
+      // The good rollout's record hidden too: judged, and with no attestation in sight, refused.
+      const rollouts = vi.spyOn(host.admin, 'storeDriverGoodRollout').mockResolvedValue(null);
       expect((await rollTo(app, 2)).status).toBe(409);
-      spy.mockRestore();
+      attestations.mockRestore();
+      rollouts.mockRestore();
     });
 
-    it('reads attestations newest first within its bound, and refuses (503) a log it cannot read', async () => {
-      const find = (scan?: number) => findStoreDriverDeployAttestation({ admin: host.admin, actor: person, registration, ...(scan === undefined ? {} : { scan }) });
+    it('reads the newest attestation from its own record, however many runs followed it, and refuses (503) a record it cannot read', async () => {
+      const find = (newerThan?: string) => findStoreDriverDeployAttestation({ admin: host.admin, actor: person, registration, ...(newerThan === undefined ? {} : { newerThan }) });
       const registrationDigest = await storeDriverRegistrationDigest(registration);
       await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [], deployFinished: true, registrationDigest });
+      const [attested] = await host.admin.auditLog(person, { action: 'rebuildStoreDriver', order: 'desc', limit: 1 });
       for (let i = 0; i < 3; i++) await host.admin.recordStoreDriverRebuildRun(person, { driver: 'graph', outcome: 'done', walked: [], uploaded: [] });
-      expect(await find(3)).toBeUndefined();
-      expect(await find(4)).toMatchObject({ actor: person, registrationDigest });
-      expect(await find()).toMatchObject({ actor: person });
-      const broken = { ...host.admin, auditLog: async () => { throw new Error('directory unavailable'); } } as typeof host.admin;
+      expect(await find()).toEqual({ actor: person, at: attested!.at, registrationDigest });
+      // Only an attestation written after `newerThan` counts.
+      expect(await find(attested!.id)).toBeUndefined();
+      const broken = { ...host.admin, storeDriverAttestation: async () => { throw new Error('directory unavailable'); } } as typeof host.admin;
       await expect(findStoreDriverDeployAttestation({ admin: broken, actor: person, registration })).rejects.toMatchObject({ status: 503 });
+      const { storeDriverAttestation: _absent, ...without } = host.admin;
+      await expect(findStoreDriverDeployAttestation({ admin: without as typeof host.admin, actor: person, registration })).rejects.toMatchObject({ status: 501 });
+    });
+
+    it('keeps the gate where it was once the admin log no longer holds the attestation or the good rollout (K-70)', async () => {
+      const app = appWith(asPerson);
+      await publish(app, 2);
+      await publish(app, 3);
+      await attestUnder(registration);
+      expect((await rollTo(app, 2)).status).toBe(200);
+      const before = await (await call(app, 'GET', '/store-drivers/graph', person)).json();
+      // The window prunes the rows the gate used to read; the records keep what it needs.
+      const directory = new Database(join(dir, '_directory.sqlite'));
+      const pruned = directory.prepare(`DELETE FROM _substrat_admin_log WHERE action IN ('rebuildStoreDriver', 'rollOutStoreDriver', 'rollBackStoreDriver')`).run();
+      directory.close();
+      expect(pruned.changes).toBeGreaterThan(0);
+      expect(await host.admin.auditLog(person, { action: ['rebuildStoreDriver', 'rollOutStoreDriver'] })).toEqual([]);
+      expect(await (await call(app, 'GET', '/store-drivers/graph', person)).json()).toEqual(before);
+      expect((await rollTo(app, 3)).status).toBe(200);
+      expect(moves).toEqual(['va:2', 'va:3']);
     });
   });
 

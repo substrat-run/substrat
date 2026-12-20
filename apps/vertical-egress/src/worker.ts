@@ -110,11 +110,12 @@ import {
   RELAY_CALLER_HEADER,
   substratError,
   toProblem,
+  typedHostRefusal,
   type ErrorCode,
   type Problem,
   type StoreResponse,
 } from '@substrat-run/contracts';
-import { inject, injectionReference, type InjectionEnv } from './credential-injection.js';
+import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
@@ -156,6 +157,12 @@ export interface OutboundPolicy {
    * the control plane, which alone can open it.
    */
   candidate?: string;
+  /**
+   * #4846: the host of the address one connection's customer typed in, on the dispatch made for that
+   * connection alone. Admitted beside `hosts` by `typedHostRefusal` and metered as `connection`.
+   * Absent (a router that predates it, and every other dispatch): nothing changes.
+   */
+  connectionHost?: string;
   calls?: string[] | null;
   /** Scope stores the dispatched version declares (#2207). Absent refuses a store call. */
   stores?: { binding: string; driver: string }[] | null;
@@ -255,6 +262,12 @@ export interface Env extends InjectionEnv {
    * makes, inverted, because a missing var must never silently widen a policy.
    */
   PLATFORM_CP_URL?: string;
+  /**
+   * #4846: every domain of the platform's own, comma-separated, which a typed address may never name.
+   * Wider than `PLATFORM_BASE_DOMAINS`, which says what the router serves: the console's domain is the
+   * platform's too. Unset or empty: no typed address is reached at all.
+   */
+  SUBSTRAT_PLATFORM_DOMAINS?: string;
   /**
    * The per-dispatch outbound policy (#303, D-46) — NOT a deploy-time var: the router sets
    * it on every `DISPATCH.get(…, { outbound: { OUTBOUND_POLICY } })`, and the dispatch
@@ -488,13 +501,33 @@ function credentialRefused(env: Env, hostname: string, problem: Problem): Respon
 
 /** Resolve, check the binding, inject, send (#3476). Only reached with injection on and a declared host. */
 async function injectAndSend(request: Request, hostname: string, reference: string, env: Env): Promise<Response> {
-  const injected = await inject(request, hostname, reference, env.OUTBOUND_POLICY, env);
+  const injected = await inject(request, hostname, reference, resolutionCallerOf(env.OUTBOUND_POLICY), env);
   if (!injected.ok) {
     const problem = 'code' in injected ? byCode(injected.code, injected.detail) : problemForStatus(injected.status, injected.detail);
     return credentialRefused(env, hostname, problem);
   }
   meter(env, hostname, 'injected');
   return passThrough((r) => fetch(r), injected.request, hostname, env);
+}
+
+/**
+ * A request to the address this call's customer typed in (#4846), sent or refused by the rule that
+ * judged it when it was saved. The host came with this one dispatch, so nothing here outlives the
+ * call. A redirect goes back to the app like any other, and its next hop is judged as a new request.
+ * No credential is injected: a field's binding names hosts the version declares (D-81), never this one.
+ */
+async function typedHost(request: Request, hostname: string, policy: OutboundPolicy, reference: string | null, env: Env): Promise<Response> {
+  const refusal = typedHostRefusal(new URL(request.url), parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS));
+  if (refusal !== null) return outboundRefused(env, 'refused', hostname, policy.slug, `${refusal} (#4846).`);
+  if (reference !== null) {
+    return credentialRefused(
+      env,
+      hostname,
+      byCode('forbidden', `a credential is injected only into a call to a host the version declares, and '${hostname}' is the address this connection's customer typed in (#4846)`),
+    );
+  }
+  meter(env, hostname, 'connection');
+  return passThrough((r) => fetch(r), request, hostname, env);
 }
 
 /** Whether this request is to be judged as a public read (D-86): the switch on, and the version declares one. */
@@ -712,8 +745,9 @@ type StoreCallOutcome =
  *  and was refused it (#3476); both only with `CREDENTIAL_INJECTION=on`. `budget` is a public read
  *  refused because its (tenant, app) used today's budget (D-86); `unbudgeted` one refused because no
  *  budget could count it (none bound, no app named, or the budget unreachable or answering no
- *  verdict), so a failure is never read as a spent budget. */
-type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted';
+ *  verdict), so a failure is never read as a spent budget. `connection` is a request to the address
+ *  the customer of the call's one connection typed in (#4846). */
+type Verdict = 'platform' | 'relay' | 'allowed' | 'unenforced' | 'refused' | 'peer' | 'mcp-line' | 'store' | 'inert' | 'injected' | 'credential' | 'public-read' | 'capped' | 'budget' | 'unbudgeted' | 'connection';
 
 /** One datapoint per decision — append-only shape, like the router's request meter:
  *  index [slug]; blobs [hostname, verdict, tenant]. A `redirect` is not a verdict but is written
@@ -1028,6 +1062,9 @@ export default {
       // The one place a vertical's subrequest actually leaves for the public internet.
       meter(env, hostname, 'allowed');
       return passThrough((r) => fetch(r), request, hostname, env);
+    }
+    if (policy.connectionHost !== undefined && hostname === policy.connectionHost) {
+      return typedHost(request, hostname, policy, reference, env);
     }
     if (publicReadAsked(env, policy)) {
       // D-86: no credential binding names a public read, so a request asking for one is refused here

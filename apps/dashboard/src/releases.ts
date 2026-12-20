@@ -252,6 +252,14 @@ export interface TrafficSeries {
   bucketMinutes: number;
   /** False = the plane cannot bucket; the chart says so rather than drawing silence. */
   available: boolean;
+  /** The version prod was running when the window opened. Absent when nothing had gone live. */
+  liveAtStart?: { version: string; versionId: string };
+  /**
+   * True = the app runs what `prod` was last moved to, so prod's history may be read as this
+   * app's. False = it runs something else, or that could not be read: no version may be
+   * named for it. Absent where there is no history at all.
+   */
+  runsProdHead?: boolean;
 }
 
 /** The grid a series is drawn on: the bucket width, and the window's two ends. */
@@ -389,6 +397,8 @@ export function deriveTrafficSeries(input: {
    * and the chart would not draw the line that explains the rollback.
    */
   prodHistory: Array<{ versionId: string; at: string }>;
+  /** What the app's own scope runs today. Absent or null = unread, which claims nothing. */
+  runningVersionId?: string | null;
   hours: number;
   window?: { since: string; until: string };
   /** The window's end — the caller's clock, so the series and its markers agree. */
@@ -400,9 +410,10 @@ export function deriveTrafficSeries(input: {
   const plotted = fillGrid(buckets ?? [], grid);
 
   const markers: ReleaseMarker[] = [];
+  const from = input.window ? Date.parse(input.window.since) : grid.start;
   const inWindow = (iso: string): boolean => {
     const t = Date.parse(iso);
-    return !Number.isNaN(t) && t >= (input.window ? Date.parse(input.window.since) : grid.start) && t < (input.window ? Date.parse(input.window.until) : now.getTime() + 1);
+    return !Number.isNaN(t) && t >= from && t < (input.window ? Date.parse(input.window.until) : now.getTime() + 1);
   };
   for (const r of releases) {
     if (inWindow(r.pushedAt)) {
@@ -414,13 +425,37 @@ export function deriveTrafficSeries(input: {
   // the point of the chart. '—' is the label for a promotion whose version the
   // registry no longer lists — the instant is still a fact worth drawing.
   const labels = new Map(releases.map((r) => [r.versionId, r.version]));
-  for (const h of prodHistory) {
+  // Oldest first, so that two promotions of the same instant stay in the order they were made
+  // through the sort below: history arrives newest first.
+  for (const h of [...prodHistory].reverse()) {
     if (!inWindow(h.at)) continue;
     markers.push({ at: h.at, kind: 'went-live', version: labels.get(h.versionId) ?? '—', versionId: h.versionId });
   }
   markers.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 
-  return { ...(input.window ? { window: input.window } : {}), buckets: plotted, markers, bucketMinutes, available: buckets !== null };
+  // The last go-live before the window: without it a chart cannot say what ran until the
+  // first one inside it, which for an app promoted last week is the whole window.
+  let before: { versionId: string; at: number } | null = null;
+  for (const h of prodHistory) {
+    const at = Date.parse(h.at);
+    if (at < from && (!before || at > before.at)) before = { versionId: h.versionId, at };
+  }
+  // The channel says what `prod` ran, not what this app did: one bound to an older version,
+  // or held on an earlier major, runs something else.
+  let head: { versionId: string; at: string } | null = null;
+  for (const h of prodHistory) if (!head || Date.parse(h.at) > Date.parse(head.at)) head = h;
+  const runsProdHead = head ? head.versionId === input.runningVersionId : undefined;
+  const liveAtStart = runsProdHead && before ? { version: labels.get(before.versionId) ?? '—', versionId: before.versionId } : null;
+
+  return {
+    ...(input.window ? { window: input.window } : {}),
+    buckets: plotted,
+    markers,
+    bucketMinutes,
+    available: buckets !== null,
+    ...(liveAtStart ? { liveAtStart } : {}),
+    ...(runsProdHead === undefined ? {} : { runsProdHead }),
+  };
 }
 
 /** One time bucket of ONE installed app's traffic, as the tenant series read delivers it. */

@@ -62,6 +62,7 @@ import type {
   FindingEntry,
   FindingKind,
   FindingRuleEntry,
+  SupportGrantEntry,
   FindingRuleInput,
   FindingStatus,
   FindingStatusInput,
@@ -768,6 +769,20 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       throw e;
     });
     if (answer?.refusal) throw new ControlPlaneError(409, answer.refusal);
+  }
+
+  /**
+   * D-89 (row 14): the installs bound to `scopeId` for contracts, each with the contracts (the directory's
+   * `contractBindingsTo`). A plane without the read (404) records no such binding, so the list is empty.
+   */
+  async contractBindingsTo(scopeId: ScopeId): Promise<{ callerScopeId: string; contracts: string[] }[]> {
+    const { bindings } = await this.call<{ bindings: { callerScopeId: string; contracts: string[] }[] }>(
+      `/tenants/${this.tenantId}/scopes/${scopeId}/contract-bindings-to`,
+    ).catch((e: unknown) => {
+      if (e instanceof ControlPlaneError && e.status === 404) return { bindings: [] };
+      throw e;
+    });
+    return bindings;
   }
 
   /**
@@ -2423,6 +2438,36 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   /** End a suppress rule now (#1748). */
   revokeFindingRule(ruleId: string): Promise<FindingRuleEntry> {
     return this.call(`/tenants/${this.tenantId}/finding-rules/${encodeURIComponent(ruleId)}`, { method: 'DELETE' });
+  }
+
+  /** D-92 Q3: this tenant's support grants, newest first; `active` keeps the live ones. */
+  async listSupportGrants(active = false): Promise<SupportGrantEntry[]> {
+    const q = active ? '?active=true' : '';
+    return (await this.call<{ entries: SupportGrantEntry[] }>(`/tenants/${this.tenantId}/support-grants${q}`)).entries;
+  }
+
+  /** D-92 Q3: give one app's developer a time-bound read of this tenant's traces. The plane judges the window and the app. */
+  giveSupportGrant(input: { vertical: string; readsFrom: string; expiresAt: string; reason: string }): Promise<SupportGrantEntry> {
+    return this.post(`/tenants/${this.tenantId}/support-grants`, input);
+  }
+
+  /** D-92 Q3: end one of this tenant's support grants now. */
+  revokeSupportGrant(grantId: string): Promise<SupportGrantEntry> {
+    return this.call(`/tenants/${this.tenantId}/support-grants/${encodeURIComponent(grantId)}`, { method: 'DELETE' });
+  }
+
+  /**
+   * D-92 Q3: one trace of ANOTHER tenant, read under a support grant it gave one of this tenant's
+   * apps. This credential's tenant is the reader's team; the plane judges the grant against it and
+   * answers only the app's own hops. `lake` asks for the events too, as `trace` does.
+   */
+  supportTrace(input: { grantorTenantId: string; grantId: string; traceId: string; at: string; lake: boolean }): Promise<{
+    grant: { id: string; tenantId: string; vertical: string; readsFrom: string; expiresAt: string };
+    trace: TraceView;
+  }> {
+    const q = new URLSearchParams({ grantorTenantId: input.grantorTenantId, grantId: input.grantId, traceId: input.traceId, at: input.at });
+    if (input.lake) q.set('events', 'lake');
+    return this.call(`/observability/support-trace?${q.toString()}`);
   }
 
   /**

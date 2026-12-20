@@ -17,7 +17,8 @@
  * Each bundle is the one `wrangler deploy` uploads (`--dry-run --outdir`, the committed config;
  * `substrat push` builds a vertical the same way, and the ids `tools/wrangler-config.mjs` fills in
  * do not change the code). It is imported in a fresh Node process, each `cloudflare:*` import
- * answered by a stub (`tools/worker-startup.hooks.mjs`).
+ * answered by a stub (`packages/cli/src/startup-heap.ts`, which a platform build measures a pushed
+ * app with too).
  *
  * Measured, module-scope heap (and `wrangler check startup`, workerd, local, busy CPU):
  *   dashboard  0.261 (deployed) 83 MB, 0.262 (refused) 84 MB (300-390 ms) -> zod 4.6, one zod: 36 MB (135-160 ms)
@@ -32,11 +33,11 @@
  * Needs the build: the bundles read the workspace packages' `dist`.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from 'node:fs';
-import { register } from 'node:module';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { measureStartupHeapMB } from '../packages/cli/dist/startup-heap.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -55,23 +56,6 @@ export const WORKERS = [
 ];
 const RUNS = 3;
 
-/**
- * In the child: import the bundle and print the heap its module scope left allocated, in MB.
- * Everything it needs afterwards is taken BEFORE the import: a bundle built with `nodejs_compat`
- * installs its own `process` and `console` on the global, and output through those goes nowhere.
- */
-async function measure(bundle) {
-  register('./worker-startup.hooks.mjs', import.meta.url);
-  const gc = globalThis.gc;
-  const heapUsed = process.memoryUsage.bind(process);
-  gc();
-  const before = heapUsed().heapUsed;
-  await import(pathToFileURL(bundle).href);
-  gc();
-  const after = heapUsed().heapUsed;
-  writeSync(1, `${JSON.stringify({ heapMB: (after - before) / 1048576 })}\n`);
-}
-
 /** The bundle `wrangler deploy` would upload for the worker in `dir`, written under `out`. */
 function bundleOf({ dir, assets }, out) {
   const at = join(ROOT, dir);
@@ -86,12 +70,10 @@ function bundleOf({ dir, assets }, out) {
 }
 
 /** The median of `RUNS` measurements, each in its own process so none inherits another's heap. */
-export function startupHeapMB(bundle) {
+export async function startupHeapMB(bundle) {
   const runs = [];
-  for (let i = 0; i < RUNS; i++) {
-    const out = execFileSync(process.execPath, ['--expose-gc', fileURLToPath(import.meta.url), '--measure', bundle], { stdio: ['ignore', 'pipe', 'inherit'] });
-    runs.push(JSON.parse(out.toString().trim().split('\n').pop()).heapMB);
-  }
+  // Longer than a push waits: a gate on a busy runner must answer, and nobody is waiting on it.
+  for (let i = 0; i < RUNS; i++) runs.push(await measureStartupHeapMB(bundle, { timeoutMs: 60_000 }));
   return runs.sort((a, b) => a - b)[Math.floor(runs.length / 2)];
 }
 
@@ -104,7 +86,6 @@ const ADVICE =
 async function main() {
   const argv = process.argv.slice(2);
   const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-  if (argv.includes('--measure')) return measure(at('--measure'));
 
   const one = at('--bundle');
   if (one) {
@@ -113,7 +94,7 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log(`worker-startup: ${one}: module scope leaves ${startupHeapMB(one).toFixed(1)} MB on the heap`);
+    console.log(`worker-startup: ${one}: module scope leaves ${(await startupHeapMB(one)).toFixed(1)} MB on the heap`);
     return;
   }
 
@@ -121,7 +102,7 @@ async function main() {
   for (const worker of WORKERS) {
     const scratch = mkdtempSync(join(tmpdir(), 'worker-startup-'));
     try {
-      const mb = startupHeapMB(bundleOf(worker, scratch));
+      const mb = await startupHeapMB(bundleOf(worker, scratch));
       const said = `${worker.dir}: module scope leaves ${mb.toFixed(1)} MB on the heap (budget ${worker.budgetMB} MB)`;
       console.log(`worker-startup: ${said}`);
       if (mb > worker.budgetMB) over.push(said);

@@ -3,7 +3,8 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantModel, answerOf, type AssistantTurn } from '@substrat-run/elements/assistant-model';
 import { CommandPalette, type AskFn } from '../src/components/CommandPalette';
-import { ASK_LABELS, askSource, historyFor, lookLabel, mockAsk } from '../src/lib/ask';
+import { historyFor, lookLabel } from '@substrat-run/contracts/assistant-turn';
+import { ASK_LABELS, askSource, mockAsk } from '../src/lib/ask';
 import type { PaletteContext } from '../src/lib/palette';
 import { type as typeInto } from './wa';
 
@@ -185,6 +186,8 @@ describe('lookLabel', () => {
   it('counts a bare list, and reads a record that carries an error field as a read', () => {
     expect(lookLabel('list_deployments', [{ slug: 'a' }, { slug: 'b' }])).toBe('Read deployments (2)');
     expect(lookLabel('list_deployments', { items: [{ slug: 'a' }], truncated: true })).toBe('Read deployments (1+)');
+    expect(lookLabel('list_members', { entries: [{}, {}], nextCursor: 'm2' })).toBe('Read members (2+)');
+    expect(lookLabel('list_members', { entries: [{}, {}], nextCursor: null })).toBe('Read members (2)');
     expect(lookLabel('get_install', { status: 'failed', error: 'push rejected' })).toBe('Read install');
     expect(lookLabel('get_install', { error: 'not found' })).toBe('Could not read install: not found');
     expect(lookLabel('list_findings', { refused: 'no' })).toBe('Could not read findings: not part of your role');

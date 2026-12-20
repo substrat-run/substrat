@@ -255,11 +255,11 @@ någonsin möter. Ett fel här kastas vidare; det finns inget nedgraderat läge.
 **Lat migrering.** `migrateAndRecord(scopeId)` ber scopet att ta sig till den aktuella
 migreringsfronten. Migreringar körs inte vid driftsättning över hela flottan; varje scope
 migrerar **när det vaknar**, inne i sin egen serialiseringsdomän, första gången någon rör det
-efter ett versionsbyte. Om det kastar ett fel gör samordnaren ett försök att skriva in *varför*
-i katalogen – och kastar sedan det ursprungliga felet vidare, med avsikt, eftersom en trasig
-skrivare inte får ersätta ett migreringsfel som går att felsöka med ett som förvirrar. Ett
-scope vars migrering misslyckades misslyckas stängt och serverar ingenting, och det är det
-som hindrar det från att se friskt ut i konsolen.
+efter ett versionsbyte. Om det kastar ett fel gör en samordnare som har katalogen ett försök att
+skriva in *varför* i den – och kastar sedan det ursprungliga felet vidare, med avsikt, eftersom en
+trasig skrivare inte får ersätta ett migreringsfel som går att felsöka med ett som förvirrar. Ett
+scope vars migrering misslyckades misslyckas stängt och serverar ingenting. En driftsatt apps
+samordnare har ingen katalog, så där skrivs ingenting och felet är allt som finns.
 
 Först då skapas stubben. **Att hålla stubben är behörigheten att prata med det scopet** – men
 det är inte behörigheten att göra något särskilt, och scopet kontrollerar varje anrop igen

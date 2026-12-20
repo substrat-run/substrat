@@ -51,6 +51,7 @@ import {
 } from './app-contracts.js';
 import { CONTRACT_ENTITY_EVENTS, contractSchemaOutsideSubset, type ContractEntityEvent } from './contract-shape.js';
 import { oneSchemaShape } from './schema-shape.js';
+import { IDENTITY_PERSON_CONTRACT } from './people.js';
 
 // ---------------------------------------------------------------------------
 // Reading an operation's own declarations back off itself.
@@ -3210,6 +3211,12 @@ export interface ContractUseDeclaration extends Omit<ContractMembersDeclaration,
    * person's data. `false`, the default, has them withheld. Rendered beside `as`.
    */
   readonly personalData?: boolean;
+  /**
+   * D-89 (owner decision 2026-12-17): the app runs without an install offering this contract. An install
+   * is not refused for it: it binds where exactly one live install fits, and is otherwise left unbound
+   * until one is chosen on the peers panel. A plugin's use is never optional.
+   */
+  readonly optional?: true;
 }
 
 /**
@@ -3229,6 +3236,14 @@ export interface ContractEntityOfferDeclaration<O extends string = string> {
  */
 export interface ContractOfferDeclaration<O extends string = string> {
   readonly operations?: Readonly<Record<string, O>>;
+  /**
+   * D-89 (row 14 step 3-3): per operation member, the output fields that are a person's data, which a
+   * bound install whose use does not receive personal data is answered without. Those of the entity
+   * the operation is about (its `erasable` and `outsideText` fields) are found without being named;
+   * name the rest here. The platform's people contract (`identity.person@1`) takes none: its answer is
+   * what the platform keeps about a person anyway (K-63).
+   */
+  readonly personal?: Readonly<Record<string, readonly string[]>>;
   readonly events?: Readonly<Record<string, string>>;
   readonly entities?: Readonly<Record<string, ContractEntityOfferDeclaration<O>>>;
 }
@@ -3286,6 +3301,7 @@ export function appContractsOf<O extends Readonly<Record<string, object>>>(
     ...writtenMembers(c, m, 'uses'),
     ...(m.as === 'person' ? { as: 'person' as const } : {}),
     ...(m.personalData === true ? { personalData: true as const } : {}),
+    ...(m.optional === true ? { optional: true as const } : {}),
   }));
   return {
     ...(contracts ? { contracts } : {}),
@@ -3444,15 +3460,22 @@ function offeredMembers(
   operations: Readonly<Record<string, object>>,
   entities: Readonly<Record<string, EntityDef>>,
 ): EmittedContractOffer {
+  const unserved = Object.keys(members.personal ?? {}).filter((m) => !(m in (members.operations ?? {})));
+  if (unserved.length > 0) {
+    throw new Error(`appContractsOf: offers ${contract} names personal fields of ${unserved.join(', ')}, which it serves by no operation`);
+  }
   const ops = sortedRecord(members.operations, (m, name) => {
     const op = operations[name] as { input?: z.ZodType; output?: z.ZodType } | undefined;
     if (!op?.output) {
       throw new Error(`appContractsOf: offers ${contract} ${m} as '${name}', which is not a declared operation`);
     }
+    const output = contractSchemaOf(`offers ${contract} ${m}.output (${name})`, op.output, 'output');
+    const personal = personalFieldsOf(`offers ${contract} ${m} (${name})`, contract, op, output, members.personal?.[m] ?? [], entities);
     return {
       operation: name,
       input: contractSchemaOf(`offers ${contract} ${m}.input (${name})`, op.input ?? z.object({}), 'input'),
-      output: contractSchemaOf(`offers ${contract} ${m}.output (${name})`, op.output, 'output'),
+      output,
+      ...(personal.length ? { personal } : {}),
     };
   });
   const events = sortedRecord(members.events, (m, type) => {
@@ -3464,6 +3487,38 @@ function offeredMembers(
   });
   const copied = sortedRecord(members.entities, (m, e) => offeredEntity(`offers ${contract} ${m}, which`, e, operations, entities));
   return { ...(ops ? { operations: ops } : {}), ...(events ? { events } : {}), ...(copied ? { entities: copied } : {}) };
+}
+
+/**
+ * D-89 (row 14 step 3-3): the output fields of an offered operation that are a person's data: the
+ * entity it is about (`emits.entity`, else its narrowed permission's, else the entity its page walks)
+ * declares them `erasable` or `outsideText`, or the offer names them. A named field the output does not
+ * carry is refused, since withholding it would withhold nothing. The platform's people contract takes
+ * none, and naming one on it is refused.
+ */
+function personalFieldsOf(
+  where: string,
+  contract: string,
+  op: object,
+  output: Record<string, unknown>,
+  named: readonly string[],
+  entities: Readonly<Record<string, EntityDef>>,
+): string[] {
+  const fields = Object.keys((output.properties as Record<string, unknown> | undefined) ?? {});
+  const missing = named.filter((f) => !fields.includes(f));
+  if (missing.length > 0) throw new Error(`appContractsOf: ${where} names personal field(s) ${missing.join(', ')}, which its output does not carry`);
+  if (contract === `@substrat/${IDENTITY_PERSON_CONTRACT}`) {
+    if (named.length > 0) throw new Error(`appContractsOf: ${where}: the people contract withholds nothing (K-63), so it names no personal field`);
+    return [];
+  }
+  const decl = op as { emits?: { entity?: unknown }; permission?: { entity?: unknown }; paged?: { over?: { entity?: unknown } } };
+  const about = decl.emits?.entity ?? decl.permission?.entity ?? decl.paged?.over?.entity;
+  const def = typeof about === 'string' ? entities[about] : undefined;
+  // An entity names its columns in snake_case and an output often spells them in camelCase
+  // (`display_name`, `displayName`): either spelling is the column, as `offeredEntity` reads it.
+  const withheld = new Set([...(def?.erasable ?? []), ...(def?.outsideText ?? [])]);
+  const derived = fields.filter((f) => withheld.has(f) || withheld.has(snakeCaseField(f)));
+  return [...new Set([...derived, ...named])].sort();
 }
 
 /**
@@ -3586,7 +3641,16 @@ export function eventPayloadSchemasOf(
 export function offersDeclaredBy(
   operations: Readonly<Record<string, object>>,
   contracts: Pick<EmittedAppContracts, 'offers'>,
-): { offers: { contract: string; operations: string[]; permissions: string[]; copied?: string[]; events?: string[] }[] } {
+): {
+  offers: {
+    contract: string;
+    operations: string[];
+    permissions: string[];
+    copied?: string[];
+    events?: string[];
+    personal?: { operation: string; fields: string[]; paged?: true }[];
+  }[];
+} {
   const offers = Object.entries(contracts.offers ?? {})
     .sort(([a], [b]) => a.localeCompare(b))
     .flatMap(([contract, offer]) => {
@@ -3600,6 +3664,20 @@ export function offersDeclaredBy(
       }
       const permissions = permissionsUsedBy(Object.fromEntries(named.map((op) => [op, operations[op]!])));
       const copied = Object.values(offer.entities ?? {}).flatMap((e) => Object.values(e.events).flat().map((event) => event.type));
+      // D-89 (row 14 step 3-3): per serving operation, the fields withheld from a use without personal
+      // data; `paged` says the answer is a page, whose `entries` carry them.
+      const fieldsOf = new Map<string, Set<string>>();
+      for (const o of Object.values(offer.operations ?? {})) {
+        // Members one operation serves are withheld as their union: a field personal under any of them is withheld for all.
+        for (const f of o.personal ?? []) fieldsOf.set(o.operation, (fieldsOf.get(o.operation) ?? new Set()).add(f));
+      }
+      const personal = [...fieldsOf.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([operation, fields]) => ({
+          operation,
+          fields: [...fields].sort(),
+          ...((operations[operation] as { paged?: unknown }).paged !== undefined ? { paged: true as const } : {}),
+        }));
       return [
         {
           contract,
@@ -3607,6 +3685,7 @@ export function offersDeclaredBy(
           permissions,
           ...(copied.length ? { copied: [...new Set(copied)].sort() } : {}),
           ...(events.length ? { events } : {}),
+          ...(personal.length ? { personal } : {}),
         },
       ];
     });
@@ -3685,7 +3764,8 @@ export function peersDeclaredBy<const Ops extends Record<string, object>>(
             'but is not given those keys — it would be refused at its own allowlisted calls',
         );
       }
-      if (permissions.length === 0) {
+      // D-89: a name-only entry, `{ operations: [], permissions: [] }` written out, grants nothing and keeps the name.
+      if (permissions.length === 0 && !(explicit !== undefined && named.length === 0)) {
         throw new Error(
           `peersDeclaredBy: peer '${vertical}' would hold no permission — its operations check none, so ` +
             'state the keys it needs, or do not declare it',
@@ -4107,6 +4187,40 @@ const DECLARED_SURFACES = new WeakMap<object, DeclaredOperationSurface>();
  */
 export function declaredSurfaceOf(operationInputs: object | undefined): DeclaredOperationSurface | undefined {
   return operationInputs === undefined ? undefined : DECLARED_SURFACES.get(operationInputs);
+}
+
+/**
+ * Track B (scope-facets.md §9): the inputs map of a module a host holds as its declaration rather than
+ * its code, as the script of an app whose scopes run as facets does. It records `surface`, where the
+ * module's map carried one, as `operationInputsOf` records the one it derives, so the host finds the
+ * same targets; a map with none, from the test seam, stays without. It has one
+ * entry for each of `withInput`, the operations that declared an input or a page. Every entry refuses
+ * to parse with `refusal(name)`: the facet holds the module's code and parses there. A `purges`
+ * operation's entry keeps the one strict field the host's purge check reads, and refuses the same way.
+ */
+export function declaredOperationInputs(
+  surface: DeclaredOperationSurface | undefined,
+  withInput: readonly string[],
+  refusal: (name: string) => string,
+): Readonly<Record<string, z.ZodType>> {
+  const refuse = (name: string) => () => {
+    throw new Error(refusal(name));
+  };
+  const inputs: Record<string, z.ZodType> = {};
+  for (const name of withInput) {
+    const target = surface?.targets[name];
+    inputs[name] =
+      target?.trashed === 'purges'
+        ? // The refusal sits in the field, which is read first whatever the input holds: on the object it
+          // would wait for the object to parse.
+          z.strictObject({ [target.idFrom]: z.unknown().superRefine(refuse(name)) })
+        : z.unknown().superRefine(refuse(name));
+  }
+  if (surface !== undefined) {
+    const targets = Object.fromEntries(Object.entries(surface.targets).map(([name, t]) => [name, Object.freeze({ ...t })]));
+    DECLARED_SURFACES.set(inputs, Object.freeze({ operations: Object.freeze([...surface.operations]), targets: Object.freeze(targets) }));
+  }
+  return Object.freeze(inputs);
 }
 
 // ---------------------------------------------------------------------------

@@ -72,6 +72,7 @@ Every page is addressed under the team, so a link opens the same page for anyone
 | Install an app | `/<team>/apps/new`, or `/<team>/apps/new?app=<slug>` to open on that app's Configure step |
 | One install | `/<team>/apps/<app_scope_id>/<tab>`, `<tab>` one of `overview`, `deployments`, `data`, `settings` |
 | One install, a named environment | `/<team>/apps/<app_scope_id>/<tab>?env=<name>` (no `env` is production) |
+| A trace another team lets your app's developer read | `/<team>/support-trace?grantor=<team id>&grant=<grant id>`, the link that team sends ([support access](#support-access)) |
 
 `<team>` is the dashboard's own slug for the team: its name and the tail of its workspace id
 (`acme-x1y2z3`), which is not the workspace slug the control plane uses. `substrat whoami`
@@ -344,7 +345,24 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   menu children are **Pulse · Processes · Logs · Findings**, and each answers in the mode it makes sense in:
   on *All apps* Pulse draws one line per installation, followed by a row per app and the
   worst-first health list; narrowed to one app it is the same chart at tenant grain, and Logs and
-  Processes open for that app. **Processes** has two views. *State machines* draws each lifecycle
+  Processes open for that app. Each app row in Pulse, and the app page's traffic card, has a
+  **Logs** link for exactly the period shown: the card's window, or the bar you pinned. Over one
+  app's traffic, a band shows **which version ran when**: a box per version, on the chart's clock,
+  with small bars under it for pushes. Versions too close together to read share a dashed box.
+  Choosing a box marks its period and lists its versions, each with its logs. On a phone there is
+  no band: one box under the chart shows the tapped bar, its numbers and its logs, then the version
+  that ran during it, with the logs of that version's own time. Its arrows step from bar to bar. The
+  band and the versions need the app's promotion history, so an app installed from another team's
+  published app has neither. They also show only while the app runs what `prod` was last moved to:
+  an app bound to an older version, or held on an earlier major, shows its pushes and how many
+  releases went to `prod`, and says that no versions are named. The check is against what the app
+  runs today, so one that moved onto the latest partway through the window shows `prod`'s history
+  for the time before that too. The address carries the app, the
+  period and, where one was marked, the version, so it can be shared and reloaded; logs are read by
+  time, so the version names the period and does not filter it. The menu's **Logs** opens the app
+  you looked at last (kept in this browser, as an id, and cleared at sign-out), with the app named
+  at the top beside the way to another. A link to an app that has been deleted, or that belongs to a
+  team you are not in, says so. **Processes** has two views. *State machines* draws each lifecycle
   the running version declares, with what moved through it over 24 hours, 7 days or 30 days:
   moves per transition and who made them, how many instances sit in each state and how long they
   stay (median and p90), the ones stuck longest, and the share of starts that reached each state,
@@ -382,6 +400,20 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   All apps, Refused asks you to pick one: refusals are kept in each app's own log. It is a team page
   because the log is written at the tenant grain and some entries — role changes, entitlements —
   name no app at all, which a per-app tab could never show.
+
+### Support access {#support-access}
+
+The developer of an app your team installed reads none of your traces by default. When something
+goes wrong in their app and you want them to look, an owner or admin opens **Settings → Support
+access**, picks the app, how far back the developer may read (at most 7 days) and how long the
+access lasts (at most 7 days), and writes a reason. The page then shows a link to send the
+developer. The access ends on its own; **End now** ends it sooner.
+
+An owner or admin of the developer's team opens the link there, types the trace id and when the request was made,
+and the trace opens in the same panel as your own. They see only their app's part of it: the
+operations it ran, their outcomes, durations and times, never what a record holds, and nothing
+from your other apps. A trace from before the window you picked, or a read after the access
+ended, is refused. Giving, ending and every read are entries in your team's **Audit** page.
 
 ### Process map: duration targets and edge latency
 

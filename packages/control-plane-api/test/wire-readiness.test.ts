@@ -31,13 +31,13 @@ import {
 import type { ScriptBinding, WireSettingsApi } from '../src/wire-settings.js';
 import { WIRE_VERSION2_HOLDS as H, wireVersion2Preflight } from '../src/wire-version2-preflight.js';
 import { WIRE_SIGNED_ONLY_SCRIPT_HOLDS, type WireUploadSettings } from '../src/wire-upload.js';
-import { wireScriptWindow, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow } from '../src/wire-down-channel.js';
+import { wireCountsCache, wireScriptWindow, WIRE_COUNTS_TTL_MS, WIRE_CUTOVER_WINDOW_DAYS, WIRE_DOWN_CHANNEL_HOLDS as F, WIRE_SCRIPT_WINDOW_HOLDS, type WireCountRow, type WireCountsCache } from '../src/wire-down-channel.js';
 import type { ObservabilityReader } from '../src/observability.js';
 import type { WireWalkPass } from '../src/wire-walk.js';
 import { heldManifest } from './held-manifest.js';
 
 /** What a bundle whose scope host keeps nonces carries (RFC §4): the claim the entry asks for, and the table. */
-const NONCE = " class Host { claimWireNonceLocal() {} } const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
+const NONCE = " class Host { claimWireNonceLocal() {} } globalThis[Symbol.for('substrat.scope-sweep-host')] = () => new Host(); const ddl = 'CREATE TABLE IF NOT EXISTS _substrat_wire_nonces (nonce TEXT)';";
 
 const T0 = '2026-10-01T10:00:00.000Z';
 const T1 = '2026-10-01T10:01:00.000Z';
@@ -170,9 +170,10 @@ describe('the readiness report', () => {
       scripts.set(script, [...body.bindings.map((b) => ({ ...b })), ...kept]);
     },
   };
-  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader) =>
+  const appWith = (wireUpload: WireUploadSettings, observability?: ObservabilityReader, wireCountsCache?: WireCountsCache) =>
     createControlPlaneApi({
       ...(observability ? { observability } : {}),
+      ...(wireCountsCache ? { wireCountsCache } : {}),
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
@@ -206,8 +207,8 @@ describe('the readiness report', () => {
     const id = tenantId.parse(ulid());
     tenants.push(id);
     await host.admin.createTenant(person, { id, slug, name: slug });
-    const push = async () => {
-      pushedWorker = worker;
+    const push = async (source = worker) => {
+      pushedWorker = source;
       const fd = new FormData();
       const manifest = await heldManifest({
         version: `0.1.${ulid().toLowerCase()}`,
@@ -221,7 +222,7 @@ describe('the readiness report', () => {
       });
       fd.set('manifest', JSON.stringify(manifest));
       fd.set('tenant', slug);
-      fd.set('worker.js', new Blob([worker], { type: 'application/javascript+module' }), 'worker.js');
+      fd.set('worker.js', new Blob([source], { type: 'application/javascript+module' }), 'worker.js');
       const res = await app.request('/verticals/crm/deploy', { method: 'POST', headers: { [DEV_ACTOR_HEADER]: person }, body: fd });
       expect(res.status, await res.clone().text()).toBe(201);
       const pushed = (await res.json()) as { id: string; verticalSlug: string };
@@ -229,8 +230,8 @@ describe('the readiness report', () => {
       return pushed;
     };
     /** A push and its promote: the serving script, uploaded again. */
-    const release = async () => {
-      const served = await push();
+    const release = async (source?: string) => {
+      const served = await push(source);
       const res = await app.request(`/verticals/${encodeURIComponent(served.verticalSlug)}/channels/prod/promote`, {
         method: 'POST',
         headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' },
@@ -438,6 +439,30 @@ describe('the readiness report', () => {
     expect((await report(app)).first.confirmation).toMatchObject({ status: 'confirmed' });
   });
 
+  it('keeps the last confirming walk once the admin log no longer holds its rows, and reads unknown on a host with no record of it (K-70)', async () => {
+    const app = appWith(fleet());
+    await vertical(app, 'ready-pruned');
+    await confirmWalk(app);
+    const confirmed = (await report(app)).first.confirmation;
+    expect(confirmed).toMatchObject({ status: 'confirmed' });
+    // The window prunes the walk's rows; its own record keeps what the judgement reads.
+    const directory = new Database(join(dir, '_directory.sqlite'));
+    const pruned = directory.prepare(`DELETE FROM _substrat_admin_log WHERE action = 'walkWireAuth'`).run();
+    directory.close();
+    expect(pruned.changes).toBeGreaterThan(0);
+    expect((await report(app)).first.confirmation).toEqual(confirmed);
+    // A host without the record: unknown, never confirmed.
+    const admin = { ...host.admin, wireWalkPasses: undefined };
+    const bare = new Proxy(host, { get: (target, key) => (key === 'admin' ? admin : Reflect.get(target, key, target)) });
+    const without = createControlPlaneApi({
+      host: bare,
+      authenticate: UNSAFE_devPlatformActorAuth(),
+      humanStaffActor: async (r) => (r.headers.get(DEV_ACTOR_HEADER) === person ? person : null),
+      wireUpload: fleet(),
+    });
+    expect((await report(without)).first.confirmation).toEqual({ status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' });
+  });
+
   it('a key drop: the key still listed, still trusted, the key in use missing, a confirming walk from before; then clean once walked and confirmed', async () => {
     const before = fleet([keys.router[0]!, keys.router[1]!]);
     const v = await vertical(appWith(before), 'ready-drop');
@@ -473,7 +498,7 @@ describe('the readiness report', () => {
     expect(only.fleetWide((p) => p.blockers.keyDrop).map((b) => b.reason)).toEqual(expect.arrayContaining([R.stillListed, R.listWouldEmpty]));
   });
 
-  it('a script with no standby key, and one uploaded without the entry, block signed-only by name; an entry that verifies version 1 only blocks version 2 alone', async () => {
+  it('a script with no standby key, one uploaded without the entry, and one whose entry verifies version 1 only, block signed-only by name', async () => {
     const single = fleet([keys.router[0]!], [keys.platform[0]!]);
     const app = appWith(single);
     const v = await vertical(app, 'ready-standby');
@@ -488,17 +513,19 @@ describe('the readiness report', () => {
     expect(reasonsFor(unwrapped.withdrawal, serving)).toEqual([R.noEntry]);
     // An entry that verifies nothing is not judged on which version it verifies (K-66, #3373).
     expect(reasonsFor(unwrapped.version2, serving)).toEqual([]);
-    // One uploaded before version 2 existed still verifies version 1, so only the switch waits on it.
+    // One uploaded before version 2 existed still verifies version 1. It refuses the signers' version 2,
+    // so the shared credential is all that serves it: it blocks the switch and signed-only alike.
     const [, served] = v.scripts as [string, string];
     await rewrite(await recordOf(v.slug, served), { envelope: 1, mcpLineCaller: undefined });
     const older = await report(app);
     expect(older.scripts.find((s) => s.deploymentRef === served)).toMatchObject({ status: 'verifies' });
     expect(reasonsFor(older.version2, served)).toEqual([R.versionOneOnly]);
-    expect(reasonsFor(older.signedOnly, served)).toEqual([R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(older.signedOnly, served)).toEqual([R.versionOneOnly, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(older.withdrawal, served)).toContain(R.versionOneOnly);
     // An entry built before the stream marker refuses the signed streamed upload, so it blocks signed-only by name.
     await rewrite(await recordOf(v.slug, served), { streamMarker: undefined });
     const unmarked = await report(app);
-    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.noRouterStandby, R.noPlatformStandby]);
+    expect(reasonsFor(unmarked.signedOnly, served)).toEqual([R.noStreamMarker, R.versionOneOnly, R.noRouterStandby, R.noPlatformStandby]);
     expect(reasonsFor(unmarked.withdrawal, served)).toContain(R.noStreamMarker);
   });
 
@@ -639,9 +666,20 @@ describe('the readiness report', () => {
     const typoed = await report(typo);
     expect(typoed.first.downChannel).toEqual({ asked: 'signed-only', admitted: true, give: 'signed-only', held: [] });
     expect(typoed.fleetWide((p) => p.blockers.signedOnly).map((b) => b.reason)).not.toContainEqual(expect.stringContaining('WIRE_CUTOVER_WINDOW_HOURS'));
+    // Flipped while its record said it keeps nonces, then pushed on a bundle that only names the store, as an
+    // auth server's does: the upload reads the new bundle, so the script is back in dual, and says so.
+    const wasFlipped = late.scripts[0]!;
+    expect((await recordOf(late.slug, wasFlipped)).record.nonceStore).toBe(1);
+    await late.release("export default {}; /** Kept by `claimWireNonceLocal`. */ const NAMES = ['_substrat_wire_nonces'];");
+    expect(await stateOf(late.slug, wasFlipped)).toEqual(['dual', 'dual']);
+    expect((await recordOf(late.slug, wasFlipped)).record.nonceStore).toBeUndefined();
     // A bundle whose scope host keeps no nonces cannot serve it, and is given dual, by name.
     const bare = await vertical(app, 'flip-c', 'export default {}');
     for (const s of bare.scripts) expect(await stateOf(bare.slug, s), s).toEqual(['dual', 'dual']);
+    // An idle app whose entry verifies version 1 only: no line holds it, and it would refuse every call
+    // the signers send on version 2, so its bundle holds it, by name.
+    const older = await vertical(app, 'flip-v1');
+    for (const s of older.scripts) await rewrite(await recordOf(older.slug, s), { envelope: 1, mcpLineCaller: undefined });
     // Past the window, so its age holds nothing and the bundle is what is left.
     hoursPass(1);
     const flipped = await report(app);
@@ -654,6 +692,10 @@ describe('the readiness report', () => {
     expect(flipped.fleetWide((p) => p.blockers.credentialWithdrawal).map((b) => b.reason)).not.toContain(R.notSignedOnly);
     const pass = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
     for (const s of bare.scripts) expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.nonceStore]);
+    for (const s of older.scripts) {
+      expect(reasonsFor(flipped.signedOnly, s), s).toContain(R.versionOneOnly);
+      expect(pass.scripts.find((x) => x.deploymentRef === s)?.signedOnlyHeld, s).toEqual([WIRE_SIGNED_ONLY_SCRIPT_HOLDS.versionOne]);
+    }
     // The revert is the setting: an upload gives dual at once, and a walk takes every script back.
     const reverted = appWith(fleet(), observability);
     const after = await vertical(reverted, 'flip-d');
@@ -694,7 +736,7 @@ describe('the readiness report', () => {
     const own = { vertical: v.slug, versionId, kind: 'serving' } as const;
     const all = [{ ...own, deploymentRef: servingRef }, { ...own, deploymentRef: `${servingRef}_e1`, tenantId: environment.tenantId }, { ...own, deploymentRef: servedRef, kind: 'version' as const }];
     const held = async () => {
-      const windowOf = wireScriptWindow(host.admin, person, new Date(), 2);
+      const windowOf = wireScriptWindow(host.admin, person, { since: new Date(Date.now() - 2 * 3_600_000).toISOString() }, 2);
       return Promise.all(all.map((script) => windowOf(script)));
     };
     // Ten hours on, the version is served again into both: no promote, and a push long past.
@@ -709,6 +751,73 @@ describe('the readiness report', () => {
     // A stored manifest that does not parse holds its scripts by name, and fails no page.
     vi.spyOn(host.admin, 'versionManifest').mockResolvedValue('{');
     expect(await held()).toEqual(all.map(() => [WIRE_SCRIPT_WINDOW_HOLDS.manifest]));
+  });
+
+  it('the walk and the report read the window’s counts once within five minutes, through the isolate’s cache', async () => {
+    let at = 0;
+    const read = { fleet: 0, traffic: 0 };
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => (read.fleet++, {
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+      wireDeploymentCounts: async ({ since, until }: { since: string; until: string }) => (read.traffic++, { since, until, rows: [], sampled: false, complete: true }),
+      wireFaults: async () => ({ points: [], sampled: false, complete: true }),
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => at }));
+    await vertical(app, 'flip-cached');
+    read.fleet = read.traffic = 0;
+    const pass = async () => {
+      expect((await post(app, '/wire-auth/walk', { limit: 50 })).status).toBe(200);
+      const res = await post(app, '/wire-auth/readiness', { limit: 50 });
+      expect(res.status).toBe(200);
+      // The faults are read up to where the counts end, kept counts included: one window, not two.
+      const { counts, faults } = (await res.json()) as { counts: { since: string; until: string }; faults: { since: string; until: string } };
+      expect([faults.since, faults.until]).toEqual([counts.since, counts.until]);
+    };
+    await pass();
+    // The window's two hours, read once; the page's scripts, once.
+    expect(read).toEqual({ fleet: 2, traffic: 1 });
+    at = WIRE_COUNTS_TTL_MS - 1;
+    await pass();
+    expect(read).toEqual({ fleet: 2, traffic: 1 });
+    at = WIRE_COUNTS_TTL_MS;
+    await pass();
+    expect(read).toEqual({ fleet: 4, traffic: 2 });
+  });
+
+  it('kept counts judge a version by the window they were read over: one served after it began is young until they are read again', async () => {
+    const observability = {
+      wireCounts: async ({ since, until }: { since: string; until: string }) => ({
+        since,
+        until,
+        rows: [{ deploymentRef: 'any', versionId: 'any', outcome: 'signed-accepted', reason: null, fault: null, legacy: 'valid', count: 9 }],
+        sampled: false,
+        complete: true,
+      }),
+    } as unknown as ObservabilityReader;
+    const app = appWith({ ...fleet(), downChannel: 'signed-only', cutoverWindowHours: '2' }, observability, wireCountsCache({ now: () => Date.now() }));
+    const v = await vertical(app, 'flip-edge');
+    const young = async () => {
+      const walked = (await (await post(app, '/wire-auth/walk', { limit: 50 })).json()) as WireWalkPass;
+      const { signedOnly } = await report(app);
+      return v.scripts.map((ref) => [
+        walked.scripts.find((s) => s.deploymentRef === ref)?.signedOnlyHeld?.includes(WIRE_SCRIPT_WINDOW_HOLDS.young) ?? false,
+        reasonsFor(signedOnly, ref).includes(WIRE_SCRIPT_WINDOW_HOLDS.young),
+      ]);
+    };
+    const [held, clear] = [v.scripts.map(() => [true, true]), v.scripts.map(() => [false, false])];
+    // Two minutes short of the window, the counts are read and kept. Three minutes on, the version is two
+    // hours old, and the kept counts still hold only its first hours: young, to the walk and the report.
+    hoursPass(118 / 60);
+    expect(await young()).toEqual(held);
+    hoursPass(3 / 60);
+    expect(await young()).toEqual(held);
+    hoursPass(WIRE_COUNTS_TTL_MS / 3_600_000);
+    expect(await young()).toEqual(clear);
   });
 
   it('the flip is held by the settings: the rollout not fleet-wide, a list with no standby key, or a setting it cannot read', async () => {

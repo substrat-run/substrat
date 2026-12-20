@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { requestOk } from '@substrat-run/ui/wa';
 import type { CatalogEntry, ModelCatalogOption } from '../src/lib/api';
 import { CreateApp } from '../src/views/CreateApp';
-import { button, choose } from './wa';
+import { button, choose, type as enter } from './wa';
 
 const LISTED = 'cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8';
 const model = (id: string, label: string): ModelCatalogOption => ({
@@ -74,4 +74,46 @@ it('preselects a declared default only where the catalog lists it for the settin
   await act(async () => button('Create app')!.click());
   // The chat setting's default is an embedding model, so it stays unset; the embedding setting takes it.
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config: { EMBEDDING_MODEL: BGE_M3 } }));
+});
+
+it('includes both installer settings for an issuer', async () => {
+  const onCreate = vi.fn(async () => {});
+  const issuer = { ...widgets, slug: 'auth-server', provides: ['oidc-issuer'], envSpec:
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: key === 'ADMIN_PASSWORD' })) };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([issuer])} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Install')!.click());
+  const config = { ADMIN_EMAIL: 'root@acme.test', ADMIN_PASSWORD: 'eight-characters' };
+  for (const [key, value] of Object.entries(config)) {
+    await act(async () => enter(container.querySelector(`wa-input[label^="${key}"]`)!, value));
+  }
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config }));
+});
+
+it('checks live values on submit for required settings on any app', async () => {
+  const onCreate = vi.fn(async () => {});
+  const entry = { ...widgets, envSpec: [{ key: 'COLOR', description: 'Color', required: true, secret: false }] };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([entry])} preselect={entry.slug} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).not.toHaveBeenCalled();
+  expect(container.querySelector('[role=alert]')?.textContent).toContain('COLOR');
+  container.querySelector<HTMLInputElement>('wa-input[label="COLOR"]')!.value = 'blue';
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config: { COLOR: 'blue' } }));
+});
+
+it('keeps ordinary settings optional for another app with the same short name', async () => {
+  const onCreate = vi.fn(async () => {});
+  const entry = { ...widgets, slug: 'other/auth-server', provides: [], envSpec:
+    ['ADMIN_EMAIL', 'ADMIN_PASSWORD'].map((key) => ({ key, description: key, required: false, secret: false })) };
+  await act(async () => {
+    root.render(<CreateApp catalog={requestOk([entry])} authServers={[]} onCancel={() => {}} onCreate={onCreate} />);
+  });
+  await act(async () => button('Install')!.click());
+  await act(async () => button('Create app')!.click());
+  expect(onCreate).toHaveBeenCalledOnce();
 });

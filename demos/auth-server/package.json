@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/demo-auth-server",
-  "version": "0.23.6",
+  "version": "0.23.9",
   "private": true,
   "license": "Apache-2.0",
   "description": "Standalone Better Auth OIDC provider demo (auth-server) — see spec/concept.md",
@@ -81,6 +81,7 @@
     "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/cli": "workspace:^",
+    "@substrat-run/control-plane-api": "workspace:*",
     "@substrat-run/model-emit": "workspace:*",
     "@substrat-run/vertical-auth": "workspace:^",
     "@types/better-sqlite3": "^9.6.0",
