@@ -1,5 +1,29 @@
 # @substrat-run/kernel
 
+## 0.273.0
+
+### Minor Changes
+
+- 0f90784: The control plane can answer a question from staff about the fleet (`POST /assistant/ask`, `GET /assistant/status`): a model the host injects reads a closed list of reads, field by field, as the person asking. Off unless the host offers one. Each question leaves an `assistantAsk` access-log row, without its words, before the model is asked. In `assistant-turn`, a refused or failed read no longer counts as a source. The label of a read shows `20+` for a page that more may follow.
+- 543d2f2: The address of a customer's own server is checked, counted and logged when a person saves it, and refused from the app's own server. A connector call carries it only where `CONNECTION_TYPED_HOSTS` is on.
+
+### Patch Changes
+
+- 7262273: The scope-level membership executor retries an accepted invite or a removal when the scope answers that its roles are not its own, instead of refusing it for good. The two disagree only while a switch between the levels rolls out.
+- 3426f20: `substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.
+- d73b88c: Doc comments: a host with a migration frontier of 0 still runs the sweep's migration phase, and reports no figures.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+
 ## 0.272.0
 
 ### Minor Changes
