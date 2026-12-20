@@ -52,7 +52,11 @@
         "app": "todo",
         "people": {
           "ttlSeconds": 30
-        }
+        },
+        "uses": [
+          "@substrat/identity.person@1",
+          "@todo/lists@1"
+        ]
       }
     ],
     "entry": {
