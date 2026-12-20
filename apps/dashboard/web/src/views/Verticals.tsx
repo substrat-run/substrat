@@ -1155,6 +1155,8 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   // cannot say leaves the card without the choice rather than with a wrong one.
   const [project, setProject] = useState<LinkedProject | null>(null);
   const [moved, setMoved] = useState(false);
+  // Consent changes made here. A link read begun before one may land after it, with the consent from before.
+  const consentChanges = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -1174,21 +1176,26 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
 
   useEffect(() => {
     let live = true;
+    const changesBefore = consentChanges.current;
     teamApi(teamId)
       .githubRepoLink({ repo: repo.fullName })
       .then((l) => {
         if (!live) return;
         setLinked(l.linked);
         if (!previewsTouchedRef.current) setPreviews(l.previews);
-        setPushBuilds(l.linked ? { consent: l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds } : null);
+        const changedSince = consentChanges.current !== changesBefore;
+        setPushBuilds((s) => l.linked
+          ? { consent: changedSince && s ? s.consent : l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds, from: l.pushBuildsFrom }
+          : null);
       })
       // Unread, the server decides (stored mode, else what a first setup picks).
       .catch(() => {});
     return () => {
       live = false;
     };
-    // Read again once setup is done: it made the link, or wrote it for another app.
-  }, [teamId, repo.fullName, done]);
+    // Read again once setup is done: it made the link, or wrote it for another app. And once the
+    // app was moved here: pushes to this repository can build from then on.
+  }, [teamId, repo.fullName, done, moved]);
 
   useEffect(() => {
     let live = true;
@@ -1221,9 +1228,11 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     <PushBuildsSetting
       teamId={teamId}
       repo={repo.fullName}
-      branch={branch}
       state={pushBuilds}
-      onChange={(consent) => setPushBuilds((s) => s && { ...s, consent })}
+      onChange={(consent) => {
+        consentChanges.current += 1;
+        setPushBuilds((s) => s && { ...s, consent });
+      }}
     />
   );
 

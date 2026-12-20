@@ -1,4 +1,4 @@
-import { platformActorId, tenantId as tenantIdSchema, verticalSlug, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, tenantId as tenantIdSchema, verticalSlug, z, type TenantId } from '@substrat-run/contracts';
 import { SERVICE_TOKEN_HEADER, type BuilderAuth, type BuilderIdentity } from './auth.js';
 import { buildRevision } from './built-version.js';
 import { pushActorFor } from './push-token.js';
@@ -20,6 +20,10 @@ import { hasTokenPrefix, openToken, signToken } from './token-codec.js';
  * minting, and rotating the signing key refuses every token already out. The expiry is judged when the
  * request starts, so a build that outlasts it still publishes.
  *
+ * Nothing is stored when one is used, yet using it again starts nothing more: it carries the build's
+ * id, which the builder accepts once and answers a repeat with, and the version label, of which an app
+ * has one.
+ *
  * Its prefix is inside the signed input (`token-codec.ts`), so no other kind of token signed with the
  * same key is accepted as this one, or the reverse. The claim names no actor: what it starts is
  * recorded as the tenant's CI pushes are (`pushActorFor`).
@@ -37,6 +41,10 @@ export interface BuildGrant {
   vertical: string;
   /** The commit to build, whole. */
   revision: string;
+  /** The version label it releases as. */
+  version: string;
+  /** The id the build is accepted under: the builder accepts an id once. */
+  buildId: string;
 }
 
 interface BuildClaim extends BuildGrant {
@@ -64,6 +72,8 @@ export async function verifyBuildToken(secret: string, token: string, now: numbe
       tenantSlug: claim.tenantSlug,
       vertical: verticalSlug.parse(claim.vertical),
       revision: buildRevision.parse(claim.revision),
+      version: z.string().min(1).parse(claim.version),
+      buildId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/).parse(claim.buildId),
     };
   } catch {
     return null;
@@ -85,7 +95,7 @@ export function buildTokenAuth(secret: string, now: () => number = Date.now): Bu
       actor: platformActorId.parse(await pushActorFor(grant.tenantId)),
       tenantId: grant.tenantId,
       tenantSlug: grant.tenantSlug,
-      build: { vertical: grant.vertical, revision: grant.revision },
+      build: { vertical: grant.vertical, revision: grant.revision, version: grant.version, buildId: grant.buildId },
     };
   };
 }

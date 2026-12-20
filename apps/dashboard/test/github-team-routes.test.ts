@@ -79,8 +79,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   /** Every project-repository association the plane was asked for (#2953), and its next answer. */
   let associations: Array<{ path: string; body: unknown }>;
   let association: Response | (() => Response);
-  /** What the plane says the app's project builds from (#2953). */
-  let projectStatus: object;
+  /** What the app's project builds from, as the plane answers it, or the status it fails with. */
+  let projectStatus: object | number;
   /** The files the fake repo holds, as `<path>@<branch>`, besides the workflow. */
   let repoFiles: string[];
   let githubWrites: string[];
@@ -135,6 +135,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     associations = [];
     githubWrites = [];
     teamBuilds = {};
+    projectStatus = { state: 'github', projectId: 'P1', owner: 'Acme', repo: 'helpdesk', branch: 'main', directory: '.' };
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
     projectStatus = { state: 'artifacts', projectId: 'P2', branch: 'main' };
     repoFiles = [];
@@ -196,11 +197,15 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             associations.push({ path, body: JSON.parse(String(init.body)) });
             return typeof association === 'function' ? association() : association;
           }
-          if (/\/verticals\/[^/]+\/repository$/.test(path)) return Response.json({ outcome: 'unchanged', status: projectStatus });
           const asked = /^\/tenants\/([^/]+)\/builds\/([^/]+)$/.exec(path);
           if (asked) {
             const held = asked[1] === teamA ? teamBuilds[asked[2]!] : undefined;
             return held ? Response.json(held) : Response.json({ type: 'about:blank', status: 404, detail: 'no such build' }, { status: 404 });
+          }
+          if (/\/verticals\/[^/]+\/repository$/.test(path)) {
+            return typeof projectStatus === 'number'
+              ? Response.json({ type: 'about:blank', status: projectStatus, detail: 'down' }, { status: projectStatus })
+              : Response.json({ outcome: 'unchanged', status: projectStatus });
           }
           return plane.request(path, init);
         },
@@ -296,7 +301,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
       expect(card.status, await card.clone().text()).toBe(200);
-      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false });
+      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false, pushBuildsFrom: link ? { branch: 'main', reason: null } : { branch: null, reason: 'no-project' } });
       const setup = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
       expect(await setup.json()).toMatchObject({ ok: true, previews: mode });
       expect(links).toEqual([expect.objectContaining({ previews: mode })]);
@@ -377,6 +382,33 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect((await move()).status).toBe(404);
     expect((await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`)).status).toBe(404);
     expect(associations).toHaveLength(1);
+  });
+
+  it('building on push is offered and taken only for the branch the app’s project builds from this repository (D-66)', async () => {
+    await seedRoster();
+    const given = { branch: 'release', by: 'p', at: '2026-12-20T10:00:00.000Z' };
+    const project = projectStatus as object;
+    for (const [status, from, says] of [
+      [{ ...project, branch: 'release' }, { branch: 'release', reason: null }, 'builds this app from release'],
+      [{ state: 'artifacts', projectId: 'P2', branch: 'main' }, { branch: null, reason: 'elsewhere' }, 'does not build this app from acme/helpdesk'],
+      [{ ...project, repo: 'other' }, { branch: null, reason: 'elsewhere' }, 'does not build this app from acme/helpdesk'],
+      [{ state: 'none' }, { branch: null, reason: 'no-project' }, 'does not build this app from acme/helpdesk'],
+      [503, { branch: null, reason: 'unread' }, 'down'],
+    ] as const) {
+      projectStatus = status;
+      storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
+      const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
+      expect(await card.json()).toMatchObject({ linked: true, pushBuildsFrom: from });
+      const on = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+      expect(on.status).toBe(status === 503 ? 503 : 409);
+      expect(await on.json()).toMatchObject({ detail: expect.stringContaining(says) });
+      expect(storedLink).not.toHaveProperty('pushBuilds');
+
+      // One given before is withdrawn whatever the project is now.
+      storedLink = { ...storedLink, pushBuilds: given };
+      const off = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: false });
+      expect(await off.json()).toEqual({ pushBuilds: null });
+    }
   });
 
   it('building on push is refused without a branch, to anyone but the team owner, and on a repo this team did not link', async () => {

@@ -450,11 +450,20 @@ export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
  */
 export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
 
+/**
+ * The id a build is known by. The control plane sends it when the caller's credential names the one
+ * build it starts (D-66): the builder accepts an id once and answers a repeat with the same build.
+ * Absent, the builder names the build itself.
+ */
+export const BUILD_ID_HEADER = 'x-substrat-build-id';
+
 /** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
 export interface SourcePush {
   actor: string;
   /** The one scope the pusher may build for (D-94); absent for anybody else. */
   builtForScope?: string;
+  /** The id to accept the build under (D-66), so accepting it again starts nothing; absent, the builder picks one. */
+  buildId?: string;
 }
 
 export interface SourceBuildService {

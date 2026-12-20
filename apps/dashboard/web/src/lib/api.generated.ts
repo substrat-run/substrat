@@ -1137,7 +1137,7 @@ export interface DashboardClient {
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean }>;
+  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses

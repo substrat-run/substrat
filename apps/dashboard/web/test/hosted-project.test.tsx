@@ -10,6 +10,8 @@ let container: HTMLDivElement;
 let root: Root;
 let sent: unknown[];
 let linked: boolean;
+/** Whether the app was moved to this repository, as the server would then answer. */
+let moved: boolean;
 let project: { state: string; directory: string | null; canRepoint: boolean };
 let answer: { outcome: string; reason?: string };
 
@@ -20,15 +22,17 @@ beforeEach(() => {
   root = createRoot(container);
   sent = [];
   linked = true;
+  moved = false;
   project = { state: 'artifacts', directory: 'apps/helpdesk', canRepoint: true };
   answer = { outcome: 'repointed' };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split('?')[0];
-    if (path === '/api/teams/team-a/github/repo-link') return Response.json({ linked, slug: 'helpdesk', previews: 'on-request', pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: true });
+    if (path === '/api/teams/team-a/github/repo-link') return Response.json({ linked, slug: 'helpdesk', previews: 'on-request', pushBuilds: null, pushBuildsOn: true, canSetPushBuilds: true, pushBuildsFrom: moved ? { branch: 'main', reason: null } : { branch: null, reason: 'elsewhere' } });
     if (path === '/api/teams/team-a/github/branches') return Response.json({ branches: [{ name: 'main' }] });
     if (path === '/api/teams/team-a/github/project') {
       if (init?.method !== 'POST') return Response.json({ vertical: 'acme/helpdesk', projectId: 'P2', ...project });
       sent.push(JSON.parse(String(init.body)));
+      moved = answer.outcome === 'repointed';
       return Response.json(answer);
     }
     if (path === '/api/teams/team-a/github/setup-ci') {
@@ -57,6 +61,7 @@ it('the owner moves it after reading what is not moved, and the card then says w
   await open();
   expect(container.textContent).toContain('it builds from a repository Substrat hosts, not from acme/tools');
   await act(async () => offer()!.click());
+  expect(container.textContent).toContain('a push here would not start a build');
   const dialog = container.querySelector('wa-dialog')!;
   expect(dialog.textContent).toContain('from main in acme/tools, directory apps/helpdesk');
   expect(dialog.textContent).toContain('not copied to GitHub');
@@ -67,6 +72,8 @@ it('the owner moves it after reading what is not moved, and the card then says w
   expect(sent).toEqual([{ repo: 'acme/tools', branch: 'main', projectId: 'P2' }]);
   expect(offer()).toBeFalsy();
   expect(container.textContent).toContain('acme/helpdesk now builds from acme/tools');
+  // Building on push is offered for the branch it was moved to, without opening the card again.
+  expect(container.textContent).toContain('Build pushes to main on Substrat');
 });
 
 it('a refusal says why, and the offer stays', async () => {

@@ -197,6 +197,10 @@ export interface BuildBound {
   vertical: string;
   /** The commit, whole. */
   revision: string;
+  /** The version label it releases as, so the credential publishes one version at most. */
+  version: string;
+  /** The id the build is accepted under, so the credential starts one build however often it is used. */
+  buildId: string;
 }
 
 /** D-94: the scope a scope builder is bound to, and the login the app let build there. */
