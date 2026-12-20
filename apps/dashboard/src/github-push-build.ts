@@ -336,11 +336,7 @@ export class PushLedger {
   settle(key: string, token: string, buildId: string, now: number): Promise<boolean> {
     return this.#serial(async () => {
       if (!(await this.#heldBy(key, token))) return false;
-      // Together, with no await between them: the id is this build's, and the next build gets its own.
-      await Promise.all([
-        this.storage.put(key, { state: 'accepted', at: now, buildId } satisfies PushLedgerEntry),
-        this.storage.delete(nameKey(key)),
-      ]);
+      await this.storage.put(key, { state: 'accepted', at: now, buildId } satisfies PushLedgerEntry);
       const retain = this.opts.retainMs ?? PUSH_LEDGER_RETAIN_MS;
       for (const [k, entry] of await this.storage.list<PushLedgerEntry>({ prefix: 'push-build:' })) {
         if (entry.state === 'accepted' && now - entry.at > retain) await this.storage.delete(k);
@@ -353,10 +349,11 @@ export class PushLedger {
   }
 
   /**
-   * The id the build `token` claimed at `key` starts under, the same until one is settled: a start whose answer
-   * was lost may have been accepted, so a redelivery, a stale claim's taker and a rerun pressed again
-   * ask for that build, which the builder accepts once, and not for another. Another app's, or one past
-   * the time an id may be sent again, is replaced. So is the id of the build a rerun repeats.
+   * The id the build `token` claimed at `key` starts under, the same until one is settled: a start
+   * whose answer was lost may have been accepted, so a redelivery, a stale claim's taker and a rerun
+   * pressed again ask for that build, which the builder accepts once, and not for another. Another
+   * app's, or one past the time an id may be sent again, is replaced. So is the id of the build a
+   * rerun repeats.
    */
   buildIdFor(key: string, token: string, app: string, now: number): Promise<string> {
     return this.#serial(async () => {
