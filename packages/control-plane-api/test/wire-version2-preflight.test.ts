@@ -67,6 +67,11 @@ describe('the version 2 preflight holds unless it is shown a whole, current walk
     ['envelopes refused in the window (a version an entry does not read)', () => [page(null, null, [script('crm-a')], { counts: counts(2) })], [`${H.refused} (2, ${W0} to ${W1})`]],
     ['a page with no counts', () => [page(null, null, [script('crm-a')], { counts: undefined })], [H.countsAbsent]],
     ['counts that could not be read', () => [page(null, null, [script('crm-a')], { counts: { unread: 'HTTP 500' } })], [`${H.countsUnread}: HTTP 500`]],
+    ...([
+      ['no refused total', { ...counts(), tally: {} }],
+      ['a negative refused total', { ...counts(), tally: { ...counts().tally, refused: -1 } }],
+      ['flags not stated', { ...counts(), sampled: undefined, complete: 'yes' }],
+    ] as const).map(([why, c]) => [`counts with ${why}`, () => [page(null, null, [script('crm-a')], { counts: c as never })], [H.countsMalformed]] as const),
     ['counts sampled and cut short', () => [page(null, null, [script('crm-a')], { counts: { ...counts(), sampled: true, complete: false } })], [H.countsSampled, H.countsIncomplete]],
     ['a fleet-wide blocker', () => [page(null, null, [script('crm-a')], { blockers: { signedOnly: [], credentialWithdrawal: [], version2: [{ kind: 'confirmation', reason: 'the last confirming walk is unknown: x' }], mcpLineCaller: [] } })], ['the last confirming walk is unknown: x']],
   ] as const)('%s', (_, pages, reasons) => {

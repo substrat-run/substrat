@@ -68,6 +68,7 @@ export const WIRE_VERSION2_HOLDS = {
   countsUnread: 'the cutover counts could not be read',
   countsSampled: 'the cutover counts are estimated from sampled lines, so a zero may hide a refused envelope',
   countsIncomplete: 'the cutover counts do not hold every group of lines',
+  countsMalformed: 'the cutover counts are not of the shape the report answers, so the refused total is unknown',
   refused: 'envelopes were refused in the window, outside the noise of a client that sent nothing',
 } as const;
 
@@ -75,6 +76,13 @@ const isFailure = (page: WireReadinessReport | WirePageFailure): page is WirePag
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isCursor = (v: unknown) => v === null || (typeof v === 'string' && v.length > 0);
+
+/** Counts a saved page may carry in any shape: both flags stated, and a refused total that is a count. */
+const countsReadable = (counts: object): boolean => {
+  const c = counts as Record<string, unknown>;
+  const refused = isObject(c.tally) ? c.tally.refused : undefined;
+  return typeof c.sampled === 'boolean' && typeof c.complete === 'boolean' && typeof refused === 'number' && Number.isFinite(refused) && refused >= 0;
+};
 
 /**
  * One page as it was saved, read for what the fold judges: a cursor pair, a confirmation, a script
@@ -141,6 +149,7 @@ export function wireVersion2Preflight(
     const counts = page.counts;
     if (!counts) hold(H.countsAbsent);
     else if ('unread' in counts) hold(`${H.countsUnread}: ${counts.unread}`);
+    else if (!countsReadable(counts)) hold(H.countsMalformed);
     else {
       if (counts.sampled) hold(H.countsSampled);
       if (!counts.complete) hold(H.countsIncomplete);
