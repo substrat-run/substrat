@@ -354,7 +354,7 @@ describe('platform source releases', () => {
     const post = (path: string, body: unknown, headers: Record<string, string>) =>
       app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
     const asStaff = { [DEV_ACTOR_HEADER]: staff };
-    const ask = { tenantId: tenant, vertical: 'demo', revision, version: '1.0.0' };
+    const ask = { tenantId: tenant, vertical: 'demo', revision, version: '1.0.0', buildId: ulid() };
 
     const minted = await post('/build-tokens', ask, asStaff);
     expect(minted.status, await minted.clone().text()).toBe(201);
@@ -362,6 +362,8 @@ describe('platform source releases', () => {
     const asTenant = { 'x-service-token': await mintTenantToken(signing, { tenantId: tenant }) };
     // Only the platform's own credential asks for one: no tenant's, no CI's, and not a build's own.
     for (const headers of [credential, asTenant, builderHeaders]) expect((await post('/build-tokens', ask, headers)).status).toBe(403);
+    // The asker names the build, with an id of the platform's shape.
+    for (const buildId of [undefined, 'b1']) expect((await post('/build-tokens', { ...ask, buildId }, asStaff)).status).toBe(400);
     // The tenant's own credential still starts no build.
     expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, asTenant)).status).toBe(403);
 
@@ -383,15 +385,17 @@ describe('platform source releases', () => {
 
     const started = await start({});
     expect(started.status, await started.clone().text()).toBe(202);
-    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }), { actor: await pushActorFor(tenant), buildId: expect.stringMatching(/^[0-9A-Z]{26}$/) });
+    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }), { actor: await pushActorFor(tenant), buildId: ask.buildId });
 
     // Used again within its minutes it names the same build, which the builder accepts once, and the
-    // same version. Another credential, a redelivered push's, names a build of its own.
+    // same version. Another credential names the build it was asked for: a redelivered push's the same.
     expect((await start({})).status).toBe(202);
-    const again = { 'x-service-token': ((await (await post('/build-tokens', ask, asStaff)).json()) as { token: string }).token };
-    expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, again)).status).toBe(202);
-    const ids = accept.mock.calls.map(([, , , push]) => push.buildId);
-    expect([ids[1] === ids[0], ids[2] === ids[0]]).toEqual([true, false]);
+    const next = ulid();
+    for (const buildId of [ask.buildId, next]) {
+      const again = { 'x-service-token': ((await (await post('/build-tokens', { ...ask, buildId }, asStaff)).json()) as { token: string }).token };
+      expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, again)).status).toBe(202);
+    }
+    expect(accept.mock.calls.map(([, , , push]) => push.buildId)).toEqual([ask.buildId, ask.buildId, ask.buildId, next]);
     accept.mockClear();
 
     // A team past its allowance with no card is refused here as on a deploy.

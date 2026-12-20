@@ -7,8 +7,9 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { BUILD_ID_REUSE_MS } from '@substrat-run/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, alreadyAccepted, ACCEPTED_EXPIRY_MS, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_ID_KEPT_MS, ACCEPTED_ID_PREFIX, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
 import { BUILD_WAIT_MS } from '../src/build-queue.js';
 
@@ -21,9 +22,12 @@ function memory(): AcceptedStorage & { alarms: number[]; data: Map<string, unkno
 	return {
 		data, alarms,
 		get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
-		put: async (key, value) => { data.set(key, structuredClone(value)); },
+		put: async (key: string | Record<string, unknown>, value?: unknown) => {
+			for (const [k, v] of typeof key === 'string' ? [[key, value] as const] : Object.entries(key)) data.set(k, structuredClone(v));
+		},
 		delete: async (key) => data.delete(key),
 		list: async <T>({ prefix }: { prefix: string }) => new Map([...data].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => [k, structuredClone(v) as T])),
+		getAlarm: async () => alarms.at(-1) ?? null,
 		setAlarm: async (at) => { alarms.push(at); },
 	};
 }
@@ -51,18 +55,58 @@ describe('a build accepted without a waiting client', () => {
 		return { storage, runs, deliver, abandon, isolate, advance: (ms: number) => { now += ms; } };
 	}
 
-	it('knows an id it accepted while the build waits, and after it ended by its record, so the id again starts nothing (D-66)', async () => {
-		const { storage, isolate } = setup();
-		expect(await alreadyAccepted(storage, 'b1')).toBe(false);
-		await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
-		expect([await alreadyAccepted(storage, 'b1'), await alreadyAccepted(storage, 'b2')]).toEqual([true, false]);
-		await storage.delete(`${ACCEPTED_PREFIX}b1`);
-		expect(await alreadyAccepted(storage, 'b1')).toBe(false);
-		await storage.put(`${RECORD_PREFIX}b1`, { buildId: 'b1', slug: 'acme/crm', outcome: 'built', steps: [] } satisfies BuildRecord);
-		expect(await alreadyAccepted(storage, 'b1')).toBe(true);
-		// The agent asks before it accepts, under the id the worker passed on from the control plane.
+	it('accepts an id once: a repeat starts nothing while its build waits, and after it ended with its record cleared (D-66)', async () => {
+		const { storage, runs, isolate, advance } = setup();
+		const again = (buildId = 'b1') => isolate().accept({ buildId, tenant: 't1', slug: 'acme/crm', request });
+		expect(await again()).toBe(true);
+		// An alarm is set, so the repeat leaves it: a busy caller cannot use up the build's starts.
+		expect(await again()).toBe(false);
+		expect(storage.alarms).toEqual([1_000]);
+
+		await isolate().tick();
+		runs.starts[0]!.end('finished');
+		await settle();
+		// No record is kept here at all, which is what a newer build's pushing it out leaves.
+		expect(stored(storage)).toBeUndefined();
+		advance(BUILD_ID_REUSE_MS);
+		expect([await again(), await again('b2')]).toEqual([false, true]);
+		expect(stored(storage)).toBeUndefined();
+		// Remembered past the time its id may be sent in, then forgotten when a later build is accepted.
+		expect(ACCEPTED_ID_KEPT_MS).toBeGreaterThan(BUILD_ID_REUSE_MS);
+		advance(ACCEPTED_ID_KEPT_MS - BUILD_ID_REUSE_MS + 1);
+		await again('b3');
+		expect([...storage.data.keys()].filter((k) => k.startsWith(ACCEPTED_ID_PREFIX))).toEqual([`${ACCEPTED_ID_PREFIX}b2`, `${ACCEPTED_ID_PREFIX}b3`]);
+	});
+
+	it('sets the alarm for a build stored by an accept that failed to, when its id comes again (D-66)', async () => {
+		const { storage, runs, isolate } = setup();
+		const set = storage.setAlarm;
+		storage.setAlarm = async () => { throw new Error('no alarm'); };
+		await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).rejects.toThrow('no alarm');
+		// Still failing: the repeat is refused too, never answered as a build that will run.
+		await expect(isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).rejects.toThrow('no alarm');
+		storage.setAlarm = set;
+		expect(await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request })).toBe(false);
+		expect(storage.alarms).toEqual([1_000]);
+		await isolate().tick();
+		expect(runs.starts.map((s) => s.build.buildId)).toEqual(['b1']);
+	});
+
+	it('accepts one of several at once under an id, and the next when the first stored nothing (D-66)', async () => {
+		let failing = 1;
+		const keep = vi.fn(async () => { await settle(); if (failing-- > 0) throw new Error('not kept'); });
+		const { storage, isolate } = setup({ source: { keep, drop: async () => {} } });
+		const builds = isolate();
+		const snapshot = { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' };
+		const answers = await Promise.allSettled(Array.from({ length: 5 }, () => builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: { ...request, revision: undefined, snapshot } })));
+		expect(answers.map((a) => (a.status === 'fulfilled' ? a.value : 'failed'))).toEqual(['failed', true, false, false, false]);
+		expect(keep).toHaveBeenCalledTimes(2);
+		expect(storage.alarms).toEqual([1_000]);
+	});
+
+	it('answers a repeat with its build in the agent, before it writes a record (D-66)', () => {
 		const source = (file: string) => readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8');
-		expect(source('agent.ts')).toMatch(/if \(await alreadyAccepted\(this\.ctx\.storage, buildId\)\) return json\(202, \{ buildId \}\);[\s\S]*?await this\.#accepted\.accept\(\{ buildId,/);
+		expect(source('agent.ts')).toMatch(/const fresh = await this\.#accepted\.accept\(\{ buildId,[\s\S]*?if \(!fresh\) return json\(202, \{ buildId \}\);[\s\S]*?await this\.#keepBuildRecord\(buildId\);/);
 		expect(source('worker.ts')).toContain('const acceptId = buildIdFrom(c.req.header(BUILD_ID_HEADER) ?? null);');
 	});
 
@@ -147,7 +191,7 @@ describe('a build accepted without a waiting client', () => {
 		await isolate().tick();
 		expect(abandon.mock.calls.map(([b, reason]) => [b.buildId, b.attempts, reason])).toEqual([['waited', 0, 'expired'], ['lost', 1, 'expired']]);
 		expect(runs.starts.slice(3).map((s) => s.build.buildId)).toEqual(['team']);
-		expect([...storage.data.keys()]).toEqual([`${ACCEPTED_PREFIX}team`]);
+		expect([...storage.data.keys()].filter((k) => k.startsWith(ACCEPTED_PREFIX))).toEqual([`${ACCEPTED_PREFIX}team`]);
 	});
 
 	it('keeps a build whose run threw, and counts the throw as a start', async () => {
@@ -312,7 +356,7 @@ describe('a build accepted without a waiting client', () => {
 			await isolate().tick();
 			expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b2' }), 'interrupted');
 			expect(source.sources.size).toBe(0);
-			expect(storage.data.size).toBe(0);
+			expect([...storage.data.keys()]).toEqual([`${ACCEPTED_ID_PREFIX}b1`, `${ACCEPTED_ID_PREFIX}b2`]);
 		});
 
 		it('stores nothing when the snapshot cannot be kept, and refuses one with nowhere to keep it', async () => {
@@ -422,7 +466,7 @@ describe('the agent runs accepted builds from its alarm', () => {
 	});
 
 	it('keeps whose push a build is, and its scope, and names both at the hand-over, where they are judged and recorded (D-94)', () => {
-		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
+		expect(agent).toMatch(/const builtForScope = req\.headers\.get\(BUILT_FOR_SCOPE_HEADER\) \?\? undefined;\s*const pushedBy = req\.headers\.get\(PUSHED_BY_HEADER\) \?\? undefined;\s*const fresh = await this\.#accepted\.accept\(\{ buildId, tenant: this\.#tenant, \.\.\.\(builtForScope \? \{ builtForScope \} : \{\}\), \.\.\.\(pushedBy \? \{ pushedBy \} : \{\}\), \.\.\.build \}, streamed\);/);
 		expect(agent).toMatch(/\.\.\.\(build\.builtForScope \? \{ \[BUILT_FOR_SCOPE_HEADER\]: build\.builtForScope \} : \{\}\),\s*\.\.\.\(build\.pushedBy \? \{ \[PUSHED_BY_HEADER\]: build\.pushedBy \} : \{\}\),/);
 	});
 

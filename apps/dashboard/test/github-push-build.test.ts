@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createHmac } from 'node:crypto';
-import { sourceBuildRequest, type ProjectRepositoryStatus, type SourceBuildRequest } from '@substrat-run/contracts';
+import { BUILD_ID_REUSE_MS, sourceBuildRequest, type ProjectRepositoryStatus, type SourceBuildRequest } from '@substrat-run/contracts';
 import {
   PUSH_CLAIM_STALE_MS,
   PUSH_LEDGER_RETAIN_MS,
@@ -217,6 +217,67 @@ describe('repeated deliveries', () => {
     const h = harness({ target: async () => { throw new Error('control plane unreachable'); } });
     expect(await h.deliver(pushBody())).toEqual({ outcome: 'failed', stage: 'target', detail: 'control plane unreachable' });
     expect(h.storage.map.size).toBe(0);
+  });
+});
+
+describe('a build whose answer was lost', () => {
+  /** A builder that accepts an id once, as the real one does, and loses the answers it is told to. */
+  const builder = () => {
+    const builds: string[] = [];
+    let lose = 0;
+    const accept: PushBuildDeps['accept'] = async (_tenant, _slug, _request, buildId) => {
+      if (!builds.includes(buildId)) builds.push(buildId);
+      if (lose-- > 0) throw new Error('the answer was lost');
+      return { buildId };
+    };
+    return { builds, accept, loseNext: (n: number) => { lose = n; } };
+  };
+
+  it('is the build a redelivery asks for again, several at once among them', async () => {
+    const b = builder();
+    const h = harness({ accept: b.accept });
+    b.loseNext(2);
+    for (const _ of [1, 2]) expect(await h.deliver(pushBody())).toMatchObject({ outcome: 'failed', stage: 'accept' });
+    const outcomes = await Promise.all([1, 2, 3].map(() => h.deliver(pushBody())));
+    expect(outcomes.filter((o) => o.outcome === 'accepted')).toEqual([expect.objectContaining({ buildId: b.builds[0] })]);
+    expect(b.builds).toHaveLength(1);
+    // Another commit is another build.
+    await h.deliver(pushBody({ after: OTHER_SHA, before: SHA, head_commit: { id: OTHER_SHA } }));
+    expect(new Set(b.builds).size).toBe(2);
+  });
+
+  it('is the build a stale claim\'s taker asks for, and the holder it was taken from gets no id', async () => {
+    const ledger = new PushLedger(mapStorage());
+    const key = pushLedgerKey('proj_1', SHA);
+    const claim = async (at: number) => ((await ledger.claim(key, at)) as { claimed: string }).claimed;
+    const first = await claim(0);
+    const id = await ledger.buildIdFor(key, first, 'tenant-a/hr-portal', 0);
+    const second = await claim(PUSH_CLAIM_STALE_MS + 1);
+    expect(await ledger.buildIdFor(key, second, 'tenant-a/hr-portal', PUSH_CLAIM_STALE_MS + 1)).toBe(id);
+    await expect(ledger.buildIdFor(key, first, 'tenant-a/hr-portal', PUSH_CLAIM_STALE_MS + 1)).rejects.toThrow('took the build over');
+  });
+
+  it('is not asked for by another app\'s build, nor once its id may no longer be sent', async () => {
+    const storage = mapStorage();
+    const ledger = new PushLedger(storage);
+    const key = pushLedgerKey('proj_1', SHA);
+    const idAt = async (app: string, at: number) => {
+      const { claimed } = (await ledger.claim(key, at)) as { claimed: string };
+      const id = await ledger.buildIdFor(key, claimed, app, at);
+      await ledger.release(key, claimed);
+      return id;
+    };
+    const id = await idAt('tenant-a/hr-portal', 0);
+    // Counted from when the id was made, so asking again does not keep it alive.
+    expect(await idAt('tenant-a/hr-portal', BUILD_ID_REUSE_MS)).toBe(id);
+    const late = await idAt('tenant-a/hr-portal', BUILD_ID_REUSE_MS + 1);
+    const other = await idAt('tenant-a/payroll', BUILD_ID_REUSE_MS + 2);
+    expect(new Set([id, late, other]).size).toBe(3);
+    // A later settlement sweeps ids left behind.
+    const next = pushLedgerKey('proj_2', SHA);
+    const { claimed } = (await ledger.claim(next, 3 * BUILD_ID_REUSE_MS)) as { claimed: string };
+    await ledger.settle(next, claimed, 'build-next', 3 * BUILD_ID_REUSE_MS);
+    expect([...storage.map.keys()]).toEqual([next]);
   });
 });
 

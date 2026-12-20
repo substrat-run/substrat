@@ -169,7 +169,7 @@ export interface CheckRerunDeps {
   /** The push boundary's ledger: which build each project's commit last became. */
   ledger: PushLedger;
   /** Accepts a pinned revision build (#2951) for the tenant's vertical; answers its id. */
-  accept(tenantId: string, slug: string, request: SourceBuildRequest): Promise<{ buildId: string }>;
+  accept(tenantId: string, slug: string, request: SourceBuildRequest, buildId: string): Promise<{ buildId: string }>;
   now?: () => number;
 }
 
@@ -211,7 +211,8 @@ export async function receiveCheckRerunDelivery(delivery: PushDelivery, deps: Ch
   const request = pushBuildRequest(rerun);
   let buildId: string;
   try {
-    ({ buildId } = await deps.accept(rerun.tenantId, rerun.slug, request));
+    const named = await deps.ledger.buildIdFor(key, claim.claimed, `${rerun.tenantId}/${rerun.slug}`, now());
+    ({ buildId } = await deps.accept(rerun.tenantId, rerun.slug, request, named));
   } catch (e) {
     await deps.ledger.restore(key, claim.claimed, claim.previous);
     return { outcome: 'failed', stage: 'accept', detail: e instanceof Error ? e.message : String(e) };
