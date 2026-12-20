@@ -543,6 +543,31 @@ const api = createClient();
 const page = await api.listCustomers();   // page.entries, and api.follow(page.next) for the rest
 ```
 
+**A page that shows data names the reads it shows, and stays current by itself.** The generated file
+also exports `reads`, one typed entry per declared read, and `@substrat-run/app-client` (add it to
+`app/`'s dependencies) asks for a page's reads together, asks again after a write, when the tab is
+looked at and every minute, and shows a write before the server has answered. A screen holds no
+polling, cache or `fetch` of its own:
+
+```tsx
+// app/src/main.tsx, once: start the library over the generated client
+import { connect, start } from '@substrat-run/app-client';
+import { queryStore } from '@substrat-run/app-client/query';
+import { act, useLive } from '@substrat-run/app-client/react';   // `/lit` for a Lit page
+import { createClient, reads } from './api.generated';
+
+const api = createClient({ fetch: (input, init) => fetch(input, { credentials: 'same-origin', ...init }) });
+start(queryStore(connect(api)));
+
+// in a component
+const customers = useLive(reads.listCustomers({}));   // .status, .data, .more()
+await act(() => api.createCustomer({ name }));        // every read on the page is asked for again
+```
+
+Where the platform's socket is on, the page is told which read to ask for again and leaves it off the
+minute timer; where it is not, the timer is what keeps the page current. The page is written the
+same either way. See `demos/todo/app/src/api.ts` in the Substrat repository for a worked screen.
+
 Run it again after changing an operation. `npx substrat client --check` says whether the file is
 current, so put it beside the other checks in CI. A call written by hand is a second description
 of the route: it keeps compiling when a field moves or a list gains pages, and the screen is
