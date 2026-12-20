@@ -426,17 +426,17 @@ describe('the install preflight (#3611)', () => {
     expect(await (await bind({})).json()).toMatchObject({ outcome: 'bound', bindings: [{ app: 'drawer', targetScopeId: drawer, contracts: [lists] }] });
 
     // A version that names the bound use under chest takes it off the install it is bound to: refused before upload.
-    const push = (dependencies: unknown[]) => {
+    const push = (dependencies: unknown[], slug = 'desk') => {
       const id = ulid();
       const version = `1.0.${id.toLowerCase()}`;
-      return app.request('/verticals/desk/versions', {
+      return app.request(`/verticals/${slug}/versions`, {
         method: 'POST',
         headers: { ...asStaff, 'content-type': 'application/json' },
         body: JSON.stringify({
-          id, verticalSlug: 'desk', version, manifestDigest: 'm-desk', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `desk-${id.toLowerCase()}`,
+          id, verticalSlug: slug, version, manifestDigest: `m-${slug}`, permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `${slug}-${id.toLowerCase()}`,
           manifestJson: JSON.stringify({
             version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [],
-            digests: { manifest: 'm-desk', permission: 'p', migration: 'g' }, calls: ['chest', 'drawer'], dependencies, model,
+            digests: { manifest: `m-${slug}`, permission: 'p', migration: 'g' }, calls: ['chest', 'drawer'], dependencies, model,
           }),
         }),
       });
@@ -449,6 +449,20 @@ describe('the install preflight (#3611)', () => {
     // Named under the app it is bound to, or not named at all, the version is published.
     expect((await push([{ app: 'drawer', uses: [lists] }, { app: 'chest' }])).status).toBe(201);
     expect((await push([{ app: 'drawer' }, { app: 'chest' }])).status).toBe(201);
+
+    // A mismatch the push did not cause holds up no push. An install bound to chest under a version that
+    // named nothing, then updated to one naming the use under drawer (published while nothing was bound),
+    // runs that naming already; a push that keeps it is not this push's doing, and one that changes it is.
+    const named = (app: string) => [{ app: 'drawer', ...(app === 'drawer' ? { uses: [lists] } : {}) }, { app: 'chest', ...(app === 'chest' ? { uses: [lists] } : {}) }];
+    const stool = await install(installer, 'stool', await served('stool', '1.0.0', { calls: ['chest', 'drawer'], dependencies: named('none'), model }));
+    expect((await app.request(`/tenants/${installer}/scopes/${stool}/contract-bindings`, {
+      method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify({ uses: { [lists]: chest } }),
+    })).status).toBe(200);
+    await host.admin.bindScopeVersion(staff, installer, stool, await served('stool', '1.1.0', { calls: ['chest', 'drawer'], dependencies: named('drawer'), model }));
+    expect((await push(named('drawer'), 'stool')).status).toBe(201);
+    expect((await push(named('chest'), 'stool')).status).toBe(201);
+    await host.admin.bindScopeVersion(staff, installer, stool, await served('stool', '1.2.0', { calls: ['chest', 'drawer'], dependencies: named('none'), model }));
+    expect((await push(named('drawer'), 'stool')).status).toBe(409);
   });
 
   it("names another workspace's bound uses to a confined pusher only as a count", () => {

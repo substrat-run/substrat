@@ -483,6 +483,11 @@ export async function boundUseBreaksOf(
  * of the app the new version's entry names it under, in any of the spellings that name reaches in its
  * tenant (`peerVerticalSpellings`). Every tenant is judged, as `boundUseBreaksOf` judges the offering side.
  * A use no entry names says nothing, so a version that drops a contract from its entries is never refused here.
+ *
+ * Only a naming this push changes counts, as `boundUseBreaksOf` counts only a misfit the push causes: a row
+ * whose install's running version already names the contract under the same app is skipped. That mismatch
+ * came from somewhere else (a pick on the peers panel under an older version, then an update to one that
+ * names the use), and refusing it would hold up every later push of the app for one tenant's binding.
  */
 export async function boundUseMovesOf(
   deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
@@ -494,6 +499,16 @@ export async function boundUseMovesOf(
   const tenantSlugOf = (t: TenantId) => {
     if (!tenantSlugs.has(t)) tenantSlugs.set(t, deps.admin.getTenant(deps.actor, t).then((r) => r?.slug ?? null));
     return tenantSlugs.get(t)!;
+  };
+  // Installs of one version share its manifest, read once.
+  const runningUsedWith = new Map<string, Promise<Readonly<Record<string, string>>>>();
+  const runningUsedWithOf = async (scope: Scope) => {
+    const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
+    if (!versionId) return {};
+    if (!runningUsedWith.has(versionId)) {
+      runningUsedWith.set(versionId, deps.admin.versionManifest(deps.actor, slug, versionId).then((m) => appContractsOfManifestJson(m)?.usedWith ?? {}));
+    }
+    return runningUsedWith.get(versionId)!;
   };
   const breaks: BoundUseBreak[] = [];
   let cursor: string | undefined;
@@ -510,10 +525,13 @@ export async function boundUseMovesOf(
       );
       if (rows.length === 0) continue;
       const tenantSlug = await tenantSlugOf(scope.tenantId);
+      const running = await runningUsedWithOf(scope);
       for (const row of rows) {
         for (const contract of (row.contracts ?? []).filter((c) => Object.hasOwn(usedWith, c)).sort()) {
           const named = usedWith[contract]!;
           if (peerVerticalSpellings(named, tenantSlug).includes(row.app!)) continue;
+          // Named so already by the version the install runs: not this push's doing.
+          if (running[contract] === named) continue;
           breaks.push({
             tenantId: scope.tenantId,
             scopeId: scope.id,
