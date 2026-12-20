@@ -1,5 +1,5 @@
 /**
- * The model gate's vocabulary (D-97, D-98): what a store driver may ask the gate, and what an upload
+ * The model gate's vocabulary (D-101, D-102): what a store driver may ask the gate, and what an upload
  * and a verified object name may say about the caller.
  */
 import { describe, expect, it } from 'vitest';

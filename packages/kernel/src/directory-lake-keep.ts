@@ -37,7 +37,7 @@ const ENTITLEMENT = ['entitlementKey', 'expiresAt', 'quota'] as const;
 const SESSION = ['id', 'actor', 'principal', 'tenantId', 'scopeId', 'mode', 'startedAt', 'expiresAt', 'endedAt'] as const;
 const LINK = ['id', 'provider', 'status'] as const;
 const DRIVER = ['driver', 'sha256', 'sourceCommit', 'seq', 'action'] as const;
-/** D-97: a model budget's figures and a raise's end. */
+/** D-101: a model budget's figures and a raise's end. */
 const MODEL_BUDGET = ['bytesPerDay', 'standing', 'raise.bytesPerDay', 'raise.until'] as const;
 /** A store-driver release and its approval: never a reason, the review's evidence text or a repository. */
 const RELEASE = [
@@ -230,7 +230,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   // D-100: a settings write's labels, digests, outcome and length. The row holds no document to leave out.
   setStoreSettings: after('binding', 'namespace', 'ifRevision', 'outcome', 'revisionAfter', 'documentBytes'),
-  // D-97: an app's daily model budget, figures and an end date only, nothing anyone typed.
+  // D-101: an app's daily model budget, figures and an end date only, nothing anyone typed.
   setModelBudget: both(MODEL_BUDGET, MODEL_BUDGET),
   // K-63 (#3624): which dependents an erasure reached, and how. A failure's text can carry a
   // deployment's answer, so `error` stays in the directory.
@@ -384,7 +384,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listVerticals: FILTER,
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
-  // D-97: the app it names, as the row's `vertical`.
+  // D-101: the app it names, as the row's `vertical`.
   modelBudget: FILTER,
   // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
   openEnvironmentSecrets: FILTER,

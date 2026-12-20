@@ -136,7 +136,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   `install-block`): the registry, admission, promotion, and the deploy path. Every route that
   records a version (`deploy`, the builder's hand-over of an accepted build's release, and
   `versions`) and `versions/:id/admit` check the version's model settings (`kind: 'model'`,
-  D-98): a declared `default` must be a model the catalog lists for the setting's `purpose`
+  D-102): a declared `default` must be a model the catalog lists for the setting's `purpose`
   (`chat` where none is named), a deprecated chat model or a replaced embedding model before its
   sunset included. A push or an admit that declares one the catalog does not list is refused as
   `400 validation_failed` before any upload or version record (a build's minutes are recorded
@@ -195,7 +195,7 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   write it refused before signing, and a read, leave none. A write whose row the log would not keep
   (a binding longer than 64 characters) is refused `422` before it is signed. When the row cannot be
   written after two tries, the write answers `500` and the row's fields go on a staff ops-failure row.
-- **An app's daily model budget** (D-97) — `GET /tenants/:t/apps/:app/model-budget` answers
+- **An app's daily model budget** (D-101) — `GET /tenants/:t/apps/:app/model-budget` answers
   `{ bytesPerDay, standing, raise, default }`: the figure in force, the standing figure, a raise with
   its `until`, each in bytes a day, and the deployment's default. `bytesPerDay: null` means the
   default holds. The control plane reads `default` from its `MODEL_GATE_DAILY_BYTES` by the rule the

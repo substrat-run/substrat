@@ -53,7 +53,7 @@ export const STORE_FENCE_KEY = '_substrat_store_fence';
 export const STORE_NAME_KEY = '_substrat_store_name';
 
 /**
- * The binding the upload gives the entry for the model gate (D-97, D-99), with the app and the
+ * The binding the upload gives the entry for the model gate (D-101, D-99), with the app and the
  * driver in its props. Contracts' `STORE_MODELS_BINDING`, here so the entry's bundle needs nothing
  * from contracts; `test/store-entry.test.ts` holds the two equal. In the reserved space, so the
  * driver's env never carries it.

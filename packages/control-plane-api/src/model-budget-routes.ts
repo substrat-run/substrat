@@ -1,5 +1,5 @@
 /**
- * D-97: what the model-budget routes decide before the directory is written. The routes themselves
+ * D-101: what the model-budget routes decide before the directory is written. The routes themselves
  * are in `api.ts`, on the tenant credential's list (pinned by path) and absent from the builder's.
  *
  * - A tenant credential raises an app's budget for a limited time: `until` in the future and at most

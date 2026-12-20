@@ -1442,7 +1442,7 @@ const DIRECTORY_DDL = `
   -- D-83 (#3530 step 3): an app's named environments, each over its tagged, pinned preview.
   ${APP_ENVIRONMENTS_DDL}
   ${ENVIRONMENT_SECRETS_DDL}
-  -- D-97: an app's daily model budget, a standing figure and a raise, per (tenant, app).
+  -- D-101: an app's daily model budget, a standing figure and a raise, per (tenant, app).
   ${APP_MODEL_BUDGETS_DDL}
   CREATE TABLE IF NOT EXISTS hostnames (
     hostname      TEXT PRIMARY KEY,
@@ -2275,7 +2275,7 @@ export const REPLIED_METHODS = [
   // D-83 (#3530): an environment's own value for a declared setting, with its admin row.
   'setEnvironmentSettingAndAudit',
   'setEnvironmentSecretAndAudit',
-  // D-97: an app's model budget, with its admin row in the same transaction; refuses an unknown
+  // D-101: an app's model budget, with its admin row in the same transaction; refuses an unknown
   // tenant with not_found and a raise already ended with validation_failed.
   'setModelBudgetAndAudit',
 ] as const;
@@ -4439,7 +4439,7 @@ export class ControlPlaneDO extends DurableObject {
         '_substrat_scope_storage_attempts', // #1524: and the phase's last try at each
         '_substrat_scope_store_storage', // #2212: scope-store samples, gone with the tenant
         '_substrat_scope_attachment_storage', // #2501: attachment samples, gone with the tenant
-        'app_model_budgets', // D-97: the tenant's apps' model budgets
+        'app_model_budgets', // D-101: the tenant's apps' model budgets
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
@@ -5909,7 +5909,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * D-97 (`HostAdmin.modelBudget`): an app's daily model budget in a tenant, an ended raise cleared
+   * D-101 (`HostAdmin.modelBudget`): an app's daily model budget in a tenant, an ended raise cleared
    * first. Synchronous, so the clear and the read are one turn of the object. Bookkeeping, not audited.
    */
   modelBudgetOf(tenantId: string, app: string, at: string): ModelBudgetView {
@@ -5917,7 +5917,7 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /**
-   * D-97 (`HostAdmin.setModelBudget`): a raise or the standing figure, and its admin row with the
+   * D-101 (`HostAdmin.setModelBudget`): a raise or the standing figure, and its admin row with the
    * budget before and after, in one unit, written only when something changed. Unknown tenant:
    * not_found; a raise already ended: validation_failed.
    */

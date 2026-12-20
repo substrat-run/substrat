@@ -1,5 +1,5 @@
 /**
- * D-97, D-98, K-82, D-88: the model gate in the platform's one exit. A store script reaches it over the
+ * D-101, D-102, K-84, D-88: the model gate in the platform's one exit. A store script reaches it over the
  * `ModelGate` entrypoint (`model-gate-entry.ts`) with the app and driver in the binding's props, which
  * only an upload sets, and the tenant and scope as the store entry's claim from the verified object
  * name. The gate calls Workers AI over the exit's `ai` binding (not a credential, D-91), so the caller
@@ -122,9 +122,9 @@ export async function embedThroughGate(
   rawRequest: unknown,
   runtime: GateRuntime,
 ): Promise<EmbedAnswer> {
-  if (env.MODEL_GATE !== 'on') return refuse('not-offered', 'embeddings through the platform are not offered in this environment (D-97)');
+  if (env.MODEL_GATE !== 'on') return refuse('not-offered', 'embeddings through the platform are not offered in this environment (D-101)');
   const props = modelGateProps.safeParse(rawProps);
-  if (!props.success) return refuse('not-offered', 'this binding names no app and driver an upload set, so no call can be counted or made (D-97)');
+  if (!props.success) return refuse('not-offered', 'this binding names no app and driver an upload set, so no call can be counted or made (D-101)');
   const claim = modelGateClaim.safeParse(rawClaim);
   if (!claim.success) return refuse('bad-request', 'a call is made for a tenant, a scope and an app, as the store entry names them');
   const request = embedRequest.safeParse(rawRequest);
@@ -137,7 +137,7 @@ export async function embedThroughGate(
   const log = runtime.log ?? consoleLog;
   const requestId = runtime.requestId?.() ?? crypto.randomUUID();
   const { AI: ai, MODEL_BUDGET: budgets, MODEL_GATE_CALLS: calls } = env;
-  if (!ai || !budgets || !calls) return refuse('not-offered', 'the gate is switched on without the bindings it calls, so it makes no call (D-97)');
+  if (!ai || !budgets || !calls) return refuse('not-offered', 'the gate is switched on without the bindings it calls, so it makes no call (D-101)');
   const { texts } = request.data;
   let prepared;
   try {
@@ -151,7 +151,7 @@ export async function embedThroughGate(
     const colon = model.id.indexOf(':');
     const provider = model.id.slice(0, colon);
     if (provider !== WORKERS_AI || price.pricedBy !== 'text-byte') {
-      return refuse('not-offered', `the gate calls Workers AI models priced by the bytes sent, and ${model.id} is not one yet (D-97)`);
+      return refuse('not-offered', `the gate calls Workers AI models priced by the bytes sent, and ${model.id} is not one yet (D-101)`);
     }
     const bytes = texts.reduce((sum, text) => sum + utf8Length(text), 0);
     const attribution = modelAttribution.parse({
@@ -168,7 +168,7 @@ export async function embedThroughGate(
     prepared = { model, rate: price.rate, provider, modelId: model.id.slice(colon + 1), bytes, attribution, gateway };
   } catch (e) {
     log('model-gate.prepare-failed', { requestId, error: e instanceof Error ? e.message : String(e) });
-    return refuse('unavailable', 'the gate could not prepare the call, so no call is made; try again (D-97)');
+    return refuse('unavailable', 'the gate could not prepare the call, so no call is made; try again (D-101)');
   }
   const { model, rate, provider, modelId, bytes, attribution, gateway } = prepared;
 

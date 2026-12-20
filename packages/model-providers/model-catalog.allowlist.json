@@ -4,7 +4,7 @@
     "A chat row: id, purpose, status (active or deprecated), servedBy.",
     "An embedding row: also pricedBy (text-byte or tokens), dimensions and jurisdictions; one active row is the default.",
     "A replaced embedding row: also replaced and sunset (YYYY-MM-DD, at least 90 days apart unless providerSunset names the provider's withdrawal) and replacedBy, an active embedding row.",
-    "A sunset edit is a reviewed billing-contract change: a sunset, once published, is never shortened (D-98)."
+    "A sunset edit is a reviewed billing-contract change: a sunset, once published, is never shortened (D-102)."
   ],
   "models": [
     { "id": "anthropic:claude-sonnet-5", "purpose": "chat", "status": "active", "servedBy": "Anthropic" },

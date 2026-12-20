@@ -1,5 +1,5 @@
 ---
-id: K-82
+id: K-84
 date: 2026-12-12
 layer: kernel
 title: "A scope in eu gets no embedding until a model row serves the EU, and no embedding is ever cached across tenants"
@@ -9,11 +9,11 @@ amends: ["K-57"]
 tracking: ["#2500"]
 ---
 
-# K-82 — A scope in eu gets no embedding until a model row serves the EU, and no embedding is ever cached across tenants
+# K-84 — A scope in eu gets no embedding until a model row serves the EU, and no embedding is ever cached across tenants
 
 > **Decided by the owner on 2026-12-12.** It says what
 > [K-57](./K-057-a-semantic-index-is-scope-local-a-semantic-read-is-declared-eventual-an-external-index-only-as-a-store-driver.md)
-> asks of the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md):
+> asks of the model gate of [D-101](./D-101-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md):
 > K-57 has model calls stay within the scope's jurisdiction, and says the index is never a shared
 > multi-tenant service, since a shared index across tenants makes every path that erases, exports or
 > wipes a scope a filter rather than a boundary. The owner settled its open questions the same day: no
@@ -42,7 +42,7 @@ semantic search where the semantic read would be.
 
 **Later, the gate chooses the row by jurisdiction.** An EU-hosted embedding model (Mistral's
 `mistral-embed` is the one named) becomes a row that serves `eu`, reached through the fence with the
-platform's credential (D-91), and an `eu` scope's calls go to it. Its vectors are another model's (D-98),
+platform's credential (D-91), and an `eu` scope's calls go to it. Its vectors are another model's (D-102),
 so a scope's index is built with the model its jurisdiction allows from the start.
 
 **No embedding is cached across tenants.** The gate keeps no cache of texts or vectors that one tenant's

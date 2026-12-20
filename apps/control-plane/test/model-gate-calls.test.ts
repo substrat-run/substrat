@@ -1,5 +1,5 @@
 /**
- * D-97, D-88, K-82: the control plane's door for the exit's model gate (`ModelGateCalls`). It says
+ * D-101, D-88, K-84: the control plane's door for the exit's model gate (`ModelGateCalls`). It says
  * whether a claimed scope is on record as the app's, with its jurisdiction and its payer's hold;
  * records one parsed line per call and checks the ceiling after a new one; and answers a
  * `(tenant, app)`'s daily figure, a raise only until its end.

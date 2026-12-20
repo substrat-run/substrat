@@ -125,5 +125,5 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
 	}
 ];
 
-/** The platform's default embedding model (D-98): what answers a call that names none. */
+/** The platform's default embedding model (D-102): what answers a call that names none. */
 export const DEFAULT_EMBEDDING_MODEL: string = "cloudflare:@cf/baai/bge-m3";

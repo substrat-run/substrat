@@ -28,7 +28,7 @@ export const INDEX_VALUE_EXPORTS = [
   // #3530 step 4: an environment's own serving script, its columns and the route join both adapters read.
   'APP_ENVIRONMENT_SERVING_COLUMNS',
   'APP_ENVIRONMENT_SETTINGS_COLUMNS',
-  // D-97: an app's daily model budget, its table and the read and write both adapters' directories run.
+  // D-101: an app's daily model budget, its table and the read and write both adapters' directories run.
   'APP_MODEL_BUDGETS_DDL',
   'ASYNC_LINES_PER_PASS',
   // #2501: a scope's attachment bytes, the one statement both adapters read them with.

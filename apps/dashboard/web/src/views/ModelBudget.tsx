@@ -7,7 +7,7 @@ import { card, Eyebrow } from '../components/ui';
 import { bytesOfGb, endOf, lastDayProblem, raiseDays, sizeOf, untilOfLastDay } from '../lib/model-budget';
 
 /**
- * An app's daily model budget (D-97), on its overview: the bytes a day the app's stores may send to a
+ * An app's daily model budget (D-101), on its overview: the bytes a day the app's stores may send to a
  * model, which the team pays for. It shows today's figure and where it comes from (a raise, the
  * standing figure platform staff set, or the platform's default, named with its size), the raise in
  * force and when it ends, a form to set a raise through a day at most seven days ahead, and a button

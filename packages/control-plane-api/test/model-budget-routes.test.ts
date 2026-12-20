@@ -8,11 +8,11 @@ import { platformActorId, principalId, scopeId, tenantId, type AdminLogEntry } f
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
 /**
- * An app's daily model budget through the control plane (D-97): who may set which figure, how far
+ * An app's daily model budget through the control plane (D-101): who may set which figure, how far
  * ahead a raise may end, which apps a team may name, and the admin row each change leaves. The clock
  * is faked (`Date` only), so "seven days ahead" and "after its end" are exact.
  */
-describe('the model-budget routes (D-97)', () => {
+describe('the model-budget routes (D-101)', () => {
   const SECRET = 'test-tenant-token-secret';
   const staff = platformActorId.parse(ulid());
   const service = platformActorId.parse('01JZ00000000000000000000SV');

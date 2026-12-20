@@ -136,7 +136,7 @@ names none). `pricedModelCatalog()` lists chat models (`purpose: 'chat'`) with t
 is the one rule for what a team may newly choose for a setting (an active catalog model of the setting's purpose, so a
 chat setting never takes an embedding model nor an embedding setting a chat one), and `selectableModelIds(purpose)` lists
 those ids. `listedModel(id, purpose, now)` is the rule for an app's declared default, which the control plane checks
-(D-98): a model the catalog lists for that purpose, a deprecated chat model or a replaced embedding model before the UTC
+(D-102): a model the catalog lists for that purpose, a deprecated chat model or a replaced embedding model before the UTC
 day of its sunset included. A replaced embedding model still answers a call that names it until its sunset. An
 embedding model (`purpose: 'embeddings'`) names how it is priced (`pricedBy`: `text-byte`
 from the unit card when it reports no tokens, `tokens` from the token card when it does),

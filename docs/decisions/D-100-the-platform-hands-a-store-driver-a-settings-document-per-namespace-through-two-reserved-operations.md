@@ -74,8 +74,8 @@ store's error at the store's status, and only a malformed answer or a `substrat.
 - **`status` is the driver's word on what a document started.** It is an optional sentence, at most
   1 KiB, which the dashboard shows beside the document: an index still being built, say, or refused by
   the model gate. A write never goes around the model gate: an index embeds through the `embeddings`
-  capability (D-99), and that call is judged by the gate like any other (D-97). In a scope whose
-  jurisdiction no model row serves (K-82) the gate refuses, the driver cannot know why beyond that
+  capability (D-99), and that call is judged by the gate like any other (D-101). In a scope whose
+  jurisdiction no model row serves (K-84) the gate refuses, the driver cannot know why beyond that
   refusal, and it reports the refusal in `status`. That is how a team learns its index is on and cannot
   embed.
 - **A namespace is a fact of the release, like its catalog.** The approval of a release (D-65) records

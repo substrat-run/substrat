@@ -1,5 +1,5 @@
 ---
-id: D-97
+id: D-101
 date: 2026-12-12
 layer: plan
 title: "Embeddings the platform provides run behind a model gate in the one exit, which calls the provider for its caller, and their usage is observed there, not reported"
@@ -9,7 +9,7 @@ amends: ["D-59"]
 tracking: ["#1073", "#2500"]
 ---
 
-# D-97 — Embeddings the platform provides run behind a model gate in the one exit, which calls the provider for its caller, and their usage is observed there, not reported
+# D-101 — Embeddings the platform provides run behind a model gate in the one exit, which calls the provider for its caller, and their usage is observed there, not reported
 
 > **Decided by the owner on 2026-12-12** for semantic search (K-57,
 > #2500), whose first consumer is a store driver that needs embeddings. Embeddings are the first
@@ -21,9 +21,9 @@ tracking: ["#1073", "#2500"]
 > daily budget, its ledger line, the standing figure, a team's raise and the dashboard's model-budget
 > card are on `main`, behind the exit's switch `MODEL_GATE`, which is off;
 > what is built is in [target-architecture.md](../target-architecture.md) §8, and only there.
-> [D-98](./D-098-an-embedding-answer-names-its-model-and-dimensions-and-a-replaced-model-is-accepted-until-a-dated-sunset.md)
+> [D-102](./D-102-an-embedding-answer-names-its-model-and-dimensions-and-a-replaced-model-is-accepted-until-a-dated-sunset.md)
 > says what an embedding call answers, [D-99](./D-099-a-store-driver-may-be-handed-named-platform-capabilities-its-reviewed-registration-declares.md)
-> how a store driver reaches the gate, and [K-82](./K-082-no-embedding-for-a-scope-in-eu-until-a-model-row-serves-it-and-never-a-shared-embedding-cache.md)
+> how a store driver reaches the gate, and [K-84](./K-084-no-embedding-for-a-scope-in-eu-until-a-model-row-serves-it-and-never-a-shared-embedding-cache.md)
 > what jurisdiction asks of it.
 
 **An embedding the platform provides runs platform-side, behind a model gate in the platform's one exit
@@ -32,7 +32,7 @@ upload sets, whose props name the caller. For each call it:
 
 - **decides** whether the call may run: the caller is on record (the scope is the app's, in that
   tenant, read from the directory, never from the caller), the model is one the platform offers for
-  embeddings (D-98), and the model's row serves the scope's jurisdiction (K-82);
+  embeddings (D-102), and the model's row serves the scope's jurisdiction (K-84);
 - **checks the budget before the call**: a budget per `(tenant, app)` for the day, which the gate holds
   as the exit holds a public read's (D-86), and D-88's serving hold, applied as D-88 says it: a team the
   ceiling holds has its apps stop answering, and the gate makes no call for it either. The budget is

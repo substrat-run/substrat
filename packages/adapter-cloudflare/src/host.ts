@@ -1260,9 +1260,9 @@ export interface ControlPlaneStub {
   ): Promise<EnvironmentSettingWrite>;
   /** D-83 (#3530): an environment's secrets, sealed as they are held. */
   environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
-  /** D-97: an app's daily model budget, an ended raise cleared first. */
+  /** D-101: an app's daily model budget, an ended raise cleared first. */
   modelBudgetOf(tenantId: string, app: string, at: string): Promise<ModelBudgetView>;
-  /** D-97: a raise or the standing figure, with its admin row, written only when something changed. */
+  /** D-101: a raise or the standing figure, with its admin row, written only when something changed. */
   setModelBudgetAndAudit(tenantId: string, app: string, change: ModelBudgetChange, actor: string, at: string, audit: AdminEntry): Promise<ModelBudgetChanged>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
@@ -12675,7 +12675,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
         await this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
       },
-      // D-97: the DO clears an ended raise in the read's unit, and writes a change with its admin row,
+      // D-101: the DO clears an ended raise in the read's unit, and writes a change with its admin row,
       // whose `before` and `after` it fills from what it read and wrote.
       modelBudget: async (actor, tenantId, app) => {
         const view = await this.cp.modelBudgetOf(tenantId, app, new Date().toISOString());

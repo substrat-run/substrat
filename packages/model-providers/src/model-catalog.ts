@@ -1,6 +1,6 @@
 /**
  * The reviewed, priced models the platform offers: chat models a hosted vertical may newly select,
- * and embedding models the model gate answers with (D-98).
+ * and embedding models the model gate answers with (D-102).
  */
 import type { EmbedRefusalCode, Jurisdiction } from '@substrat-run/contracts';
 import { DEFAULT_EMBEDDING_MODEL, MODEL_CATALOG } from './model-catalog.generated.js';
@@ -28,13 +28,13 @@ interface EmbeddingRow extends CatalogRow {
 	readonly purpose: 'embeddings';
 	/** The length of every vector the model answers. */
 	readonly dimensions: number;
-	/** Where a scope may be for its texts to be sent to this model (K-82). */
+	/** Where a scope may be for its texts to be sent to this model (K-84). */
 	readonly jurisdictions: readonly Jurisdiction[];
 }
 
 /**
  * How an embedding model is priced. `text-byte`: it reports no tokens, so the model gate counts the
- * bytes of text it sent and prices them from the unit rate card (D-97). `tokens`: it reports its
+ * bytes of text it sent and prices them from the unit rate card (D-101). `tokens`: it reports its
  * input tokens, priced from the token rate card; a call to it that reports no usage the gate must
  * price from its bytes at the row's bytes-per-token basis, or refuse, and never record unpriced.
  */
@@ -44,14 +44,14 @@ type EmbeddingPricing =
 
 /**
  * A replaced model answers a call that names it until its sunset, a UTC day at least 90 days after
- * the day it was `replaced` and never moved earlier, unless the provider withdraws it sooner (D-98).
+ * the day it was `replaced` and never moved earlier, unless the provider withdraws it sooner (D-102).
  * It was replaced by an active model.
  */
 type EmbeddingStatus =
 	| { readonly status: 'active' }
 	| { readonly status: 'replaced'; readonly replaced: string; readonly sunset: string; readonly replacedBy: string };
 
-/** An embedding model the model gate answers with (D-98). */
+/** An embedding model the model gate answers with (D-102). */
 export type EmbeddingCatalogEntry = EmbeddingRow & EmbeddingPricing & EmbeddingStatus;
 
 export type ModelCatalogEntry = ChatCatalogEntry | EmbeddingCatalogEntry;
@@ -70,7 +70,7 @@ export function pricedModelCatalog(): PricedModelCatalogEntry[] {
 	}));
 }
 
-/** What a model setting's model is for (D-98). */
+/** What a model setting's model is for (D-102). */
 export type ModelPurpose = ModelCatalogEntry['purpose'];
 
 /**
@@ -94,7 +94,7 @@ export function selectableModelIds(purpose: ModelPurpose): string[] {
 
 /**
  * Whether an app's declared default for a setting of `purpose` may name `id` at `now` (ms since the
- * epoch): a model the catalog lists for that purpose (D-98). The catalog lists a deprecated chat model,
+ * epoch): a model the catalog lists for that purpose (D-102). The catalog lists a deprecated chat model,
  * and a replaced embedding model until the UTC day of its sunset, when a call naming it is refused, so
  * a declared default may name either until then. A team's new choice is held to `selectableModel`.
  */
@@ -120,7 +120,7 @@ export type EmbeddingModelChoice =
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'unknown-model'>; readonly detail: string }
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'model-sunset'>; readonly detail: string; readonly replacedBy: string };
 
-/** Whether a model serves a scope's jurisdiction, or the detail the app can show (K-82). */
+/** Whether a model serves a scope's jurisdiction, or the detail the app can show (K-84). */
 export type JurisdictionServed =
 	| { readonly ok: true }
 	| { readonly ok: false; readonly code: Extract<EmbedRefusalCode, 'jurisdiction'>; readonly detail: string };
@@ -146,7 +146,7 @@ export function embeddingModel(id: string | null | undefined, now: number): Embe
 	return embeddingModelIn(GENERATED, id, now);
 }
 
-/** Whether `model` serves a scope in `jurisdiction`, and if not, the detail the app can show (K-82). */
+/** Whether `model` serves a scope in `jurisdiction`, and if not, the detail the app can show (K-84). */
 export function servesJurisdiction(model: EmbeddingCatalogEntry, jurisdiction: Jurisdiction): JurisdictionServed {
 	return servesJurisdictionIn(GENERATED.catalog, model, jurisdiction);
 }

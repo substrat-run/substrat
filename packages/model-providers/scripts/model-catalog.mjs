@@ -2,7 +2,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { EMBED_MODEL_ID_MAX, EMBED_MODEL_ID_PATTERN, jurisdiction } from '@substrat-run/contracts';
 
-/** The notice a replaced embedding model gets before its sunset, unless its provider withdraws it sooner (D-98). */
+/** The notice a replaced embedding model gets before its sunset, unless its provider withdraws it sooner (D-102). */
 const SUNSET_NOTICE_DAYS = 90;
 const DAY_MS = 86_400_000;
 
@@ -22,10 +22,10 @@ export function allowlistModels(file) {
 /**
  * Join the reviewed allow-list to exact rows of the two cards emitted beside it. A chat model is
  * priced by the tokens it reports, so it joins the token card. An embedding model names how it is
- * priced: by the bytes of text sent (`text-byte`, the unit card) when it reports no tokens (D-97),
+ * priced: by the bytes of text sent (`text-byte`, the unit card) when it reports no tokens (D-101),
  * or by the input tokens it reports (`tokens`, the token card). Each entry says what it is for, and
- * an embedding entry also its dimensions, the jurisdictions it serves (K-82) and, once replaced, the
- * day it was replaced, its sunset and the active model that replaced it (D-98). Exactly one active
+ * an embedding entry also its dimensions, the jurisdictions it serves (K-84) and, once replaced, the
+ * day it was replaced, its sunset and the active model that replaced it (D-102). Exactly one active
  * embedding row is the default, the model that answers a call naming none.
  */
 export function catalogFromAllowlist(allowlist, rows, unitRows) {
@@ -157,7 +157,7 @@ import type { ModelCatalogEntry } from './model-catalog.js';
 
 export const MODEL_CATALOG: readonly ModelCatalogEntry[] = ${JSON.stringify(catalog, null, '\t')};
 
-/** The platform's default embedding model (D-98): what answers a call that names none. */
+/** The platform's default embedding model (D-102): what answers a call that names none. */
 export const DEFAULT_EMBEDDING_MODEL: string = ${JSON.stringify(defaultEmbeddingModel)};
 `,
 	);

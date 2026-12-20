@@ -15,7 +15,7 @@ function knownPurpose(purpose: string | undefined): purpose is ModelPurpose | un
 }
 
 /**
- * The model settings an env-spec declares (D-98), for the module to remember. A model setting whose
+ * The model settings an env-spec declares (D-102), for the module to remember. A model setting whose
  * purpose this dashboard does not know is left out, so it is never remembered as a chat setting; the
  * worker refuses every write to it (`modelPurposesOf`).
  */
@@ -36,7 +36,7 @@ export function modelPurposes(modelKeys: Iterable<string>, embeddingKeys: Readon
 
 /**
  * The one refusal for a `kind: 'model'` environment setting (#1054): a new value must be a
- * model the platform catalog lists for the setting's purpose (D-98). Both doors that write one call it — the worker before any
+ * model the platform catalog lists for the setting's purpose (D-102). Both doors that write one call it — the worker before any
  * effect (the Environment tab's PUT, the install form) and the module operation itself, so a
  * caller that reaches `dashboard/set-app-env` some other way gets the same problem document
  * rather than a stored value nothing priced.

@@ -37,7 +37,7 @@ type WrittenSentence = { words: string; app: string } | { words: string; vertica
  * the act every other member who can open Audit should be able to read for what it was.
  * `setStoreSettings` (D-100): one row per write the plane signed, whatever came of it, which is
  * why it says settings were sent and not that a store took them.
- * `setModelBudget` (D-97): a raise a team set or ended, or the standing figure staff set or cleared. The row
+ * `setModelBudget` (D-101): a raise a team set or ended, or the standing figure staff set or cleared. The row
  * names the app (its `vertical`) rather than one of its installs, so the app joins the words by `vertical`.
  */
 export const WRITTEN_SENTENCES: ReadonlyMap<string, WrittenSentence> = new Map<string, WrittenSentence>([

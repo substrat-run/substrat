@@ -10,7 +10,7 @@ import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, p
 import { modelDefaultRefusal, storedModelSettings } from '../src/model-default.js';
 
 /**
- * D-98: a model setting's declared default must be a model the catalog lists for the setting's
+ * D-102: a model setting's declared default must be a model the catalog lists for the setting's
  * purpose. The control plane checks it on every path that records a version (the push a CLI, the
  * dashboard and the studio make through `/deploy`, an accepted build's hand-over, and the version
  * route), before anything is uploaded or recorded, on the route that registers an app with its settings,
@@ -22,7 +22,7 @@ const CHAT = MODEL_CATALOG.find((entry) => entry.purpose === 'chat' && entry.sta
 const NOW = Date.UTC(2026, 11, 12, 12);
 const setting = (over: Record<string, unknown>) => ({ key: 'MODEL', kind: 'model', description: 'A model', required: false, secret: false, ...over });
 
-describe('a model setting’s declared default (D-98)', () => {
+describe('a model setting’s declared default (D-102)', () => {
   let root: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;

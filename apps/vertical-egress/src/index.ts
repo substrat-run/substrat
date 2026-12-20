@@ -4,7 +4,7 @@
  * The split is the router's (`apps/router/src/index.ts`): `fetch` is the outbound worker
  * (`worker.ts`, which imports nothing from the workers runtime so its tests run in plain node),
  * `PassPublicReads` is the named entrypoint only a script carrying the pass box is bound to (D-86), and
- * `ModelGate` the one a store script's models binding names (D-97), with its budget object `ModelBudget`.
+ * `ModelGate` the one a store script's models binding names (D-101), with its budget object `ModelBudget`.
  * A named entrypoint must be exported from the script's main module, which is why this file exists
  * rather than the class living beside the fetch handler.
  */

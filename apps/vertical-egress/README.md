@@ -55,13 +55,13 @@ Two decisions per subrequest, by **destination hostname**:
   this worker's service (`PASS_PUBLIC_READS_SERVICE`); the box calls `admit` before each hop and
   `settle` once it is done. The app comes from the props alone, the tenant and scope from the
   box's run. Not behind `PUBLIC_READ`, and nothing is metered here: the box writes the line.
-- **A store script's embeddings** (D-97) go through the model gate, the `ModelGate` entrypoint
+- **A store script's embeddings** (D-101) go through the model gate, the `ModelGate` entrypoint
   (`MODEL_GATE_ENTRYPOINT`, `src/model-gate-entry.ts`, exported from `src/index.ts`). Its binding's
   props name the app and the driver; the store entry passes the tenant and scope it verified. Only
   with `MODEL_GATE=on`, which no environment sets yet: otherwise every call is `503 not-offered`
   and no provider is called. In order: the model (`embeddingModel`; only Workers AI models priced
   by the bytes sent), then one call to the pair's `ModelBudget` Durable Object (`src/model-budget.ts`),
-  which checks the scope on record in an active tenant, its jurisdiction (K-82), its payer's
+  which checks the scope on record in an active tenant, its jurisdiction (K-84), its payer's
   serving hold (D-88) and the day's bytes. The daily figure per (tenant, app) is the control
   plane's (`ModelGateCalls.budget`, a raise until its end, else the standing figure), else
   `MODEL_GATE_DAILY_BYTES`, else 4 GB; past it a call is `429 budget` until UTC midnight. The

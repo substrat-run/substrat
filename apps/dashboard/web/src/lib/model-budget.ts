@@ -1,5 +1,5 @@
 /**
- * The arithmetic behind an app's model-budget control (D-97): gigabytes a day as the team types
+ * The arithmetic behind an app's model-budget control (D-101): gigabytes a day as the team types
  * them, and the days a raise may run through.
  *
  * A raise ends at a time at most seven days ahead. The page asks for the last day it runs through

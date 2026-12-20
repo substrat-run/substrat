@@ -1,5 +1,5 @@
 /**
- * D-97, D-88, K-82: the model gate's budget object, one per `(tenant, app)`. Before a call reaches
+ * D-101, D-88, K-84: the model gate's budget object, one per `(tenant, app)`. Before a call reaches
  * the provider it checks, in order, the scope on record, its jurisdiction, its payer's hold and the
  * day's bytes, and reserves and prices the call's bytes; a settle turns the reserve into what was spent, and
  * keeps a line the gate could not record until an admit or its alarm records it. Time is the object's
@@ -141,7 +141,7 @@ describe('the day’s bytes', () => {
   });
 });
 
-describe('the price of a line (D-97, D-88)', () => {
+describe('the price of a line (D-101, D-88)', () => {
   /** Admit `calls` calls of `bytes` each and settle each as `spent` says; answers the prices the admits gave the calls that spent. */
   const priced = async (w: ReturnType<typeof world>, calls: number, bytes: number, spent: (i: number) => boolean = () => true) => {
     const prices: string[] = [];
@@ -199,7 +199,7 @@ describe('the checks before the bytes, in order', () => {
     expect(w.plane.scope).toHaveBeenCalledWith({ tenantId: TENANT, scopeId: SCOPE, app: APP });
   });
 
-  it.each(['eu', 'us'] as const)('refuses a scope in %s, which no model serves yet, and says so (K-82)', async (jurisdiction) => {
+  it.each(['eu', 'us'] as const)('refuses a scope in %s, which no model serves yet, and says so (K-84)', async (jurisdiction) => {
     const w = world({ scope: async () => ({ ok: true, jurisdiction, heldUntil: '2027-01-01T00:00:00.000Z' }) });
     // The jurisdiction is answered before the hold.
     expect(await admitEmbed(w.ns, ask())).toEqual({
@@ -273,7 +273,7 @@ describe('the checks before the bytes, in order', () => {
   });
 });
 
-describe('the daily figure (D-97)', () => {
+describe('the daily figure (D-101)', () => {
   const raise = { bytesPerDay: 20, until: new Date(NOW + 60_000).toISOString() };
 
   it('admits under a raise a call the default refuses, and refuses it again at the raise’s end with the figure still warm', async () => {

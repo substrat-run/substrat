@@ -134,7 +134,7 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   },
   app_model_budgets: {
     to: 'tenant',
-    rfc: 'not in the rfc (D-97, after it)',
+    rfc: 'not in the rfc (D-101, after it)',
     ambiguous: 'One row per app of the tenant that has a figure, read and set by the tenant’s own routes and the exit’s budget read: D.',
   },
   store_driver_releases: { to: 'registry', rfc: 'G' },

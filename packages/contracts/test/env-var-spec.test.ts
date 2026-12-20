@@ -33,7 +33,7 @@ it('does not carry a model setting into a preview', () => {
   expect(result.error?.issues[0]?.path).toEqual(['previewCarry']);
 });
 
-describe('a model setting’s purpose (D-98)', () => {
+describe('a model setting’s purpose (D-102)', () => {
   const model = { key: 'MODEL', description: 'Model', kind: 'model' } as const;
 
   it('reads as chat when absent, and keeps what a setting names', () => {

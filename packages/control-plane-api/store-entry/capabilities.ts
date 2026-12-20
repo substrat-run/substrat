@@ -5,7 +5,7 @@
  *
  * A capability is an object in the driver's env with one narrow surface onto a platform service. The
  * binding behind it is the entry's, in its reserved space, so the driver's env never carries it. The
- * first is `EMBED`, over the model gate (D-97): `embed(texts, model?)`, answered as D-98 says.
+ * first is `EMBED`, over the model gate (D-101): `embed(texts, model?)`, answered as D-102 says.
  *
  * Whom it acts for comes from the object's name, never from the driver. The entry binds the
  * capability to the name it verified the object's own id against (K-52's check 5), on every call it

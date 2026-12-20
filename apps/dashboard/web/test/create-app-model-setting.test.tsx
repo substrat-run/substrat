@@ -52,7 +52,7 @@ it('takes a model setting through the catalog picker on the install form (#1054)
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ verticalSlug: 'acme/widgets', config: { MODEL: LISTED } }));
 });
 
-it('preselects a declared default only where the catalog lists it for the setting’s purpose (D-98)', async () => {
+it('preselects a declared default only where the catalog lists it for the setting’s purpose (D-102)', async () => {
   const BGE_M3 = 'cloudflare:@cf/baai/bge-m3';
   const embedding: ModelCatalogOption = { id: BGE_M3, label: 'BGE M3', status: 'active', servedBy: 'Cloudflare Workers AI', purpose: 'embeddings', dimensions: 1024, sunset: null, tiers: [] };
   const assistant = {

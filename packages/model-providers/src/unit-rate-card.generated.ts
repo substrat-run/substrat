@@ -4,7 +4,7 @@
  * Regenerate: pnpm --filter @substrat-run/model-providers update-unit-rate-card
  * (review the diff — like rate-card.generated.ts, this file is a billing checkpoint).
  *
- * The models billed by something other than the tokens they report (#3321, D-97), by exact id,
+ * The models billed by something other than the tokens they report (#3321, D-101), by exact id,
  * each single-source. Speech-to-text: USD list price per 1M seconds of audio, charged on the bytes
  * the host sent at `bytesPerSecond`. Embeddings: USD list price per 1M input tokens, charged on the
  * UTF-8 bytes of text the model gate sent at `bytesPerToken`. Each basis is an ESTIMATE, stated

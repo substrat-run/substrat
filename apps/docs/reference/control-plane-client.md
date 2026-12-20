@@ -44,7 +44,7 @@ problem document, with the store's `storeCode` and, on a `409` conflict, the `re
 which the writer reads again from.
 
 `modelBudget(tenantId, app)` and `setModelBudget(tenantId, app, write)` read and change an app's daily
-model budget (D-97), each answer parsed with the deployment's `default` beside the figures. A team raises
+model budget (D-101), each answer parsed with the deployment's `default` beside the figures. A team raises
 it with `{ bytesPerDay, until }`, `until` at most 7 days ahead, and ends its raise with
 `{ bytesPerDay: null }`; staff set the standing figure with `until: null` and clear it with
 `{ bytesPerDay: null, until: null }`.

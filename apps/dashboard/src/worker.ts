@@ -3091,7 +3091,7 @@ async function storeSettingsIn<T>(ctx: TeamContext, appScopeId: string, call: (c
 }
 
 /**
- * One call of an app's daily model budget (D-97): the owner/admin key first (D-74's door), then the
+ * One call of an app's daily model budget (D-101): the owner/admin key first (D-74's door), then the
  * plane, which holds the figure per (team, app), refuses a raise ending more than seven days ahead
  * with a sentence, and records each raise and each early end under the signed-in member's name. The
  * app is the vertical the install runs, since the budget is the app's across its installs (D-83, D-86).

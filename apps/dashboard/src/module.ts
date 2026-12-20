@@ -104,7 +104,7 @@ export const DASHBOARD_PERM = {
    */
   storeSettings: dashboardKey('dashboard:store-settings'),
   /**
-   * Read an app's daily model budget and raise it for a limited time (D-97): the bytes a day its
+   * Read an app's daily model budget and raise it for a limited time (D-101): the bytes a day its
    * stores may send to a model, which the team pays for. Owner and admin only, as the owner decided:
    * a raise spends the team's money. A read and a raise need the same key.
    */
@@ -639,7 +639,7 @@ const provisionAppInput = z.object({
   name: z.string().min(1),
   /** The vertical's `kind: 'model'` env keys, remembered for the app's later writes (#1054). */
   modelKeys: z.array(envKey).optional(),
-  /** Those of `modelKeys` whose setting is for embeddings (D-98). */
+  /** Those of `modelKeys` whose setting is for embeddings (D-102). */
   embeddingKeys: z.array(envKey).optional(),
 });
 
@@ -905,7 +905,7 @@ const authorizeRewindOp = checkOnly(DASHBOARD_PERM.provisionApp);
 const authorizeStoreSettingsOp = checkOnly(DASHBOARD_PERM.storeSettings);
 
 /**
- * Whether the caller may read an app's daily model budget or raise it (D-97), asked before the plane
+ * Whether the caller may read an app's daily model budget or raise it (D-101), asked before the plane
  * is called (D-74's door). The figure, the raise's limits and the admin row naming the member are the
  * plane's. A read and a raise need the same key.
  */
@@ -1121,7 +1121,7 @@ const appEventsOp: OperationHandler<z.infer<typeof appEventsInput> & PagedInput,
  * `set-app-env` key can spell and `list-app-env` never shows.
  */
 const APP_MODEL_KEYS_KEY = 'substrat:model-keys';
-/** Which of the remembered model keys are embedding settings (D-98): a subset of `APP_MODEL_KEYS_KEY`'s. */
+/** Which of the remembered model keys are embedding settings (D-102): a subset of `APP_MODEL_KEYS_KEY`'s. */
 const APP_EMBEDDING_KEYS_KEY = 'substrat:embedding-model-keys';
 
 function storedEnvValue(ctx: OperationContext, appScopeId: string, key: string): string | undefined {
@@ -1195,7 +1195,7 @@ const setAppEnvInput = z.object({
    */
   modelKeys: z.array(envKey),
   /**
-   * Those of `modelKeys` whose setting is for embeddings (D-98), held to the catalog's embedding
+   * Those of `modelKeys` whose setting is for embeddings (D-102), held to the catalog's embedding
    * models. A key named here takes the purpose given here, so the record follows the app's env-spec.
    */
   embeddingKeys: z.array(envKey).default([]),

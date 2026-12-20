@@ -1,5 +1,5 @@
 /**
- * D-97: an app's daily model budget as the directory holds it, shared by both adapters. One row per
+ * D-101: an app's daily model budget as the directory holds it, shared by both adapters. One row per
  * `(tenant, app)` that has a figure, so the table is bounded by the apps a tenant runs, never by time:
  * the standing figure staff set, and a temporary raise with its end.
  *

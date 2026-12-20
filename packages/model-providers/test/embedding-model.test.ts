@@ -1,5 +1,5 @@
 /**
- * The embedding half of the model catalog (D-98, K-82): which model answers a call and at what
+ * The embedding half of the model catalog (D-102, K-84): which model answers a call and at what
  * price, until when a replaced one still does, and which jurisdictions a row serves. Over the REAL
  * generated catalog and cards where they hold the case, so a regenerated catalog that drops the
  * default or its price fails here first.
@@ -93,7 +93,7 @@ describe('servesJurisdiction', () => {
 		expect(servesJurisdiction(bge, 'global')).toEqual({ ok: true });
 	});
 
-	it('refuses a scope in eu or us, which no row serves yet, and says so (K-82)', () => {
+	it('refuses a scope in eu or us, which no row serves yet, and says so (K-84)', () => {
 		for (const jurisdiction of ['eu', 'us'] as const) {
 			expect(servesJurisdiction(bge, jurisdiction)).toEqual({
 				ok: false,
@@ -123,14 +123,14 @@ describe('the catalog and the card hold the default embedding model', () => {
 			jurisdictions: ['global'],
 		});
 		expect(bgeRate).toMatchObject({ unit: 'text-byte', perMillionInputTokens: '0.0118', bytesPerToken: 4 });
-		// A chat setting offers and accepts chat models only (D-98).
+		// A chat setting offers and accepts chat models only (D-102).
 		expect(selectableModel(BGE_M3, 'chat')).toBe(false);
 		expect(pricedModelCatalog().map((entry) => entry.id)).not.toContain(BGE_M3);
 		expect(pricedModelCatalog().every((entry) => entry.purpose === 'chat')).toBe(true);
 	});
 });
 
-describe('a setting’s purpose decides which models it may newly take (D-98)', () => {
+describe('a setting’s purpose decides which models it may newly take (D-102)', () => {
 	const chatId = pricedModelCatalog()[0]!.id;
 
 	it('holds an embedding model to embedding settings, and a chat model to chat settings', () => {
@@ -154,7 +154,7 @@ describe('a setting’s purpose decides which models it may newly take (D-98)', 
 	});
 });
 
-describe('a declared default names a model the catalog lists for its purpose, a team’s new choice an active one (D-98)', () => {
+describe('a declared default names a model the catalog lists for its purpose, a team’s new choice an active one (D-102)', () => {
 	const chat = pricedModelCatalog()[0]!;
 	const deprecated = { ...chat, id: 'cloudflare:@cf/meta/llama-old', status: 'deprecated' as const };
 	const catalog = [...MODEL_CATALOG, old, deprecated];

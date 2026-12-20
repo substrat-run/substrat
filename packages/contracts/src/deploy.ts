@@ -425,7 +425,7 @@ export function storeDriverBasisAdmits(
 
 /**
  * The platform capabilities a store driver may be handed (D-99). `embeddings` reaches the model gate
- * (D-97) and is the object `EMBED` in the driver's env.
+ * (D-101) and is the object `EMBED` in the driver's env.
  */
 export const STORE_DRIVER_CAPABILITIES = ['embeddings'] as const;
 export const storeDriverCapability = z.enum(STORE_DRIVER_CAPABILITIES);

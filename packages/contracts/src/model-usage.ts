@@ -41,13 +41,13 @@ export type ModelAttribution = z.infer<typeof modelAttribution>;
  *   by every model (`@cf/openai/whisper` reports none), so the price is an ESTIMATE made from
  *   the bytes at a bytes-per-second basis the rate card states beside the rate.
  * - `text-byte` — the UTF-8 bytes of the texts SENT to an embedding model that reports no token
- *   count (D-97; `@cf/baai/bge-m3` reports none). Exact, like `audio-byte`; the tokens the
+ *   count (D-101; `@cf/baai/bge-m3` reports none). Exact, like `audio-byte`; the tokens the
  *   provider bills for are an ESTIMATE made from the bytes at a bytes-per-token basis the rate
  *   card states beside the per-token rate. The basis counts the texts' own bytes and leaves out
  *   the tokens a model adds to each text (its start and end markers); the daily reconciliation
  *   against the provider's usage statistics corrects the basis for them. A `text-byte` line comes
  *   from the model gate, which observes the call, or from an app's own `env.AI` call, which the
- *   app reports and prices with `listCostOfUnits` (D-97).
+ *   app reports and prices with `listCostOfUnits` (D-101).
  *
  * A unit line is written `reported: true`: its quantity is the host's own exact count of what it
  * sent, whatever the model reports.

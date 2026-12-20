@@ -792,7 +792,7 @@ export interface ControlPlaneApiOptions {
    */
   reviewUsage?: { readonly scope: ScopeId; readonly zeroRated: boolean };
   /**
-   * D-97: the deployment's `MODEL_GATE_DAILY_BYTES`, the default daily figure the model-budget routes
+   * D-101: the deployment's `MODEL_GATE_DAILY_BYTES`, the default daily figure the model-budget routes
    * answer beside a pair's own (`default`). Read with contracts' `modelGateDailyBytes`, the exit's own
    * rule, so set it as the exit's is set; unset, both hold the platform's 4 GB.
    */
@@ -1329,7 +1329,7 @@ export interface ControlPlaneApiOptions {
    */
   tenantTokenSecret?: string;
   /**
-   * #4599: whether a model id is one the platform lists for a setting of `purpose` (D-98), for an
+   * #4599: whether a model id is one the platform lists for a setting of `purpose` (D-102), for an
    * install made from the CLI that sets a model setting. Absent, such an install is refused rather
    * than delivered unjudged.
    */
@@ -2989,7 +2989,7 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
-  // D-97: an app's daily model budget, read and raised for a limited time. The dashboard checks
+  // D-101: an app's daily model budget, read and raised for a limited time. The dashboard checks
   // `dashboard:model-budget` (owner, admin) before calling; a standing figure is staff's, refused here.
   { method: 'GET', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
@@ -11249,7 +11249,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
-  // -- an app's daily model budget (D-97) --------------------------------------
+  // -- an app's daily model budget (D-101) --------------------------------------
   // The bytes a day an app's embeddings may send through the exit's model gate, per (tenant, app):
   // a standing figure staff set, and a raise a team's owner or admin sets for a large re-indexing,
   // ending at most seven days ahead. On TENANT_ROUTES, pinned by path, so the dashboard reaches them
@@ -13913,7 +13913,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
       if (foreignKey) return refuseStatus(c, 422, foreignKey);
     }
-    // D-98: the registered settings are what an install form and an app's Environment tab offer, so a
+    // D-102: the registered settings are what an install form and an app's Environment tab offer, so a
     // declared default is held to the catalog here as on every route that records a version.
     const modelDefault = modelDefaultRefusal(input.envSpec, Date.now());
     if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
@@ -14044,7 +14044,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
-      // D-98: a model setting's declared default is a model the catalog lists for its purpose.
+      // D-102: a model setting's declared default is a model the catalog lists for its purpose.
       const modelDefault = modelDefaultRefusal(checked.data.envSpec, Date.now());
       if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
       scopeStores = checked.data.scopeStores;
@@ -14283,7 +14283,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3612: with the switch on, a listed app's version is admitted only on stored bytes.
     const undigested = await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
-    // D-98: the catalog may have stopped listing a default since the push recorded this version. The
+    // D-102: the catalog may have stopped listing a default since the push recorded this version. The
     // stored manifest is read leniently, setting by setting, so no setting escapes the check.
     const stored = storedModelSettings(await c.var.admin.versionManifest(c.get('actor'), version.verticalSlug, id));
     const modelDefault = stored.ok ? modelDefaultRefusal(stored.envSpec, Date.now()) : stored.refusal;
@@ -16314,7 +16314,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
-    // D-98: a model setting's declared default is a model the catalog lists for its purpose.
+    // D-102: a model setting's declared default is a model the catalog lists for its purpose.
     const modelDefault = modelDefaultRefusal(manifest.envSpec, Date.now());
     if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
 

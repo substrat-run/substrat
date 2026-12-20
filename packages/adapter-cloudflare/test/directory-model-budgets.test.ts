@@ -5,7 +5,7 @@ import { registryStub, tenantDirectoryStub, TenantDirectoryDO } from '../src/dir
 import type { ControlPlaneDO } from '../src/control-plane-do.js';
 
 /**
- * D-97 under K-68: an app's model budget is the tenant's own row. The directory writes it and its
+ * D-101 under K-68: an app's model budget is the tenant's own row. The directory writes it and its
  * dual-write copies it to the tenant's object alone; a tenant object built before the table gains
  * it when new code constructs it over that storage, as a deploy does.
  */
@@ -15,7 +15,7 @@ const tenantObject = (tenantId: string) => tenantDirectoryStub(env.TENANT_DIRECT
 const rowsOf = (stub: DurableObjectStub, sql: string, ...params: unknown[]) =>
   runInDurableObject(stub, (_i, state) => state.storage.sql.exec(sql, ...params).toArray() as Record<string, unknown>[]);
 
-describe('an app’s model budget in the split directory (D-97, K-68)', () => {
+describe('an app’s model budget in the split directory (D-101, K-68)', () => {
   it('is copied to the tenant’s object and never to the registry', async () => {
     const directory = mirrorDirectory();
     const t = ulid();

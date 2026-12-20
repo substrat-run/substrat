@@ -2159,7 +2159,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
-   * An app's daily model budget (D-97): the figure in force, the standing figure staff set, the raise
+   * An app's daily model budget (D-101): the figure in force, the standing figure staff set, the raise
    * with its end, and `default`, the platform's figure while `bytesPerDay` is null.
    */
   modelBudget(app: string): Promise<ModelBudgetAnswer> {
@@ -2167,7 +2167,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   }
 
   /**
-   * Raise an app's daily model budget until a time at most seven days ahead (D-97), replacing any
+   * Raise an app's daily model budget until a time at most seven days ahead (D-101), replacing any
    * raise in force, or end the raise now (`{ bytesPerDay: null }`). The plane records each change on
    * the admin log under the signed-in member's name, which is why this seam's token carries them.
    */

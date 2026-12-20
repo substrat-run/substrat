@@ -15,7 +15,7 @@ const refusal = (fn: () => void) => {
   }
 };
 
-describe('refuseUnlistedModels (D-98)', () => {
+describe('refuseUnlistedModels (D-102)', () => {
   it('holds an embedding setting to embedding models: bge-m3 passes, a chat model is refused', () => {
     const keys = purposes([], ['EMBEDDING_MODEL']);
     expect(refusal(() => refuseUnlistedModels([{ key: 'EMBEDDING_MODEL', value: BGE_M3 }], keys, nothingStored))).toBeNull();

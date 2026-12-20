@@ -4,7 +4,7 @@ import { APP_MODEL_BUDGETS_DDL, modelBudgetIn, setModelBudgetIn, type ModelBudge
 import type { SwitchSql } from '../src/system-switch.js';
 
 /**
- * D-97: the directory half both adapters share, over real SQLite. What each of the four changes
+ * D-101: the directory half both adapters share, over real SQLite. What each of the four changes
  * leaves, when a change is no change, when the row goes, how an ended raise is cleared, and what is
  * refused. Who may make which change is the route's rule, not this module's.
  */
@@ -28,7 +28,7 @@ const store = (): { sql: SwitchSql; rows: () => Record<string, unknown>[] } => {
 
 const set = (sql: SwitchSql, change: ModelBudgetChange, at = AT) => setModelBudgetIn(sql, { tenantId: T, app: APP, change, actor: 'staff:ops', at });
 
-describe('an app’s model budget in the directory (D-97)', () => {
+describe('an app’s model budget in the directory (D-101)', () => {
   it('sets, ends and clears each figure apart, deleting the row once neither is left', () => {
     const { sql, rows } = store();
     const standing = { bytesPerDay: 2_000, standing: 2_000, raise: null };

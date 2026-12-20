@@ -12,7 +12,7 @@ tracking: ["#2500"]
 # D-99 — A store driver may be handed named platform capabilities its reviewed registration declares, built by the store entry and bound to the verified object; the first is embeddings, as EMBED
 
 > **Decided by the owner on 2026-12-12.** It is how a store driver reaches
-> the model gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md),
+> the model gate of [D-101](./D-101-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md),
 > for K-57's external semantic index. The paragraphs marked as this record's own rules are
 > implementation rules proposed with this record and ratified with it. The registration's
 > `capabilities` and the store entry's `EMBED` are on `main`, behind the control plane's switch
@@ -33,12 +33,12 @@ gives the store script a binding to the platform service the capability uses, in
 binding space (`SUBSTRAT_STORE*`), whose props name the app and the driver, which only an upload sets.
 The driver's env never carries that binding (the entry strips its reserved space, as it does today).
 What the driver gets is an object the entry built over it: for `embeddings`, `embed(texts, model?)`,
-answered as D-98 says.
+answered as D-102 says.
 
 **The capability is bound to the verified object.** The tenant, the app and the scope it acts for are
 read from the object name the entry verified the object's own id against (`<tenant>/<app>/<scope>/<binding>`,
 K-52's check 5), never from the driver. A driver cannot name another scope or tenant to the
-capability, and the service behind it checks the scope against the directory again (D-97). The entry
+capability, and the service behind it checks the scope against the directory again (D-101). The entry
 keeps the verified name in the object's storage. An alarm that wakes a fresh instance binds that stored
 name again, but only while the object's own id still derives from it. This lets work a driver paces
 across alarms (D-69) keep its capability after an eviction. A driver that rewrites or deletes the
@@ -72,7 +72,7 @@ platform, not a route out.
 ## Why
 
 **K-57 puts an index that outgrows the scope in a store driver, and an index is embedded where its text
-is.** A driver re-embedding its index after a model change (D-98) reads its own text page by page. If
+is.** A driver re-embedding its index after a model change (D-102) reads its own text page by page. If
 it could not embed, every page would travel to the app's worker and back, and the app would have to
 walk the store to drive it.
 

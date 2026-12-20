@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
- * The model gate on workerd (D-97): the exit's `ModelGate` entrypoint reached the way a store script
+ * The model gate on workerd (D-101): the exit's `ModelGate` entrypoint reached the way a store script
  * reaches it, over a service binding whose props name the app and the driver, with its real
  * `ModelBudget` object. Workers AI and the control plane's `ModelGateCalls` are stand-in entrypoints.
  * What it holds: the vectors cross the RPC as one `Float32Array`, the props are the binding's,
@@ -138,7 +138,7 @@ afterAll(async () => {
   await mf?.dispose();
 });
 
-describe('the model gate over a service binding (D-97)', () => {
+describe('the model gate over a service binding (D-101)', () => {
   it('answers the vectors as one Float32Array across the RPC, intact', async () => {
     const answer = await embed({ tenantId: tenant(1), scopeId: SCOPE, app: APP }, { texts: ['ab', 'cd'] });
     expect(answer).toEqual({

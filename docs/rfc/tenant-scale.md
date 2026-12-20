@@ -607,7 +607,7 @@ Each writes one access-log row, with K-24's fields (actor, method, tenant or sco
 named, a parameter summary and the result count), in the registry, which ships it to the lake like
 any other row. Where staff-wide rows are stored is the owner's choice; that they are written is not.
 
-**The model gate's reads are per call, not per pass (D-97).** The control plane's `ModelGateCalls`
+**The model gate's reads are per call, not per pass (D-101).** The control plane's `ModelGateCalls`
 reads the directory as the gate's own actor, through the audited seam, because no unlogged read
 answers a scope by its id (`resolveHostname` and `resolveVerticalInstance` answer other questions).
 `scope` reads the scope and its tenant once per scope per budget object every five minutes (a

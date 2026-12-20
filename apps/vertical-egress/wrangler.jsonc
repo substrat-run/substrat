@@ -2,7 +2,7 @@
 	"name": "substrat-vertical-egress",
 	// The outbound worker (`src/worker.ts`), the `PassPublicReads` entrypoint a script carrying
 	// the pass box is bound to (D-86), and the `ModelGate` entrypoint a store script's models binding
-	// names (D-97). A named entrypoint must be exported from the main module.
+	// names (D-101). A named entrypoint must be exported from the main module.
 	"main": "src/index.ts",
 	"compatibility_date": "2025-01-01",
 
@@ -29,13 +29,13 @@
 		// switches are on: this worker reads the reference only with CREDENTIAL_INJECTION, and the resolver
 		// answers only with the control plane's CREDENTIAL_RESOLVER. Deploy the control plane first.
 		{ "binding": "CREDENTIALS", "service": "substrat-control-plane", "entrypoint": "CredentialResolverCalls" },
-		// MODEL_GATE_CALLS: D-97, the control plane's `ModelGateCalls` entrypoint: the directory's word on the
+		// MODEL_GATE_CALLS: D-101, the control plane's `ModelGateCalls` entrypoint: the directory's word on the
 		// scope a model gate call claims, the call's ledger line, and the (tenant, app)'s daily figure. Read
 		// only while MODEL_GATE=on. Deploy the control plane first.
 		{ "binding": "MODEL_GATE_CALLS", "service": "substrat-control-plane", "entrypoint": "ModelGateCalls" }
 	],
 
-	// D-97: the model gate calls Workers AI over this binding, through the AI Gateway with the five
+	// D-101: the model gate calls Workers AI over this binding, through the AI Gateway with the five
 	// attribution keys. A binding, not a credential (D-91). Called only while MODEL_GATE=on.
 	"ai": { "binding": "AI" },
 
@@ -54,7 +54,7 @@
 	// and its rollback a `secret delete`: a var of the same name would make the deploy refuse the
 	// secret. TEST states it on below.
 	//
-	// MODEL_GATE (D-97): the model gate, switched the same way. Anything but "on", unset included,
+	// MODEL_GATE (D-101): the model gate, switched the same way. Anything but "on", unset included,
 	// answers every call 503 not-offered and calls no provider. The daily figure per (tenant, app)
 	// is 4 GB of text unless MODEL_GATE_DAILY_BYTES or the control plane says otherwise. Set
 	// MODEL_GATE_DAILY_BYTES on the control plane too: it shows a team the same default
@@ -73,7 +73,7 @@
 	// D-86: the daily budget of public reads, one object per (tenant, app). A worker's reads are
 	// counted only while PUBLIC_READ=on (TEST only); a pass box's reads, through the
 	// `PassPublicReads` entrypoint, whenever the control plane binds a script to it.
-	// D-97: the model gate's budget, one object per (tenant, app), with the scope and figure it read.
+	// D-101: the model gate's budget, one object per (tenant, app), with the scope and figure it read.
 	"durable_objects": {
 		"bindings": [
 			{ "name": "PUBLIC_READ_BUDGET", "class_name": "PublicReadBudget" },
@@ -105,7 +105,7 @@
 				// D-91 (#3476): who answers the value of a credential an app's request names (see the prod entry). The
 				// caller is the one the router dispatched, never something the app says.
 				{ "binding": "CREDENTIALS", "service": "substrat-control-plane-test", "entrypoint": "CredentialResolverCalls" },
-				// D-97: the test control plane's door for the model gate (see the prod entry).
+				// D-101: the test control plane's door for the model gate (see the prod entry).
 				{ "binding": "MODEL_GATE_CALLS", "service": "substrat-control-plane-test", "entrypoint": "ModelGateCalls" }
 			], // differs
 			"ai": { "binding": "AI" },
@@ -121,7 +121,7 @@
 				// D-91 (#3476): a request that names a credential gets it added here, at the exit. The control plane's
 				// CREDENTIAL_RESOLVER answers the value. Unset in prod. Off again: remove the line.
 				"CREDENTIAL_INJECTION": "on", // differs
-				// D-97: off until the owner switches it on in TEST (see the prod entry).
+				// D-101: off until the owner switches it on in TEST (see the prod entry).
 				"MODEL_GATE": "off"
 			},
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts

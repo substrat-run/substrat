@@ -2100,7 +2100,7 @@ export function scopeHostContractSuite(
       expect(JSON.stringify(after)).not.toContain('never-kept');
     });
 
-    it('sets a model budget with one admin row per change, naming who it was made for, and reads it back (D-97)', async () => {
+    it('sets a model budget with one admin row per change, naming who it was made for, and reads it back (D-101)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: 'model-budget-audit', name: 'Model budget audit' });
       const person = principalId.parse(ulid());
@@ -2132,7 +2132,7 @@ export function scopeHostContractSuite(
       expect(reads.map((r) => r.resultCount).sort()).toEqual([0, 0, 1]);
     });
 
-    it('ends a raise and clears the standing figure, one admin row each with the impersonation stamp, and none when nothing is set (D-97)', async () => {
+    it('ends a raise and clears the standing figure, one admin row each with the impersonation stamp, and none when nothing is set (D-101)', async () => {
       const t = tenantId.parse(ulid());
       await host.admin.createTenant(staff, { id: t, slug: 'model-budget-clear', name: 'Model budget clear' });
       const impersonator = platformActorId.parse(ulid());
@@ -5730,7 +5730,7 @@ export function scopeHostContractSuite(
           listUsd: '0.00045',
         });
         await host.admin.recordModelUsage({ requestId: 'req-model-usage-unit', line: transcription });
-        // The bytes of text an embedding model was sent, when it reports no token count (D-97).
+        // The bytes of text an embedding model was sent, when it reports no token count (D-101).
         await host.admin.recordModelUsage({
           requestId: 'req-model-usage-unit-text',
           line: { ...transcription, model: 'cloudflare:@cf/baai/bge-m3', modelId: '@cf/baai/bge-m3', unit: 'text-byte', quantity: 4_000_000, listUsd: '0.0118' },

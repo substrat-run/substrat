@@ -522,7 +522,7 @@ const envSpecRow = z.object({ ...envVarSpec.shape, required: z.boolean(), secret
 export const modelCatalogOption = z.object({
   id: z.string(), label: z.string(), status: z.enum(['active', 'deprecated', 'replaced']),
   servedBy: z.string(),
-  /** What the model is for: a setting lists the models of its own purpose only (D-98). */
+  /** What the model is for: a setting lists the models of its own purpose only (D-102). */
   purpose: z.enum(['chat', 'embeddings']),
   /** The length of every vector an embedding model answers; null for a chat model. */
   dimensions: z.number().int().nullable(),
@@ -1742,7 +1742,7 @@ export const dashboardRoutes = defineRoutes({
     output: storeWriteSettingsResult,
     http: { method: 'PUT', path: '/apps/{scopeId}/stores/{binding}/settings/{namespace}' },
   },
-  // -- the app's daily model budget (D-97): each route asks `dashboard:model-budget` of the caller first --
+  // -- the app's daily model budget (D-101): each route asks `dashboard:model-budget` of the caller first --
   'dashboard/read-app-model-budget': {
     summary: "This app's daily model budget: the figure in force, the standing figure, a raise with its end and the platform's default",
     input: z.object({ scopeId: z.string().min(1) }),

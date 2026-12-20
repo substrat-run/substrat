@@ -467,7 +467,7 @@ export const envVarSpec = z.object({
   description: z.string().min(1), // shown under the field
   placeholder: z.string().optional(), // "at least 8 characters"
   kind: z.enum(['model']).optional(), // a priced model from the platform catalog
-  /** What a model setting's model is for; absent reads as `chat`. Only a model setting names one (D-98). */
+  /** What a model setting's model is for; absent reads as `chat`. Only a model setting names one (D-102). */
   purpose: z.enum(['chat', 'embeddings']).optional(),
   required: z.boolean().default(false),
   secret: z.boolean().default(false), // masked + write-only + delivered as a secret

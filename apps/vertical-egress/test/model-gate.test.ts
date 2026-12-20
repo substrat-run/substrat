@@ -1,5 +1,5 @@
 /**
- * D-97, D-98, K-82, D-88: the model gate in the exit, over fakes for Workers AI and the control plane
+ * D-101, D-102, K-84, D-88: the model gate in the exit, over fakes for Workers AI and the control plane
  * and the real budget object. A call is checked (switch, caller, model, then the budget object's
  * scope, jurisdiction, hold and bytes) before the provider is called; it answers one float32 vector
  * per text and the model that made them; its ledger line is written after the answer, or kept by the
@@ -174,7 +174,7 @@ describe('refused before the provider is called', () => {
     }
   });
 
-  it.each(['eu', 'us'] as const)('refuses a scope in %s with 403 and the reason the app can show (K-82)', async (jurisdiction) => {
+  it.each(['eu', 'us'] as const)('refuses a scope in %s with 403 and the reason the app can show (K-84)', async (jurisdiction) => {
     const g = gate({ scope: async () => ({ ok: true, jurisdiction, heldUntil: null }) });
     expect(await g.embed({ texts: ['a'] })).toEqual({
       ok: false,

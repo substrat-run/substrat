@@ -1,5 +1,5 @@
 /**
- * D-97: the model gate as the exit's wrangler configuration wires it, against the names the contracts
+ * D-101: the model gate as the exit's wrangler configuration wires it, against the names the contracts
  * give. A configuration names an entrypoint as a string, so two copies of one name drift silently
  * unless something refuses the drift; this is that thing. It also holds the switch off in every
  * environment until it is turned on on purpose.
@@ -22,7 +22,7 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 const readConfig = (env?: string): Resolved => unstable_readConfig({ config, env }) as unknown as Resolved;
 const entry = readFileSync(fileURLToPath(new URL('../src/index.ts', import.meta.url).href), 'utf8');
 
-describe('the model gate’s wiring (D-97)', () => {
+describe('the model gate’s wiring (D-101)', () => {
   it.each([undefined, 'test'])('binds the control plane’s door by the contract’s name, with the gate switched off (env %s)', (env) => {
     const read = readConfig(env);
     expect(read.services.find((s) => s.binding === 'MODEL_GATE_CALLS')?.entrypoint).toBe(MODEL_GATE_CALLS_ENTRYPOINT);

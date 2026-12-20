@@ -149,7 +149,7 @@ describe('audit activity derivations (#1825)', () => {
     expect(entrySentence({ action: 'setStoreSettings', scopeId: 'a' }, appName)).toBe('sent new settings to a store in Acme HR');
   });
 
-  it('reads a model budget change as the act it was, on the app the row names rather than an install (D-97)', () => {
+  it('reads a model budget change as the act it was, on the app the row names rather than an install (D-101)', () => {
     expect(entrySentence({ action: 'setModelBudget', scopeId: null, vertical: 'acme/widgets' }, appName)).toBe('changed the daily model budget of acme/widgets');
   });
 

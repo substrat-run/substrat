@@ -7,7 +7,7 @@ import type { AppRow } from '../src/lib/api';
 import { button, type as typeInto } from './wa';
 
 /**
- * An app's model budget card (D-97): today's figure and where it comes from, the raise in force
+ * An app's model budget card (D-101): today's figure and where it comes from, the raise in force
  * with its end, a raise through a day at most seven days ahead, and the raise ended early. The clock is faked (`Date`
  * only), so the days offered are exact; what the card sends is read off the stubbed plane.
  */

@@ -145,7 +145,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
     expect(await direct(retried!.app_scope_id, UNLISTED)).toEqual(expected);
     expect(await stored(retried!.app_scope_id)).toBeUndefined();
 
-    // An embedding setting (D-98): the Environment tab holds it to the catalog's embedding models.
+    // An embedding setting (D-102): the Environment tab holds it to the catalog's embedding models.
     const putEmbedding = (value: string) =>
       request('PUT', `/apps/${appScopeId}/env`, { entries: [{ key: 'EMBEDDING_MODEL', value, secret: false }] });
     const refusedEmbeddingPut = await putEmbedding(LISTED);

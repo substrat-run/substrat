@@ -82,7 +82,7 @@ describe('modelUsageLine', () => {
   it('takes a unit line whole: unit and quantity together, no tokens beside them (#3321)', () => {
     const unitLine = { ...line, inputTokens: 0, outputTokens: 0, unit: 'audio-byte', quantity: 320_000, listUsd: '0.00015' };
     expect(modelUsageLine.safeParse(unitLine).success).toBe(true);
-    // The bytes of text sent to an embedding model that reports no token count (D-97).
+    // The bytes of text sent to an embedding model that reports no token count (D-101).
     const textLine = { ...unitLine, model: 'cloudflare:@cf/baai/bge-m3', modelId: '@cf/baai/bge-m3', unit: 'text-byte', quantity: 2_000 };
     expect(modelUsageLine.safeParse(textLine).success).toBe(true);
     expect(modelUsageLine.safeParse({ ...textLine, inputTokens: 500 }).success, 'tokens beside text bytes').toBe(false);

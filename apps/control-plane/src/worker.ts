@@ -1319,7 +1319,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   EGRESS_GATE_SERVICE?: string;
   /**
-   * D-97, D-99: the exit's service name, whose `ModelGate` entrypoint a store driver's `EMBED`
+   * D-101, D-99: the exit's service name, whose `ModelGate` entrypoint a store driver's `EMBED`
    * reaches. Set, every store script whose driver's registration declares `embeddings` and serves the
    * script's app is built with `SUBSTRAT_STORE_MODELS`, a binding to the gate naming the app and the
    * driver (`models` on the store ensurer), and the fleet rebuild gives it to the scripts already
@@ -1328,7 +1328,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   MODEL_GATE_SERVICE?: string;
   /**
-   * D-97: the platform's default daily embedding budget per (tenant, app), in UTF-8 bytes. The exit
+   * D-101: the platform's default daily embedding budget per (tenant, app), in UTF-8 bytes. The exit
    * reads its own var of the same name; both go through contracts' `modelGateDailyBytes`, so set them
    * together. Unset, 4 GB.
    */
@@ -3087,7 +3087,7 @@ const CREDENTIAL_RESOLVER_ACTOR = platformActorId.parse('01JZ0000000000000000000
 // The actor a script-side lake writer's seals run as (K-74): the subject-key reads land in the access
 // log under this id, apart from the drain's own seals.
 const LAKE_SEALER_ACTOR = platformActorId.parse('01JZ00000000000000000000WR');
-// The actor the exit's model gate reads the directory as (D-97): its scope and tenant reads land in the
+// The actor the exit's model gate reads the directory as (D-101): its scope and tenant reads land in the
 // access log under this id. Its serving-hold read is not logged: `servingHoldOf` records no access.
 const MODEL_GATE_ACTOR = platformActorId.parse('01JZ00000000000000000000MG');
 
@@ -5429,7 +5429,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
 }
 
 /**
- * D-97: the exit's model gate's door (`MODEL_GATE_CALLS_ENTRYPOINT`), reached only over the exit's
+ * D-101: the exit's model gate's door (`MODEL_GATE_CALLS_ENTRYPOINT`), reached only over the exit's
  * own service binding; no upload binds it to a script. Everything it decides is
  * `model-gate-calls.ts`: the directory's word on a claimed scope, one parsed ledger line per call
  * followed by D-88's ceiling check, and a `(tenant, app)`'s daily figure.
@@ -8082,7 +8082,7 @@ export default {
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
-        // D-97: the default a model budget answers beside its figures, the one the exit holds to.
+        // D-101: the default a model budget answers beside its figures, the one the exit holds to.
         modelGateDailyBytesSetting: env.MODEL_GATE_DAILY_BYTES,
         verticals: verticalsFor(env),
         // #726 gap 2: what each connector this platform operates DECLARES it needs, so

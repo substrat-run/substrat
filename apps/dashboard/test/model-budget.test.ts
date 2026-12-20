@@ -11,7 +11,7 @@ import { reconcileRoles } from '../src/provision.js';
 import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
 
 /**
- * An app's daily model budget asks the caller's key before the plane is called (D-97).
+ * An app's daily model budget asks the caller's key before the plane is called (D-101).
  *
  * The plane serves the budget to the team's credential, which cannot tell the people in the team
  * apart. So the dashboard asks `dashboard:model-budget` of the caller in its own scope, through the
@@ -59,7 +59,7 @@ const SLUG = 'acme/widgets';
 const NOW = new Date('2026-12-12T12:00:00.000Z');
 const inDays = (days: number) => new Date(NOW.getTime() + days * 86_400_000).toISOString();
 
-describe('the model budget routes ask the caller’s key (D-97)', () => {
+describe('the model budget routes ask the caller’s key (D-101)', () => {
   let dir: string;
   let host: SqliteScopeHost;
   const tenant = tenantId.parse(ulid());

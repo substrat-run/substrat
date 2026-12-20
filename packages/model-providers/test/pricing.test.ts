@@ -121,8 +121,8 @@ describe('listCostOfUnits (#3321)', () => {
 		expect(() => listCostOfUnits('cloudflare:@cf/openai/whisper', 'audio-byte', 1.5)).toThrow(RangeError);
 	});
 
-	it('prices text bytes as estimated tokens at the stated basis, and leaves another unit or model unpriced (D-97)', () => {
-		// 4 bytes a token at $0.0118 per 1M tokens: the 4 GB daily budget is about $12, as D-97 says.
+	it('prices text bytes as estimated tokens at the stated basis, and leaves another unit or model unpriced (D-101)', () => {
+		// 4 bytes a token at $0.0118 per 1M tokens: the 4 GB daily budget is about $12, as D-101 says.
 		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 4_000_000_000)).toBe('11.8');
 		// One full call of 100 texts of 2 000 bytes is 50 000 tokens, $0.00059.
 		expect(listCostOfUnits('cloudflare:@cf/baai/bge-m3', 'text-byte', 200_000)).toBe('0.00059');
@@ -139,7 +139,7 @@ describe('listCostOfUnits (#3321)', () => {
 	});
 });
 
-describe('listCostCarried (D-97, D-88)', () => {
+describe('listCostCarried (D-101, D-88)', () => {
   const bge = UNIT_RATE_CARD.find((rate) => rate.modelId === '@cf/baai/bge-m3')!;
   /** Price `calls` lines of `bytes` each, carrying from one to the next; answers their prices summed and the carry left. */
   const run = (calls: number, bytes: number, carried?: UnitCostCarry) => {

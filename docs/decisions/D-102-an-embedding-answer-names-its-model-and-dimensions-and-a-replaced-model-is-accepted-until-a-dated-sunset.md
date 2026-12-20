@@ -1,5 +1,5 @@
 ---
-id: D-98
+id: D-102
 date: 2026-12-12
 layer: plan
 title: "An embedding answer names its model and dimensions; the platform picks the default, an install may pick another from the catalog, a replaced model is accepted until a dated sunset, and re-embedding is paid as embedding"
@@ -9,10 +9,10 @@ amends: []
 tracking: ["#2500"]
 ---
 
-# D-98 — An embedding answer names its model and dimensions; the platform picks the default, an install may pick another from the catalog, a replaced model is accepted until a dated sunset, and re-embedding is paid as embedding
+# D-102 — An embedding answer names its model and dimensions; the platform picks the default, an install may pick another from the catalog, a replaced model is accepted until a dated sunset, and re-embedding is paid as embedding
 
 > **Decided by the owner on 2026-12-12.** The calls run behind the model
-> gate of [D-97](./D-097-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md).
+> gate of [D-101](./D-101-a-model-call-the-platform-provides-runs-behind-a-model-gate-in-the-one-exit-and-its-usage-is-observed-there-not-reported.md).
 > The owner settled its open questions the same day: the sunset length, and that an app may name its
 > own default embedding model. The paragraphs marked as this record's own rules are technical defaults
 > proposed with this record and ratified with it. The catalog's embedding models, the platform's
@@ -94,7 +94,7 @@ provider's date governs, and the platform tells the affected teams as early as i
 
 **The customer pays for re-embedding after a model change, as ordinary embedding.** A re-embedding is
 priced, shown, and counted like any other embedding call: against the gate's budget per `(tenant, app)`
-(D-97) and against the team's allowance and ceiling (D-88). Nothing is zero-rated.
+(D-101) and against the team's allowance and ceiling (D-88). Nothing is zero-rated.
 
 ## Why
 
@@ -138,6 +138,6 @@ request needs no new read path between the gate and the install's settings.
 - **A model setting names a purpose.** `envVarSpec`'s model setting gains the catalog purpose it
   lists, `chat` where none is named, so a settings form and the dashboard's check offer and accept
   embedding models for an embedding setting only.
-- **The answer's shape is a contract** the gate and every consumer share (D-97).
+- **The answer's shape is a contract** the gate and every consumer share (D-101).
 - **A consumer stores vectors per model**, and must handle an answer naming a model its index was not
   built with.

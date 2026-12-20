@@ -106,7 +106,7 @@ describe('the price joined to an embedding row', () => {
 	});
 });
 
-describe('a replaced embedding row (D-98)', () => {
+describe('a replaced embedding row (D-102)', () => {
 	it('is emitted with the day it was replaced, its sunset and its replacement', () => {
 		expect(emit([...models, replaced()]).catalog.at(-1)).toEqual({
 			id: OLD,
@@ -185,7 +185,7 @@ describe('the allow-list row', () => {
 		}
 	});
 
-	it('refuses an embedding row that says less than D-98 and K-82 ask', () => {
+	it('refuses an embedding row that says less than D-102 and K-84 ask', () => {
 		for (const [why, entry, refusal] of [
 			['no dimensions', { ...bge, dimensions: undefined }, /dimensions/],
 			['no jurisdiction', { ...bge, jurisdictions: [] }, /jurisdictions/],

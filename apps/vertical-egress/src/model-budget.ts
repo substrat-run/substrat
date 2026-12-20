@@ -1,11 +1,11 @@
 /**
- * D-97: the model gate's daily budget per `(tenant, app)`, with the checks that come before it. One
+ * D-101: the model gate's daily budget per `(tenant, app)`, with the checks that come before it. One
  * Durable Object per pair (`idFromName('<tenant>/<app>')`) answers, before a call reaches the provider,
  * in this order:
  *
  * 1. the scope on record as the app's, active, in an active tenant (`ModelGateCalls.scope`, kept
  *    `SCOPE_RECHECK_MS`, D-77's five minutes; a refusal is kept `REFUSAL_RECHECK_MS`);
- * 2. its jurisdiction served by the model (K-82: `eu` and `us` are refused until a row serves them);
+ * 2. its jurisdiction served by the model (K-84: `eu` and `us` are refused until a row serves them);
  * 3. its payer's serving hold (D-88: a held team's apps make no model call);
  * 4. the day's bytes: what was spent and what calls still running reserved, against the day's figure
  *    (`ModelGateCalls.budget`, kept at most 5 minutes and never past a raise's end; the standing
@@ -218,13 +218,13 @@ export class ModelBudget {
 
   private async admit(ask: AdmitAsk): Promise<AdmitVerdict> {
     const calls = this.env.MODEL_GATE_CALLS;
-    if (!calls) return unavailable('the gate cannot ask the control plane about the scope, so no call is made (D-97)');
+    if (!calls) return unavailable('the gate cannot ask the control plane about the scope, so no call is made (D-101)');
     // Kept lines go to the control plane beside the answer.
     this.state.waitUntil(this.flush(calls));
     const now = Date.now();
     const at = new Date(now).toISOString();
     const scope = await this.scopeOf(calls, ask, now);
-    if (scope === null) return unavailable('the scope could not be checked with the control plane, so no call is made; try again (D-97)');
+    if (scope === null) return unavailable('the scope could not be checked with the control plane, so no call is made; try again (D-101)');
     if (!scope.ok) return { ok: false, status: 403, code: 'not-on-record', detail: scope.detail };
     const served = servesJurisdiction(ask.model, scope.jurisdiction);
     if (!served.ok) return { ok: false, status: 403, code: 'jurisdiction', detail: served.detail };
@@ -309,7 +309,7 @@ export class ModelBudget {
         detail:
           `the embeddings of '${app}' for this tenant have used today's budget: ${spent + reserved} of ${limit} bytes ` +
           `(calls still running count at what they reserved), and this call sends ${reserve}. It opens again at 00:00 UTC, ` +
-          `in ${retryAfter} seconds (D-97).`,
+          `in ${retryAfter} seconds (D-101).`,
         retryAfter,
       };
     }
@@ -444,7 +444,7 @@ export async function admitEmbed(ns: DurableObjectNamespace, ask: AdmitAsk): Pro
     }
     return verdict;
   } catch {
-    return unavailable('the budget the call is counted against could not be reached, so no call is made; try again (D-97)');
+    return unavailable('the budget the call is counted against could not be reached, so no call is made; try again (D-101)');
   }
 }
 

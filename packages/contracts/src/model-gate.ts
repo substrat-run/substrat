@@ -4,7 +4,7 @@ import { storeDriverId, utf8Length } from './deploy.js';
 import type { ModelUsageLine } from './model-usage.js';
 import { jurisdiction } from './tenancy.js';
 
-// D-97, D-98, D-99: the model gate in the platform's one exit, and what a store driver asks it.
+// D-101, D-102, D-99: the model gate in the platform's one exit, and what a store driver asks it.
 //
 // The gate is an entrypoint of the exit worker. A store script reaches it through a service binding
 // the upload sets in the entry's reserved space, whose `props` name the app and the driver; only an
@@ -22,10 +22,10 @@ export const MODEL_GATE_ENTRYPOINT = 'ModelGate';
  */
 export const STORE_MODELS_BINDING = 'SUBSTRAT_STORE_MODELS';
 
-/** At most this many texts in one call (D-98). */
+/** At most this many texts in one call (D-102). */
 export const EMBED_MAX_TEXTS = 100;
 
-/** At most this many bytes of UTF-8 in one text (D-98): 32 KiB. */
+/** At most this many bytes of UTF-8 in one text (D-102): 32 KiB. */
 export const EMBED_MAX_TEXT_BYTES = 32 * 1024;
 
 /**
@@ -85,7 +85,7 @@ export const embedRequest = z
 export type EmbedRequest = z.input<typeof embedRequest>;
 
 /**
- * Each refusal the gate answers, with its status. `jurisdiction` is K-82's (no model serves the
+ * Each refusal the gate answers, with its status. `jurisdiction` is K-84's (no model serves the
  * scope's jurisdiction, and the detail says so for the app to show); `held` is D-88's serving hold;
  * `not-offered` is the gate switched off, or a model it cannot call and price; `unavailable` is
  * the gate unable to reach what it checks (the budget, the directory), and a call may try again. Both
@@ -132,7 +132,7 @@ export interface EmbedUsage {
 }
 
 /**
- * An answered call (D-98). `model` is the catalog id of the model that ran, the string a caller names
+ * An answered call (D-102). `model` is the catalog id of the model that ran, the string a caller names
  * to keep using it, and `dimensions` its vector length. `vectors` holds one vector per text in the
  * order asked, row-major, `texts × dimensions` float32 values: across a JS RPC a typed array is copied
  * as bytes, and a Python caller reads it with one `to_bytes()`.
@@ -150,11 +150,11 @@ export type EmbedAnswer = EmbedAnswered | EmbedRefusal;
 /** The control plane's entrypoint the exit's `MODEL_GATE_CALLS` binding names. No upload binds it to a script. */
 export const MODEL_GATE_CALLS_ENTRYPOINT = 'ModelGateCalls';
 
-/** The bytes of text a `(tenant, app)` may send through the gate in a UTC day when nothing else is set (D-97): 4 GB. */
+/** The bytes of text a `(tenant, app)` may send through the gate in a UTC day when nothing else is set (D-101): 4 GB. */
 export const MODEL_GATE_DAILY_BYTES_DEFAULT = 4_000_000_000;
 
 /**
- * The default daily figure where a deployment reads it (D-97): `MODEL_GATE_DAILY_BYTES` when it is a
+ * The default daily figure where a deployment reads it (D-101): `MODEL_GATE_DAILY_BYTES` when it is a
  * positive whole number of bytes, else {@link MODEL_GATE_DAILY_BYTES_DEFAULT}. The one rule for the
  * exit, which applies it, and the control plane, which shows it beside a pair's own figures: each
  * reads the variable of the same name, so a deployment that sets it sets it on both workers.
@@ -179,7 +179,7 @@ export type ModelGateScope = z.infer<typeof modelGateScope>;
 const wholeBytesPerDay = z.number().int().positive();
 
 /**
- * A `(tenant, app)`'s daily figures as the control plane holds them (D-97), in whole bytes: the
+ * A `(tenant, app)`'s daily figures as the control plane holds them (D-101), in whole bytes: the
  * standing figure, null while the default holds ({@link modelGateDailyBytes}), and a temporary raise with its end, or null. Both
  * travel together, so the exit stops applying a raise at its end, however recently it read it, and
  * falls back to the standing figure without asking again.
@@ -192,7 +192,7 @@ export const modelBudgetFigure = z
   .strict();
 export type ModelBudgetFigure = z.infer<typeof modelBudgetFigure>;
 
-/** How far ahead a raise may end (D-97): seven days. */
+/** How far ahead a raise may end (D-101): seven days. */
 export const MODEL_BUDGET_RAISE_MAX_DAYS = 7;
 const RAISE_MAX_MS = MODEL_BUDGET_RAISE_MAX_DAYS * 86_400_000;
 
@@ -204,7 +204,7 @@ const inForce = (v: { bytesPerDay: number | null; standing: number | null; raise
 const IN_FORCE = 'the figure in force is the raise, else the standing figure';
 
 /**
- * A `(tenant, app)`'s model budget as the directory holds it (D-97): `HostAdmin.modelBudget`'s answer,
+ * A `(tenant, app)`'s model budget as the directory holds it (D-101): `HostAdmin.modelBudget`'s answer,
  * and the admin row's `before` and `after`.
  *
  * - `bytesPerDay`: the figure in force, the raise before its end, else the standing figure; null when
@@ -216,7 +216,7 @@ export const modelBudgetView = z.object(modelBudgetFields).strict().refine(inFor
 export type ModelBudgetView = z.infer<typeof modelBudgetView>;
 
 /**
- * What `GET` and `PUT /tenants/:t/apps/:app/model-budget` answer (D-97): the view, and `default`, the
+ * What `GET` and `PUT /tenants/:t/apps/:app/model-budget` answer (D-101): the view, and `default`, the
  * deployment's default figure ({@link modelGateDailyBytes}), which holds while `bytesPerDay` is null.
  * The control plane reads it by the exit's own rule, so the baseline a team sees is the one applied.
  */
@@ -224,7 +224,7 @@ export const modelBudgetAnswer = z.object({ ...modelBudgetFields, default: whole
 export type ModelBudgetAnswer = z.infer<typeof modelBudgetAnswer>;
 
 /**
- * The body of `PUT /tenants/:t/apps/:app/model-budget` (D-97), one of four writes:
+ * The body of `PUT /tenants/:t/apps/:app/model-budget` (D-101), one of four writes:
  *
  * - `{ bytesPerDay, until }`: a raise of a whole, positive number of bytes a day until a time at most
  *   {@link MODEL_BUDGET_RAISE_MAX_DAYS} days ahead. It replaces the raise in force.

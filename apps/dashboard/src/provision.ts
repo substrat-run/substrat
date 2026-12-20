@@ -271,7 +271,7 @@ export async function createApp(
     appConfig?: Array<{ key: string; value: string; secret: boolean }>;
     /** The vertical's `kind: 'model'` env keys, held to the platform catalog on every write (#1054). */
     modelKeys?: string[];
-    /** Those of `modelKeys` that are embedding settings (D-98). */
+    /** Those of `modelKeys` that are embedding settings (D-102). */
     embeddingKeys?: string[];
     /**
      * The installer's issuer-verified address (#3723). Sent with the provision so the vertical

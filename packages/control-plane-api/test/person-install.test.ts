@@ -186,7 +186,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
   it.each([
     ['an embedding setting', 'EMBEDDING_MODEL', 'listed-model', /EMBEDDING_MODEL must be a listed embedding model/],
     ['a chat setting', 'CHAT_MODEL', 'listed-embedding', /CHAT_MODEL must be a listed chat model/],
-  ])('refuses %s holding a model of the other purpose before the directory write (D-98)', async (_setting, key, value, detail) => {
+  ])('refuses %s holding a model of the other purpose before the directory write (D-102)', async (_setting, key, value, detail) => {
     const envSpec = [
       ...SETTINGS,
       { key: 'CHAT_MODEL', description: 'the chat model', kind: 'model' },

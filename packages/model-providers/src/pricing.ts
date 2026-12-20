@@ -162,7 +162,7 @@ export interface AudioUnitRate extends UnitRateRow {
 }
 
 /**
- * An embedding model that reports no token count (D-97). The provider bills per input token; the
+ * An embedding model that reports no token count (D-101). The provider bills per input token; the
  * model gate counts the UTF-8 bytes of the texts it sent (`unit: 'text-byte'`), and the price is an
  * estimate of the tokens at `bytesPerToken`, reconciled daily against the provider's statistics.
  */
@@ -175,7 +175,7 @@ export interface TextUnitRate extends UnitRateRow {
 }
 
 /**
- * A model billed by something other than the tokens it reports (#3321, D-97): the host counts the
+ * A model billed by something other than the tokens it reports (#3321, D-101): the host counts the
  * bytes it sent, and the price is an estimate at a basis the generator states and a reviewer reads
  * beside the rate.
  */
@@ -254,7 +254,7 @@ const remainderAt = (carried: UnitCostCarry | undefined, per: bigint): bigint =>
 
 /**
  * USD list price of `quantity` of a rate's own unit, for one line of a run whose prices are summed into
- * one bill (D-97, D-88): the line's exact cost added to what `carried` holds, charged in whole millionths
+ * one bill (D-101, D-88): the line's exact cost added to what `carried` holds, charged in whole millionths
  * of a dollar, rounded down, and what is left carried to the next line. However small each line is,
  * the run's lines sum to its exact cost less a carry under one millionth, which the next line charges.
  * The caller holds the carry for its run (the model gate's budget object, one per `(tenant, app)`, per

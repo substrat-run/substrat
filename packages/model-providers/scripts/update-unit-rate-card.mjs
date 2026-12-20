@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Unit rate-card generator (#3321, D-97) — the models billed by something other than the tokens
+ * Unit rate-card generator (#3321, D-101) — the models billed by something other than the tokens
  * they report.
  *
  * Regenerates `src/unit-rate-card.generated.ts`, then re-emits the model catalog over it. Separate
@@ -22,8 +22,8 @@
  *
  * Embeddings (`text-byte`). Workers AI bills them per input token, and `@cf/baai/bge-m3` reports
  * no token count, so the model gate counts the UTF-8 bytes of the texts it sent and the price is
- * an ESTIMATE of the tokens at `TEXT_BYTES_PER_TOKEN` (D-97). The basis is 4 bytes a token, the
- * figure D-97's own arithmetic rests on (4 GB a day at the list price is about USD 12); the gate's
+ * an ESTIMATE of the tokens at `TEXT_BYTES_PER_TOKEN` (D-101). The basis is 4 bytes a token, the
+ * figure D-101's own arithmetic rests on (4 GB a day at the list price is about USD 12); the gate's
  * daily totals are reconciled against the provider's usage statistics, and the basis is adjusted
  * here when they diverge.
  *
@@ -133,7 +133,7 @@ await writeFile(
  * Regenerate: pnpm --filter @substrat-run/model-providers update-unit-rate-card
  * (review the diff — like rate-card.generated.ts, this file is a billing checkpoint).
  *
- * The models billed by something other than the tokens they report (#3321, D-97), by exact id,
+ * The models billed by something other than the tokens they report (#3321, D-101), by exact id,
  * each single-source. Speech-to-text: USD list price per 1M seconds of audio, charged on the bytes
  * the host sent at \`bytesPerSecond\`. Embeddings: USD list price per 1M input tokens, charged on the
  * UTF-8 bytes of text the model gate sent at \`bytesPerToken\`. Each basis is an ESTIMATE, stated

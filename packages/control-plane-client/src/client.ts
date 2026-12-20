@@ -326,7 +326,7 @@ export class ControlPlaneClient extends ControlPlaneTransport {
     return namespace === undefined ? base : `${base}/${encodeURIComponent(namespace)}`;
   }
 
-  // -- an app's daily model budget (D-97) --------------------------------------
+  // -- an app's daily model budget (D-101) --------------------------------------
 
   /**
    * An app's daily budget for embeddings through the platform's model gate, in UTF-8 bytes: the

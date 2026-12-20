@@ -4831,14 +4831,14 @@ export interface HostAdmin {
     row: StoreSettingsWriteRecord,
   ): Promise<void>;
   /**
-   * D-97: an app's daily model budget in a tenant, as the directory holds it: the figure in force
+   * D-101: an app's daily model budget in a tenant, as the directory holds it: the figure in force
    * (null for the default, which the directory never holds), the standing figure and a raise
    * before its end. A raise past its end reads as none and is cleared here, with no admin row. A pair
    * with no figure reads as all null; the app is not checked. The read is on the access log (K-24).
    */
   modelBudget(actor: PlatformActorId, tenantId: TenantId, app: string): Promise<ModelBudgetView>;
   /**
-   * D-97: change an app's daily model budget in a tenant (`ModelBudgetChange`): a raise ending at
+   * D-101: change an app's daily model budget in a tenant (`ModelBudgetChange`): a raise ending at
    * `until`, which replaces the one before it; the standing figure (`until: null`); the raise ended now
    * (`bytesPerDay: null`); or the standing figure cleared (`bytesPerDay: null, until: null`). The figure and an admin row
    * (`setModelBudget`, the app as its `vertical`, `before` and `after` as `modelBudgetView`; an
