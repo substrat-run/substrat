@@ -52,6 +52,12 @@ await host.close();
 | `scopeStores` | none | the runners that answer [scope stores](#scope-stores). Omitted, every store call is refused |
 | `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
 | `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
+| `intentCaps` | unset | `'broker'` lifts a scope's cap on pending platform intents while its delivery broker carries them, as the hosted adapter does with `SUBSTRAT_INTENT_CAPS=broker`. Unset, the cap refuses |
+| `readSignals` · `readSignalLimits` | off | tells an open page when a commit changed the tables its reads used, over a socket ([`serveNode`](/reference/vertical-host) attaches it). The notes are this process's own: a write by a second process is never seen, so a host run as several processes leaves it off and its pages poll |
+| `ownRoles` | `false` | the host's scopes hold their roles as their own (K-82). Each door that gives or takes a person's role at a scope then records a `membership.roles-changed` event and a row in the scope's own admin log, in the same transaction |
+| `personProfiles` | none | where `ctx.personProfile` reads the platform's copy of a person, for an app that takes its people from another app. Omitted, every such read answers `null` |
+| `containerPasses` · `passRecords` | none · `false` | where the passes of a job placed in a container run (`localContainerPasses(...)` runs them in this process), and whether each pass leaves a record that `jobPasses` reads back |
+| `secretBoxCanary` | `'off'` | proves before every seal that `secretBox` holds the key this directory was sealed with, against a canary kept in the directory |
 
 Three more exist for tests and unusual deployments: `wrapBlobStore` (wrap each per-tenant attachment
 store), `attachmentTextBounds` (only ever tighter than the kernel's) and `streamIdleTimeoutMs`.
@@ -87,11 +93,14 @@ indistinguishable from a real one.
 | `_substrat_idempotency` | recorded responses per `(subject, Idempotency-Key)`, with the request fingerprint that tells a replay from a reuse; pruned after 24 hours |
 | `_substrat_job_runs` | one row per long, resumable run: its status, the resume cursor the last committed pass handed forward, a counter bag, start/end and last error. Retained after the run ends — it is what says afterwards what the walk did |
 | `_substrat_job_steps` | the named steps of the pass a run currently has in flight, with each one's committed result — what makes a resumed pass skip the steps that already succeeded. Dropped when a pass commits; a *failed* run keeps its last pass's rows as the record of how far it got. Either way it holds one pass's worth of steps rather than growing with the length of the walk |
+| `_substrat_scope_admin_log` · `_substrat_scope_membership_fences` | at a scope whose roles are its own (`ownRoles`): one row per role given or taken, and the position of each person's latest removal. Empty on every other scope |
 
 The directory database holds the other half — tenants, scopes (with the type each was
 provisioned as), hostnames, apps and their versions and channels, an app's named
 [environments](/concepts/deploying) (`app_environments`, with the record of the script each
-serves from once it has one of its own), peer bindings, orgs, roles, entitlements, identity pools
+serves from once it has one of its own) and its sealed settings (`environment_secrets`), each app's
+daily model budget (`app_model_budgets`), the approved [store driver](/concepts/scope-stores) releases
+with the settings namespaces each one takes, peer bindings, orgs, roles, entitlements, identity pools
 and links, connections and their sealed secrets, subject keys, impersonation sessions
 (`_substrat_impersonations`), and the admin, access and ops-failure logs.
 
@@ -104,11 +113,11 @@ Beyond `getScope`, the host implements the admin-side contract the platform driv
 - **copies** — `snapshotScope`, `importScope`, `restoreScope`, `deleteSnapshot`
   ([snapshots & test copies](/concepts/snapshots))
 - **stores** — `provisionTenantStore`, `openTenantStore`, `provisionBlobStore`
-- **delivery** — `registerExecutor`, `drainDue`, `executorDeadLetters`
+- **delivery** — `registerExecutor`, `drainDue`, `executorOwed`, `executorDeadLetters`
 - **connectors** — `registerConnector`, `dispatchConnector`, `getConnectorScope`,
   `getConnectorAttachments`
 - **schedules** — `registeredSchedules`, `runDueSchedules`, `getSystemScope`
-- **resumable runs** — `registerJob`, `startJobRun`, `runDueJobs`, `jobRuns`
+- **resumable runs** — `registerJob`, `startJobRun`, `runDueJobs`, `jobRuns`, `jobPasses`
 - **platform intents** — `listPlatformRequests`, `listPlatformRequestHistory`,
   `settlePlatformRequest`
 - **attachments** — `attachments`
@@ -172,6 +181,9 @@ const host = new SqliteScopeHost({
 
 Two bindings of one driver share its runner. A declared driver with no runner is refused, and so
 is a runner given under a key that is not its `driver`.
+
+An import or a restore checks a store's [settings documents](/concepts/scope-stores#settings-namespaces)
+against the rules a write of them follows, and refuses the dump if one breaks them.
 
 ## Debugging is opening a file
 

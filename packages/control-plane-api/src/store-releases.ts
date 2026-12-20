@@ -18,16 +18,23 @@
  * converges, a rollback included. A request that stops on a failure ends `failed` or `diverged`.
  */
 import {
+  STORE_CANARY_FIXTURE_FILE,
   STORE_RELEASE_MAX_BYTES,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_REFUSAL,
+  STORE_SETTINGS_TABLE,
+  StoreError,
   scopeStoreCanaryObjectName,
   scopeStoreCanaryScriptName,
   scopeStoreScriptName,
   storeDriverReleaseDigest,
   storeDriverReleaseUpload,
+  settingsRevision,
   type PlatformActorId,
   type ReservedStoreOperation,
   type ScopeDumpTable,
   type ScopeStoreNeed,
+  type StoreCanaryFixture,
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
@@ -110,6 +117,42 @@ export async function readStoreDriverApprovals(
     throw new ControlPlaneError(503, `the approvals of scope store driver '${registration.driver}' could not be read; try again shortly`);
   }
   return { registration, records };
+}
+
+/**
+ * The settings fact of what a driver's scripts run now (D-100): the namespaces every release they
+ * may run takes, or null when any of them records no settings fact, or none is known. Those releases
+ * are the current good one and the target of every rollout or rollback since it that is still
+ * rolling, paused or diverged: while one is, a script may run either, and which one is the script's
+ * to say. Null is the safe answer for the reserved table (D-100, "Four technical details"): a restore
+ * into a store whose release might know nothing of it drops it from the stage rather than send it a
+ * table it may refuse. Facts are fixed at a release's first approval, so any of its rows, revoked or
+ * not, answers them.
+ *
+ * It reads the driver's whole rollout history and every approval of it, not only the rows it needs:
+ * the host has no narrower read of either, and both grow with a driver's releases, which people
+ * approve and roll out one at a time, never with tenants, scopes or data. A failed read refuses (503);
+ * anything else a read throws is a fault and is thrown as it is.
+ */
+export async function runningStoreSettingsOf(admin: HostAdmin, actor: PlatformActorId, driver: string): Promise<readonly string[] | null> {
+  let state: Awaited<ReturnType<HostAdmin['storeDriverState']>>;
+  let records: readonly StoreDriverApprovalRecord[];
+  try {
+    [state, records] = await Promise.all([admin.storeDriverState(actor, driver), admin.storeDriverApprovals(actor, driver)]);
+  } catch (e) {
+    if (!(e instanceof ControlPlaneError || e instanceof StoreError)) throw e;
+    throw new ControlPlaneError(503, `the releases of scope store driver '${driver}' could not be read; try again shortly`, undefined, { cause: e });
+  }
+  const since = state.current?.seq ?? 0;
+  const unfinished = state.rollouts.filter((r) => r.seq > since && (r.state === 'rolling' || r.state === 'paused' || r.state === 'diverged'));
+  const running = new Set([...(state.current ? [state.current.sha256] : []), ...unfinished.map((r) => r.sha256)]);
+  let taken: readonly string[] | null = null;
+  for (const sha256 of running) {
+    const settings = records.find((a) => a.sha256 === sha256)?.settings ?? null;
+    if (settings === null) return null;
+    taken = taken === null ? settings : taken.filter((namespace) => settings.includes(namespace));
+  }
+  return taken;
 }
 
 /**
@@ -558,6 +601,21 @@ const dumpText = (tables: readonly object[]) =>
  * headings, so the stage is several pages whatever the fixture's size: a commit that keeps only its
  * first or its last page loses the rows, and one that counts fragments miscounts. A dump is compared
  * as its pages merge, so a driver that cuts its pages differently is not refused.
+ *
+ * A release whose approval records a settings fact (D-100) is held to the two settings operations
+ * and the reserved table too; one that records none is sent neither, and nothing here changes for it.
+ * - Every chain holds `_substrat_settings`, with exactly its two columns, and no other `_substrat_*`
+ *   table, since a driver names no table of its own so. The fixture's round trip compares the other
+ *   tables, and the settings table apart: the fixture gives no settings rows, so it holds none.
+ * - On the fresh object every recorded namespace reads no document, and a namespace no release takes
+ *   is refused `settings_unknown`, the one refusal the canary passes on.
+ * - `substrat.selfcheck` names exactly the recorded namespaces.
+ * - Before the fixture is loaded, while the object holds nothing else, the fixture's own document
+ *   for each namespace is written and read back byte for byte, and the object's export is taken: it
+ *   carries exactly those documents. A committed stage without settings rows leaves every namespace
+ *   with no document; that export, staged and committed, brings each back byte for byte; the wipe
+ *   removes them. So a commit that ignores the settings table, or keeps documents its stage does not
+ *   hold, is refused, and the cycle costs a few calls a namespace, not another pass over the fixture.
  */
 export async function canaryStoreRelease(input: {
   call: CanaryCall;
@@ -568,9 +626,13 @@ export async function canaryStoreRelease(input: {
   operations: readonly string[];
   /** The foundation version the release's approval records (#3175); null for a driver with none. */
   foundation?: number | null;
+  /** The settings namespaces the release's approval records (D-100); null when it records no settings fact. */
+  settings?: readonly string[] | null;
   binding?: string;
 }): Promise<void> {
   const fixture = canaryFixtureOf(input.fixture);
+  const settings = input.settings === undefined || input.settings === null ? null : [...input.settings].sort();
+  const documents = settingsDocumentsOf(fixture, settings);
   const target = { scriptName: input.scriptName, objectName: canaryObjectName(input.binding ?? 'CANARY') };
   // The canary's own page cap passes through; anything a call throws, a store's refusal at its own
   // status included, is the release failing its canary (502), never the status the store answered.
@@ -597,7 +659,19 @@ export async function canaryStoreRelease(input: {
     }
     return input.call(target, operation, body);
   }) as ReservedStoreCall;
-  const read = async (check: (tables: readonly ScopeDumpTable[]) => string | null): Promise<void> => {
+  /** Every chain of a release with a settings fact holds the reserved table, as D-69 asks of every table, and no other reserved one. */
+  const reservedTables = (tables: readonly ScopeDumpTable[]): string | null => {
+    if (!settings) return null;
+    const other = tables.find((t) => t.name.startsWith(RESERVED_TABLE_PREFIX) && t.name !== STORE_SETTINGS_TABLE);
+    if (other) return `holds the reserved table ${other.name}, and a driver names no table of its own ${RESERVED_TABLE_PREFIX}*`;
+    const table = tables.find((t) => t.name === STORE_SETTINGS_TABLE);
+    if (!table) return `holds no ${STORE_SETTINGS_TABLE} table, and the approval records settings`;
+    if (JSON.stringify(table.columns) !== JSON.stringify(STORE_SETTINGS_COLUMNS)) {
+      return `holds ${STORE_SETTINGS_TABLE} with the columns [${table.columns.join(', ')}], not [${STORE_SETTINGS_COLUMNS.join(', ')}]`;
+    }
+    return null;
+  };
+  const read = async (check: (tables: readonly ScopeDumpTable[]) => string | null): Promise<ScopeDumpTable[]> => {
     pagesRead = 0;
     let tables: ScopeDumpTable[];
     try {
@@ -605,12 +679,80 @@ export async function canaryStoreRelease(input: {
     } catch (e) {
       throw refused('substrat.export-page', e);
     }
-    const wrong = check(tables);
+    const wrong = reservedTables(tables) ?? check(tables);
     if (wrong) throw new ControlPlaneError(502, `canary refused: substrat.export-page ${wrong}`);
+    return tables;
   };
   const holdsNone = (message: string) => (tables: readonly ScopeDumpTable[]) => (tables.some((t) => t.rows.length > 0) ? message : null);
+  /** Each recorded namespace reads `document` (null for none), and the read names its revision. */
+  const readSettings = async (expected: (namespace: string) => string | null, when: string) => {
+    for (const namespace of settings ?? []) {
+      const document = expected(namespace);
+      const revision = document === null ? null : await settingsRevision(document);
+      await step('substrat.read-settings', (a) => {
+        const answer = a as { document: string | null; revision: string | null };
+        if (answer.document === document && answer.revision === revision) return null;
+        return document === null
+          ? `answered a document for '${namespace}' ${when}`
+          : `did not answer the document written for '${namespace}' byte for byte ${when}`;
+      }, { namespace });
+    }
+  };
+  /**
+   * The documents on an object that holds nothing else: written and read back, carried by its
+   * export, gone after a commit of a stage without them, back after a commit of that export, and
+   * gone after the wipe.
+   */
+  const settingsCycle = async (documents: ReadonlyMap<string, string>) => {
+    const written = (namespace: string) => documents.get(namespace)!;
+    for (const [namespace, document] of documents) {
+      const revision = await settingsRevision(document);
+      await step('substrat.write-settings', (a) => {
+        const answer = a as { revision: string | null; changed: boolean };
+        return answer.changed && answer.revision === revision ? null : `did not store the document written for '${namespace}' on a fresh object`;
+      }, { namespace, document, ifRevision: null });
+    }
+    await readSettings(written, 'after it was written');
+    const expected = JSON.stringify([...documents].map((row) => JSON.stringify(row)).sort());
+    const own = await read((tables) => {
+      if (tables.some((t) => t.name !== STORE_SETTINGS_TABLE && t.rows.length > 0)) return 'exported rows other than settings documents from an object holding only those';
+      const rows = tables.find((t) => t.name === STORE_SETTINGS_TABLE)!.rows;
+      return JSON.stringify(rows.map((row) => JSON.stringify(row)).sort()) === expected
+        ? null
+        : `exported ${STORE_SETTINGS_TABLE} rows other than the documents written`;
+    });
+    const without = own.map((t) => (t.name === STORE_SETTINGS_TABLE ? { ...t, rows: [] } : t));
+    try {
+      await writeStoreDumpPages(call, storeDumpPages(without, 1));
+    } catch (e) {
+      throw refused(`loading a stage without ${STORE_SETTINGS_TABLE} rows (substrat.stage-page, substrat.commit-stage)`, e);
+    }
+    await readSettings(() => null, `after a commit of a stage that held no ${STORE_SETTINGS_TABLE} rows`);
+    try {
+      await writeStoreDumpPages(call, storeDumpPages(own, 1));
+    } catch (e) {
+      throw refused('loading its own export (substrat.stage-page, substrat.commit-stage)', e);
+    }
+    await readSettings(written, 'after its own export was committed');
+    await step('substrat.wipe', ok);
+    await readSettings(() => null, 'after its wipe');
+  };
   await step('substrat.size', ok);
   await read(holdsNone('exported rows from an object holding none'));
+  if (settings) {
+    await readSettings(() => null, 'on a fresh object');
+    // D-100: the step helper turns every throw into a 502, so this one call passes on its refusal.
+    const unknown = unknownNamespace(settings);
+    let answered = false;
+    try {
+      await input.call(target, 'substrat.read-settings', { namespace: unknown });
+      answered = true;
+    } catch (e) {
+      if (!isSettingsUnknown(e)) throw refused('substrat.read-settings', e);
+    }
+    if (answered) throw new ControlPlaneError(502, `canary refused: substrat.read-settings answered '${unknown}', a namespace no release takes, rather than ${STORE_SETTINGS_REFUSAL.unknown.code}`);
+    if (documents && documents.size > 0) await settingsCycle(documents);
+  }
   const headings = fixture.tables.map((table) => ({ ...table, rows: [] }));
   const pages = storeDumpPages(fixture.tables, 1);
   try {
@@ -618,7 +760,13 @@ export async function canaryStoreRelease(input: {
   } catch (e) {
     throw refused('loading the fixture (substrat.stage-page, substrat.commit-stage)', e);
   }
-  await read((tables) => (dumpText(tables) === dumpText(fixture.tables) ? null : 'did not export the fixture it imported'));
+  await read((tables) => {
+    const others = settings ? tables.filter((t) => t.name !== STORE_SETTINGS_TABLE) : tables;
+    if (dumpText(others) !== dumpText(fixture.tables)) return 'did not export the fixture it imported';
+    return settings && tables.some((t) => t.name === STORE_SETTINGS_TABLE && t.rows.length > 0)
+      ? `exported ${STORE_SETTINGS_TABLE} rows after a stage that held none`
+      : null;
+  });
   // A page sent again is held once, and a stage that is discarded is dropped, never committed.
   const dropped = ulid();
   const staged = (expected: boolean, otherwise: string) => (a: unknown) => ((a as { staged: boolean }).staged === expected ? null : otherwise);
@@ -628,20 +776,68 @@ export async function canaryStoreRelease(input: {
   const approved = [...input.operations].sort();
   const foundation = input.foundation ?? null;
   await step('substrat.selfcheck', (a) => {
-    const answer = a as { operations: string[]; foundation?: number };
+    const answer = a as { operations: string[]; foundation?: number; settings?: string[] };
     const served = [...answer.operations].sort();
     if (JSON.stringify(served) !== JSON.stringify(approved)) {
       return `serves [${served.join(', ')}], and the approval records [${approved.join(', ')}]`;
     }
     // #3175: the foundation the code brings is the one the approver read, or both say there is none.
     const reported = answer.foundation ?? null;
-    return reported === foundation
-      ? null
-      : `reports foundation ${reported ?? 'none'}, and the approval records ${foundation ?? 'none'}`;
+    if (reported !== foundation) return `reports foundation ${reported ?? 'none'}, and the approval records ${foundation ?? 'none'}`;
+    // D-100: the namespaces the code takes are the ones the approver read, as a set. A release with no
+    // settings fact is not asked: the field is the code's, and it is sent neither operation.
+    if (!settings) return null;
+    const taken = answer.settings ? [...answer.settings].sort() : null;
+    if (JSON.stringify(taken) === JSON.stringify(settings)) return null;
+    return `takes settings ${taken ? `[${taken.join(', ')}]` : 'none'}, and the approval records [${settings.join(', ')}]`;
   });
   await step('substrat.erase', (a) => ((a as { erased: number }).erased === 0 ? null : 'erased rows of a subject the object never held'), { subjectId: ulid() });
   await step('substrat.wipe', ok);
   await read(holdsNone('still holds rows after its wipe'));
+}
+
+/** The prefix of the tables only the platform names in a store's dump (D-100). */
+const RESERVED_TABLE_PREFIX = '_substrat_';
+
+/** A namespace the approval does not record: the canary's own label, made unlike every recorded one. */
+const unknownNamespace = (settings: readonly string[]): string => {
+  let label = 'substrat-canary-none';
+  for (let n = 1; settings.includes(label); n++) label = `substrat-canary-none-${n}`;
+  return label;
+};
+
+/** Whether a call threw a store's `settings_unknown`: the store's own error, or the plane's with it as the cause. */
+const isSettingsUnknown = (e: unknown): boolean => {
+  const store = e instanceof StoreError ? e : e instanceof Error && e.cause instanceof StoreError ? e.cause : undefined;
+  return store?.storeCode === STORE_SETTINGS_REFUSAL.unknown.code && store.storeStatus === STORE_SETTINGS_REFUSAL.unknown.status;
+};
+
+/**
+ * The fixture's document for each namespace the approval records (D-100), refused (422) before
+ * anything is called when one is missing, or when the fixture gives one for a namespace the approval
+ * does not record: a release with no settings fact gives none. A settings fixture names no reserved
+ * table: its documents are its `settings`, and the table is the driver's to fill from them.
+ */
+function settingsDocumentsOf(fixture: StoreCanaryFixture, settings: readonly string[] | null): Map<string, string> | null {
+  const where = `driver_<package>/${STORE_CANARY_FIXTURE_FILE}`;
+  const unrecorded = Object.keys(fixture.settings ?? {}).find((namespace) => !settings?.includes(namespace));
+  if (unrecorded !== undefined) {
+    throw new ControlPlaneError(422, `canary refused: ${where} gives a settings document for '${unrecorded}', a namespace the approval does not record`);
+  }
+  if (!settings) return null;
+  const reserved = fixture.tables.find((t) => t.name.startsWith(RESERVED_TABLE_PREFIX));
+  if (reserved) {
+    throw new ControlPlaneError(422, `canary refused: ${where} holds the reserved table ${reserved.name}; a release's settings documents are its fixture's settings`);
+  }
+  const documents = new Map<string, string>();
+  for (const namespace of settings) {
+    const document = fixture.settings && Object.hasOwn(fixture.settings, namespace) ? fixture.settings[namespace] : undefined;
+    if (document === undefined) {
+      throw new ControlPlaneError(422, `canary refused: ${where} gives no settings document for '${namespace}', a namespace the approval records`);
+    }
+    documents.set(namespace, document);
+  }
+  return documents;
 }
 
 export interface StoreDriverRolloutDeps {
@@ -775,7 +971,9 @@ export async function runStoreDriverRollout(deps: StoreDriverRolloutDeps): Promi
 
     try {
       const { scriptName, fixture } = await deps.ensureCanary(sha256, approvals);
-      await canaryStoreRelease({ call: deps.callCanary, scriptName, fixture, operations: approved.operations, foundation: approved.foundation });
+      await canaryStoreRelease({
+        call: deps.callCanary, scriptName, fixture, operations: approved.operations, foundation: approved.foundation, settings: approved.settings,
+      });
     } catch (e) {
       // No vertical's script moved in this request; the current release stays. A row the end
       // cannot write (the hold lapsed) reads as diverged, which is what it then is.

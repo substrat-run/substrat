@@ -104,7 +104,7 @@ describe('the dashboard’s declared outputs (#2426)', () => {
     ] as const) {
       await call(own, name, { appScopeId: app, detail: 'detail' });
     }
-    for (const name of ['dashboard/authorize-scope-change', 'dashboard/authorize-findings-read', 'dashboard/authorize-findings-change', 'dashboard/authorize-restore', 'dashboard/authorize-rewind', 'dashboard/authorize-event-lake-read', 'dashboard/authorize-subject-access', 'dashboard/authorize-dead-letters', 'dashboard/authorize-support-grants', 'dashboard/authorize-support-trace-read'] as const) {
+    for (const name of ['dashboard/authorize-scope-change', 'dashboard/authorize-findings-read', 'dashboard/authorize-findings-change', 'dashboard/authorize-restore', 'dashboard/authorize-rewind', 'dashboard/authorize-event-lake-read', 'dashboard/authorize-subject-access', 'dashboard/authorize-dead-letters', 'dashboard/authorize-store-settings', 'dashboard/authorize-model-budget', 'dashboard/authorize-support-grants', 'dashboard/authorize-support-trace-read'] as const) {
       await call(own, name);
     }
     await call(own, 'dashboard/provision-app', { appScopeId: stuck, verticalSlug: 'protocol', name: 'Two' });

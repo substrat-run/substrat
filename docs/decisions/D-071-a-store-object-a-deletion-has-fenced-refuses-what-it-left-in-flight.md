@@ -198,8 +198,14 @@ from a careless driver and not from a hostile one:
   that verification and the nonce move into a supervisor that runs no driver code, with the driver's class
   in a facet whose storage is its own. The mark moves there with the nonce, out of the driver's reach.
 - A driver that reads its storage by listing keys would see the key, only on an object being deleted.
+- Beside the mark, the entry keeps `_substrat_store_name`, the name check 5 verified, where the script
+  carries a capability (D-99), so an alarm can bind the capability again. It is kept the same way: a
+  driver's `deleteAll()` takes it, the next call the entry admits writes it back, and until then an
+  alarm on a fresh instance binds nothing. A driver that rewrites it binds nothing either, since the
+  entry accepts the stored name only when the object's id is that name's id.
 
-Live objects carry no mark at all, so a driver sees nothing new until its scope is deleted.
+Live objects carry no mark at all, so a driver sees nothing new until its scope is deleted, apart from
+the name the entry keeps where the script carries a capability.
 
 ## A rule for a driver
 

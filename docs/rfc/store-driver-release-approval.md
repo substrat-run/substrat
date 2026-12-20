@@ -290,7 +290,8 @@ they are facts about one release of another project. *(Proposed)* `storeDriverRe
 `releases`, `className`, `operations` and `platformOperations`. Dropping `platformOperations`
 loses nothing, because the canary asserts every entry of `RESERVED_STORE_OPERATIONS`, on the
 bytes, at every rollout. Since D-69 that list names a dump's paged operations (`substrat.export-page`, `substrat.stage-page`, `substrat.commit-stage`, `substrat.discard-stage`) in
-place of `substrat.export` and `substrat.import`, and a registration also carries `dumpPageMaxBytes`.
+place of `substrat.export` and `substrat.import`, and a registration also carries `dumpPageMaxBytes`. Since D-100 it also
+names `substrat.read-settings` and `substrat.write-settings`, which only a release whose approval records a settings fact is asked.
 
 **Rejected alternatives,** in one place:
 

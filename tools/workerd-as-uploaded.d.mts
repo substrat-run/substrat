@@ -26,6 +26,8 @@ export function storeScriptAsUploaded(
     script: string;
     callerPublicKeys: string[];
     platformPublicKeys: string[];
+    /** D-99: the model gate's service, and the app and driver its binding's props name. */
+    models?: { service: string; app: string; driver: string };
   },
 ): Promise<{
   main: string;
@@ -36,4 +38,6 @@ export function storeScriptAsUploaded(
   compatibilityFlags: string[];
   /** The plain-text bindings the upload carries, by name. */
   text: Record<string, string>;
+  /** The service bindings the upload carries, by name: the model gate's, with `models`. */
+  services: Record<string, { service: string; entrypoint: string; props: Record<string, unknown> }>;
 }>;

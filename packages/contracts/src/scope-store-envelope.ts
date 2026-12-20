@@ -57,7 +57,9 @@ export const SCOPE_STORE_ACTOR_HEADER = 'x-substrat-store-actor';
 /**
  * The operations only the platform may send to a scope store (#2207). A vertical's
  * stub refuses every one of them. A driver's registration has to answer all of them,
- * `substrat.erase` included, before a hosted deploy may store tenant data.
+ * `substrat.erase` included, before a hosted deploy may store tenant data. The two settings
+ * operations (D-100) a driver answers with `settings_unknown` for every namespace its release
+ * does not take, and a release that takes none is never sent either.
  */
 export const RESERVED_STORE_OPERATIONS = [
   'substrat.export-page',
@@ -68,6 +70,8 @@ export const RESERVED_STORE_OPERATIONS = [
   'substrat.wipe',
   'substrat.erase',
   'substrat.selfcheck',
+  'substrat.read-settings',
+  'substrat.write-settings',
 ] as const;
 export type ReservedStoreOperation = (typeof RESERVED_STORE_OPERATIONS)[number];
 

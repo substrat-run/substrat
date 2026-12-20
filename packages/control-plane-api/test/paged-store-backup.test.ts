@@ -9,6 +9,10 @@ import {
   platformActorId,
   scopeId,
   tenantId,
+  STORE_DRIVER_PLATFORM_REPOSITORY,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_TABLE,
+  StoreError,
   type ScopeBackup,
   type ScopeDumpTable,
   type ScopeId,
@@ -21,6 +25,7 @@ import {
   createR2BackupStore,
   DEV_ACTOR_HEADER,
   memoryStoreMoveJobs,
+  runningStoreSettingsOf,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
@@ -46,12 +51,13 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
   let host: SqliteScopeHost;
   let versionId: string;
 
-  beforeAll(async () => {
-    dir = mkdtempSync(join(tmpdir(), 'cp-paged-stores-'));
-    host = new SqliteScopeHost({ dir });
+  /** A directory of its own: the tenant, and the vertical's one admitted version declaring DOCS and GRAPH. */
+  const directory = async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cp-paged-stores-'));
+    const host = new SqliteScopeHost({ dir });
     await host.admin.createTenant(staff, { id: t, slug: 'paged-stores-co', name: 'Paged Stores Co' });
     await host.admin.registerVertical(staff, { slug: VERTICAL, name: VERTICAL, source: 'cli' });
-    versionId = ulid();
+    const versionId = ulid();
     await host.admin.publishVersion(staff, {
       id: versionId,
       verticalSlug: VERTICAL,
@@ -70,6 +76,11 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
       }),
     });
     await host.admin.admitVersion(staff, versionId);
+    return { dir, host, versionId };
+  };
+
+  beforeAll(async () => {
+    ({ dir, host, versionId } = await directory());
   });
 
   afterAll(async () => {
@@ -638,7 +649,8 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     const staging = await ask(backup.capturedAt);
     expect(staging.status, await staging.clone().text()).toBe(202);
     expect([...w.jobs.jobs.values()].map((job) => [job.spec.place.scopeId, job.spec.restore])).toEqual([
-      [into, { sourceScopeId: s, capturedAt: backup.capturedAt }],
+      // No release of the driver is known to run, so every store is staged without the reserved settings table (D-100).
+      [into, { sourceScopeId: s, capturedAt: backup.capturedAt, settingsDropped: ['DOCS', 'GRAPH'] }],
     ]);
     await w.settle();
     expect(w.driver.idsOf(store(into, 'GRAPH'))).toHaveLength(0);
@@ -648,5 +660,250 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect(w.driver.idsOf(store(into, 'DOCS'))).toHaveLength(3);
     expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
     expect(w.jobs.jobs.size).toBe(0);
+  });
+
+  /**
+   * D-100: a restore stages the reserved settings table into a store only while every release its
+   * driver's scripts may run records a settings fact; otherwise the table is dropped from the stage
+   * and the restore goes on. These move the driver's releases, so they run over a directory of their
+   * own, and the suite's other restores still find none known.
+   */
+  describe('the reserved settings table through a restore, by the release the store runs (D-100)', () => {
+    let suite: { dir: string; host: SqliteScopeHost; versionId: string };
+    beforeAll(async () => {
+      suite = { dir, host, versionId };
+      ({ dir, host, versionId } = await directory());
+    });
+    afterAll(async () => {
+      await host.close();
+      rmSync(dir, { recursive: true, force: true });
+      ({ dir, host, versionId } = suite);
+    });
+    const documents: ScopeDumpTable = {
+      name: STORE_SETTINGS_TABLE,
+      ddl: `CREATE TABLE ${STORE_SETTINGS_TABLE} (namespace TEXT PRIMARY KEY, document TEXT NOT NULL)`,
+      columns: [...STORE_SETTINGS_COLUMNS],
+      rows: [['index', '{"ok":true}']],
+    };
+    const nodes: ScopeDumpTable = { name: 'nodes', ddl: 'graph nodes', columns: ['id', 'pad'], rows: Array.from({ length: 25 }, (_, i) => [`n${i}`, 'x']) };
+    const sha = (c: string) => c.repeat(64);
+    /** A release of `driver`, stored and approved with `settings` as its settings fact (none when left out). */
+    const approve = async (driver: string, sha256: string, settings?: string[]) => {
+      await host.admin.recordStoreDriverRelease(staff, { driver, sha256, sourceCommit: 'c'.repeat(40) });
+      await host.admin.approveStoreDriverRelease(staff, {
+        driver, sha256, reason: 'Reviewed the release bundle and migration',
+        sourceReferences: [{ repository: STORE_DRIVER_PLATFORM_REPOSITORY, commit: 'c'.repeat(40) }],
+        isolationReview: {
+          separateScriptPerTenant: { met: false, evidence: 'One script per vertical today' },
+          noOutboundAccess: { met: false, evidence: 'Network access is not isolated yet' },
+          envelopeVerifiedOutsideDriver: { met: true, evidence: 'Verifier is outside the bundle' },
+          envelopeChecked: { checked: true, evidence: 'Read the envelope path' },
+          reservedOperationsChecked: { checked: true, evidence: 'Read every reserved operation' },
+          noModuleStateChecked: { checked: true, evidence: 'Read the modules' },
+        },
+        schema: 0, className: 'Store', operations: [], ...(settings ? { settings } : {}),
+      });
+    };
+    /** Begins a rollout of `sha256` under a hold of its own; the answer ends it. */
+    const begin = async (driver: string, sha256: string) => {
+      const holder = ulid();
+      expect(await host.admin.holdStoreDriver(staff, { driver, holder, mode: 'exclusive', ttlMs: 60_000 })).toBe(true);
+      const row = await host.admin.beginStoreDriverRollout(staff, { driver, sha256, action: 'rollout', holder });
+      return async (state: 'good' | 'failed') => {
+        await host.admin.finishStoreDriverRollout(staff, { driver, seq: row.seq, holder, state, detail: null });
+        await host.admin.releaseStoreDriverHold(staff, { driver, holder });
+      };
+    };
+    /** A scope whose GRAPH store holds 25 rows and a settings document, and DOCS 3 rows, backed up. */
+    const withDocuments = async (w: ReturnType<typeof world>) => {
+      const s = await install();
+      w.driver.load(store(s, 'GRAPH'), [nodes, documents]);
+      w.driver.put(store(s, 'DOCS'), 3);
+      const taken = await w.app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: auth });
+      expect(taken.status).toBe(201);
+      const { capturedAt } = (await taken.json()) as ScopeBackup;
+      // The store loses everything, so only the restore can bring the table back.
+      w.driver.load(store(s, 'GRAPH'), []);
+      return { s, capturedAt };
+    };
+    const settingsOf = (w: ReturnType<typeof world>, s: string) => w.driver.tablesOf(store(s, 'GRAPH')).find((x) => x.name === STORE_SETTINGS_TABLE)?.rows;
+
+    it('carries the table while the release takes settings, and drops it while none or an unfinished rollout records no fact', async () => {
+      const w = world();
+      const { s, capturedAt } = await withDocuments(w);
+      const dropped: (string[] | null)[] = [];
+      const restored = async () => {
+        w.driver.load(store(s, 'GRAPH'), []);
+        const res = await restore(w, s, capturedAt);
+        expect(res.status, await res.clone().text()).toBe(200);
+        dropped.push(((await res.json()) as { settingsDropped?: string[] }).settingsDropped ?? null);
+        // The other tables arrive whole either way.
+        expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+        expect(w.driver.idsOf(store(s, 'DOCS'))).toHaveLength(3);
+        return settingsOf(w, s);
+      };
+      // No release is known to run: the table is dropped.
+      expect(await restored()).toBeUndefined();
+      // The release running records no settings fact: dropped too.
+      await approve('graph', sha('h'));
+      await (await begin('graph', sha('h')))('good');
+      expect(await restored()).toBeUndefined();
+      await approve('graph', sha('a'), ['index']);
+      await (await begin('graph', sha('a')))('good');
+      expect(await restored()).toEqual(documents.rows);
+      // While a rollout to a release with no fact is unfinished, a script may run either.
+      await approve('graph', sha('b'));
+      const end = await begin('graph', sha('b'));
+      expect(await restored()).toBeUndefined();
+      // A failed rollout leaves the release that takes settings running alone.
+      await end('failed');
+      expect(await restored()).toEqual(documents.rows);
+      // The answer and the audit row name the stores staged without the table, and say nothing when none was.
+      const both = ['DOCS', 'GRAPH'];
+      expect(dropped).toEqual([both, both, null, both, null]);
+      const audited = (await host.admin.auditLog(staff, { scopeId: scopeId.parse(s) }))
+        .filter((r) => r.action === 'restoreScope')
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
+        .map((r) => (r.after as { settingsDropped?: string[] }).settingsDropped ?? null);
+      expect(audited).toEqual(dropped);
+    });
+
+    it('refuses, with every stage discarded and nothing loaded, a restore whose store moved to a release without the fact while it staged', async () => {
+      await approve('graph', sha('i'), ['index']);
+      await (await begin('graph', sha('i')))('good');
+      const w = world();
+      const { s, capturedAt } = await withDocuments(w);
+      // The store holds its rows again, so a refusal that changed nothing leaves them.
+      w.driver.load(store(s, 'GRAPH'), [nodes]);
+      await approve('graph', sha('j'));
+      // A rollout to a release with no fact begins while GRAPH's first page is staged.
+      let rolled: (() => Promise<void>) | undefined;
+      w.driver.before(async (call) => {
+        if (rolled || call.operation !== 'substrat.stage-page' || call.objectName !== store(s, 'GRAPH')) return;
+        const end = await begin('graph', sha('j'));
+        rolled = () => end('good');
+      });
+      const loaded = w.loads.length;
+      const refused = await restore(w, s, capturedAt);
+      expect(refused.status).toBe(409);
+      expect(JSON.stringify(await refused.json())).toMatch(/the store's release changed while the restore ran \(DOCS, GRAPH\); restore again/);
+      expect(w.driver.calls.map((c) => c.operation)).not.toContain('substrat.commit-stage');
+      expect(w.driver.stageOf(store(s, 'GRAPH'))).toBeUndefined();
+      expect(w.driver.stageOf(store(s, 'DOCS'))).toBeUndefined();
+      expect(w.loads.length).toBe(loaded);
+      expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+      expect(settingsOf(w, s)).toBeUndefined();
+      // Once it is done, the same restore again drops the table.
+      w.driver.before(undefined);
+      await rolled!();
+      expect((await restore(w, s, capturedAt)).status).toBe(200);
+      expect(settingsOf(w, s)).toBeUndefined();
+    });
+
+    it('a restore staged by a job drops the table on the pages the job stages too, and carries it while the release takes settings', async () => {
+      await approve('graph', sha('g'), ['index']);
+      await (await begin('graph', sha('g')))('good');
+      const w = world(undefined, { jobs: true });
+      const { s, capturedAt } = await withDocuments(w);
+      const ask = tightRestore(w, s);
+      const restoredByJob = async (dropped: string[]) => {
+        w.driver.load(store(s, 'GRAPH'), []);
+        expect((await ask(capturedAt)).status).toBe(202);
+        expect([...w.jobs.jobs.values()].map((job) => job.spec.restore?.settingsDropped)).toEqual([dropped]);
+        await w.settle();
+        const res = await ask(capturedAt);
+        expect(res.status, await res.clone().text()).toBe(200);
+        expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+        expect(w.jobs.jobs.size).toBe(0);
+        return settingsOf(w, s);
+      };
+      expect(await restoredByJob([])).toEqual(documents.rows);
+      // A release with no fact becomes current while the job stages: the call that would commit refuses.
+      await approve('graph', sha('c'));
+      w.driver.load(store(s, 'GRAPH'), []);
+      expect((await ask(capturedAt)).status).toBe(202);
+      await (await begin('graph', sha('c')))('good');
+      await w.settle();
+      const refused = await ask(capturedAt);
+      expect(refused.status).toBe(409);
+      expect(JSON.stringify(await refused.json())).toMatch(/the store's release changed while the restore ran \(DOCS, GRAPH\); restore again/);
+      expect(w.driver.stageOf(store(s, 'GRAPH'))).toBeUndefined();
+      expect(w.driver.stageOf(store(s, 'DOCS'))).toBeUndefined();
+      expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(0);
+      expect(w.jobs.jobs.size).toBe(0);
+      // GRAPH's documents are on its last page, which the job stages.
+      expect(await restoredByJob(['DOCS', 'GRAPH'])).toBeUndefined();
+    });
+
+    it("refuses a restore whose settings rows a write would be refused for, naming the store and the namespace, on the route and in a job alike", async () => {
+      await approve('graph', sha('k'), ['index']);
+      await (await begin('graph', sha('k')))('good');
+      const w = world(undefined, { jobs: true });
+      const s = await install();
+      w.driver.load(store(s, 'GRAPH'), [nodes]);
+      // 33 levels: one past what a write may send.
+      const bad: ScopeDumpTable = { ...documents, rows: [['index', '{"a":'.repeat(32) + '{}' + '}'.repeat(32)]] };
+      const loaded = w.loads.length;
+      const refusedWith = async (res: Response) => {
+        expect(res.status, await res.clone().text()).toBe(422);
+        expect(JSON.stringify(await res.json())).toContain(
+          `scope store 'GRAPH' holds a ${STORE_SETTINGS_TABLE} row for the namespace 'index' whose document is refused: a settings document nests no deeper than 32 levels`,
+        );
+        expect(ops(w)).not.toContain('substrat.commit-stage');
+        expect(w.driver.stageOf(store(s, 'GRAPH'))).toBeUndefined();
+        expect(w.driver.idsOf(store(s, 'GRAPH'))).toHaveLength(25);
+        expect(settingsOf(w, s)).toBeUndefined();
+        expect(w.loads.length).toBe(loaded);
+      };
+      // An uploaded dump: refused before its one page is staged.
+      const dump = {
+        tenantId: t, scopeId: s, capturedAt: '2026-01-02T03:04:05.000Z', tables: [customers],
+        stores: [{ binding: 'GRAPH', driver: 'graph', tables: [nodes, bad] }],
+      };
+      await refusedWith(await w.app.request(`/tenants/${t}/scopes/${s}/restore`, { method: 'POST', headers: auth, body: JSON.stringify(dump) }));
+      expect(ops(w)).not.toContain('substrat.stage-page');
+      // A backup whose documents are on its last page, staged by a job: the job fails at that page,
+      // and the call that would commit answers the same refusal.
+      w.driver.load(store(s, 'GRAPH'), [nodes, bad]);
+      const taken = await w.app.request(`/tenants/${t}/scopes/${s}/backups`, { method: 'POST', headers: auth });
+      expect(taken.status).toBe(201);
+      const { capturedAt } = (await taken.json()) as ScopeBackup;
+      w.driver.load(store(s, 'GRAPH'), [nodes]);
+      const ask = tightRestore(w, s);
+      expect((await ask(capturedAt)).status).toBe(202);
+      await w.settle();
+      expect(ops(w)).toContain('substrat.stage-page');
+      await refusedWith(await ask(capturedAt));
+      expect(w.jobs.jobs.size).toBe(0);
+    });
+
+    it('answers the namespaces every release a driver may run takes, or none when one records no fact', async () => {
+      const driver = 'settings-graph';
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toBeNull();
+      await approve(driver, sha('d'), ['cap', 'index']);
+      await (await begin(driver, sha('d')))('good');
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toEqual(['cap', 'index']);
+      await approve(driver, sha('e'), ['index', 'other']);
+      const toE = await begin(driver, sha('e'));
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toEqual(['index']);
+      await toE('good');
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toEqual(['index', 'other']);
+      await approve(driver, sha('f'), []);
+      const toF = await begin(driver, sha('f'));
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toEqual([]);
+      await toF('failed');
+      expect(await runningStoreSettingsOf(host.admin, staff, driver)).toEqual(['index', 'other']);
+    });
+
+    it('refuses (503) when a read of the releases fails, and throws any other fault as it is', async () => {
+      const failing = (error: Error) => ({ ...host.admin, storeDriverState: async () => { throw error; } }) as typeof host.admin;
+      for (const error of [new ControlPlaneError(503, 'directory unavailable'), new StoreError({ code: 'unavailable', status: 503 })]) {
+        const refused = await runningStoreSettingsOf(failing(error), staff, 'graph').then(() => undefined, (e: unknown) => e);
+        expect(refused).toBeInstanceOf(ControlPlaneError);
+        expect((refused as ControlPlaneError).status).toBe(503);
+      }
+      const fault = new TypeError('a fault');
+      expect(await runningStoreSettingsOf(failing(fault), staff, 'graph').then(() => undefined, (e: unknown) => e)).toBe(fault);
+    });
   });
 });

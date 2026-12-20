@@ -3,10 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { errorCodeOf } from '@substrat-run/contracts';
 import {
   STORE_DRIVER_RELEASES_DDL,
+  approveStoreDriverReleaseIn,
   beginStoreDriverRolloutIn,
   finishStoreDriverRolloutIn,
   holdStoreDriverIn,
   recordStoreDriverReleaseIn,
+  storeDriverApprovalsIn,
   storeDriverStateIn,
   type StoreDriverRolloutAction,
   type StoreDriverRolloutState,
@@ -42,6 +44,58 @@ describe('the D-65 approval directory shape', () => {
     expect(() => walk.run('missing')).toThrow(/FOREIGN KEY constraint failed/);
     db.exec(STORE_DRIVER_RELEASES_DDL);
     db.close();
+  });
+});
+
+/**
+ * D-100: an approval records the settings namespaces a release takes, or no settings fact at all.
+ * The fact is fixed at the first approval of the bytes, like the catalog.
+ */
+describe('the settings fact an approval records (D-100)', () => {
+  const sha256 = 'b'.repeat(64);
+  const at = '2026-12-12T00:00:00.000Z';
+  const fresh = () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(STORE_DRIVER_RELEASES_DDL);
+    const sql: SwitchSql = {
+      all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],
+      run: (q, ...p) => {
+        db.prepare(q).run(...p);
+      },
+    };
+    recordStoreDriverReleaseIn(sql, { driver: 'graph', sha256, sourceCommit: 'c'.repeat(40), actor: 'staff', at });
+    let n = 0;
+    const approve = (settings?: readonly string[]) => approveStoreDriverReleaseIn(sql, {
+      driver: 'graph', sha256, approvalId: `approval-${++n}`, actor: 'staff', at, reason: 'Reviewed',
+      sourceReferences: [], isolationReview: {}, schema: 1, className: 'Store', operations: ['read'],
+      ...(settings === undefined ? {} : { settings }),
+    });
+    const revoke = (approvalId: string) => db.prepare('UPDATE store_driver_approvals SET revoked_at = ? WHERE approval_id = ?').run(at, approvalId);
+    return { sql, approve, revoke };
+  };
+
+  it('round-trips a list as a sorted set, an empty list as empty, and no fact as null', () => {
+    for (const [given, read] of [[['index', 'cap'], ['cap', 'index']], [[], []], [undefined, null]] as const) {
+      const { sql, approve } = fresh();
+      expect(approve(given).settings).toEqual(read);
+      expect(storeDriverApprovalsIn(sql, 'graph').map((a) => a.settings)).toEqual([read]);
+    }
+  });
+
+  it('fixes the fact at the first approval: another list, an empty one or none is a conflict, the same set in another order is not', () => {
+    const { approve, revoke } = fresh();
+    revoke(approve(['index', 'cap']).approvalId);
+    for (const other of [['index'], [], undefined]) {
+      expect(() => approve(other), JSON.stringify(other)).toThrow(/fixed schema, foundation, class, operations and settings/);
+    }
+    expect(approve(['cap', 'index']).settings).toEqual(['cap', 'index']);
+  });
+
+  it('holds an approval with no settings fact apart from one that takes none', () => {
+    const { approve, revoke } = fresh();
+    revoke(approve().approvalId);
+    expect(() => approve([])).toThrow(/settings/);
+    expect(approve().settings).toBeNull();
   });
 });
 

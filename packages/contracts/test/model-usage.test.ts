@@ -5,7 +5,7 @@
  * so anything the schema merely documents is something a caller can ignore.
  */
 import { describe, expect, it } from 'vitest';
-import { marginFactor, modelAttribution, modelUsageLine } from '../src/model-usage.js';
+import { marginFactor, modelAttribution, modelUsageEntry, modelUsageLine } from '../src/model-usage.js';
 
 const attribution = {
   tenant: '01ARZ3NDEKTSV4RRFFQ69G5FAV',
@@ -82,6 +82,10 @@ describe('modelUsageLine', () => {
   it('takes a unit line whole: unit and quantity together, no tokens beside them (#3321)', () => {
     const unitLine = { ...line, inputTokens: 0, outputTokens: 0, unit: 'audio-byte', quantity: 320_000, listUsd: '0.00015' };
     expect(modelUsageLine.safeParse(unitLine).success).toBe(true);
+    // The bytes of text sent to an embedding model that reports no token count (D-101).
+    const textLine = { ...unitLine, model: 'cloudflare:@cf/baai/bge-m3', modelId: '@cf/baai/bge-m3', unit: 'text-byte', quantity: 2_000 };
+    expect(modelUsageLine.safeParse(textLine).success).toBe(true);
+    expect(modelUsageLine.safeParse({ ...textLine, inputTokens: 500 }).success, 'tokens beside text bytes').toBe(false);
     // A token line from before #3321 carries neither field, or both as null from a ledger row.
     expect(modelUsageLine.safeParse({ ...line, unit: null, quantity: null }).success).toBe(true);
     for (const [why, bad] of [
@@ -91,9 +95,22 @@ describe('modelUsageLine', () => {
       ['an unknown unit', { ...unitLine, unit: 'audio-minute' }],
       ['a fractional quantity', { ...unitLine, quantity: 1.5 }],
       ['a quantity on an unreported line', { ...unitLine, reported: false, listUsd: null }],
+      ['text bytes on an unreported line', { ...textLine, reported: false, listUsd: null }],
+      // The count is the host's own and exact, so a unit line is reported even when it counts nothing.
+      ['an unreported unit line counting nothing', { ...textLine, reported: false, quantity: 0, listUsd: null }],
     ] as const) {
       expect(modelUsageLine.safeParse(bad).success, why).toBe(false);
     }
+  });
+
+  it('reads back an unreported unit line stored before a unit line had to be reported', () => {
+    // The drain could store this shape after #3321; one such row must not fail a whole window's read.
+    const stored = { ...line, id: '01J0000000000000000000000', requestId: 'req-1', reported: false, inputTokens: 0, outputTokens: 0, unit: 'audio-byte', quantity: 0, listUsd: null };
+    expect(modelUsageLine.safeParse(stored).success, 'refused on write').toBe(false);
+    expect(modelUsageEntry.safeParse(stored).success, 'read back').toBe(true);
+    // The shape invariants still hold on the way out.
+    expect(modelUsageEntry.safeParse({ ...stored, inputTokens: 1 }).success).toBe(false);
+    expect(modelUsageEntry.safeParse({ ...stored, quantity: null }).success).toBe(false);
   });
 
   it('still refuses negative counts and a malformed instant', () => {

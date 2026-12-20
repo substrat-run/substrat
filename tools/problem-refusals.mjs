@@ -234,7 +234,7 @@ export const ALLOWED = [
   {
     area: 'scope-store driver wire',
     path: 'packages/control-plane-api/store-entry/counter.ts',
-    sites: 3,
+    sites: 4,
     kind: 'protocol',
     reason: "the test driver's refusal and failure answers, in the store envelope a driver must answer with",
   },

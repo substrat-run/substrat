@@ -5,7 +5,7 @@ import type { ScopeBackupStore, ScopeBackupWritten, ScopeDumpHeader, StoredScope
 import type { PlatformScopeStores } from './platform-scope-stores.js';
 import { COPY_JOB_MAX_FAULTS, COPY_JOB_MAX_MS, COPY_JOB_STEP_MS, type CopyJobStatus } from './copy-job.js';
 import { discardMoves, movesOf, stepStoreMoves, type MovedStore, type StoreMovePlan, type StorePlanEnds } from './store-move.js';
-import { backupEnds, restoreEnds, snapshotEnds, type StorePlace, type StoreSource } from './store-move-ends.js';
+import { backupEnds, restoreEnds, snapshotEnds, withoutStoreSettings, type StorePlace, type StoreSource } from './store-move-ends.js';
 
 /**
  * A store move that outlasts the request that started it (D-69, #2854).
@@ -55,8 +55,12 @@ export interface StoreMoveJobSpec {
     header: ScopeDumpHeader;
     scopeStage: { stageId: string; entries: number; tables: number };
   };
-  /** A restore's: the backup read, by the scope it was taken of and its capture time. */
-  restore?: { sourceScopeId: string; capturedAt: string };
+  /**
+   * A restore's: the backup read, by the scope it was taken of and its capture time, and the bindings
+   * whose stores take it without the reserved settings table (D-100, `withoutStoreSettings`), as the
+   * route judged them when it started the job, so every chain of the move stages the same tables.
+   */
+  restore?: { sourceScopeId: string; capturedAt: string; settingsDropped?: string[] };
   /**
    * A snapshot's: the scope its stores are read from, of the same tenant, and what the fork is finished
    * with, pinned when the snapshot started so a promote or a serving move meanwhile cannot change it.
@@ -237,10 +241,11 @@ export async function advanceStoreMoveJob(
       const held = await backups.get({ tenantId: spec.place.tenantId, scopeId: spec.restore.sourceScopeId, capturedAt: spec.restore.capturedAt });
       if (!held) throw new ControlPlaneError(404, `no backup for scope ${spec.restore.sourceScopeId} at ${spec.restore.capturedAt}`);
       const sources = backupStoreSources(held);
+      const dropped = new Set(spec.restore.settingsDropped ?? []);
       endsOf = restoreEnds(deps.stores, spec.place, (binding) => {
         const source = sources.get(binding);
         if (!source) throw new ControlPlaneError(409, `backup ${spec.restore!.capturedAt} holds no pages for scope store '${binding}'`);
-        return source;
+        return dropped.has(binding) ? withoutStoreSettings(source) : source;
       });
     } else {
       throw new ControlPlaneError(500, `store job ${spec.id} names no backup, restore or snapshot`);

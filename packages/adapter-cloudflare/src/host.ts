@@ -1,4 +1,4 @@
-import type { AccessLogMethod, EntityGrantShape, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
+import type { AccessLogMethod, EntityGrantShape, ModelBudgetView, ModuleManifest, RelayAnswer, SignedPlatformProof, SignedRelayProof } from '@substrat-run/contracts';
 import { restoreChunksOf } from './directory-restore-chunks.js';
 import type { DueScheduleGate, LoadProjection, LoadRoleRepair, PurgeSweepMode, RoleJudge, TenantVerdict, TogetherAnswerWire } from './scope-do.js';
 import { freshnessOutcome, freshnessRecordDue } from './freshness-verdict.js';
@@ -285,6 +285,7 @@ import {
   type ScopeLineage,
   subjectShredReceipt,
   subjectAccessReceipt,
+  storeSettingsWriteRecord,
   type SubjectShredReceipt,
   type DependentErasure,
   type OwedDependentErasure,
@@ -363,6 +364,7 @@ import {
   type ScopeLifecycle,
   type StoredScopeLifecycle,
   storeDriverDumpPageBytes,
+  storeSettingsRowsRefusal,
   OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_RELEASE_HOLDERS_MAX,
   type OutsideConnectorStart,
@@ -531,6 +533,8 @@ import {
   openEnvironmentSecretRows,
   type EnvironmentSecretRow,
   type EnvironmentSettingWrite,
+  type ModelBudgetChange,
+  type ModelBudgetChanged,
   type SealedSecret,
   secretBoxCanaryPreflight,
   secretBoxCanaryReceipt,
@@ -1028,7 +1032,8 @@ export interface ControlPlaneStub {
     driver: string; sha256: string; reason: string;
     sourceReferences: StoreDriverApprovalRecord['sourceReferences'];
     isolationReview: StoreDriverApprovalRecord['isolationReview'];
-    schema: number; foundation?: number; className: string; operations: readonly string[]; actor: string; at: string;
+    schema: number; foundation?: number; className: string; operations: readonly string[]; settings?: readonly string[];
+    actor: string; at: string;
   }, audit: AdminEntry): Promise<StoreDriverApprovalRecord>;
   storeDriverRevokeWalk(approvalId: string): Promise<StoreDriverRevokeWalkRecord | undefined>;
   recordStoreDriverRevokeWalk(input: {
@@ -1283,6 +1288,10 @@ export interface ControlPlaneStub {
   ): Promise<EnvironmentSettingWrite>;
   /** D-83 (#3530): an environment's secrets, sealed as they are held. */
   environmentSecrets(input: { tenantId: string; vertical: string; name: string }): Promise<EnvironmentSecretRow[]>;
+  /** D-101: an app's daily model budget, an ended raise cleared first. */
+  modelBudgetOf(tenantId: string, app: string, at: string): Promise<ModelBudgetView>;
+  /** D-101: a raise or the standing figure, with its admin row, written only when something changed. */
+  setModelBudgetAndAudit(tenantId: string, app: string, change: ModelBudgetChange, actor: string, at: string, audit: AdminEntry): Promise<ModelBudgetChanged>;
   /** #3530 step 6: which connections the scope's effects may go through. */
   connectionReach(tenantId: string, scopeId: string): Promise<ConnectionReach>;
   recordedConnector(tenantId: string, scopeId: string, provider: string): Promise<RecordedConnector | null>;
@@ -7285,7 +7294,7 @@ export class CloudflareScopeHost implements ScopeHost {
     tenantId: TenantId,
     scopeId: ScopeId,
     dump: ScopeDumpInput,
-    opts?: { sourceScopeId?: ScopeId },
+    opts?: { sourceScopeId?: ScopeId; settingsDropped?: readonly string[] },
   ): Promise<StoreErasureReplay | void> {
     // Restore never creates a scope (that is importScope) — an unknown target fails closed.
     const existing = await this.admin.getScopeRecord(actor, tenantId, scopeId);
@@ -7336,6 +7345,8 @@ export class CloudflareScopeHost implements ScopeHost {
         ...(ownStore ? { moduleObjects } : {}),
         ...replay,
         ...(reprojected ? { reprojected } : {}),
+        // D-100: the stores the platform staged without the reserved settings table.
+        ...(opts?.settingsDropped?.length ? { settingsDropped: [...opts.settingsDropped] } : {}),
       },
     );
     if (carry) {
@@ -7856,7 +7867,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * unparsed dump would otherwise skip the driver comparison.
    */
   private refuseUnusableScopeStores(
-    stores: readonly { binding: string; driver?: string }[] | undefined,
+    stores: readonly { binding: string; driver?: string; tables: readonly ScopeDumpTable[] }[] | undefined,
     vertical?: string | null,
   ): void {
     const listed = stores ?? [];
@@ -7885,6 +7896,9 @@ export class CloudflareScopeHost implements ScopeHost {
           `dump's scope store '${store.binding}' is driver '${store.driver}', and this host binds driver '${driver ?? 'undeclared'}'`,
         );
       }
+      // D-100: the store's settings documents arrive with its data, held to a write's rules.
+      const settings = storeSettingsRowsRefusal(store.tables);
+      if (settings) throw substratError('validation_failed', `dump's scope store '${store.binding}' ${settings}`);
     }
   }
 
@@ -12835,6 +12849,21 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.assertScope(tenantId, scopeId);
         await this.recordAdmin(actor, 'subjectAccess', { tenantId, scopeId }, null, subjectAccessReceipt.parse(receipt));
       },
+      recordStoreSettingsWrite: async (actor, tenantId, scopeId, row) => {
+        await this.assertScope(tenantId, scopeId);
+        // D-100: strict, so a row that carries the document, or anything else, is refused before it is kept.
+        await this.recordAdmin(actor, 'setStoreSettings', { tenantId, scopeId }, null, storeSettingsWriteRecord.parse(row));
+      },
+      // D-101: the DO clears an ended raise in the read's unit, and writes a change with its admin row,
+      // whose `before` and `after` it fills from what it read and wrote.
+      modelBudget: async (actor, tenantId, app) => {
+        const view = await this.cp.modelBudgetOf(tenantId, app, new Date().toISOString());
+        await this.recordAccess(actor, 'modelBudget', { tenantId }, { vertical: app }, view.bytesPerDay === null ? 0 : 1);
+        return view;
+      },
+      setModelBudget: async (actor, tenantId, app, change) =>
+        this.directory('setModelBudgetAndAudit', tenantId, app, change, actor, new Date().toISOString(),
+          this.adminEntry(actor, 'setModelBudget', { tenantId, vertical: app }, null, null)),
       shredSubject: async (actor, tenantId, scopeId, subjectId, fence): Promise<SubjectShredReceipt> => {
         await this.assertScope(tenantId, scopeId);
         // #1722: a direct shred records the epoch it ran under, as an orchestrated one records the

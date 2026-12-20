@@ -78,6 +78,7 @@ export {
   type StoreSessionVerdict,
 } from './store-actor.js';
 export * from './scope-store-proof.js';
+export * from './store-settings.js';
 export * from './routing.js';
 export * from './fleet-region.js';
 export * from './fleet-directory.js';
@@ -177,6 +178,7 @@ export * from './lifecycle.js';
 export * from './client-context.js';
 export * from './routed-geo.js';
 export * from './model-usage.js';
+export * from './model-gate.js';
 export * from './markup.js';
 export * from './platform-usage.js';
 export * from './billing-allowance.js';

@@ -16,6 +16,7 @@ import {
 } from '@substrat-run/contracts';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { ModelPurpose } from '@substrat-run/model-providers';
 import { homeScopeAmong, isHomeScopeCandidate } from '@substrat-run/kernel';
 import {
   appConfigOf,
@@ -83,8 +84,8 @@ export interface PersonInstallDeps {
   tenantSlug: string;
   /** The domain an install's hostname is minted under; the sequence's own default when absent. */
   baseDomain?: string | undefined;
-  /** Whether a model id is one the platform lists. Absent, a model setting is refused rather than unjudged. */
-  selectableModel?: ((id: string) => boolean) | undefined;
+  /** Whether a model id is one the platform lists for a setting of `purpose` (D-102). Absent, a model setting is refused rather than unjudged. */
+  selectableModel?: ((id: string, purpose: ModelPurpose) => boolean) | undefined;
   /** The waits before a settings delivery is tried again, riding out the new install's cold start. */
   configureRetryDelaysMs?: readonly number[] | undefined;
 }
@@ -162,7 +163,11 @@ export async function personInstallFor(
   for (const s of spec) {
     const value = config[s.key];
     if (s.kind !== 'model' || !value) continue;
-    if (s.secret || !deps.selectableModel?.(value)) throw new PersonInstallRefused('validation_failed', `${s.key} must be a listed model`);
+    // A model setting names its purpose, chat where it names none (D-102): a chat model never fills an embedding setting.
+    const purpose = s.purpose ?? 'chat';
+    if (s.secret || !deps.selectableModel?.(value, purpose)) {
+      throw new PersonInstallRefused('validation_failed', `${s.key} must be a listed ${purpose === 'embeddings' ? 'embedding' : 'chat'} model`);
+    }
   }
 
   // Sign-in: the dashboard's form chooses an issuer; here the app's own settings must give it one.

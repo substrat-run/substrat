@@ -140,24 +140,46 @@ export function listCostOf(model: string, inputTokens: number, outputTokens: num
 	return listCostOfSteps(model, [{ inputTokens, outputTokens }]);
 }
 
-/**
- * A model billed by something other than tokens (#3321) — speech-to-text so far. The provider
- * bills per second of audio; the host counts the bytes it sent (`unit: 'audio-byte'`), and the
- * price is an estimate of the duration at `bytesPerSecond`, a basis the generator states and a
- * reviewer reads beside the rate.
- */
-export interface UnitRate {
+interface UnitRateRow {
 	readonly provider: string;
 	/** Exact model id — never a prefix, so a sibling model is unpriced rather than mispriced. */
 	readonly modelId: string;
 	readonly label: string;
 	readonly unit: ModelUsageUnit;
+	readonly sources: readonly string[];
+}
+
+/**
+ * Speech-to-text (#3321). The provider bills per second of audio; the host counts the bytes it
+ * sent (`unit: 'audio-byte'`), and the price is an estimate of the duration at `bytesPerSecond`.
+ */
+export interface AudioUnitRate extends UnitRateRow {
+	readonly unit: 'audio-byte';
 	/** Provider list price in USD per 1M seconds of audio, a decimal string. */
 	readonly perMillionAudioSeconds: string;
 	/** Bytes of audio taken as one second when the price is estimated from bytes. */
 	readonly bytesPerSecond: number;
-	readonly sources: readonly string[];
 }
+
+/**
+ * An embedding model that reports no token count (D-101). The provider bills per input token; the
+ * model gate counts the UTF-8 bytes of the texts it sent (`unit: 'text-byte'`), and the price is an
+ * estimate of the tokens at `bytesPerToken`, reconciled daily against the provider's statistics.
+ */
+export interface TextUnitRate extends UnitRateRow {
+	readonly unit: 'text-byte';
+	/** Provider list price in USD per 1M input tokens, a decimal string. */
+	readonly perMillionInputTokens: string;
+	/** Bytes of UTF-8 text taken as one token when the price is estimated from bytes. */
+	readonly bytesPerToken: number;
+}
+
+/**
+ * A model billed by something other than the tokens it reports (#3321, D-101): the host counts the
+ * bytes it sent, and the price is an estimate at a basis the generator states and a reviewer reads
+ * beside the rate.
+ */
+export type UnitRate = AudioUnitRate | TextUnitRate;
 
 /** The unit card entry for a `provider:model`, by exact id; null = unpriced. */
 export function unitRateFor(model: string): UnitRate | null {
@@ -166,14 +188,100 @@ export function unitRateFor(model: string): UnitRate | null {
 	return UNIT_RATE_CARD.find((r) => r.provider === provider && r.modelId === modelId) ?? null;
 }
 
+/** A unit rate's basis: USD per 1M of what the provider bills, and the bytes taken as one of it. */
+const basisOf = (rate: UnitRate): [perMillion: string, bytesPerOne: number] =>
+	rate.unit === 'audio-byte' ? [rate.perMillionAudioSeconds, rate.bytesPerSecond] : [rate.perMillionInputTokens, rate.bytesPerToken];
+
+/** A unit rate's price as a fraction of one millionth of a dollar: `quantity` costs `quantity × perUnit ÷ per` of it. */
+function unitFraction(rate: UnitRate): { perUnit: bigint; per: bigint } {
+	const [perMillion, bytesPerOne] = basisOf(rate);
+	// USD per 1M of what the provider bills, in millionths of a dollar: a whole number, since a rate has at most 6 dp.
+	return { perUnit: BigInt(mulDecimal(perMillion, '1000000')), per: BigInt(bytesPerOne) * 1_000_000n };
+}
+
+const wholeQuantity = (quantity: number): bigint => {
+	if (!Number.isInteger(quantity) || quantity < 0) throw new RangeError(`quantity must be a non-negative integer, got ${quantity}`);
+	return BigInt(quantity);
+};
+
+/** A whole number of millionths of a dollar as a USD decimal string. */
+const usdOfMicros = (micros: bigint): string => {
+	const negative = micros < 0n;
+	const abs = negative ? -micros : micros;
+	const fraction = (abs % 1_000_000n).toString().padStart(6, '0').replace(/0+$/, '');
+	return `${negative ? '-' : ''}${abs / 1_000_000n}${fraction ? `.${fraction}` : ''}`;
+};
+
 /**
- * USD list price of `quantity` of `unit` on `model`, half-up at 6 dp and rounded once: bytes ×
- * (USD per 1M seconds) ÷ (bytes per second × 1M). null when the card has no row for the model,
- * or its row counts another unit — unpriced, never guessed.
+ * USD list price of `quantity` of `unit` on `model`, one line on its own: bytes × (USD per 1M of what
+ * the provider bills) ÷ (bytes per one of it × 1M), half-up at 6 dp. A line under half a millionth of
+ * a dollar is 0 (169 bytes of text or fewer at bge-m3's rate). null when the card has no row for the
+ * model, or its row counts another unit — unpriced, never guessed. A run of lines summed into one bill
+ * is priced with `listCostCarried`, which loses nothing to rounding.
  */
 export function listCostOfUnits(model: string, unit: ModelUsageUnit, quantity: number): string | null {
 	const rate = unitRateFor(model);
 	if (!rate || rate.unit !== unit) return null;
-	if (!Number.isInteger(quantity) || quantity < 0) throw new RangeError(`quantity must be a non-negative integer, got ${quantity}`);
-	return mulDivDecimal(String(quantity), rate.perMillionAudioSeconds, BigInt(rate.bytesPerSecond) * 1_000_000n);
+	const [perMillion, bytesPerOne] = basisOf(rate);
+	return mulDivDecimal(String(wholeQuantity(quantity)), perMillion, BigInt(bytesPerOne) * 1_000_000n);
+}
+
+/**
+ * What a run of lines priced at one unit rate has not charged yet: `remainder` ÷ `per` of one millionth
+ * of a dollar, `per` being the rate's own divisor (bytes per one of what the provider bills × 1M).
+ * Integers as decimal strings, so it is kept as JSON. Between lines it is under one millionth, and
+ * below zero only after a line was taken back (`uncarriedListCost`).
+ */
+export interface UnitCostCarry {
+	readonly remainder: string;
+	readonly per: string;
+}
+
+/** One line `listCostCarried` priced: its price, and its exact cost in `per`ths of a millionth, to take it back by. */
+export interface CarriedLineCost {
+	readonly listUsd: string;
+	readonly exact: string;
+	readonly per: string;
+}
+
+/** `carried` at the divisor `per`: a carry kept under another basis is rescaled, rounding toward zero. */
+const remainderAt = (carried: UnitCostCarry | undefined, per: bigint): bigint => {
+	if (!carried) return 0n;
+	const remainder = BigInt(carried.remainder);
+	const kept = BigInt(carried.per);
+	return kept === per ? remainder : (remainder * per) / kept;
+};
+
+/**
+ * USD list price of `quantity` of a rate's own unit, for one line of a run whose prices are summed into
+ * one bill (D-101, D-88): the line's exact cost added to what `carried` holds, charged in whole millionths
+ * of a dollar, rounded down, and what is left carried to the next line. However small each line is,
+ * the run's lines sum to its exact cost less a carry under one millionth, which the next line charges.
+ * The caller holds the carry for its run (the model gate's budget object, one per `(tenant, app)`, per
+ * model) and the rate, as the gate does from `embeddingModel`.
+ */
+export function listCostCarried(
+	rate: UnitRate,
+	quantity: number,
+	carried: UnitCostCarry | undefined,
+): { line: CarriedLineCost; carried: UnitCostCarry } {
+	const { perUnit, per } = unitFraction(rate);
+	const exact = wholeQuantity(quantity) * perUnit;
+	const total = remainderAt(carried, per) + exact;
+	const charged = total > 0n ? total / per : 0n;
+	return {
+		line: { listUsd: usdOfMicros(charged), exact: String(exact), per: String(per) },
+		carried: { remainder: String(total - charged * per), per: String(per) },
+	};
+}
+
+/**
+ * `carried` with `line` taken back, as if it had never been priced: for a call priced before it was
+ * made that was then not made, so its line is never recorded. What it charged returns to the carry,
+ * and its exact cost leaves it, so the next line charges what the lines recorded cost and no more.
+ */
+export function uncarriedListCost(line: CarriedLineCost, carried: UnitCostCarry | undefined): UnitCostCarry {
+	const per = BigInt(line.per);
+	const charged = BigInt(mulDecimal(line.listUsd, '1000000'));
+	return { remainder: String(remainderAt(carried, per) + charged * per - BigInt(line.exact)), per: line.per };
 }

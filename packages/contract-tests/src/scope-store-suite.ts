@@ -1,9 +1,21 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { errorCodeOf, platformActorId, principalId, scopeId, storeDriverDumpPageBytes, storeEraseInput, tenantId, type ScopeId } from '@substrat-run/contracts';
+import {
+  errorCodeOf,
+  platformActorId,
+  principalId,
+  scopeId,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_TABLE,
+  storeDriverDumpPageBytes,
+  storeEraseInput,
+  tenantId,
+  type ScopeId,
+} from '@substrat-run/contracts';
 import { ulid, type ScopeHost, type ScopeStoreRunner, type StoreCallReport } from '@substrat-run/kernel';
 import { STORE_CALL_SINK_KEY, tallyStoreCall, type StoreCallTally } from '@substrat-run/kernel/invocation-line';
 import { counterScopeStoreRunner, invalidStoreInput, objectNameOf } from './counter-runner.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
+import { SETTINGS_FIXTURE_NAMESPACE, settingsFixtureRunner } from './settings-fixture-driver.js';
 import { withStoreProofs } from './store-proof-module.js';
 
 /**
@@ -333,6 +345,27 @@ export function scopeStoreContractSuite(
         (err: unknown) => err,
       );
       expect(errorCodeOf(refusal)).toBe('validation_failed');
+      expect(await store.invoke('read')).toBe(before + 2);
+      expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
+    });
+
+    // D-100: a dump's settings rows are held to the rules a write of one document is held to.
+    it('a restore whose store holds a settings row a write would be refused for writes nothing, and names the store and the namespace', async () => {
+      const store = await withStoreProofs(host).getScopeStore(principal, tenant, scopeB, 'GRAPH');
+      const before = Number(await store.invoke('read'));
+      const dump = await host.admin.exportScope(staff, tenant, scopeB);
+      await store.invoke('increment', { by: 2 });
+      const settings = { name: STORE_SETTINGS_TABLE, ddl: 'settings', columns: [...STORE_SETTINGS_COLUMNS], rows: [['index', '"not an object"']] };
+      const refusal = await host.restoreScope(staff, tenant, scopeB, {
+        ...dump,
+        tables: [...dump.tables, PROBE_TABLE],
+        stores: dump.stores.map((one) => ({ ...one, tables: [...one.tables, settings] })),
+      }).then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(errorCodeOf(refusal)).toBe('validation_failed');
+      expect((refusal as Error).message).toMatch(/scope store 'GRAPH' holds a _substrat_settings row for the namespace 'index' whose document is refused/);
       expect(await store.invoke('read')).toBe(before + 2);
       expect(await tableNames(scopeB)).not.toContain(PROBE_TABLE.name);
     });
@@ -681,6 +714,72 @@ export function scopeStoreContractSuite(
           storeErasureSourceUnknown: true,
         });
         expect(await erasedIn(target)).not.toContain(subject);
+      });
+    });
+
+    /*
+     * D-100: a store's settings documents are part of its data, in the reserved table its dump carries.
+     * The host's export, restore and snapshot move a store's tables as the driver gives them, so the
+     * table crosses each of them untouched. A host of its own, with the settings fixture as its store.
+     */
+    describe('the reserved settings table crosses the host untouched (D-100)', () => {
+      let settingsFixture: ScopeHostFixture;
+      let settingsHost: ScopeHost;
+      let source: ScopeId;
+      const settingsTenant = tenantId.parse(ulid());
+      const item = { name: 'item', ddl: 'CREATE TABLE item (key TEXT PRIMARY KEY, n INTEGER NOT NULL)', columns: ['key', 'n'], rows: [['k', 2]] };
+      const documents = {
+        name: STORE_SETTINGS_TABLE,
+        ddl: `CREATE TABLE ${STORE_SETTINGS_TABLE} (namespace TEXT PRIMARY KEY, document TEXT NOT NULL)`,
+        columns: [...STORE_SETTINGS_COLUMNS],
+        rows: [[SETTINGS_FIXTURE_NAMESPACE, '{ "ok": true, "start": 1 }']],
+      };
+      const held = [{ binding: 'SETTINGS', driver: 'settings-fixture', tables: [item, documents] }];
+      const settingsScope = async () => {
+        const scope = scopeId.parse(ulid());
+        await settingsHost.provisionScope(staff, { tenantId: settingsTenant, scopeId: scope, vertical: 'docs' });
+        await settingsHost.admin.activateScope(staff, settingsTenant, scope);
+        return scope;
+      };
+      const storesOf = async (scope: ScopeId) => (await settingsHost.admin.exportScope(staff, settingsTenant, scope)).stores;
+
+      // A scope whose store holds a row and a document, loaded through the host's own restore.
+      beforeAll(async () => {
+        settingsFixture = await makeFixture({ runners: [{ binding: 'SETTINGS', runner: settingsFixtureRunner() }] });
+        settingsHost = settingsFixture.host;
+        await settingsHost.admin.createTenant(staff, { id: settingsTenant, slug: `s-${settingsTenant.toLowerCase()}`, name: 'S' });
+        source = await settingsScope();
+        const dump = await settingsHost.admin.exportScope(staff, settingsTenant, source);
+        await settingsHost.restoreScope(staff, settingsTenant, source, { ...dump, stores: held });
+      });
+      afterAll(async () => {
+        await settingsFixture?.cleanup();
+      });
+
+      it('an export carries the documents as the driver holds them', async () => {
+        expect(await storesOf(source)).toEqual(held);
+      });
+
+      it('a restore into another scope carries them in', async () => {
+        const target = await settingsScope();
+        await settingsHost.restoreScope(staff, settingsTenant, target, await settingsHost.admin.exportScope(staff, settingsTenant, source));
+        expect(await storesOf(target)).toEqual(held);
+      });
+
+      it('a snapshot carries them to the fork', async () => {
+        expect(await storesOf(await settingsHost.snapshotScope(staff, settingsTenant, source))).toEqual(held);
+      });
+
+      it('records on the restore\'s audit row the stores the platform staged without the table, and nothing when it names none', async () => {
+        const target = await settingsScope();
+        const dump = await settingsHost.admin.exportScope(staff, settingsTenant, source);
+        await settingsHost.restoreScope(staff, settingsTenant, target, dump, { settingsDropped: ['SETTINGS'] });
+        await settingsHost.restoreScope(staff, settingsTenant, target, dump);
+        const rows = (await settingsHost.admin.auditLog(staff, { scopeId: target }))
+          .filter((r) => r.action === 'restoreScope')
+          .sort((a, b) => (a.id < b.id ? -1 : 1))
+          .map((r) => (r.after as { settingsDropped?: string[] }).settingsDropped ?? null);
+        expect(rows).toEqual([['SETTINGS'], null]);
       });
     });
   });

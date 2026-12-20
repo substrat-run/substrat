@@ -9,6 +9,7 @@ import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { generateScopeStoreKeyPair, issueScopeStoreEnvelope, type ScopeStoreActor } from '@substrat-run/contracts/scope-store-envelope';
 import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
+import { expectFencedSettings, expectSettingsContract, SETTINGS_UNKNOWN } from './store-settings-contract.js';
 
 /**
  * The fence (D-71) on the Python entry, running: the entry and the counter driver as the upload builds
@@ -26,12 +27,31 @@ import { withPythonStoreEntry } from '@substrat-run/control-plane-api';
  * Over the workerd test budget, and on purpose: a Python worker boots in 2–4 s, which each block pays in
  * its `beforeAll` and the restart test pays once more inside its own `it`. The timeout is far over 3x the
  * slowest of them on CI, because a boot is also the one step that can wait on the network (below).
+ *
+ * D-99: a second store worker is the same upload with the model gate's binding, in front of a stand-in
+ * gate that records each claim. Its driver finds `EMBED`, bound to the verified name, and reads the
+ * answer's Float32Array with one `to_bytes()`.
+ *
+ * D-100: a third store worker carries the Python settings fixture, held to the two settings operations'
+ * whole contract; the counter takes no namespace.
  */
 const TIMEOUT_MS = 60_000;
 
 const PACKAGE = fileURLToPath(new URL('../../../packages/store-entry-python/', import.meta.url).href);
 const SCRIPT = 'substrat-store-counter-docs';
 const CACHE = fileURLToPath(new URL('../node_modules/.cache/store-entry-python/', import.meta.url).href);
+
+/** The model gate's stand-in: it records each claim, the texts and the binding's props, and answers two float32 values per text. */
+const GATE = `import { WorkerEntrypoint } from 'cloudflare:workers';
+const seen = [];
+export class ModelGate extends WorkerEntrypoint {
+  async embed(claim, request) {
+    seen.push({ claim, texts: request.texts, model: request.model, props: this.ctx.props });
+    const n = request.texts.length;
+    return { ok: true, model: 'cloudflare:@cf/baai/bge-m3', dimensions: 2, vectors: Float32Array.from({ length: n * 2 }, (_, i) => i + 0.5), usage: { texts: n, bytes: 0, inputTokens: null } };
+  }
+}
+export default { fetch: () => Response.json(seen) };`;
 
 /**
  * workerd, given no disk cache, downloads the Pyodide bundle (17 MB, from pyodide-capnp-bin.edgeworker.net)
@@ -138,17 +158,26 @@ describe.each([
     caller = await generateScopeStoreKeyPair();
     platform = await generateScopeStoreKeyPair();
     const driverRoot = join(PACKAGE, 'src');
-    const release = {
-      entry: 'driver_counter/store.py',
-      modules: filesUnder(join(driverRoot, 'driver_counter')).map((path) => ({
+    const releaseOf = (driver: string) => ({
+      entry: `${driver}/store.py`,
+      modules: filesUnder(join(driverRoot, driver)).map((path) => ({
         name: relative(driverRoot, path).replaceAll('\\', '/'),
         content: readFileSync(path),
       })),
-    };
+    });
+    const release = releaseOf('driver_counter');
     const options = { className: 'CounterStore', script: SCRIPT, callerPublicKeys: [caller.publicKey], platformPublicKeys: [platform.publicKey] };
     const sdk = vendored ? sdkModules(await fetchedWheel()) : [];
     const worker = (name: string, built: ReturnType<typeof withPythonStoreEntry>) => {
-      const bindings = built.bindings as readonly { type: string; name: string; text?: string; class_name?: string }[];
+      const bindings = built.bindings as readonly {
+        type: string;
+        name: string;
+        text?: string;
+        class_name?: string;
+        service?: string;
+        entrypoint?: string;
+        props?: Record<string, unknown>;
+      }[];
       return {
         name,
         compatibilityDate: built.compatibilityDate,
@@ -162,12 +191,20 @@ describe.each([
           ...sdk,
         ],
         bindings: Object.fromEntries(bindings.filter((b) => b.type === 'plain_text').map((b) => [b.name, b.text!])),
+        serviceBindings: Object.fromEntries(
+          bindings.filter((b) => b.type === 'service').map((b) => [b.name, { name: b.service!, entrypoint: b.entrypoint, props: b.props }]),
+        ),
         durableObjects: Object.fromEntries(
           bindings.filter((b) => b.type === 'durable_object_namespace').map((b) => [b.name, { className: b.class_name!, useSQLite: true }]),
         ),
       };
     };
-    const workers = [worker('store', withPythonStoreEntry(release, options))];
+    const workers = [
+      worker('store', withPythonStoreEntry(release, options)),
+      worker('models', withPythonStoreEntry(release, { ...options, models: { service: 'gate', app: 'docs', driver: 'counter' } })),
+      worker('settings', withPythonStoreEntry(releaseOf('driver_settings_fixture'), { ...options, className: 'SettingsFixtureStore' })),
+      { name: 'gate', modules: true, script: GATE, compatibilityDate: '2025-01-01' },
+    ];
     persist = mkdtempSync(join(tmpdir(), 'store-fence-python-'));
     start = () => new Miniflare({ workers, durableObjectsPersist: persist });
     mf = start();
@@ -192,9 +229,9 @@ describe.each([
     });
     return { body, headers: { 'content-type': 'application/json', 'x-substrat-store-envelope': issued.header, 'x-substrat-store-signature': issued.signature } };
   }
-  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }) {
+  async function deliver(call: { readonly body: string; readonly headers: Record<string, string> }, worker?: 'models' | 'settings') {
     const init = { method: 'POST', headers: call.headers, body: call.body };
-    const response = await mf.dispatchFetch('http://store/invoke', init);
+    const response = worker ? await (await mf.getWorker(worker)).fetch('http://store/invoke', init) : await mf.dispatchFetch('http://store/invoke', init);
     const text = await response.text();
     return { status: response.status, text };
   }
@@ -269,6 +306,81 @@ describe.each([
     const erased = await deliver(await signedCall(name, 'substrat.erase', 'platform', undefined, { subjectId: 'subject-1', actors: [person] }));
     expect((result(erased) as { erased: number }).erased).toBe(1);
     expect([await session('k67-person', other), await session('k67-app', other)]).toEqual(['bind', '403 session.other_actor']);
+  });
+
+  // D-100: the counter takes no settings namespace; the settings fixture is held to the whole contract.
+  const platformTo = (worker?: 'settings') => async (name: string, operation: string, input?: unknown) =>
+    deliver(await signedCall(name, operation, 'platform', undefined, input), worker);
+
+  it('the counter answers settings_unknown to both settings operations, and a fence refuses the write and not the read (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    const platform = platformTo();
+    const name = newObject();
+    const write = () => platform(name, 'substrat.write-settings', { namespace: 'index', document: '{}', ifRevision: null });
+    const read = () => platform(name, 'substrat.read-settings', { namespace: 'index' });
+    for (const answer of [await write(), await read()]) expect({ status: answer.status, body: JSON.parse(answer.text) as unknown }).toEqual({ status: 404, body: SETTINGS_UNKNOWN });
+    expect((await ask(name, 'substrat.fence', 'platform')).status).toBe(200);
+    expectFenced(await write());
+    expect(JSON.parse((await read()).text)).toEqual(SETTINGS_UNKNOWN);
+  });
+
+  it('the settings fixture judges a write by namespace, stored bytes, ifRevision and content, and carries its documents in the dump (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    await expectSettingsContract(platformTo('settings'), newObject());
+  });
+
+  it('the settings fixture, fenced, refuses the write and answers the read (D-100)', { timeout: TIMEOUT_MS }, async () => {
+    await expectFencedSettings(platformTo('settings'), newObject());
+  });
+
+  // D-99: the store worker uploaded with the model gate's binding, and the gate's stand-in.
+  type GateSeen = { claim: { tenantId: string; scopeId: string; app: string }; texts: string[]; model: unknown; props: unknown };
+  const gateSaw = async () => (await (await mf.getWorker('gate')).fetch('http://gate/')).json() as Promise<GateSeen[]>;
+  const scopeOf = (name: string) => name.split('/')[2]!;
+  const embedding = async (name: string, operation: string, input?: unknown) =>
+    deliver(await signedCall(name, operation, 'caller', undefined, input), 'models');
+
+  it("gives the driver EMBED and never the gate's binding; a call claims the verified name's scope, and the vectors read with to_bytes (D-99)", { timeout: TIMEOUT_MS }, async () => {
+    const name = newObject();
+    expect(result(await embedding(name, 'given'))).toEqual(['EMBED']);
+    const answered = { ok: true, model: 'cloudflare:@cf/baai/bge-m3', dimensions: 2, values: [0.5, 1.5, 2.5, 3.5] };
+    expect(result(await embedding(name, 'embed', { texts: ['alpha', 'beta'] }))).toEqual(answered);
+    // A Python list handed over as it is, not converted first, arrives as the same texts.
+    expect(result(await embedding(name, 'embed', { texts: ['alpha', 'beta'], raw: true }))).toEqual(answered);
+    const sent = { claim: { tenantId: 'tenant', scopeId: scopeOf(name), app: 'docs' }, texts: ['alpha', 'beta'], model: null, props: { app: 'docs', driver: 'counter' } };
+    // A text that is not a string, and a model that is not a catalog id, are the driver's to fix: refused
+    // before anything leaves the object.
+    const refused = { ok: false, status: 400, code: 'bad-request', retryAfter: null };
+    expect(result(await embedding(name, 'embed-odd'))).toEqual({ bytes: refused, 'dict-model': refused });
+    expect((await gateSaw()).filter((s) => s.claim.scopeId === scopeOf(name))).toEqual([sent, sent]);
+    // Uploaded without the binding, the driver finds no EMBED.
+    expect(result(await ask(newObject(), 'embed'))).toBe('absent');
+  });
+
+  // It restarts the runtime the others share, as the last test does: a Python object is not evicted on request.
+  it('after a restart an alarm binds EMBED from the stored name, and a stored name the driver rewrote binds nothing (D-99)', { timeout: TIMEOUT_MS }, async () => {
+    const kept = newObject();
+    const rewritten = newObject();
+    const other = newObject();
+    expect((await embedding(kept, 'embed')).status).toBe(200);
+    // Due once the runtime is down, so each alarm runs on an instance that has served no call; the
+    // rewritten object's first, since nothing outside it shows when its alarm has run.
+    expect((await embedding(rewritten, 'arm-embed', { name: other, after: 2000 })).status).toBe(200);
+    expect((await embedding(kept, 'arm-embed', { after: 4000 })).status).toBe(200);
+
+    await mf.dispose();
+    mf = start();
+
+    // Asked only once the gate has the kept object's alarm call, so no call of the test binds a fresh
+    // instance first; were one to, `fetchesBefore` would say so.
+    await expect
+      .poll(async () => (await gateSaw()).filter((s) => s.texts[0] === 'alarm').map((s) => s.claim.scopeId), { timeout: 20_000, interval: 100 })
+      .toEqual([scopeOf(kept)]);
+    const alarmEmbed = async (name: string) => {
+      await expect.poll(async () => result(await embedding(name, 'alarm-embed')), { timeout: 10_000, interval: 100 }).not.toBeNull();
+      return result(await embedding(name, 'alarm-embed'));
+    };
+    expect(await alarmEmbed(rewritten)).toEqual({ answer: { ok: false, status: 503, code: 'not-offered', retryAfter: null }, fetchesBefore: 0 });
+    expect(await alarmEmbed(kept)).toEqual({ answer: { ok: true, model: 'cloudflare:@cf/baai/bge-m3', dimensions: 2, values: [0.5, 1.5] }, fetchesBefore: 0 });
+    expect((await gateSaw()).filter((s) => [scopeOf(rewritten), scopeOf(other)].includes(s.claim.scopeId))).toEqual([]);
   });
 
   // Last in this block: it restarts the runtime the others share.

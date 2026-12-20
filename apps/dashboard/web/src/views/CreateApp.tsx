@@ -302,11 +302,11 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
       .then((catalog) => {
         if (!live) return;
         setModelCatalog(catalog);
-        const listed = new Set(catalog.filter((m) => m.status === 'active').map((m) => m.id));
+        const listed = new Set(catalog.filter((m) => m.status === 'active').map((m) => `${m.purpose}:${m.id}`));
         setConfig((m) => {
           const next = { ...m };
           for (const s of source.envSpec) {
-            if (s.kind === 'model' && !next[s.key] && s.default && listed.has(s.default)) next[s.key] = s.default;
+            if (s.kind === 'model' && !next[s.key] && s.default && listed.has(`${s.purpose ?? 'chat'}:${s.default}`)) next[s.key] = s.default;
           }
           return next;
         });
@@ -476,7 +476,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
             {specs.map((s) => s.kind === 'model' ? (
               <div key={s.key} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--text-secondary)' }}>{`${s.label ?? s.key}${s.required ? '' : ' (optional)'}`}</div>
-                <ModelSettingPicker value={config[s.key] ?? ''} catalog={modelCatalog} onChange={(value) => setConfig((m) => ({ ...m, [s.key]: value }))} />
+                <ModelSettingPicker value={config[s.key] ?? ''} purpose={s.purpose ?? 'chat'} catalog={modelCatalog} onChange={(value) => setConfig((m) => ({ ...m, [s.key]: value }))} />
                 {modelCatalogError
                   ? <div role="alert" style={{ fontSize: 11, color: 'var(--status-danger-fg)' }}>{modelCatalogError}</div>
                   : s.description && <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{s.description}</div>}

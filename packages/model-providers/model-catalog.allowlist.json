@@ -1,15 +1,25 @@
-[
-  { "id": "anthropic:claude-sonnet-5", "status": "active", "servedBy": "Anthropic" },
-  { "id": "anthropic:claude-opus-5", "status": "active", "servedBy": "Anthropic" },
-  { "id": "qwen:qwen3.6-flash", "status": "active", "servedBy": "Alibaba Cloud Model Studio" },
-  { "id": "qwen:qwen3.8-max", "status": "active", "servedBy": "Alibaba Cloud Model Studio" },
-  { "id": "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/openai/gpt-oss-120b", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/openai/gpt-oss-20b", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/zai-org/glm-5.3", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/moonshotai/kimi-k2.6", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/deepseek-ai/deepseek-v4-flash-0731", "status": "active", "servedBy": "Cloudflare Workers AI" },
-  { "id": "cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct", "status": "active", "servedBy": "Cloudflare Workers AI" }
-]
+{
+  "$comment": [
+    "The reviewed models the platform offers, joined to the rate cards by scripts/model-catalog.mjs.",
+    "A chat row: id, purpose, status (active or deprecated), servedBy.",
+    "An embedding row: also pricedBy (text-byte or tokens), dimensions and jurisdictions; one active row is the default.",
+    "A replaced embedding row: also replaced and sunset (YYYY-MM-DD, at least 90 days apart unless providerSunset names the provider's withdrawal) and replacedBy, an active embedding row.",
+    "A sunset edit is a reviewed billing-contract change: a sunset, once published, is never shortened (D-102)."
+  ],
+  "models": [
+    { "id": "anthropic:claude-sonnet-5", "purpose": "chat", "status": "active", "servedBy": "Anthropic" },
+    { "id": "anthropic:claude-opus-5", "purpose": "chat", "status": "active", "servedBy": "Anthropic" },
+    { "id": "qwen:qwen3.6-flash", "purpose": "chat", "status": "active", "servedBy": "Alibaba Cloud Model Studio" },
+    { "id": "qwen:qwen3.8-max", "purpose": "chat", "status": "active", "servedBy": "Alibaba Cloud Model Studio" },
+    { "id": "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/meta/llama-4-scout-17b-16e-instruct", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/openai/gpt-oss-120b", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/openai/gpt-oss-20b", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/zai-org/glm-5.3", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/moonshotai/kimi-k2.6", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/deepseek-ai/deepseek-v4-flash-0731", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/mistralai/mistral-small-3.1-24b-instruct", "purpose": "chat", "status": "active", "servedBy": "Cloudflare Workers AI" },
+    { "id": "cloudflare:@cf/baai/bge-m3", "purpose": "embeddings", "status": "active", "servedBy": "Cloudflare Workers AI", "default": true, "pricedBy": "text-byte", "dimensions": 1024, "jurisdictions": ["global"] }
+  ]
+}

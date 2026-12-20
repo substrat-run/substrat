@@ -8,7 +8,7 @@ import { button, choose, type as enter } from './wa';
 
 const LISTED = 'cloudflare:@cf/meta/llama-3.1-8b-instruct-fp8';
 const model = (id: string, label: string): ModelCatalogOption => ({
-  id, label, status: 'active', servedBy: 'Cloudflare Workers AI',
+  id, label, status: 'active', servedBy: 'Cloudflare Workers AI', purpose: 'chat', dimensions: null, sunset: null,
   tiers: [{ upToInputTokens: null, inputPer1M: '0.1', outputPer1M: '0.2', cacheReadPer1M: null, cacheWritePer1M: null }],
 });
 const widgets = {
@@ -50,6 +50,30 @@ it('takes a model setting through the catalog picker on the install form (#1054)
   await act(async () => choose(picker!, LISTED));
   await act(async () => button('Create app')!.click());
   expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ verticalSlug: 'acme/widgets', config: { MODEL: LISTED } }));
+});
+
+it('preselects a declared default only where the catalog lists it for the setting’s purpose (D-102)', async () => {
+  const BGE_M3 = 'cloudflare:@cf/baai/bge-m3';
+  const embedding: ModelCatalogOption = { id: BGE_M3, label: 'BGE M3', status: 'active', servedBy: 'Cloudflare Workers AI', purpose: 'embeddings', dimensions: 1024, sunset: null, tiers: [] };
+  const assistant = {
+    slug: 'acme/assistant', name: 'Assistant', listed: true, owned: false, installable: true,
+    envSpec: [
+      { key: 'MODEL', kind: 'model', label: 'Assistant model', required: false, secret: false, default: BGE_M3 },
+      { key: 'EMBEDDING_MODEL', kind: 'model', purpose: 'embeddings', label: 'Search model', required: false, secret: false, default: BGE_M3 },
+    ],
+    provides: [], requires: [],
+  } as unknown as CatalogEntry;
+  const onCreate = vi.fn(async () => {});
+  const loadModelCatalog = vi.fn(async () => [model(LISTED, 'Llama 3.1 8B Instruct fp8'), embedding]);
+  await act(async () => {
+    root.render(
+      <CreateApp catalog={requestOk([assistant])} authServers={[]} onCancel={() => {}} onCreate={onCreate} loadModelCatalog={loadModelCatalog} />,
+    );
+  });
+  await act(async () => button('Install')!.click());
+  await act(async () => button('Create app')!.click());
+  // The chat setting's default is an embedding model, so it stays unset; the embedding setting takes it.
+  expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ config: { EMBEDDING_MODEL: BGE_M3 } }));
 });
 
 it('includes both installer settings for an issuer', async () => {

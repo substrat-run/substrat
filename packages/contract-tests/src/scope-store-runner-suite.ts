@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { mergeDumpPages, StoreError, storeResponse, type ReservedStoreOperation, type ScopeDumpTable, type StoreRequest } from '@substrat-run/contracts';
+import {
+  mergeDumpPages,
+  settingsRevision,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_TABLE,
+  StoreError,
+  storeResponse,
+  type ReservedStoreOperation,
+  type ScopeDumpTable,
+  type StoreRequest,
+} from '@substrat-run/contracts';
 import {
   callReservedStoreOperation,
   callScopeStore,
@@ -41,6 +51,22 @@ export interface ScopeStoreRunnerFixture {
   writeSubject?(subjectId: string): StoreRequest;
   /** Every catalog operation the driver serves: what its `substrat.selfcheck` must answer (#2814). */
   readonly catalog: readonly string[];
+  /**
+   * Optional: a settings namespace the driver takes (D-100), a document it takes there for each `n`,
+   * a different text for each, and one it refuses with `settings_refused`. With it the suite holds the
+   * driver to the two settings operations' whole contract. Without it the driver takes no namespace,
+   * those checks are skipped, and their name says so. Either way a namespace the driver does not take
+   * answers `settings_unknown`.
+   */
+  readonly settings?: StoreSettingsFixture;
+}
+
+/** What a driver that takes a settings namespace hands the runner suite (D-100). */
+export interface StoreSettingsFixture {
+  readonly namespace: string;
+  /** A document the driver takes. Writing the first onto a fresh object grows `substrat.size` by at least its bytes. */
+  document(n: number): string;
+  readonly refused: string;
 }
 
 /** One check of the runner contract. It throws when the runner breaks it. */
@@ -569,8 +595,176 @@ export function scopeStoreRunnerChecks(fixture: ScopeStoreRunnerFixture): ScopeS
         });
       },
     },
+    {
+      name: 'a namespace the driver does not take answers 404 settings_unknown to a read and to any write, and substrat.selfcheck names only the namespaces it takes',
+      async run() {
+        await withRunner(async (runner) => {
+          const address = freshAddress();
+          await unknownSettings(reserved(runner, address, 'substrat.read-settings', { namespace: UNTAKEN_NAMESPACE }));
+          // The namespace is judged first: before the document, the revision it names and its content.
+          for (const [document, ifRevision] of [['{}', null], [null, OTHER_REVISION], ['{"x":1}', OTHER_REVISION]] as const) {
+            await unknownSettings(reserved(runner, address, 'substrat.write-settings', { namespace: UNTAKEN_NAMESPACE, document, ifRevision }));
+          }
+          const { settings } = await reserved(runner, address, 'substrat.selfcheck');
+          expect(settings ?? []).not.toContain(UNTAKEN_NAMESPACE);
+          if (fixture.settings) expect(settings ?? []).toContain(fixture.settings.namespace);
+          else expect(settings ?? [], 'a driver that takes no namespace names none').toEqual([]);
+        });
+      },
+    },
+    ...settingsChecks(),
   ];
+
+  /** The two settings operations' whole contract (D-100), on the namespace the fixture names. */
+  function settingsChecks(): ScopeStoreRunnerCheck[] {
+    const settings = fixture.settings;
+    if (!settings) {
+      return [{ name: 'skipped: the settings operations on a namespace the driver takes (the fixture gives no settings)', skip: true, async run() {} }];
+    }
+    const readSettings = (runner: ScopeStoreRunner, address: ScopeStoreAddress) =>
+      reserved(runner, address, 'substrat.read-settings', { namespace: settings.namespace });
+    const writeSettings = (runner: ScopeStoreRunner, address: ScopeStoreAddress, document: string | null, ifRevision: string | null) =>
+      reserved(runner, address, 'substrat.write-settings', { namespace: settings.namespace, document, ifRevision });
+    const conflict = (answer: Promise<unknown>, revision: string | null) =>
+      expect(answer).rejects.toMatchObject({ storeCode: 'settings_conflict', storeStatus: 409, storeBody: { revision } });
+    const settingsRows = (tables: readonly ScopeDumpTable[]) => {
+      const table = tables.find((one) => one.name === STORE_SETTINGS_TABLE);
+      expect(table?.columns, `${STORE_SETTINGS_TABLE} is in every chain, with its columns`).toEqual([...STORE_SETTINGS_COLUMNS]);
+      return table!.rows;
+    };
+    const [first, second, third] = [settings.document(1), settings.document(2), settings.document(3)];
+    return [
+      {
+        name: 'settings: a first write stores the document byte for byte, and a read answers it and its revision',
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            expect(await readSettings(runner, address)).toMatchObject({ document: null, revision: null });
+            const revision = await settingsRevision(first);
+            expect(await writeSettings(runner, address, first, null)).toEqual({ revision, changed: true });
+            expect(await readSettings(runner, address)).toMatchObject({ document: first, revision });
+            expect((await readSettings(runner, freshAddress())).document, 'another object holds none').toBeNull();
+          });
+        },
+      },
+      {
+        name: 'settings: a write of the stored document answers changed: false and its revision whatever ifRevision names, and moves nothing',
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            const revision = await settingsRevision(first);
+            await writeSettings(runner, address, first, null);
+            const before = await revisionOf(runner, address);
+            for (const ifRevision of [null, revision, OTHER_REVISION]) {
+              expect(await writeSettings(runner, address, first, ifRevision), String(ifRevision)).toEqual({ revision, changed: false });
+            }
+            expect(await revisionOf(runner, address), 'an unchanged write moves no revision').toBe(before);
+          });
+        },
+      },
+      {
+        name: 'settings: a write over an ifRevision that is not the stored one is refused 409 settings_conflict, naming the revision stored now',
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            const [one, two] = [await settingsRevision(first), await settingsRevision(second)];
+            await conflict(writeSettings(runner, freshAddress(), first, one), null);
+            await writeSettings(runner, address, first, null);
+            await conflict(writeSettings(runner, address, second, null), one);
+            await conflict(writeSettings(runner, address, second, OTHER_REVISION), one);
+            await conflict(writeSettings(runner, address, null, OTHER_REVISION), one);
+            // Two writers read `one`; the second to write finds the first's document, and reads again.
+            expect(await writeSettings(runner, address, second, one)).toEqual({ revision: two, changed: true });
+            await conflict(writeSettings(runner, address, third, one), two);
+            expect((await readSettings(runner, address)).document).toBe(second);
+          });
+        },
+      },
+      {
+        name: 'settings: document null removes the document, and removing nothing answers { revision: null, changed: false }',
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            for (const ifRevision of [null, OTHER_REVISION]) {
+              expect(await writeSettings(runner, address, null, ifRevision)).toEqual({ revision: null, changed: false });
+            }
+            const revision = await settingsRevision(first);
+            await writeSettings(runner, address, first, null);
+            expect(await writeSettings(runner, address, null, revision)).toEqual({ revision: null, changed: true });
+            expect(await readSettings(runner, address)).toMatchObject({ document: null, revision: null });
+            expect(await writeSettings(runner, address, null, revision), 'a remove sent again').toEqual({ revision: null, changed: false });
+          });
+        },
+      },
+      {
+        name: 'settings: a write is judged by namespace, stored bytes, ifRevision and then content, so a refused document is 409 under a stale ifRevision and 422 settings_refused under the right one',
+        async run() {
+          await withRunner(async (runner) => {
+            const refused = (answer: Promise<unknown>) =>
+              expect(answer).rejects.toMatchObject({ storeCode: 'settings_refused', storeStatus: 422, storeBody: { message: expect.any(String) } });
+            await refused(writeSettings(runner, freshAddress(), settings.refused, null));
+            const address = freshAddress();
+            const revision = await settingsRevision(first);
+            await writeSettings(runner, address, first, null);
+            await conflict(writeSettings(runner, address, settings.refused, null), revision);
+            await conflict(writeSettings(runner, address, settings.refused, OTHER_REVISION), revision);
+            await refused(writeSettings(runner, address, settings.refused, revision));
+            expect((await readSettings(runner, address)).document, 'a refused document changes nothing').toBe(first);
+          });
+        },
+      },
+      {
+        name: `settings: the documents travel in the dump, as ${STORE_SETTINGS_TABLE} in every chain, replaced by a commit and removed by a wipe`,
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            expect(settingsRows((await chainOf(runner, address, LARGE_PAGE)).tables), 'present and empty before any write').toEqual([]);
+            const before = await revisionOf(runner, address);
+            await writeSettings(runner, address, first, null);
+            expect(await revisionOf(runner, address), 'a write that changes a document moves the revision').not.toBe(before);
+            for (const maxBytes of [LARGE_PAGE, 1]) {
+              expect(settingsRows((await chainOf(runner, address, maxBytes)).tables), `maxBytes ${maxBytes}`).toEqual([[settings.namespace, first]]);
+            }
+            const dump = await readStoreDump((operation, input) => reserved(runner, address, operation, input), LARGE_PAGE);
+            const target = freshAddress();
+            await writeSettings(runner, target, second, null);
+            await writeStoreDump((operation, input) => reserved(runner, target, operation, input), dump, LARGE_PAGE);
+            expect((await readSettings(runner, target)).document, 'a commit replaces the documents').toBe(first);
+            const without = dump.filter((table) => table.name !== STORE_SETTINGS_TABLE);
+            await writeStoreDump((operation, input) => reserved(runner, target, operation, input), without, LARGE_PAGE);
+            expect((await readSettings(runner, target)).document, 'a stage with no settings leaves none').toBeNull();
+            await reserved(runner, address, 'substrat.wipe');
+            expect((await readSettings(runner, address)).document, 'a wipe removes them').toBeNull();
+            expect(settingsRows((await chainOf(runner, address, LARGE_PAGE)).tables)).toEqual([]);
+          });
+        },
+      },
+      {
+        // A size counted in storage pages may grow by a whole page or by none for a small document;
+        // such a driver gives the suite documents large enough to show it.
+        name: 'settings: substrat.size counts the documents, growing by at least the bytes of a document written',
+        async run() {
+          await withRunner(async (runner) => {
+            const address = freshAddress();
+            const before = await reserved(runner, address, 'substrat.size');
+            await writeSettings(runner, address, first, null);
+            const after = await reserved(runner, address, 'substrat.size');
+            expect(after.bytes - before.bytes).toBeGreaterThanOrEqual(new TextEncoder().encode(first).length);
+          });
+        },
+      },
+    ];
+  }
 }
+
+/** A namespace no fixture takes, and still a valid label. */
+const UNTAKEN_NAMESPACE = 'conformance-untaken';
+
+/** A revision no document of the suite has. */
+const OTHER_REVISION = 'f'.repeat(64);
+
+/** A namespace the driver does not take is refused with 404 `settings_unknown` (D-100). */
+const unknownSettings = (answer: Promise<unknown>) => expect(answer).rejects.toMatchObject({ storeCode: 'settings_unknown', storeStatus: 404 });
 
 /**
  * The runner contract a scope-store driver's runner passes (#2213). A driver runs it in its

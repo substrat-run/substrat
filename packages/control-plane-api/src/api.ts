@@ -1,6 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, modelBudgetAnswer, modelGateDailyBytes, type ModelBudgetAnswer, type ModelBudgetView, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
@@ -10,6 +10,8 @@ import type { BuilderSandboxObjectsService } from './builder-sandbox-objects.js'
 import { ACCEPTED_SOURCE_BYTES_MAX, ACCEPTED_SOURCE_REQUEST_BYTES_MAX, BUFFERED_SOURCE_REQUEST_BYTES_MAX, boundedRequestText, bufferedSourceRequestRefusal, judgedSourceBuildRequest, SourceBuildInterrupted, submittedSourceBytes } from './source-builds.js';
 import { streamedSourceBody, type StreamedSourceBody } from './source-stream.js';
 import { buildRevision, versionBuiltFrom } from './built-version.js';
+import { modelDefaultRefusal, storedModelSettings } from './model-default.js';
+import type { ModelPurpose } from '@substrat-run/model-providers';
 import { PREVIEW_CONNECTIONS_REFUSAL } from './connection-relay.js';
 import { bindingChangeRefusal, bindingOptionsRefusal, connectionBindingOptions, refusesBindingChange } from './connection-binding-options.js';
 import type { ConnectionScopeBinding, ConnectionScopeBindingInput } from '@substrat-run/control-plane-client';
@@ -45,6 +47,14 @@ import {
   storeDriverServesVertical,
   storeCatalogOperation,
   storeDriverBasisAdmits,
+  storeSettingsNamespace,
+  STORE_SETTINGS_MAX_NAMESPACES,
+  checkSettingsDocument,
+  settingsDocumentBytes,
+  storeSettingsWriteBody,
+  storeSettingsWriteRecord,
+  type StoreSettingsEntry,
+  type StoreSettingsWriteRecord,
   channelName,
   connectLinkId,
   connectionActivity,
@@ -359,10 +369,10 @@ import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
-import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
+import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, storeCallNotSent, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
 import { liveApprovalOf, type ScopeStoreEnsurerOptions, type StoreCanaryTarget, type StoreDriverApprovals } from './store-script.js';
 import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBudget, storeRebuildStatus, type StoreDriverRebuildPass } from './store-rebuild.js';
-import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
+import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runningStoreSettingsOf, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
@@ -403,6 +413,8 @@ import { NON_PROBLEM_REFUSAL, coded, mapError, relayed, type ApiError } from './
 import { maskDump, maskRecords } from './mask.js';
 import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
+import { judgeModelBudgetWrite, tenantRunsApp } from './model-budget-routes.js';
+import { failedWriteOutcome, StoreSettingsRefusal, storeSettingsCallFailure, storeSettingsPlaceOf, takenNamespace, type StoreSettingsPlace } from './store-settings-routes.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
 import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
@@ -587,6 +599,7 @@ import {
   snapshotEnds,
   StoreLandFailure,
   storeHoldsRows,
+  withoutStoreSettings,
   type RestoreStore,
   type StorePlace,
 } from './store-move-ends.js';
@@ -818,6 +831,12 @@ export interface ControlPlaneApiOptions {
    * block with its review tokens, their would-be cost and what is charged. Unset: neither.
    */
   reviewUsage?: { readonly scope: ScopeId; readonly zeroRated: boolean };
+  /**
+   * D-101: the deployment's `MODEL_GATE_DAILY_BYTES`, the default daily figure the model-budget routes
+   * answer beside a pair's own (`default`). Read with contracts' `modelGateDailyBytes`, the exit's own
+   * rule, so set it as the exit's is set; unset, both hold the platform's 4 GB.
+   */
+  modelGateDailyBytesSetting?: string | undefined;
   /**
    * #1054: what `GET /model-usage/reconciliation` reads Cloudflare's side from, and which provider
    * rows send their calls through AI Gateway. Unset: the route answers 501.
@@ -1394,10 +1413,11 @@ export interface ControlPlaneApiOptions {
    */
   tenantTokenSecret?: string;
   /**
-   * #4599: whether a model id is one the platform lists, for an install made from the CLI that sets
-   * a model setting. Absent, such an install is refused rather than delivered unjudged.
+   * #4599: whether a model id is one the platform lists for a setting of `purpose` (D-102), for an
+   * install made from the CLI that sets a model setting. Absent, such an install is refused rather
+   * than delivered unjudged.
    */
-  selectableModel?: (id: string) => boolean;
+  selectableModel?: (id: string, purpose: ModelPurpose) => boolean;
   /**
    * #3177: `POST /tenants/:t/scopes/:s/configure` refuses an issuer-only key
    * (`issuer-config.ts`) from a tenant credential minted without `issuerConfig`. Off by
@@ -3121,6 +3141,17 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // D-74: one data subject's package, the team's own answer to an access request. The dashboard
   // checks `dashboard:subject-access` (owner, admin) before calling. Not `/shred`: erasure stays staff's.
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/subjects\/[^/]+\/access$/, pin: 'path' },
+  // D-100: the settings documents of one store of the team's scope, listed, read and written. The
+  // plane holds the tenant boundary (the path's tenant is the token's); the member key the dashboard
+  // checks before calling is its door (D-74), added with the dashboard's settings section.
+  // Configuration, not the scope's data, so the jurisdiction gate on bulk exports does not apply.
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings$/, pin: 'path' },
+  { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/stores\/[^/]+\/settings\/[^/]+$/, pin: 'path' },
+  // D-101: an app's daily model budget, read and raised for a limited time. The dashboard checks
+  // `dashboard:model-budget` (owner, admin) before calling; a standing figure is staff's, refused here.
+  { method: 'GET', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
+  { method: 'PUT', re: /\/tenants\/[^/]+\/apps\/[^/]+\/model-budget$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/tables\/[^/]+$/, pin: 'path' },
   { method: 'POST', re: /\/tenants\/[^/]+\/scopes\/[^/]+\/activate$/, pin: 'path' },
@@ -11482,6 +11513,219 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // -- a scope store's settings (D-100) ---------------------------------------
+  // The documents the platform hands a store driver for one of its namespaces, listed, read and
+  // written for one store of one scope. On TENANT_ROUTES, so a team's owner or admin reaches them from
+  // the dashboard's Data tab, and open to staff for a request a customer forwards. Not in
+  // BUILDER_ROUTES. What each refuses before anything is signed is `store-settings-routes.ts`'s.
+  //
+  // Every write the plane signs leaves one `setStoreSettings` admin row, written in a `finally`, so a
+  // refusal, a conflict and a call that never answered are recorded as a write that landed is. A call
+  // the platform's caller refused before it signed leaves none. The row never holds the document. A
+  // read records nothing: a document holds no personal data. Neither is metered as the app's use of
+  // its store: the platform's caller is not on that path.
+
+  /** A settings route's refusal answered as a problem document; anything else is thrown on. */
+  const storeSettingsRefused = (c: Context<{ Variables: Vars }>, e: unknown): Response => {
+    if (e instanceof StoreSettingsRefusal) {
+      return 'code' in e.answer ? refuse(c, e.answer.code, e.message, e.carried) : refuseStatus(c, e.answer.status, e.message, e.carried);
+    }
+    if (e instanceof ControlPlaneError) return relayRefusal(c, e);
+    throw e;
+  };
+
+  /** The store the request addresses, judged before anything is signed. */
+  const storeSettingsPlace = (c: Context<{ Variables: Vars }>): Promise<StoreSettingsPlace> =>
+    storeSettingsPlaceOf(
+      c.var.admin,
+      c.get('actor'),
+      { tenantId: tenantIdSchema.parse(c.req.param('tenantId')), scopeId: scopeIdSchema.parse(c.req.param('scopeId')), binding: c.req.param('binding') ?? '' },
+      options.storeDrivers,
+    );
+
+  /** The reserved operations of the place's store, or a refusal (501) on a plane with no route to the store scripts. */
+  const storeSettingsCaller = (place: StoreSettingsPlace) => {
+    if (!options.platformScopeStores) {
+      throw new StoreSettingsRefusal({ status: 501 }, 'this control plane has no route to its scope stores; nothing was sent');
+    }
+    return options.platformScopeStores.callStore(place.target);
+  };
+
+  /**
+   * A signed write's admin row, tried twice. When both fail, the row's own fields (never the
+   * document) go on a staff ops-failure row with who acted and for whom, so the write can be put back
+   * on the log by hand; the tenant's row says only that it was not recorded. The failure is then
+   * thrown on, and the caller is answered 500 though the store may hold the write.
+   */
+  const recordStoreSettingsWrite = async (c: Context<{ Variables: Vars }>, place: StoreSettingsPlace, row: StoreSettingsWriteRecord): Promise<void> => {
+    const actor = c.get('actor');
+    const tenantId = tenantIdSchema.parse(place.target.tenantId);
+    const scopeId = scopeIdSchema.parse(place.target.scopeId);
+    try {
+      await c.var.admin.recordStoreSettingsWrite(actor, tenantId, scopeId, row);
+      return;
+    } catch {
+      // Tried once more below; a second failure is filed.
+    }
+    try {
+      await c.var.admin.recordStoreSettingsWrite(actor, tenantId, scopeId, row);
+    } catch (e) {
+      const principal = c.get('principal');
+      const onBehalfOf = principal?.kind === 'tenant' ? (principal.onBehalfOf ?? null) : null;
+      const why = e instanceof Error ? e.message : String(e);
+      recordWithheld(
+        {
+          actor,
+          operation: 'store-settings.write',
+          stage: 'admin-row',
+          tenantId,
+          scopeId,
+          vertical: place.target.vertical,
+          status: 500,
+          reference: referenceOf(c),
+        },
+        `the setStoreSettings admin row was not recorded (${why}): ${JSON.stringify({ ...row, actor, onBehalfOf })}`,
+        'a store settings write was not recorded on the admin log',
+        e,
+      );
+      throw e;
+    }
+  };
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings', async (c) => {
+    try {
+      // One check of the place, then one read per namespace the release takes (at most 16), so a
+      // settings page is one call per store.
+      const place = await storeSettingsPlace(c);
+      const namespaces: StoreSettingsEntry[] = [];
+      if (place.namespaces.length > 0) {
+        const call = storeSettingsCaller(place);
+        for (const namespace of place.namespaces) {
+          try {
+            namespaces.push({ namespace, ...(await call('substrat.read-settings', { namespace })) });
+          } catch (e) {
+            throw storeSettingsCallFailure(e, place, namespace);
+          }
+        }
+      }
+      return c.json({ namespaces });
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+  });
+
+  app.get('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings/:namespace', async (c) => {
+    try {
+      const place = await storeSettingsPlace(c);
+      const namespace = takenNamespace(place, c.req.param('namespace'));
+      const call = storeSettingsCaller(place);
+      try {
+        return c.json(await call('substrat.read-settings', { namespace }));
+      } catch (e) {
+        throw storeSettingsCallFailure(e, place, namespace);
+      }
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+  });
+
+  app.put('/tenants/:tenantId/scopes/:scopeId/stores/:binding/settings/:namespace', async (c) => {
+    const parsed = storeSettingsWriteBody.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return refuse(c, 'validation_failed', 'a settings write is { document, ifRevision }: the text of a JSON object or null, and the revision read or null', {
+        reason: 'store_settings_body',
+      });
+    }
+    const { document, ifRevision } = parsed.data;
+    let place: StoreSettingsPlace;
+    let namespace: string;
+    let call: ReturnType<typeof storeSettingsCaller>;
+    try {
+      place = await storeSettingsPlace(c);
+      namespace = takenNamespace(place, c.req.param('namespace'));
+      call = storeSettingsCaller(place);
+    } catch (e) {
+      return storeSettingsRefused(c, e);
+    }
+    // The platform's own rules for a document (D-100), judged here so a refusal names the reason
+    // and nothing is signed or recorded for it.
+    const checked = document === null ? { ok: true as const } : checkSettingsDocument(document);
+    if (!checked.ok) return refuseStatus(c, 422, checked.reason, { reason: 'settings_document' });
+    // The admin row is judged before the write is signed, as the host will judge it: a row the host
+    // would refuse (a binding longer than the log keeps) refuses the write, so no write lands
+    // unrecorded.
+    const planned = storeSettingsWriteRecord.safeParse({
+      binding: place.target.binding,
+      namespace,
+      ifRevision,
+      outcome: 'unanswered',
+      documentBytes: document === null ? null : settingsDocumentBytes(document),
+    });
+    if (!planned.success) {
+      return refuseStatus(c, 422, `the admin log keeps no settings write for store '${place.target.binding}'; nothing was sent`, {
+        reason: 'settings_admin_row',
+      });
+    }
+
+    let ended: Pick<StoreSettingsWriteRecord, 'outcome' | 'revisionAfter'> = { outcome: 'unanswered' };
+    let signed = true;
+    try {
+      const written = await call('substrat.write-settings', { namespace, document, ifRevision });
+      ended = { outcome: written.changed ? 'written' : 'unchanged', revisionAfter: written.revision };
+      return c.json(written);
+    } catch (e) {
+      // Refused before it was signed (no route, no usable key, a body over the limit, an input the caller refuses): nothing to record.
+      if (storeCallNotSent(e)) signed = false;
+      else ended = failedWriteOutcome(e);
+      return storeSettingsRefused(c, storeSettingsCallFailure(e, place, namespace));
+    } finally {
+      // Every write that was signed, whatever came of it. The admin row is the member's, through the
+      // attributed view, and the staff stamp rides on it when staff acted as them.
+      if (signed) await recordStoreSettingsWrite(c, place, { ...planned.data, ...ended });
+    }
+  });
+
+  // -- an app's daily model budget (D-101) --------------------------------------
+  // The bytes a day an app's embeddings may send through the exit's model gate, per (tenant, app):
+  // a standing figure staff set, and a raise a team's owner or admin sets for a large re-indexing,
+  // ending at most seven days ahead. On TENANT_ROUTES, pinned by path, so the dashboard reaches them
+  // after its own `dashboard:model-budget` check; not in BUILDER_ROUTES. The exit reads the same row
+  // through `ModelGateCalls.budget`, so a change reaches it within its five-minute cache (D-77).
+  // What a write may be is `model-budget-routes.ts`'s; each change, a clear included, is one
+  // `setModelBudget` admin row, the member's through the attributed view, written with the figure.
+  // Both answers carry `default`, read by the exit's own rule (`modelGateDailyBytes`).
+  const budgetDefault = modelGateDailyBytes({ MODEL_GATE_DAILY_BYTES: options.modelGateDailyBytesSetting });
+  const budgetAnswer = (view: ModelBudgetView): ModelBudgetAnswer => modelBudgetAnswer.parse({ ...view, default: budgetDefault });
+
+  /** The app the path names, when the tenant runs it; else a 404 that says no more than that. */
+  const modelBudgetApp = async (c: Context<{ Variables: Vars }>): Promise<{ tenantId: TenantId; app: string } | Response> => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const app = c.req.param('app') ?? '';
+    if (!(await tenantRunsApp(c.var.admin, c.get('actor'), tenantId, app))) {
+      return refuse(c, 'not_found', `this team runs no app '${app}'`, { reason: 'model_budget_app' });
+    }
+    return { tenantId, app };
+  };
+
+  app.get('/tenants/:tenantId/apps/:app/model-budget', async (c) => {
+    const target = await modelBudgetApp(c);
+    if (target instanceof Response) return target;
+    return c.json(budgetAnswer(await c.var.admin.modelBudget(c.get('actor'), target.tenantId, target.app)));
+  });
+
+  app.put('/tenants/:tenantId/apps/:app/model-budget', async (c) => {
+    const verdict = judgeModelBudgetWrite(await c.req.json().catch(() => null), staffCaller(c), new Date());
+    if (!verdict.ok) {
+      return 'code' in verdict
+        ? refuse(c, verdict.code, verdict.detail, { reason: verdict.reason })
+        : refuseStatus(c, verdict.status, verdict.detail, { reason: verdict.reason });
+    }
+    const target = await modelBudgetApp(c);
+    if (target instanceof Response) return target;
+    const { after } = await c.var.admin.setModelBudget(c.get('actor'), target.tenantId, target.app, verdict.change);
+    return c.json(budgetAnswer(after));
+  });
+
   // -- directory backups (#40) -----------------------------------------------
   // The platform's own disaster recovery, on the same store posture as the scope
   // backups above and deliberately on a different axis from them: a scope has ~30-day
@@ -12497,6 +12741,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const jobs = options.storeMoveJobs;
     const jobId = storeMoveJobId('store-restore', tenantId, scopeId);
     let staged: MovedStore[] | undefined;
+    let stagedSettingsDropped: readonly string[] | undefined;
     let finishing = false;
     if (jobs) {
       const found = await jobs.get(jobId);
@@ -12527,13 +12772,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return refuseStatus(c, 409, `the stores staged for the restore of backup ${capturedAt} were left too long and their stages lapse; restore again`);
         }
         staged = claimed.moved ?? [];
+        stagedSettingsDropped = claimed.spec.restore?.settingsDropped;
         finishing = true;
       }
     }
     const handOff = jobs && !staged
-      ? async (place: StorePlace, plan: StoreMovePlan) => {
+      ? async (place: StorePlace, plan: StoreMovePlan, settingsDropped: readonly string[]) => {
           const record = newStoreMoveJob({
-            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt },
+            id: jobId, kind: 'store-restore', place, actor: c.get('actor'), restore: { sourceScopeId, capturedAt, settingsDropped: [...settingsDropped] },
           }, plan);
           const started = await jobs.start(record);
           if (started.spec.restore?.capturedAt !== capturedAt || started.spec.restore.sourceScopeId !== sourceScopeId || started.status !== 'copying') {
@@ -12542,7 +12788,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           return started;
         }
       : undefined;
-    const jobInput = { ...(staged ? { staged } : {}), ...(handOff ? { handOff } : {}) };
+    const jobInput = {
+      ...(staged ? { staged, stagedSettingsDropped: stagedSettingsDropped ?? [] } : {}),
+      ...(handOff ? { handOff } : {}),
+    };
     /** A restore handed to a job answers 202; one that finished a job lets the job go, whatever its end. */
     const answer = async (load: () => Promise<Record<string, unknown> | { job: StoreMoveJobRecord }>) => {
       try {
@@ -12621,11 +12870,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       pagedStores?: readonly RestoreStore[];
       /** The stores already staged at the scope by a job (D-69, #2854): committed here, not moved again. */
       staged?: readonly MovedStore[];
+      /** With `staged`: the bindings the job staged without the reserved settings table (D-100). */
+      stagedSettingsDropped?: readonly string[];
       /**
        * Where a store move past one request's budget goes on (#2854). Without it such a move refuses.
-       * With it, the stages made so far and the plan go to the job, and this answers `{ job }`.
+       * With it, the stages made so far and the plan go to the job, with the bindings the move stages
+       * without the reserved settings table (D-100) for the job to go on alike, and this answers `{ job }`.
        */
-      handOff?: (place: StorePlace, plan: StoreMovePlan) => Promise<StoreMoveJobRecord>;
+      handOff?: (place: StorePlace, plan: StoreMovePlan, settingsDropped: readonly string[]) => Promise<StoreMoveJobRecord>;
     },
   ): Promise<Record<string, unknown> | { job: StoreMoveJobRecord }> => {
     const actor = c.get('actor');
@@ -12654,7 +12906,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // With a route to the stores, an inline store moves as a paged one does; without one the host carries it.
     const stores = platform ? [...inlineStoreSources(header.stores), ...pagedStores] : [];
-    const sources = new Map(stores.map((store) => [store.binding, store.source]));
+    // D-100: a store whose running release has no settings fact takes the data without the reserved
+    // settings table. Judged before the first page, so every chain stages the same tables; a job goes
+    // on with the same judgement, and the call that commits its stages takes it from the job.
+    const settingsDropped = input.staged ? [...(input.stagedSettingsDropped ?? [])] : await settingsDroppedOf(c, stores);
+    const sources = new Map(stores.map((store) => [store.binding, settingsDropped.includes(store.binding) ? withoutStoreSettings(store.source) : store.source]));
     const storeEnds = platform && restoreEnds(platform.caller, platform.place, (binding) => sources.get(binding)!);
     if (input.staged && !platform) {
       throw new ControlPlaneError(409, `scope ${scopeId}'s stores were staged for this restore, and it has no route to its stores to commit them`);
@@ -12668,7 +12924,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const step = await moveStoresOrHandOff(storeEnds, declared, options.storeMoveBudget);
         if ('plan' in step) {
           // Nothing is loaded or committed yet: the scope's load and the commits wait for the job.
-          const job = await input.handOff(platform.place, step.plan).catch(async (e: unknown) => {
+          const job = await input.handOff(platform.place, step.plan, settingsDropped).catch(async (e: unknown) => {
             await discardMoves(storeEnds, movesOf(step.plan));
             throw e;
           });
@@ -12679,13 +12935,27 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         movedStores = await moveStores(storeEnds, declared, `the backup's stores for scope ${scopeId}`, options.storeMoveBudget);
       }
     }
+    // D-100: a rollout or a rollback while the stores were staged may have moved a store that kept the
+    // settings table to a release that records no settings fact. Judged again before anything is
+    // loaded or committed, and the stages are discarded then.
+    if (storeEnds && movedStores.length > 0) {
+      const changed = await settingsDroppedOf(c, stores.filter((store) => !settingsDropped.includes(store.binding)));
+      if (changed.length > 0) {
+        await discardMoves(storeEnds, movedStores);
+        throw new ControlPlaneError(409, `the store's release changed while the restore ran (${changed.join(', ')}); restore again`);
+      }
+    }
     let staged: Awaited<ReturnType<NonNullable<typeof input.stage>>> | undefined;
     let committing = false;
     try {
       staged = input.stage && vertical ? await input.stage(vertical) : undefined;
       const tables = staged?.tables ?? input.tables;
       const landing = { ...header, tables, stores: platform ? [] : header.stores };
-      const hostReplay = await c.var.host.restoreScope(actor, tenantId, scopeId, landing, sourceHint ? { sourceScopeId: sourceHint } : undefined);
+      const hostOptions = {
+        ...(sourceHint ? { sourceScopeId: sourceHint } : {}),
+        ...(settingsDropped.length > 0 ? { settingsDropped } : {}),
+      };
+      const hostReplay = await c.var.host.restoreScope(actor, tenantId, scopeId, landing, Object.keys(hostOptions).length > 0 ? hostOptions : undefined);
       // #1742: the recorded OFF positions ride the restore, so the deployment switches them
       // off in the replay's own event — its own sweeper cannot land in between.
       const restored = vertical
@@ -12723,6 +12993,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #2820: what the deployment serving the scope did with the dump's own indexes and triggers.
         ...(restored ? { moduleObjects: restored.moduleObjects } : {}),
         ...storeReplayFields(replays),
+        // D-100: the stores staged without the reserved settings table, as the audit row records them.
+        ...(settingsDropped.length > 0 ? { settingsDropped } : {}),
       };
     } catch (e) {
       // A stage the refused load left at the deployment goes now rather than waiting for a wipe,
@@ -12731,6 +13003,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (storeEnds && !committing) await discardMoves(storeEnds, movedStores);
       throw e;
     }
+  };
+
+  /**
+   * The bindings of `stores` whose driver's running release records no settings fact (D-100,
+   * `runningStoreSettingsOf`): a restore stages them without the reserved settings table. One read
+   * per driver.
+   */
+  const settingsDroppedOf = async (c: ReqCtx, stores: readonly RestoreStore[]): Promise<string[]> => {
+    const facts = new Map<string, readonly string[] | null>();
+    for (const { driver } of stores) {
+      if (!facts.has(driver)) facts.set(driver, await runningStoreSettingsOf(c.var.admin, c.get('actor'), driver));
+    }
+    return stores.filter((store) => facts.get(store.driver) === null).map((store) => store.binding);
   };
 
   /** A dump's inline stores as restore sources, each cut at its driver's page size (D-69). */
@@ -14098,6 +14383,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       );
       if (foreignKey) return refuseStatus(c, 422, foreignKey);
     }
+    // D-102: the registered settings are what an install form and an app's Environment tab offer, so a
+    // declared default is held to the catalog here as on every route that records a version.
+    const modelDefault = modelDefaultRefusal(input.envSpec, Date.now());
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
     await c.var.admin.registerVertical(c.get('actor'), input);
     // Idempotent on the slug (a conflicting re-register throws below the seam), so
     // read back rather than echo the request.
@@ -14229,6 +14518,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
       const scopeTypeProblems = pushedScopeTypeProblems(checked.data);
       if (scopeTypeProblems.length > 0) return refuseManifest({ path: ['registry', 'scopeTypes'], message: scopeTypeProblems.join('; ') });
+      // D-102: a model setting's declared default is a model the catalog lists for its purpose.
+      const modelDefault = modelDefaultRefusal(checked.data.envSpec, Date.now());
+      if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
       scopeStores = checked.data.scopeStores;
       sentRegistry = (raw as { registry?: unknown }).registry;
       const broken = await boundUseRefusal(c, slug, input.manifestJson);
@@ -14457,16 +14749,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const slug = c.req.param('slug');
     const id = c.req.param('id');
     const body = await readJsonBody(c, admitVersionBody);
+    // Read once, by id as the admission itself is, and every check below is judged on the app the
+    // version belongs to, whatever the path names.
+    const version = await c.var.admin.getVersion(c.get('actor'), id);
+    if (!version) return refuse(c, 'not_found', `unknown version ${id}`);
     if (body.review) {
-      const of = await c.var.admin.getVersion(c.get('actor'), id);
-      if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
-      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
+      await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, version.verticalSlug, id, body.review);
     }
-    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
-    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
-    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
-    const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
+    // #3612: with the switch on, a listed app's version is admitted only on stored bytes.
+    const undigested = await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
     if (undigested) throw undigested;
+    // D-102: the catalog may have stopped listing a default since the push recorded this version. The
+    // stored manifest is read leniently, setting by setting, so no setting escapes the check.
+    const stored = storedModelSettings(await c.var.admin.versionManifest(c.get('actor'), version.verticalSlug, id));
+    const modelDefault = stored.ok ? modelDefaultRefusal(stored.envSpec, Date.now()) : stored.refusal;
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
     await c.var.admin.admitVersion(c.get('actor'), id, body.review ? { review: body.review } : undefined);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
@@ -16588,6 +16885,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #2993 part 4: the declared scope types hold together, and each type's stores are declared ones.
     const scopeTypeProblems = pushedScopeTypeProblems(manifest);
     if (scopeTypeProblems.length > 0) return refuse(c, 'validation_failed', `manifest registry.scopeTypes: ${scopeTypeProblems.join('; ')}`);
+    // D-102: a model setting's declared default is a model the catalog lists for its purpose.
+    const modelDefault = modelDefaultRefusal(manifest.envSpec, Date.now());
+    if (modelDefault) return refuse(c, 'validation_failed', modelDefault);
 
     // §4 sandbox contract, before anything reaches the namespace.
     assertSandboxContract(manifest, options.storeDrivers);
@@ -21655,12 +21955,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     foundation: z.number().int().min(0).optional(),
     className: approvalClassName,
     operations: z.array(approvalOperation).max(256),
+    // D-100: the settings namespaces the release takes, a set. Left out by a release that implements
+    // neither settings operation nor the table; `[]` for one that implements them and takes none.
+    // Fixed at the first approval of the bytes, like the catalog.
+    settings: z.array(storeSettingsNamespace).max(STORE_SETTINGS_MAX_NAMESPACES)
+      .refine((names) => new Set(names).size === names.length, { message: 'a settings namespace is named once' })
+      .optional(),
   }).strict();
   const revokeBody = z.object({ reason: auditText, emergency: z.boolean().optional() }).strict();
   const approvalPathParts = new Set([
     'reason', 'sourceReferences', 'repository', 'commit', 'isolationReview', 'separateScriptPerTenant',
     'noOutboundAccess', 'envelopeVerifiedOutsideDriver', 'envelopeChecked', 'reservedOperationsChecked',
-    'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'emergency',
+    'noModuleStateChecked', 'met', 'checked', 'evidence', 'schema', 'foundation', 'className', 'operations', 'settings', 'emergency',
     'egressLimitedToDeclaredHosts', 'credentialBehindRelay', 'resourceLimitsEnforced',
   ]);
   const issueCodes: Record<string, string> = {

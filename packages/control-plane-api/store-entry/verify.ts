@@ -6,6 +6,8 @@
  * It reads the script name and both audiences' key lists from the env the upload bound, and
  * runs contracts' `verifyScopeStoreCall`: RFC scope-stores §10.3 checks 1–4, in that function's
  * fixed order. The object binding (check 5) needs the object's id, so each entry makes it itself.
+ * The module also carries what else both entries share: the fence (`fence.ts`, D-71) and the
+ * capabilities the driver is handed (`capabilities.ts`, D-99).
  */
 import {
   SCOPE_STORE_ACTOR_HEADER,
@@ -21,6 +23,7 @@ import {
 import { STORE_CALLER_KEYS_VAR, STORE_PLATFORM_KEYS_VAR, STORE_SCRIPT_VAR } from './names.js';
 
 export { storeFenceWipeBody, storeObjectFence } from './fence.js';
+export { storeCapabilities } from './capabilities.js';
 
 /**
  * A call the entry refuses: answer `status` with `message`. The entry's own refusals are plain text,

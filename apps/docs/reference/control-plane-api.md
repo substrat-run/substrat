@@ -142,7 +142,18 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   and still applies, and it is taken back through the tenant's role assignments.
 - **Apps** — `/verticals` (+ `versions`, `versions/:id/admit`|`reject`, `channels`,
   `channels/:c/promote`, `deploy`, `instances`, `listing`, `publish-request`,
-  `install-block`): the registry, admission, promotion, and the deploy path. A staff or
+  `install-block`): the registry, admission, promotion, and the deploy path. Every route that
+  records a version (`deploy`, the builder's hand-over of an accepted build's release, and
+  `versions`) and `versions/:id/admit` check the version's model settings (`kind: 'model'`,
+  D-102): a declared `default` must be a model the catalog lists for the setting's `purpose`
+  (`chat` where none is named), a deprecated chat model or a replaced embedding model before its
+  sunset included. A push or an admit that declares one the catalog does not list is refused as
+  `400 validation_failed` before any upload or version record (a build's minutes are recorded
+  before), naming each refused setting, its default and its purpose, then the ids the catalog
+  offers for each purpose; a setting that names no `purpose` is a chat setting. The control plane
+  is the only place this runs, since the CLI may not depend on the catalog.
+  A version is never judged again after it is recorded, except when it is admitted; listing,
+  reading, promoting and serving run no check. A staff or
   service caller may narrow `GET /verticals` to one tenant's slice — `?ownerTenant=<id>` for
   what it owns, `?visibleTo=<id>` to add the published tier, which is what its install
   catalog shows; both only narrow, and both are ignored for a builder session, whose list is
@@ -178,6 +189,40 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   own directory binds to the person there. For a child scope it looks at the parent too, since the
   parent's sign-in is the one the child's store calls are made under. An app that cannot say (a deployment pushed before the
   lookup existed) answers `503` before anything is erased; naming the sign-ins skips the lookup.
+- **A store's settings** (D-100) — `GET /tenants/:t/scopes/:s/stores/:binding/settings` lists every
+  namespace the store's release takes, each with its document, revision and the driver's `status`
+  (one call per store), `GET …/settings/:namespace` reads one, and `PUT …/settings/:namespace` with
+  `{ document, ifRevision }` writes one as a compare-and-set. A team's own credential and staff reach
+  them; a builder does not. The binding must be one the version the scope runs declares, and the
+  namespace one the store's release takes, or nothing is sent (`404`, `storeCode: settings_unknown`
+  for the namespace); a document the platform's own rules refuse is `422` before it is signed. A plane
+  with no route to its scope stores answers `501`, and one whose caller cannot sign (no route, no
+  usable key) `503`, both with nothing sent. A conflict answers `409` with the `revision` stored now, a
+  document the driver will not take `422` with its sentence, a fenced store `410`, and any other
+  refusal of the driver's `422` with its `storeCode`. Every write the plane signs leaves one
+  `setStoreSettings` admin row with its outcome and the document's length, never the document; a
+  write it refused before signing, and a read, leave none. A write whose row the log would not keep
+  (a binding longer than 64 characters) is refused `422` before it is signed. When the row cannot be
+  written after two tries, the write answers `500` and the row's fields go on a staff ops-failure row.
+- **An app's daily model budget** (D-101) — `GET /tenants/:t/apps/:app/model-budget` answers
+  `{ bytesPerDay, standing, raise, default }`: the figure in force, the standing figure, a raise with
+  its `until`, each in bytes a day, and the deployment's default. `bytesPerDay: null` means the
+  default holds. The control plane reads `default` from its `MODEL_GATE_DAILY_BYTES` by the rule the
+  model exit applies to its own variable of that name (contracts' `modelGateDailyBytes`, 4 GB when
+  unset), so a deployment sets both. `PUT` with `{ bytesPerDay, until }` raises the figure until a time
+  in the future at most 7 days ahead, and replaces any raise in force; a later or past `until` is
+  refused `422` with a sentence naming the latest allowed. `{ bytesPerDay: null }` ends the raise now.
+  `until: null` sets the standing figure and `{ bytesPerDay: null, until: null }` clears it, so the
+  default holds again; both are for staff only, and a team's credential sending either is refused
+  `403`. `bytesPerDay` is a positive whole number, with no cap of its own. `PUT` answers what `GET`
+  does. The app is named by its slug (encoded when namespaced) and must be one the team
+  runs, which means it has a scope that is provisioning, active or suspended; any other app answers
+  `404`. A team's own credential and staff reach these routes; a builder does not. Each `PUT` that
+  changes something leaves one `setModelBudget` admin row, with the app in its `vertical` field, the
+  budget before and after, and the person the credential acts for; a clear of what is not set leaves
+  none. A raise that has ended reads as gone, and is cleared the next time
+  its row is read or written; each read is on the access log. The model exit reads the figure and keeps it for at most five minutes,
+  and never past the raise's end.
 - **Email permission** — `GET /verticals/:slug/email-sender` reads `{ slug, emailSender }`;
   `POST` with `{ granted: boolean }` enables or disables transactional mail for every
   installation of the app. The owning team's dashboard manages this under

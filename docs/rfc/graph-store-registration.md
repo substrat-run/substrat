@@ -78,10 +78,18 @@ from the vertical catalog. The platform's `RESERVED_STORE_OPERATIONS`, including
 bytes at every rollout. Since D-69 they are `substrat.export-page`,
 `substrat.stage-page`, `substrat.commit-stage`, `substrat.discard-stage`, `substrat.size`,
 `substrat.wipe`, `substrat.erase` and `substrat.selfcheck` (#2814): a dump moves in pages, and `substrat.export` and
-`substrat.import` are gone. A deletion's `substrat.fence` (D-71) is not on that list: the store entry
+`substrat.import` are gone. Since D-100 the list also names `substrat.read-settings` and
+`substrat.write-settings`, which every driver answers, with 404 `settings_unknown` for a namespace it does
+not take. The canary asks them only of a release whose approval records a settings fact: one approved
+before D-100, or taking no namespace, is sent neither. A deletion's `substrat.fence` (D-71) is not on that list: the store entry
 answers it and hands the driver a plain `substrat.wipe`, so the driver needs no change, and its wipe may
 `deleteAll()`. The tombstone the entry keeps is in the object's own storage, under
 `_substrat_store_fence`, which a driver release leaves alone: the review holds that, not the entry (#2830).
+Beside it, where the script carries a capability (D-99), the entry keeps `_substrat_store_name`, the
+name it verified the object against, and writes it back on each call it admits; a driver leaves that
+key alone too.
+The registration may also declare `capabilities` (D-99): `embeddings` gives the driver `EMBED`, over the
+model gate. The graph registration declares none yet.
 The registration also declares `dumpPageMaxBytes`, the largest
 serialized page of a dump the driver takes or gives in one call. For graph it is 900 000, under
 the driver's 1 MB limit on a request with room for the envelope around a page.

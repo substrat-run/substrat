@@ -106,7 +106,7 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
       authenticateTenantService: tenantTokenAuth(SECRET, service),
       tenantTokenSecret: SECRET,
       platformHostnameDomain: 'substrat.test',
-      selectableModel: (id) => id === 'listed-model',
+      selectableModel: (id, purpose) => id === (purpose === 'embeddings' ? 'listed-embedding' : 'listed-model'),
       verticals: { [TODO]: deployment, 'acme/people': deployment } as never,
     });
     app = makeApi({ allowed });
@@ -198,6 +198,23 @@ describe('an install and an update from a person’s CLI sign-in (#4599)', () =>
     expect(res.status).toBe(status);
     expect(((await res.json()) as { detail: string }).detail).toMatch(detail);
     expect(provisioned).toEqual([]);
+  });
+
+  it.each([
+    ['an embedding setting', 'EMBEDDING_MODEL', 'listed-model', /EMBEDDING_MODEL must be a listed embedding model/],
+    ['a chat setting', 'CHAT_MODEL', 'listed-embedding', /CHAT_MODEL must be a listed chat model/],
+  ])('refuses %s holding a model of the other purpose before the directory write (D-102)', async (_setting, key, value, detail) => {
+    const envSpec = [
+      ...SETTINGS,
+      { key: 'CHAT_MODEL', description: 'the chat model', kind: 'model' },
+      { key: 'EMBEDDING_MODEL', description: 'the embedding model', kind: 'model', purpose: 'embeddings' },
+    ];
+    await host.admin.promoteVersion(staff, TODO, 'prod', await publish(TODO, { envSpec }));
+    const directory = vi.spyOn(TenantPlane.prototype, 'provisionScope');
+    const res = await install({ vertical: TODO, config: { GREETING: 'hello', [key]: value } });
+    expect(res.status).toBe(400);
+    expect((await res.json() as { detail: string }).detail).toMatch(detail);
+    expect(directory).not.toHaveBeenCalled();
   });
 
   it.each(['blocked', 'supplied issuer', 'default issuer'])('refuses %s before the directory write', async (reason) => {

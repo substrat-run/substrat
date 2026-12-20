@@ -43,6 +43,41 @@ export const STORE_CLASS_PLACEHOLDER = '__SUBSTRAT_STORE_CLASS__';
  */
 export const STORE_FENCE_KEY = '_substrat_store_fence';
 
+/**
+ * The storage key of the name the entry verified the object against (K-52's check 5), the entry's
+ * and never a driver's (D-99). Written only where the script carries a capability, and again by each
+ * call the entry admits when it differs (a driver's wipe takes it), so an alarm on a fresh instance
+ * can bind the capability to that name again. The entry trusts it only after checking
+ * that the object's id is the id of that name, so a driver that rewrites it binds nothing.
+ */
+export const STORE_NAME_KEY = '_substrat_store_name';
+
+/**
+ * The binding the upload gives the entry for the model gate (D-101, D-99), with the app and the
+ * driver in its props. Contracts' `STORE_MODELS_BINDING`, here so the entry's bundle needs nothing
+ * from contracts; `test/store-entry.test.ts` holds the two equal. In the reserved space, so the
+ * driver's env never carries it.
+ */
+export const STORE_MODELS_BINDING = 'SUBSTRAT_STORE_MODELS';
+
+/** The name the `embeddings` capability has in the driver's env (D-99): an object the entry built. */
+export const STORE_EMBED_BINDING = 'EMBED';
+
+/**
+ * Every name a capability has in the driver's env (D-99). A driver bundle may declare a binding by
+ * none of them, so its own binding cannot shadow the platform's.
+ */
+export const STORE_CAPABILITY_BINDINGS = [STORE_EMBED_BINDING];
+
+/**
+ * The limits of one embedding call, as contracts' `embedRequest` sets them (`EMBED_MAX_TEXTS`,
+ * `EMBED_MAX_TEXT_BYTES`, `EMBED_MODEL_ID_MAX`, `EMBED_MODEL_ID_PATTERN`'s source). `EMBED` checks
+ * them before it copies a driver's texts or sends them, so a call too large to send is refused as the
+ * driver's (`400 bad-request`), never answered as a gate it could not reach. Here so the entry's
+ * bundle needs nothing from contracts; `test/store-entry.test.ts` holds them equal.
+ */
+export const STORE_EMBED_LIMITS = { texts: 100, textBytes: 32 * 1024, modelIdLength: 200, modelIdPattern: '^[a-z][a-z0-9-]*:\\S+$' };
+
 /** The object class the entry addresses, and the SQLite class the upload migrates. Reserved. */
 export const STORE_OBJECT_CLASS = 'SubstratStoreObject';
 

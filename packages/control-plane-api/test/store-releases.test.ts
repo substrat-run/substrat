@@ -10,6 +10,13 @@ import { manualClock, ulid, type ManualClock } from '@substrat-run/kernel';
 import {
   platformActorId,
   RESERVED_STORE_OPERATIONS,
+  STORE_SETTINGS_OPERATIONS,
+  STORE_SETTINGS_COLUMNS,
+  STORE_SETTINGS_MAX_NAMESPACES,
+  STORE_SETTINGS_REFUSAL,
+  STORE_SETTINGS_TABLE,
+  StoreError,
+  settingsRevision,
   mergeDumpPages,
   STORE_DRIVER_PLATFORM_REPOSITORY,
   STORE_CANARY_FIXTURE_MAX_ROWS,
@@ -209,8 +216,10 @@ describe('the canary runs every reserved operation on a fresh platform object (D
       'substrat.wipe',
       'substrat.export-page',
     ]);
-    // Every reserved operation, the list D-63 names and D-69 amends, is called.
-    expect(new Set(store.calls.map((c) => c.operation))).toEqual(new Set(RESERVED_STORE_OPERATIONS));
+    // Every reserved operation, the list D-63 names and D-69 amends, is called, but the two settings
+    // operations: a release whose approval records no settings fact is sent neither (D-100).
+    const settings: readonly string[] = STORE_SETTINGS_OPERATIONS;
+    expect(new Set(store.calls.map((c) => c.operation))).toEqual(new Set(RESERVED_STORE_OPERATIONS.filter((operation) => !settings.includes(operation))));
     const [name] = new Set(store.calls.map((c) => c.objectName));
     expect(store.calls.every((c) => c.scriptName === 'substrat-store-graph--canary')).toBe(true);
     const [tenant, vertical, scope, binding] = name!.split('/');
@@ -409,6 +418,281 @@ describe('the canary runs every reserved operation on a fresh platform object (D
   });
 });
 
+/** The reserved table a release with a settings fact carries in every chain (D-100), empty. */
+const SETTINGS_HEADING = {
+  name: STORE_SETTINGS_TABLE,
+  ddl: `CREATE TABLE ${STORE_SETTINGS_TABLE} (namespace TEXT PRIMARY KEY, document TEXT NOT NULL)`,
+  columns: [...STORE_SETTINGS_COLUMNS],
+  rows: [] as unknown[][],
+};
+/** The release's own canary document for each namespace its approval records. */
+const DOCUMENTS: Record<string, string> = { cap: '{ "ok": true, "rows": 10 }', index: '{ "ok": true, "start": "é" }' };
+const encodeFixture = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const SETTINGS_FIXTURE_BYTES = encodeFixture({ ...FIXTURE, settings: DOCUMENTS });
+
+/** What a driver answers for a namespace it does not take, as the platform's caller hands it on: the store's error as the cause. */
+const settingsUnknown = () =>
+  new ControlPlaneError(404, 'scope store answered 404 (settings_unknown)', undefined, { cause: new StoreError({ ...STORE_SETTINGS_REFUSAL.unknown }) });
+
+/**
+ * A driver that takes the namespaces `taken` (D-100) over `canaryStore`: every chain carries
+ * `_substrat_settings`, a commit keeps the table with the stage's rows, a wipe empties it, and the two
+ * settings operations read and write its rows. `fail` rewrites an answer, or throws, by operation.
+ * `commit` breaks the commit: it leaves the documents as they were (`ignores-settings`), keeps them
+ * when the stage holds none (`keeps-absent`), or drops them whatever the stage holds (`drops-settings`).
+ */
+function settingsCanaryStore(
+  taken: readonly string[],
+  fail: Partial<Record<ReservedStoreOperation, (answer: unknown, input: unknown) => unknown>> = {},
+  commit?: 'ignores-settings' | 'keeps-absent' | 'drops-settings',
+) {
+  const inner = canaryStore({}, ['increment', 'read']);
+  type Table = { name: string; rows: unknown[][] };
+  const held = (objectName: string): Table[] => {
+    const tables = (inner.tables.get(objectName) ?? [{ ...FIXTURE.tables[0]!, rows: [] }]) as Table[];
+    if (!tables.some((t) => t.name === STORE_SETTINGS_TABLE)) tables.push({ ...SETTINGS_HEADING, rows: [] });
+    inner.tables.set(objectName, tables);
+    return tables;
+  };
+  const documents = (objectName: string) => held(objectName).find((t) => t.name === STORE_SETTINGS_TABLE)!.rows as [string, string][];
+  const call: CanaryCall = async (target, operation, input) => {
+    held(target.objectName);
+    let answer: unknown;
+    if (operation === 'substrat.read-settings' || operation === 'substrat.write-settings') {
+      inner.calls.push({ ...target, operation, input });
+      const { namespace, document } = input as { namespace: string; document?: string | null };
+      if (!taken.includes(namespace)) answer = settingsUnknown();
+      else if (operation === 'substrat.read-settings') {
+        const stored = documents(target.objectName).find(([name]) => name === namespace)?.[1] ?? null;
+        answer = { document: stored, revision: stored === null ? null : await settingsRevision(stored) };
+      } else {
+        const rows = documents(target.objectName);
+        rows.splice(0, rows.length, ...rows.filter(([name]) => name !== namespace), [namespace, document!]);
+        answer = { revision: await settingsRevision(document!), changed: true };
+      }
+    } else {
+      const before = [...documents(target.objectName)];
+      answer = await inner.call(target, operation, input);
+      if (operation === 'substrat.selfcheck') answer = { ...(answer as object), settings: [...taken] };
+      // A commit replaces the documents with the stage's, and the table stays in every chain.
+      held(target.objectName);
+      if (operation === 'substrat.commit-stage' && commit) {
+        const rows = documents(target.objectName);
+        if (commit === 'drops-settings') rows.length = 0;
+        else if (commit === 'ignores-settings' || rows.length === 0) rows.splice(0, rows.length, ...before);
+      }
+    }
+    const override = fail[operation];
+    const given = override ? override(answer, input) : answer;
+    if (given instanceof Error) throw given;
+    return given;
+  };
+  return { call, calls: inner.calls, tables: inner.tables };
+}
+
+describe('the canary holds a release with a settings fact to both settings operations and the reserved table (D-100)', () => {
+  const canary = (call: CanaryCall, over: Partial<Parameters<typeof canaryStoreRelease>[0]> = {}) =>
+    canaryStoreRelease({ call, scriptName: 's', fixture: SETTINGS_FIXTURE_BYTES, operations: ['read', 'increment'], settings: ['index', 'cap'], ...over });
+  const fails = async (store: { call: CanaryCall }, pattern: RegExp, over: Partial<Parameters<typeof canaryStoreRelease>[0]> = {}) =>
+    expect(await refusal(canary(store.call, over)), String(pattern)).toMatchObject({ status: 502, message: expect.stringMatching(pattern) });
+
+  it('calls every reserved operation, the two settings operations in their places, and ends with no document', async () => {
+    const store = settingsCanaryStore(['cap', 'index']);
+    await canary(store.call);
+    const seen = store.calls.map((c) => {
+      const { namespace, document } = (c.input ?? {}) as { namespace?: string; document?: string };
+      return namespace ? `${c.operation} ${namespace}${document === undefined ? '' : ' written'}` : c.operation;
+    });
+    expect(seen).toEqual([
+      'substrat.size',
+      'substrat.export-page',
+      'substrat.export-page',
+      // The fresh object holds no document, and a namespace no release takes is refused.
+      'substrat.read-settings cap',
+      'substrat.read-settings index',
+      'substrat.read-settings substrat-canary-none',
+      // On the object holding only them: the release's own documents, written and read back, then its export.
+      'substrat.write-settings cap written',
+      'substrat.write-settings index written',
+      'substrat.read-settings cap',
+      'substrat.read-settings index',
+      'substrat.export-page',
+      'substrat.export-page',
+      // A stage without them leaves none.
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.commit-stage',
+      'substrat.read-settings cap',
+      'substrat.read-settings index',
+      // The export, staged and committed, brings them back.
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.commit-stage',
+      'substrat.read-settings cap',
+      'substrat.read-settings index',
+      // The wipe removes them.
+      'substrat.wipe',
+      'substrat.read-settings cap',
+      'substrat.read-settings index',
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.commit-stage',
+      'substrat.export-page',
+      'substrat.export-page',
+      'substrat.stage-page',
+      'substrat.stage-page',
+      'substrat.discard-stage',
+      'substrat.selfcheck',
+      'substrat.erase',
+      'substrat.wipe',
+      'substrat.export-page',
+      'substrat.export-page',
+    ]);
+    // Every reserved operation, the two settings operations included, for a release that records a settings fact.
+    expect(new Set(store.calls.map((c) => c.operation))).toEqual(new Set(RESERVED_STORE_OPERATIONS));
+    // The release's own documents, byte for byte, as first writes.
+    expect(store.calls.filter((c) => c.operation === 'substrat.write-settings').map((c) => c.input)).toEqual([
+      { namespace: 'cap', document: DOCUMENTS.cap, ifRevision: null },
+      { namespace: 'index', document: DOCUMENTS.index, ifRevision: null },
+    ]);
+    // The first stage holds the table with no rows; the second, its export, the two documents and nothing else.
+    const commits = store.calls.flatMap((c, i) => (c.operation === 'substrat.commit-stage' ? [i] : []));
+    const stagedBefore = (from: number, to: number) => store.calls.slice(from, to)
+      .filter((c) => c.operation === 'substrat.stage-page')
+      .flatMap((c) => (c.input as { tables: { name: string; rows: unknown[] }[] }).tables);
+    const without = stagedBefore(0, commits[0]!);
+    expect(without.some((t) => t.name === STORE_SETTINGS_TABLE)).toBe(true);
+    expect(without.flatMap((t) => t.rows)).toEqual([]);
+    const reloaded = stagedBefore(commits[0]! + 1, commits[1]!);
+    expect(reloaded.filter((t) => t.name === STORE_SETTINGS_TABLE).flatMap((t) => t.rows)).toEqual([['cap', DOCUMENTS.cap], ['index', DOCUMENTS.index]]);
+    expect(reloaded.filter((t) => t.name !== STORE_SETTINGS_TABLE).flatMap((t) => t.rows)).toEqual([]);
+  });
+
+  it('refuses a commit that ignores the settings table, keeps documents its stage does not hold, or drops those it does', async () => {
+    const afterEmpty = /answered a document for 'cap' after a commit of a stage that held no _substrat_settings rows/;
+    await fails(settingsCanaryStore(['cap', 'index'], {}, 'ignores-settings'), afterEmpty);
+    await fails(settingsCanaryStore(['cap', 'index'], {}, 'keeps-absent'), afterEmpty);
+    await fails(settingsCanaryStore(['cap', 'index'], {}, 'drops-settings'), /did not answer the document written for 'cap' byte for byte after its own export was committed/);
+  });
+
+  it('with an empty settings fact, asks the unknown namespace and holds the table, and writes nothing', async () => {
+    const store = settingsCanaryStore([]);
+    await canary(store.call, { settings: [], fixture: FIXTURE_BYTES });
+    const settings = store.calls.filter((c) => c.operation === 'substrat.read-settings' || c.operation === 'substrat.write-settings');
+    expect(settings.map((c) => [c.operation, c.input])).toEqual([['substrat.read-settings', { namespace: 'substrat-canary-none' }]]);
+  });
+
+  it('asks for the unknown namespace under a label the approval does not record', async () => {
+    const store = settingsCanaryStore(['substrat-canary-none']);
+    await canary(store.call, {
+      settings: ['substrat-canary-none'],
+      fixture: encodeFixture({ ...FIXTURE, settings: { 'substrat-canary-none': '{ "ok": true }' } }),
+    });
+    expect(store.calls.filter((c) => c.operation === 'substrat.read-settings').map((c) => (c.input as { namespace: string }).namespace)).toContain('substrat-canary-none-1');
+  });
+
+  it('refuses a selfcheck that takes another set of namespaces, or names none', async () => {
+    for (const [settings, pattern] of [
+      [['index'], /takes settings \[index\], and the approval records \[cap, index\]/],
+      [['cap', 'index', 'other'], /takes settings \[cap, index, other\], and the approval records \[cap, index\]/],
+      [undefined, /takes settings none, and the approval records \[cap, index\]/],
+    ] as const) {
+      await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.selfcheck': (a) => ({ ...(a as object), settings }) }), pattern);
+    }
+  });
+
+  it('refuses a chain without the reserved table, with other columns, or with another reserved table, in any chain', async () => {
+    const page = (rewrite: (tables: { name: string; columns?: string[] }[]) => unknown[]) => (a: unknown) => {
+      const answer = a as { tables: { name: string; columns?: string[] }[] };
+      return { ...answer, tables: rewrite(answer.tables) };
+    };
+    const cases: [ReturnType<typeof page>, RegExp][] = [
+      [page((tables) => tables.filter((t) => t.name !== STORE_SETTINGS_TABLE)), /holds no _substrat_settings table/],
+      [page((tables) => tables.map((t) => (t.name === STORE_SETTINGS_TABLE ? { ...t, columns: ['namespace', 'body'] } : t))), /columns \[namespace, body\], not \[namespace, document\]/],
+      [page((tables) => [...tables, { name: '_substrat_other', ddl: 'x', columns: ['id'], rows: [] }]), /reserved table _substrat_other/],
+    ];
+    for (const [rewrite, pattern] of cases) {
+      // On the first chain, and only on the last one: every chain is held.
+      await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': rewrite }), pattern);
+      let pages = 0;
+      await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': (a) => (++pages >= 7 ? rewrite(a) : a) }), pattern);
+    }
+  });
+
+  it('refuses a fresh object that holds a document, and a namespace no release takes answered or refused otherwise', async () => {
+    const reads = (rewrite: (answer: unknown, input: unknown) => unknown) => ({ 'substrat.read-settings': rewrite });
+    await fails(settingsCanaryStore(['cap', 'index'], reads((a, i) => ((i as { namespace: string }).namespace === 'cap' ? { document: '{}', revision: sha('d') } : a))), /answered a document for 'cap' on a fresh object/);
+    await fails(settingsCanaryStore(['cap', 'index'], reads((a, i) => ((i as { namespace: string }).namespace === 'substrat-canary-none' ? { document: null, revision: null } : a))), /answered 'substrat-canary-none', a namespace no release takes, rather than settings_unknown/);
+    await fails(settingsCanaryStore(['cap', 'index'], reads((a, i) => ((i as { namespace: string }).namespace === 'substrat-canary-none' ? new ControlPlaneError(503, 'unavailable') : a))), /read-settings failed \(unavailable\)/);
+    // A 404 that is not the store's settings_unknown is a failure too.
+    await fails(settingsCanaryStore(['cap', 'index'], reads((a, i) => ((i as { namespace: string }).namespace === 'substrat-canary-none' ? new ControlPlaneError(404, 'not found') : a))), /read-settings failed/);
+  });
+
+  it('refuses a write it does not store, a read-back of other bytes, documents its own export does not carry or its commit does not keep, and a wipe that keeps them', async () => {
+    await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.write-settings': (a) => ({ ...(a as object), changed: false }) }), /did not store the document written for 'cap'/);
+    let reads = 0;
+    const readAt = (n: number, rewrite: (a: unknown) => unknown) => ({ 'substrat.read-settings': (a: unknown) => (++reads === n ? rewrite(a) : a) });
+    // Reads 1 to 3 are the fresh object's and the unknown namespace's; then cap's after its write (4), after
+    // the stage without documents was committed (6), after its own export was committed (8), after the wipe (10).
+    await fails(settingsCanaryStore(['cap', 'index'], readAt(4, () => ({ document: '{"ok":true,"rows":10}', revision: sha('e') }))), /did not answer the document written for 'cap' byte for byte after it was written/);
+    reads = 0;
+    await fails(settingsCanaryStore(['cap', 'index'], readAt(6, () => ({ document: DOCUMENTS.cap, revision: sha('f') }))), /answered a document for 'cap' after a commit of a stage that held no _substrat_settings rows/);
+    reads = 0;
+    await fails(settingsCanaryStore(['cap', 'index'], readAt(8, () => ({ document: null, revision: null }))), /did not answer the document written for 'cap' byte for byte after its own export was committed/);
+    reads = 0;
+    await fails(settingsCanaryStore(['cap', 'index'], readAt(10, () => ({ document: DOCUMENTS.cap, revision: sha('f') }))), /answered a document for 'cap' after its wipe/);
+    // Pages 3 and 4 are the export of the object holding only the documents; 5 and 6 the fixture's round trip.
+    const atPages = (from: number, to: number, rewrite: (t: { name: string; rows: unknown[] }) => object) => {
+      let pages = 0;
+      return (a: unknown) => {
+        const page = a as { tables: { name: string; rows: unknown[] }[] };
+        return ++pages >= from && pages <= to ? { ...page, tables: page.tables.map((t) => (t.name === STORE_SETTINGS_TABLE ? rewrite(t) : t)) } : page;
+      };
+    };
+    await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': atPages(3, 4, (t) => ({ ...t, rows: [] })) }), /exported _substrat_settings rows other than the documents written/);
+    await fails(
+      settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': atPages(3, 4, (t) => ({ ...t, rows: [...t.rows, ['other', '{}']] })) }),
+      /exported _substrat_settings rows other than the documents written/,
+    );
+    // Rows of another table on the object that holds only the documents.
+    let pages = 0;
+    const plantNode = (a: unknown) => {
+      const page = a as { tables: { name: string; rows: unknown[] }[] };
+      return ++pages >= 3 && pages <= 4 ? { ...page, tables: page.tables.map((t) => (t.name === 'nodes' ? { ...t, rows: [[9]] } : t)) } : page;
+    };
+    await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': plantNode }), /exported rows other than settings documents from an object holding only those/);
+    // A fixture round trip that brings settings rows the stage never held.
+    await fails(settingsCanaryStore(['cap', 'index'], { 'substrat.export-page': atPages(5, 6, (t) => ({ ...t, rows: [['cap', '{}']] })) }), /exported _substrat_settings rows after a stage that held none/);
+  });
+
+  it('refuses a fixture that gives no document for a recorded namespace, one the platform would not send, or holds a reserved table, before calling anything', async () => {
+    const cases: [Uint8Array, number, RegExp][] = [
+      [encodeFixture({ ...FIXTURE, settings: { index: DOCUMENTS.index } }), 422, /gives no settings document for 'cap', a namespace the approval records/],
+      [encodeFixture({ ...FIXTURE, settings: { ...DOCUMENTS, cap: '{"a":1,"a":2}' } }), 422, /gives namespace 'cap' a settings document the platform would not send: .*names no key twice/],
+      [encodeFixture({ tables: [...FIXTURE.tables, { ...SETTINGS_HEADING, rows: [['cap', '{}']] }], settings: DOCUMENTS }), 422, /holds the reserved table _substrat_settings/],
+      [encodeFixture({ ...FIXTURE, settings: { Cap: '{}' } }), 422, /is not a store dump/],
+      [encodeFixture({ ...FIXTURE, settings: { ...DOCUMENTS, other: '{}' } }), 422, /gives a settings document for 'other', a namespace the approval does not record/],
+    ];
+    for (const [fixture, status, pattern] of cases) {
+      const store = settingsCanaryStore(['cap', 'index']);
+      expect(await refusal(canary(store.call, { fixture })), String(pattern)).toMatchObject({ status, message: expect.stringMatching(pattern) });
+      expect(store.calls).toEqual([]);
+    }
+    // A fixture with documents for a release whose approval records none, or no settings fact at all.
+    for (const settings of [[], null]) {
+      const store = settingsCanaryStore([]);
+      expect(await refusal(canary(store.call, { settings }))).toMatchObject({ status: 422, message: expect.stringMatching(/gives a settings document for 'cap', a namespace the approval does not record/) });
+      expect(store.calls).toEqual([]);
+    }
+    // A release with no settings fact is not asked for documents, and its fixture may hold none.
+    const store = canaryStore({}, ['increment', 'read']);
+    await canary(store.call, { fixture: FIXTURE_BYTES, settings: null });
+    expect(store.calls.some((c) => c.operation === 'substrat.read-settings' || c.operation === 'substrat.write-settings')).toBe(false);
+  });
+});
+
 /** A fleet of store scripts: which release each vertical's script runs. */
 function fleet() {
   const runs = new Map<string, string>();
@@ -522,6 +806,23 @@ describe('a rollout canaries, then moves every vertical that declared the driver
     expect(await current()).toBe(sha('1'));
     // The hold is released: a push may hold the driver again.
     expect(await host.admin.holdStoreDriver(staff, { driver: 'graph', holder: ulid(), mode: 'shared', ttlMs: 1000 })).toBe(true);
+  });
+
+  it('holds the canary to the settings fact the approval records (D-100)', async () => {
+    await host.admin.recordStoreDriverRelease(staff, { driver: 'graph', sha256: sha('5'), sourceCommit: COMMIT });
+    await host.admin.approveStoreDriverRelease(staff, { driver: 'graph', sha256: sha('5'), ...reviewed(0), operations: ['increment', 'read'], settings: ['index', 'cap'] });
+    const rollout = (call: CanaryCall) => runStoreDriverRollout({
+      admin: host.admin, actor: staff, registration, sha256: sha('5'), action: 'rollout', ensure: fleet().ensure,
+      ensureCanary: async () => ({ scriptName: 'substrat-store-graph--canary', fixture: SETTINGS_FIXTURE_BYTES }),
+      callCanary: call,
+    });
+    // A driver that takes no namespace fails the canary of a release whose approval records two.
+    expect(await refusal(rollout(settingsCanaryStore([]).call))).toMatchObject({ status: 502, message: expect.stringMatching(/canary refused/) });
+    expect(await current()).toBeUndefined();
+    const store = settingsCanaryStore(['cap', 'index']);
+    expect(await rollout(store.call)).toMatchObject({ complete: true, rollout: { state: 'good' } });
+    expect(store.calls.filter((c) => c.operation === 'substrat.write-settings').map((c) => (c.input as { namespace: string }).namespace)).toEqual(['cap', 'index']);
+    expect(await current()).toBe(sha('5'));
   });
 
   it('moves no vertical when the canary fails, and the current release stays', async () => {
@@ -1138,6 +1439,23 @@ describe('the release routes: a person stores, approves and rolls out a release 
     expect(again.status, await again.clone().text()).toBe(201);
     const listed = await call(app, 'GET', '/store-drivers/graph', person);
     expect(((await listed.json()).approvals as unknown[]).length).toBe(2);
+  });
+
+  it('records the settings fact a person approves as a set (D-100), and refuses a namespace named twice, one that is not a label, or too many', async () => {
+    const app = appWith(asPerson);
+    const path = `/store-drivers/graph/releases/${shas[0]}/approvals`;
+    expect((await call(app, 'PUT', '/store-drivers/graph/releases', person, wire(bundle(1)))).status).toBe(201);
+    const tooMany = Array.from({ length: STORE_SETTINGS_MAX_NAMESPACES + 1 }, (_, i) => `n${i}`);
+    for (const settings of [['index', 'index'], ['Index'], 'index', tooMany]) {
+      const refused = await call(app, 'POST', path, person, { ...reviewed(0), settings });
+      expect(refused.status, JSON.stringify(settings)).toBe(422);
+      expect(await refused.text()).toMatch(/settings/);
+    }
+    expect(await host.admin.storeDriverApprovals(person, 'graph')).toEqual([]);
+    const approved = await call(app, 'POST', path, person, { ...reviewed(0), settings: ['index', 'cap'] });
+    expect(approved.status, await approved.clone().text()).toBe(201);
+    expect(((await approved.json()) as { approval: { settings: string[] } }).approval.settings).toEqual(['cap', 'index']);
+    expect((await host.admin.storeDriverApprovals(person, 'graph')).map((a) => a.settings)).toEqual([['cap', 'index']]);
   });
 
   it('refuses approval when the stored release is missing or has a different digest', async () => {
