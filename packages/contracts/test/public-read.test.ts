@@ -48,6 +48,6 @@ describe('a public read (D-86)', () => {
     for (const [status, location] of [[200, '/x'], [304, '/x'], [300, '/x'], [302, null]] as const) {
       expect(publicReadRedirect({ status, location }, from), `${status} ${location}`).toBeNull();
     }
-    expect(publicReadRedirect({ status: 301, location: 'http://[bad' }, from)).toEqual({ refusal: expect.stringMatching(/not one/) });
+    expect(publicReadRedirect({ status: 301, location: 'http://[bad' }, from)).toEqual({ refusal: 'a public read follows a redirect to an address, and its Location is not one' });
   });
 });

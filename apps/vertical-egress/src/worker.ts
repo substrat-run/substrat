@@ -85,6 +85,7 @@ import {
   errorCode,
   isMcpLineHost,
   isPeerCallHost,
+  isPublicReadLineHost,
   isPlatformStoreCode,
   isStoreCallHost,
   storeCallRequest,
@@ -105,6 +106,9 @@ import {
   PUBLIC_READ_MAX_BYTES_CEILING,
   PUBLIC_READ_MAX_REDIRECTS,
   PUBLIC_READ_TIMEOUT_MS,
+  PUBLIC_READ_URL_HEADER,
+  publicReadHttpsRefusal,
+  publicReadLineTarget,
   publicReadRedirect,
   publicReadRefusal,
   RELAY_CALLER_HEADER,
@@ -278,11 +282,18 @@ export interface Env extends InjectionEnv {
    */
   OUTBOUND_POLICY?: OutboundPolicy;
   /**
-   * D-86: `on` admits a public read for a version that declares one. Anything else, or absent: off,
-   * and a host the version did not declare is refused whatever it declares. Off in every environment
-   * until the daily budget per (tenant, app) lands, which the decision ships the worker's half with.
+   * D-86: who may make a public read, beside declaring one. `on`: every app. `apps` (#4880): only the
+   * apps `PUBLIC_READ_APPS` names, over https on every hop. Anything else, or absent: nobody, and a
+   * host the version did not declare is refused whatever it declares.
    */
   PUBLIC_READ?: string;
+  /**
+   * #4880: with `PUBLIC_READ=apps`, the slugs of the apps that may, comma-separated. Compared whole to
+   * the slug the router dispatched, which a script cannot change. Unset or empty names nobody.
+   */
+  PUBLIC_READ_APPS?: string;
+  /** How long one public read may take, when shorter than the platform's limit, which it never extends. */
+  PUBLIC_READ_TIMEOUT_MS?: string;
   /**
    * D-86: the daily budget of public reads, one object per `(tenant, app)` (`PublicReadBudget`).
    * Unbound with `PUBLIC_READ=on`: every public read is refused, never sent unbudgeted.
@@ -530,9 +541,52 @@ async function typedHost(request: Request, hostname: string, policy: OutboundPol
   return passThrough((r) => fetch(r), request, hostname, env);
 }
 
-/** Whether this request is to be judged as a public read (D-86): the switch on, and the version declares one. */
-function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPolicy & { publicRead: { maxBytes: number } } {
-  return env.PUBLIC_READ === 'on' && typeof policy.publicRead?.maxBytes === 'number';
+type PublicReadPolicy = OutboundPolicy & { publicRead: { maxBytes: number } };
+
+/** Whether this dispatch may make a public read (D-86): the switch admits its app, and the version declares one. */
+function publicReadAsked(env: Env, policy: OutboundPolicy | undefined): policy is PublicReadPolicy {
+  if (typeof policy?.publicRead?.maxBytes !== 'number') return false;
+  if (env.PUBLIC_READ === 'on') return true;
+  const apps = (env.PUBLIC_READ_APPS ?? '').split(',').map((a) => a.trim());
+  return env.PUBLIC_READ === 'apps' && !!policy.slug && apps.includes(policy.slug);
+}
+
+/** The time limit of one public read: the platform's, or the shorter one a deployment sets. */
+export function publicReadTimeoutMs(env: Pick<Env, 'PUBLIC_READ_TIMEOUT_MS'>): number {
+  const ms = Number(env.PUBLIC_READ_TIMEOUT_MS);
+  return Number.isSafeInteger(ms) && ms > 0 ? Math.min(ms, PUBLIC_READ_TIMEOUT_MS) : PUBLIC_READ_TIMEOUT_MS;
+}
+
+/**
+ * A request to the public-read line (#4880, contracts' `public-read-line.ts`): the address it names is
+ * read as a public read over https, even where the version declares its host. Metered and refused under
+ * the target's host, and no refusal or line repeats the address itself.
+ */
+async function publicReadLineCall(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const policy = env.OUTBOUND_POLICY;
+  const target = publicReadLineTarget(
+    { method: request.method, hasBody: request.body !== null, target: request.headers.get(PUBLIC_READ_URL_HEADER) },
+    publicReadDomains(env),
+  );
+  const host = 'url' in target ? new URL(target.url).hostname : new URL(request.url).hostname;
+  const refuse = (verdict: 'refused' | 'inert', detail: string) => outboundRefused(env, verdict, host, policy?.slug ?? null, detail);
+  if (policy?.primary === false) {
+    return refuse('inert', 'this scope is a preview or a fork, and those cause no outbound effects: a public read is refused (#2005).');
+  }
+  if (!publicReadAsked(env, policy)) {
+    return refuse('refused', 'this app may not make a public read here: its version declares package.json substrat.publicRead, and the platform enables the app (D-86).');
+  }
+  if ('refusal' in target) return refuse('refused', `this is not a public read: ${target.refusal} (D-86).`);
+  const headers = new Headers(request.headers);
+  // The file as its host stores it, so its length is the one announced, unless the app asks otherwise.
+  if (!headers.has('accept-encoding')) headers.set('accept-encoding', 'identity');
+  return publicRead({ method: request.method, url: target.url, headers }, policy, true, env, ctx);
+}
+
+/** The hosts a public read never reaches: the platform's own domains, and the relay's. */
+function publicReadDomains(env: Env): string[] {
+  const own = relayHost(env);
+  return [...baseDomains(env), ...parsePlatformBaseDomains(env.SUBSTRAT_PLATFORM_DOMAINS), ...(own ? [own] : [])];
 }
 
 /**
@@ -554,17 +608,22 @@ function publicReadAsked(env: Env, policy: OutboundPolicy): policy is OutboundPo
  *
  * Each read is admitted against its `(tenant, app)`'s daily budget first (`admitBudget`), reserving
  * its maximum, and the part it did not carry is given back when the datapoint is written.
+ *
+ * A read that fails before it has an answer is a problem document naming the host alone: the runtime's
+ * error is dropped, because an address can be signed and an uncaught one lands in the logs.
  */
 async function publicRead(
-  request: Request,
-  hostname: string,
-  policy: OutboundPolicy & { publicRead: { maxBytes: number } },
+  request: { readonly method: string; readonly url: string; readonly headers: Headers; readonly body?: ReadableStream | null },
+  policy: PublicReadPolicy,
+  httpsOnly: boolean,
   env: Env,
   ctx?: ExecutionContext,
 ): Promise<Response> {
-  const own = relayHost(env);
-  const domains = [...baseDomains(env), ...(own ? [own] : [])];
-  const why = publicReadRefusal({ method: request.method, url: request.url, hasBody: request.body !== null }, domains);
+  const hostname = new URL(request.url).hostname;
+  const domains = publicReadDomains(env);
+  const judge = (url: string, hasBody: boolean): string | null =>
+    publicReadRefusal({ method: request.method, url, hasBody }, domains) ?? (httpsOnly ? publicReadHttpsRefusal(url) : null);
+  const why = judge(request.url, (request.body ?? null) !== null);
   if (why !== null) {
     return outboundRefused(
       env,
@@ -576,23 +635,32 @@ async function publicRead(
     );
   }
   const headers = new Headers(request.headers);
+  // The platform's own headers go too: an app that forwards its request's would hand them to anybody.
+  for (const h of [...headers.keys()]) if (/^(x-)?substrat-/.test(h)) headers.delete(h);
   for (const h of PUBLIC_READ_DROPPED_REQUEST_HEADERS) headers.delete(h);
   // One time limit for the whole chain: it bounds the read, from its first request to its body's end.
-  const signal = AbortSignal.timeout(PUBLIC_READ_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(publicReadTimeoutMs(env));
   let url = request.url;
   let host = hostname;
   for (let redirects = 0; ; redirects++) {
-    const budget = await admitBudget(host, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env);
+    const budget = await admitBudget(host, policy, Math.min(policy.publicRead.maxBytes, PUBLIC_READ_MAX_BYTES_CEILING), env, ctx);
     if (budget instanceof Response) return budget;
-    const upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+    let upstream: Response;
+    try {
+      upstream = await fetch(url, { method: request.method, headers, redirect: 'manual', signal });
+    } catch {
+      meter(env, host, 'public-read', undefined, 0);
+      await budget.record(0);
+      return publicReadFailed(env, host, policy.slug, signal.aborted);
+    }
     const next = publicReadRedirect({ status: upstream.status, location: upstream.headers.get('location') }, url);
-    if (next === null) return publicReadAnswer(request, upstream, host, policy, budget, env, ctx);
+    if (next === null) return publicReadAnswer(request.method, upstream, host, policy, budget, env);
     // A hop of the chain: its body is never the vertical's, so it carries nothing and is counted as a read of none.
     await upstream.body?.cancel();
     meter(env, host, 'redirect', 'url' in next ? new URL(next.url).hostname : '');
     meter(env, host, 'public-read', undefined, 0);
     // Settled before the next hop is admitted, so the chain never holds its own reservation against itself.
-    await budget.record(0, ctx);
+    await budget.record(0);
     const from = host;
     const refuse = (detail: string) =>
       outboundRefused(env, 'refused', from, policy.slug, `'${from}' answered this public read with a redirect, and it is not followed: ${detail} (D-86).`);
@@ -600,25 +668,64 @@ async function publicRead(
     if (redirects === PUBLIC_READ_MAX_REDIRECTS) {
       return refuse(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects, and this would be one more`);
     }
-    const hop = publicReadRefusal({ method: request.method, url: next.url, hasBody: false }, domains);
+    const hop = judge(next.url, false);
     if (hop !== null) return refuse(`its next hop is not a public read: ${hop}`);
     url = next.url;
     host = new URL(url).hostname;
   }
 }
 
+/** A public read that got no answer: 504 at its time limit, else 502, saying nothing of the address but its host. */
+function publicReadFailed(env: Env, hostname: string, slug: string | null, timedOut: boolean): Response {
+  console.warn(
+    JSON.stringify({ event: 'egress.failed', reason: timedOut ? 'timeout' : 'unreachable', host: hostname, vertical: slug, tenant: env.OUTBOUND_POLICY?.tenant ?? null }),
+  );
+  return problemResponse(
+    problemForStatus(timedOut ? 504 : 502, timedOut ? `'${hostname}' did not answer this public read within its time limit (D-86)` : `'${hostname}' could not be reached for this public read (D-86)`),
+    { [EGRESS_HEADER]: 'failed' },
+    { error: 'public read failed', host: hostname, vertical: slug },
+  );
+}
+
+/** The length a response announces for its body, or null when it names none that can be read. */
+function announcedLength(headers: Headers): number | null {
+  const raw = headers.get('content-length')?.trim() ?? '';
+  return /^\d+$/.test(raw) && Number.isSafeInteger(Number(raw)) ? Number(raw) : null;
+}
+
+/** How much of a body is held at once: one read's buffer. */
+const READ_BYTES = 64 * 1024;
+
+/** A chunk at a time from `body`, into a buffer of `READ_BYTES` where the stream takes one, as workerd's all do. */
+function chunksOf(body: ReadableStream<Uint8Array>) {
+  let byob: ReadableStreamBYOBReader;
+  try {
+    byob = body.getReader({ mode: 'byob' });
+  } catch {
+    const reader = body.getReader();
+    return { read: () => reader.read(), cancel: (reason?: unknown) => reader.cancel(reason) };
+  }
+  return { read: () => byob.read(new Uint8Array(READ_BYTES)), cancel: (reason?: unknown) => byob.cancel(reason) };
+}
+
 /**
  * The answer a public read's chain ended at, as the vertical gets it (D-86): its cookies dropped, its
  * body cut off at the read's maximum, and its bytes metered and settled on the budget once it is done.
+ *
+ * The body is read only as fast as the vertical reads it, one buffer at a time. It is done when it
+ * ends, passes the maximum, fails (its host gone, or the time limit) or is cancelled: each is seen
+ * here, where a `TransformStream` on workerd is told of no cancel. A body that arrives as it was sent
+ * keeps its length, through a `FixedLengthStream`, the only stream whose length the runtime sends, and
+ * one that ends short of it fails rather than ending early. An encoded body is decoded on the way, so
+ * the length announced for it is dropped.
  */
 async function publicReadAnswer(
-  request: Request,
+  method: string,
   upstream: Response,
   hostname: string,
   policy: OutboundPolicy,
   budget: BudgetHold,
   env: Env,
-  ctx?: ExecutionContext,
 ): Promise<Response> {
   const max = budget.reserved;
   const out = new Headers(upstream.headers);
@@ -627,16 +734,16 @@ async function publicReadAnswer(
   // A HEAD, a 1xx, a 204 or a 304 carries no body whatever its content-length says (a HEAD
   // repeats the length the GET would carry), so only a response that can have one is capped.
   const bodiless =
-    request.method.toUpperCase() === 'HEAD' ||
+    method.toUpperCase() === 'HEAD' ||
     upstream.body === null ||
     upstream.status < 200 ||
     upstream.status === 204 ||
     upstream.status === 304;
-  const declared = Number(upstream.headers.get('content-length') ?? NaN);
-  if (!bodiless && Number.isFinite(declared) && declared > max) {
+  const declared = announcedLength(upstream.headers);
+  if (!bodiless && declared !== null && declared > max) {
     await upstream.body?.cancel();
     meter(env, hostname, 'capped', undefined, 0);
-    budget.record(0, ctx);
+    void budget.record(0);
     logRefusal(env, 'capped', hostname, policy.slug);
     return problemResponse(
       problemForStatus(413, `'${hostname}' answered with ${declared} bytes, past the ${max} this version's public read may carry (D-86)`),
@@ -650,33 +757,55 @@ async function publicReadAnswer(
     if (metered) return;
     metered = true;
     meter(env, hostname, verdict, undefined, bytes);
-    budget.record(bytes, ctx);
+    void budget.record(bytes);
   };
   if (bodiless || upstream.body === null) {
     await upstream.body?.cancel();
     done('public-read');
     return new Response(null, { status: upstream.status, statusText: upstream.statusText, headers: out });
   }
-  const capped = upstream.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        bytes += chunk.byteLength;
+  const encoded = (upstream.headers.get('content-encoding') ?? 'identity').trim().toLowerCase() !== 'identity';
+  const length = encoded ? null : declared;
+  if (length === null) out.delete('content-length');
+  const chunks = chunksOf(upstream.body);
+  const capped = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let next: { done: boolean; value?: Uint8Array };
+        try {
+          next = await chunks.read();
+        } catch {
+          done('public-read');
+          controller.error(new Error(`'${hostname}' stopped answering this public read before its body ended (D-86)`));
+          return;
+        }
+        if (next.done || next.value === undefined) {
+          done('public-read');
+          controller.close();
+          return;
+        }
+        bytes += next.value.byteLength;
         if (bytes > max) {
           done('capped');
+          await chunks.cancel().catch(() => {});
           controller.error(new Error(`the public read passed its ${max}-byte maximum (D-86)`));
           return;
         }
-        controller.enqueue(chunk);
+        controller.enqueue(next.value);
       },
-      flush() {
+      async cancel(reason) {
         done('public-read');
+        await chunks.cancel(reason);
       },
-      cancel() {
-        done('public-read');
-      },
-    }),
+    },
+    { highWaterMark: 0 },
   );
-  return new Response(capped, { status: upstream.status, statusText: upstream.statusText, headers: out });
+  // A native stream either way: workerd tells a bare JavaScript one nothing when the app goes away.
+  return new Response(capped.pipeThrough(length === null ? new IdentityTransformStream() : new FixedLengthStream(length)), {
+    status: upstream.status,
+    statusText: upstream.statusText,
+    headers: out,
+  });
 }
 
 /** An admitted read's hold on its budget: the bytes it reserved, and the settling once it is done. */
@@ -684,15 +813,18 @@ interface BudgetHold {
   /** The most the read may carry: its maximum, within the day's budget. */
   readonly reserved: number;
   /** Settles the read at `bytes`; the promise is for a caller that must see it settled, as a redirect's next hop does. */
-  record(bytes: number, ctx?: ExecutionContext): Promise<void>;
+  record(bytes: number): Promise<void>;
 }
 
 /**
  * Admit one public read against its `(tenant, app)`'s budget for today (D-86), or answer the refusal.
  * Fails closed: no budget bound, no app named, or the budget unreachable refuses the read, because a
  * public read is the one request this worker sends to a host nobody declared.
+ *
+ * The invocation is held open until the read is settled, from the moment it is admitted: an app that
+ * goes away ends it otherwise, before the body's cancel is seen, and its maximum stays counted all day.
  */
-async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: number, env: Env): Promise<BudgetHold | Response> {
+async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: number, env: Env, ctx?: ExecutionContext): Promise<BudgetHold | Response> {
   const unavailable = (detail: string): Response => {
     meter(env, hostname, 'unbudgeted');
     logRefusal(env, 'unbudgeted', hostname, policy.slug);
@@ -718,11 +850,13 @@ async function admitBudget(hostname: string, policy: OutboundPolicy, maxBytes: n
     );
   }
   const { day, reserved, hold } = admission;
+  let settled: (done: Promise<void>) => void = () => {};
+  ctx?.waitUntil(new Promise<void>((resolve) => (settled = resolve)));
   return {
     reserved,
-    record(bytes, ctx) {
+    record(bytes) {
       const sent = settleOnBudget(ns, tenant, app, day, hold, bytes);
-      ctx?.waitUntil(sent);
+      settled(sent);
       return sent;
     },
   };
@@ -967,6 +1101,7 @@ export default {
       (isPeerCallHost(hostname) ||
         isMcpLineHost(hostname) ||
         isStoreCallHost(hostname) ||
+        isPublicReadLineHost(hostname) ||
         isPlatformHost(hostname, baseDomains(env)) ||
         hostname.toLowerCase() === relayHost(env))
     ) {
@@ -994,6 +1129,8 @@ export default {
       meter(env, hostname, 'store');
       return storeCall(request, env);
     }
+    // #4880: the public-read line, beside the calls above and for the same reason.
+    if (isPublicReadLineHost(hostname)) return publicReadLineCall(request, env, ctx);
     if (isPlatformHost(hostname, baseDomains(env))) {
       // #2005: a fork or a preview may write to its own addresses only — any surface of the
       // same scope. Another app on the platform is real, so it answers a copy's reads and
@@ -1076,7 +1213,8 @@ export default {
           byCode('forbidden', `a credential is injected only into a call to a host the version declares, and '${hostname}' is reached only as a public read, which carries none (D-86)`),
         );
       }
-      return publicRead(request, hostname, policy, env, ctx);
+      // An app enabled by name reads over https; `on` keeps the rule as it was, http included.
+      return publicRead(request, policy, env.PUBLIC_READ === 'apps', env, ctx);
     }
     return outboundRefused(
       env,

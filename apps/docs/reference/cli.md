@@ -620,6 +620,7 @@ reaches it nor stops the relay. In every case the worker still starts, without m
 as the platform holds it and with the exceptions [`dev`](#dev) makes: a call to a host it does not
 name gets the platform's 403 and prints one line per host, and each hop of a redirect is judged before
 it is sent. A call from inside a Durable Object is held too, which the platform does not do today.
+A read made with `publicReadLine` is answered by the same rule, without the platform's budget or cap.
 `--any-outbound` turns it off for the run, for the peers as well.
 
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept

@@ -1695,7 +1695,9 @@ export const ticket0Entities = defineEntities({
  *   distinguishes a desk that lets the AI talk to customers from one that does not.
  *   Same code, different grant, no branch.
  *
- * - `usage:read` is the money, and it is held by exactly one role.
+ * - `usage:read` is the money, and it is held by exactly one role. `usage:report` is the
+ *   other direction, the platform's own copy of what a call cost, and only the two
+ *   assistant roles hold it.
  *
  * - `conversation:relay` is held by NO human role. The email connection holds it,
  *   acting as itself, so it can bring messages in and read the ones going out —
@@ -1821,6 +1823,14 @@ export const TICKET0_PERMISSIONS = [
   'kb:refresh',
   'desk:configure',
   'usage:read',
+  /**
+   * Report what a model call cost to the platform, as the host that ran it measured it
+   * (#1054). Its own key, because that line is the platform's record and not the desk's:
+   * `conversation:draft` says who may write on a conversation, and says nothing about who
+   * ran a model. Held by the two assistant roles and by no person, since only the
+   * assistant's host has a line to report.
+   */
+  'usage:report',
   'notification:read-own',
   'signup:submit',
   'signup:read',
@@ -4279,6 +4289,10 @@ export const ticket0Operations = defineOperations(ticket0Entities, TICKET0_PERMI
        * it: the line goes to the platform ledger as a `model-usage` intent in the same
        * transaction as the meter entries. Absent for the extractive fallback and for a
        * failed turn — nothing ran, nothing to attribute. Additive.
+       *
+       * Passed on only for a caller holding `usage:report`, which is the assistant. For any
+       * other caller the answer is recorded as usual and the line is left out, with a warning
+       * in the log.
        */
       usage: modelUsageLine.optional(),
     }),
