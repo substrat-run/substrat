@@ -137,7 +137,6 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     teamBuilds = {};
     projectStatus = { state: 'github', projectId: 'P1', owner: 'Acme', repo: 'helpdesk', branch: 'main', directory: '.' };
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
-    projectStatus = { state: 'artifacts', projectId: 'P2', branch: 'main' };
     repoFiles = [];
     workflowContent = null;
     storedLink = null;
@@ -355,6 +354,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
 
   it('the team owner moves an app from its hosted project to the linked repository, naming the project they were shown (D-66, #2953)', async () => {
     await seedRoster();
+    projectStatus = { state: 'artifacts', projectId: 'P2', branch: 'main' };
     storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/tools', path: 'apps/helpdesk' };
     const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`);
     expect(await card.json()).toEqual({ vertical: 'team-a/helpdesk', state: 'artifacts', projectId: 'P2', directory: 'apps/helpdesk', canRepoint: true });
