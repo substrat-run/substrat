@@ -466,8 +466,9 @@ export function App() {
   ];
 
   // Session mode: checking → blank (also covers the redirect to the IdP); signed out
-  // → the login-failed retry card (only reachable via `?error=auth`). (Dev mode keeps
-  // session pinned to a placeholder, so it never reaches here without an actor.)
+  // → the login card: the signed-out page after a sign-out, or the retry card on
+  // `?error=auth`. (Dev mode keeps session pinned to a placeholder, so it never reaches
+  // here without an actor.)
   if (!devMode && session === undefined) {
     return <div style={{ height: '100vh', background: 'var(--surface-page)' }} />;
   }
