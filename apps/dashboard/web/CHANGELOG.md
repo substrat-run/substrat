@@ -1,5 +1,23 @@
 # @substrat-run/dashboard-web
 
+## 0.23.36
+
+### Patch Changes
+
+- 729169f: The dashboard has a Logs link on each app row and on the traffic card, for exactly the period shown; the menu's Logs opens the app you looked at last.
+- 595b1d3: The traffic charts show which version ran when as one band instead of a line per push and release; the traffic read answers the version already live when the window opens (`liveAtStart`).
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+
 ## 0.23.35
 
 ### Patch Changes
