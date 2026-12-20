@@ -397,6 +397,12 @@ export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
  */
 export const BUILD_ID_HEADER = 'x-substrat-build-id';
 
+/**
+ * How long after naming a build its id may be sent again: what the caller that named it holds itself
+ * to, and what the builder remembers an accepted id past, so an id never starts a second build.
+ */
+export const BUILD_ID_REUSE_MS = 7 * 24 * 60 * 60_000;
+
 /** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
 export interface SourcePush {
   actor: string;
