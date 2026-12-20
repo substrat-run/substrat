@@ -94,6 +94,14 @@ describe('the credential form', () => {
     expect(namespaced).toContain('own connector');
   });
 
+  it.each([['missing', 'not marked optional'], ['address', 'starting with https://']] as const)('says what to type again for a form sent back as %s', async (error, says) => {
+    const form = { kind: 'form' as const, provider: 'files.store', label: 'Files', fields: [{ key: 'endpoint', label: 'Address', secret: false }] };
+    const res = connectCredentialResponse({ ...form, error }, { requestId, token });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain(says);
+    expect(await connectCredentialResponse(form, { requestId, token }).text()).not.toContain(says);
+  });
+
   it('answers an unexpected submission failure as unconfirmed, never as nothing stored', async () => {
     const res = connectCredentialUnconfirmed();
     expect(res.status).toBe(503);
@@ -110,7 +118,8 @@ describe('the credential form', () => {
       'a refusal',
       { kind: 'refused', refusal: 'connect_credential_refused', status: 422, location: 'https://files.acme.example/settings?error=connect_credential_refused' },
       422,
-      'did not accept this key',
+      // #4846: the provider may never have been asked, so the page blames neither it nor the key.
+      'The check of what you typed did not pass',
     ],
   ] as const)('answers %s with a page linking back to the app, never a redirect, and no referrer', async (_what, answer, status, says) => {
     const res = connectCredentialResponse(answer, { requestId, token });
@@ -145,10 +154,10 @@ describe('the credential form', () => {
     expect(connectCredentialPostPaired(request, requestId, sent)).toBe(paired);
   });
 
-  it('is mounted on the worker, renders no form while its setting is off, and stores nothing unpaired', async () => {
+  it('is mounted on the worker, renders no form for a request it cannot find, and stores nothing unpaired', async () => {
     const path = `https://cp.test/connect-credential/${ulid()}/${ulid()}/${ulid()}`;
     const open = await worker.fetch(new Request(path), env as never);
-    expect(open.status).toBe(503);
+    expect(open.status).toBe(404);
     expect(open.headers.get('set-cookie')).toBeNull();
     const post = await worker.fetch(
       new Request(path, { method: 'POST', body: new URLSearchParams({ apiKey: 'pasted-value-that-goes-nowhere' }) }),

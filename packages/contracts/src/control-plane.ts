@@ -71,6 +71,8 @@ export const adminAction = z.enum([
   'grantToOrg',
   'addMember',
   'removeMember', // K-21 — tombstones the membership tuple, never deletes it
+  // K-82 — a scope whose roles are its own copied a person's roles to the tenant node, at a later position
+  'copyScopeMembership',
   'createOrg', // K-22 — orgs are a real record, not a free-form string
   'registerIdentityPool',
   'registerVertical', // #31 — the vertical + version registry
@@ -135,9 +137,16 @@ export const adminAction = z.enum([
   // K-70: a backfill walked a capturing data set to its end, so the rows it held before capture
   // began have reached the lake too.
   'backfillDirectoryLake',
+  // K-70: the admin archive's own backfill walked the admin log to where the archive began, each row
+  // sealed whole under its owner's key, so every admin row is in the lake whole.
+  'backfillAdminArchive',
   // K-70: directory rows older than the window deleted, once the lake held them. A deletion of the
   // record of tenants' activity from the directory, so it is recorded: how many, of what, before when.
   'pruneDirectoryLake',
+  // K-70: one owner's archive key destroyed (`tenant:<id>` or `platform`), so every whole admin row of
+  // that owner sealed into the lake is unreadable for good. A destruction of evidence, like
+  // `shredSubject`, so it is recorded in both logs.
+  'shredAdminArchive',
   'pruneAccessLog', // K-24 — deleting drained access rows is itself a mutation // K-23 — a provider declares its topology before it may link
   'createTenant', // §4.1
   // §4.1/§4.8 — before/after carry the transitioned status. Starting the delete grace
@@ -256,6 +265,7 @@ export const adminAction = z.enum([
   // both principals and, like every row, the actor from the request. Written intent-first then
   // outcome, like the schedule switch, since the move happens in the vertical's own deployment.
   'transferOwner',
+  'issueProjectClone',
   // #2005 — a scope the directory says is not primary, marked a copy in its own storage, where a
   // host with no directory reads it. A one-time repair of copies that predate the marker; the
   // row names the scope and whether this pass stamped it or found it already stamped.
@@ -270,6 +280,12 @@ export const adminAction = z.enum([
   'createFindingRule',
   'revokeFindingRule',
   'resolveStaleFinding',
+  // D-92 Q3 — a tenant's admin gave one app's developer a time-bound read of the tenant's traces,
+  // or ended it early; and each read the developer made under it. Every row names the granting
+  // tenant and the app, so the tenant's own log says who read what, and when. Ids only, no content.
+  'giveSupportGrant',
+  'revokeSupportGrant',
+  'readUnderSupportGrant',
   // #1150 — an installed vertical's member invited, moved between roles or removed from the
   // dashboard. The change happens in the vertical's own deployment, bounded there by the person
   // named in `caller` (who is also the row's `onBehalfOf`), so the control plane writes it
@@ -296,6 +312,9 @@ export const adminAction = z.enum([
   'uploadOutsideConnectorRelease',
   'approveOutsideConnectorRelease',
   'revokeOutsideConnectorRelease',
+  // #2614 (outside-connectors.md §3, Q2) — a connection chose the release it runs, or moved between
+  // two approved ones. Before names the digest it held, after the one it holds and that one's approval.
+  'selectOutsideConnectorRelease',
   // #2314 — the platform's pass over one scope's attachment bytes found objects no row names, and
   // condemned and deleted them (or, in a dry run, reported the ones it would). Names the scope, the
   // pass's counts and every key it deleted or would delete.
@@ -303,6 +322,12 @@ export const adminAction = z.enum([
   // #3365 — staff re-drove a delivery that gave up: a `failed` connector intent or a dead-lettered
   // executor delivery. Names the scope, the intent or the (event, executor), and whether a row moved.
   'redriveDelivery',
+  // Track B (scope-facets.md §6) — staff registered a move of one scope into a facet, withdrew one not
+  // yet run, or rolled a moved scope back into its own object. Names the scope, what the scope
+  // answered and the class serving it after. No data: the move copies within the app's deployment.
+  'requestScopeFacetMove',
+  'withdrawScopeFacetMove',
+  'rollBackScopeFacet',
   // #3474 — a person resent or discarded a message the app's delivery broker gave up on (K-74): the
   // tenant's admin from the dashboard, or staff from the console. Names the app instance it was asked
   // through, the message, the receiver when one was named, and how many deliveries moved. No content.
@@ -416,6 +441,22 @@ export const deliveryRedriveAudit = z
   })
   .strict();
 export type DeliveryRedriveAudit = z.infer<typeof deliveryRedriveAudit>;
+
+/**
+ * Track B: one staff move on a scope's place (scope-facets.md §6), as the admin log keeps it, written
+ * after the scope's own answer. `outcome` is that answer (`registered`, `withdrawn`, `rolled-back`, or
+ * the refusal it named); `class` is the class serving the scope after, where the answer said.
+ */
+export const facetMoveAudit = z
+  .object({
+    tenantId,
+    scopeId,
+    action: z.enum(['request', 'withdraw', 'rollback']),
+    outcome: z.string().min(1).max(64),
+    class: z.enum(['object', 'supervised']).optional(),
+  })
+  .strict();
+export type FacetMoveAudit = z.infer<typeof facetMoveAudit>;
 
 export const orphanSweepAudit = z
   .object({
@@ -874,6 +915,8 @@ export const peerBindingAudit = z.object({
   error: z.string().max(AUDIT_ERROR_MAX).optional(),
   /** App contracts step 5b: the contracts a contract binding writes, sorted. Absent on a peer or people binding. */
   contracts: z.array(z.string().min(1)).optional(),
+  /** K-63: the write records the target as the caller's people master. Absent on every other write. */
+  people: z.literal(true).optional(),
 }).strict();
 export type PeerBindingAudit = z.infer<typeof peerBindingAudit>;
 
@@ -1064,14 +1107,15 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
+  'fleetEntitlements',
   'getConnectLink', 'getIdentityPool', 'getOrg', 'getScopeRecord', 'getStoreDriverRelease',
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',
@@ -1081,16 +1125,16 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
-  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredSubject',
-  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
+  'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
+  'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
-  'verticalScopeStores', 'verticalServing',
+  'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
 
@@ -1268,6 +1312,16 @@ export const delegatedReadRecord = z.union([
     scopeId: scopeId.nullable(),
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
+  }),
+  // A question to the console's assistant, written before the model is asked. It names no tenant: the
+  // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
+  // question's own words are not in it: how many characters and turns, and the id its usage line has.
+  z.object({
+    method: z.literal('assistantAsk'),
+    tenantId: z.null(),
+    scopeId: z.null(),
+    params: z.object({ askId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/), chars: z.number().int().positive(), turns: z.number().int().positive() }).strict(),
+    resultCount: z.literal(0),
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;
@@ -2872,56 +2926,22 @@ export type BuilderSandboxObjects = z.infer<typeof builderSandboxObjects>;
 export const WALK_HOLD_BINDINGS_MAX = 64;
 
 /**
- * The up-calls a deployed bundle can make to a platform worker with the shared credential (RFC
- * wire-signing §7 and §9, step 6; the inventory on #3374), by family, each with the route paths that
- * name it. The uploader reads them out of the modules it uploads, the platform's own included
- * (`wireUpCallsOf` in control-plane-api), and records the families it found on the capability record,
- * so the readiness report can name every version that still holds the withdrawal of the credential
- * (step 7) back.
- *
- * A path matches only whole, so `/internal/connections/bind` is not found inside `…/bindings`.
- * A path is a string literal every build keeps, which is why it is the thing read: a minifier
- * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
- * that it does, which is the side a gate should err on. A path not found proves only that no module
- * writes it whole: one a vertical assembled from pieces at run time is not seen, and the caller is
- * expected to write the path whole, as every caller the platform ships does. Each step 6 removal that moves a family off
- * the credential while keeping its path says here how a bundle built after it is told apart from one
- * built before; until then a bundle naming the path is counted as making the call.
+ * The families of up-call a deployed bundle can make to a platform worker with the shared credential
+ * (RFC wire-signing §7 and §9, step 6; the inventory on #3374). Names only: the route paths that tell
+ * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. The list is
+ * written out, not derived from that table: the uploader reads a bundle's text for those paths, this
+ * root is in every vertical's bundle, and deriving it would keep the table in all of them.
  */
-export const WIRE_UP_CALLS = {
-  /**
-   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
-   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
-   * and a script uploaded with the door asks over it, so such a module is not counted.
-   */
-  'drain-prompt': ['/internal/drain-scope'],
-  /** B1, B2: the outbound mail relay. */
-  'email-relay': ['/internal/email/send'],
-  /** C1, C2: the consent URL, and a connect link's mint and revoke. */
-  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
-  /** D1: the connection writes. */
-  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
-  /**
-   * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves, and vertical-host sends the
-   * credential only when its caller passes it. The text cannot show whether one does, so a bundle
-   * naming one of these is counted, which over-counts a rebuilt bundle that leaves the credential out.
-   * The counters, which see what arrives, are what can tell them apart.
-   */
-  'synchronous-read': [
-    '/internal/connections/bindings',
-    '/internal/connections/sync',
-    '/internal/connections/checkout',
-    '/internal/connections/connect-links/list',
-  ],
-  /** E: the scope's inbound mail address. */
-  'mail-in': ['/internal/mail-in/address'],
-  /** F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). */
-  'social-relay-self': ['/internal/social-relay/self'],
-} as const satisfies Record<string, readonly string[]>;
-
-export type WireUpCall = keyof typeof WIRE_UP_CALLS;
-export const WIRE_UP_CALL_FAMILIES = Object.keys(WIRE_UP_CALLS) as [WireUpCall, ...WireUpCall[]];
+export const WIRE_UP_CALL_FAMILIES = [
+  'drain-prompt',
+  'email-relay',
+  'consent',
+  'connection-relay',
+  'synchronous-read',
+  'mail-in',
+  'social-relay-self',
+] as const;
+export type WireUpCall = (typeof WIRE_UP_CALL_FAMILIES)[number];
 
 /**
  * The capability record (RFC wire-signing §7, Q8): what the uploader gave one deployment, written

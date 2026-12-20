@@ -60,7 +60,7 @@ export interface ConsentedConnectionOptions {
   /** Whether a provider's connector opens a scope's own connection. */
   scopeOwnable: (provider: string) => boolean;
   /** The upsert relay's own seams, as the tenant's route hands them. */
-  upsert?: Pick<NonNullable<Parameters<typeof relayConnectionUpsert>[3]>, 'probeCandidate' | 'prepareCandidate' | 'accountFromProbe' | 'onUpserted'>;
+  upsert?: Pick<NonNullable<Parameters<typeof relayConnectionUpsert>[3]>, 'probeCandidate' | 'prepareCandidate' | 'accountFromProbe' | 'onUpserted' | 'outsideRelease'>;
   now?: () => number;
 }
 

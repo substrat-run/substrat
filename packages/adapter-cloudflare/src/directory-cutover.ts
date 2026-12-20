@@ -32,7 +32,7 @@
  * - a connection's record, sealed credential, sealing keys and connector state (`_substrat_connections`,
  *   `_substrat_connection_secrets`, `_substrat_connection_keys`, `_substrat_connector_state`,
  *   `directory-tenant-connections.ts`): every unit that writes them (`insertConnection`,
- *   `updateConnectionSecret`, `revokeConnection`, `insertConnectionKey`, `recordConnectionUse`, and the
+ *   `updateConnectionSecret`, `selectConnectorReleaseAndAudit`, `revokeConnection`, `insertConnectionKey`, `recordConnectionUse`, and the
  *   three connector-state writes) runs first in the object, and every read of one tenant's (`readConnection`,
  *   `readConnectionKeys`, `listConnections` naming a tenant, `readLiveConnection`, the connector-state
  *   reads) is answered there. They are addressed by connection id: the directory routes an id to its
@@ -1351,6 +1351,11 @@ export class DirectoryCutover {
   /** The tenant reads and first-writes `table` in its object: its flip on froze `table` in, and it is not off. */
   cutOverFor(tenantId: string, table: string): boolean {
     return this.tablesOf(tenantId)?.includes(table) ?? false;
+  }
+
+  /** Whether any tenant reads and first-writes in its object now (on, or draining back). One row read. */
+  anyCutOver(): boolean {
+    return this.sql.exec(`SELECT 1 FROM ${FLAGS} WHERE state <> 'off' LIMIT 1`).toArray().length > 0;
   }
 
   /** The tenant reads and first-writes its role definitions in its object (the first family). */

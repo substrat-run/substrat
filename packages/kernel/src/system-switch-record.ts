@@ -461,6 +461,29 @@ export function switchedOffOf(db: SwitchSql, kind: SwitchKind, tenantId: string,
 }
 
 /**
+ * K-70, #1674: who switched each subject of one kind off on this scope, why, and when, for every subject
+ * the record holds OFF: the status read's explanation of a subject that is off. The record keeps the
+ * newest switch call's actor, reason and time (a repeat OFF refreshes them, so it is the latest attempt the
+ * read owes), and is undone when the call held nothing or threw, so it never explains a refused call. Read
+ * from the record, never from the admin log, which may keep only a window. A subject the scope holds off
+ * while the record does not (a record that says `on` beside a live marker) has no explanation here.
+ */
+export function switchedOffByOf(
+  db: SwitchSql,
+  kind: SwitchKind,
+  tenantId: string,
+  scopeId: string,
+): Map<string, { actor: string; reason: string; at: string }> {
+  const { table, key } = RECORDS[kind];
+  const rows = db.all(
+    `SELECT ${key} AS k, actor, reason, switched_at FROM ${table} WHERE tenant_id = ? AND scope_id = ? AND position = 'off' ORDER BY ${key}`,
+    tenantId,
+    scopeId,
+  );
+  return new Map(rows.map((r) => [String(r.k), { actor: String(r.actor), reason: String(r.reason), at: String(r.switched_at) }]));
+}
+
+/**
  * The scopes of one tenant the record holds a module OFF on — what a tenant-level
  * `grantToSystem` refuses on (#1743). A tenant tuple has no scope of its own to read a
  * marker from, and reaches every scope of the tenant, so the directory's record is the only

@@ -1,5 +1,209 @@
 # @substrat-run/vertical-host
 
+## 0.273.0
+
+### Minor Changes
+
+- 543d2f2: The address of a customer's own server is checked, counted and logged when a person saves it, and refused from the app's own server. A connector call carries it only where `CONNECTION_TYPED_HOSTS` is on.
+
+### Patch Changes
+
+- 51beb9f: A connector call that fails because the platform refused its request says so, instead of reporting the provider's 403, and a failed check of a typed credential no longer blames the provider.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [3426f20]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [d73b88c]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/kernel@0.273.0
+
+## 0.272.0
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [5e96143]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/vertical-auth@0.50.0
+  - @substrat-run/kernel@0.272.0
+
+## 0.271.0
+
+### Minor Changes
+
+- 3792ee8: A delegation may name a contract the app offers instead of an app (`{ contract, permissions, channels: ['peer'] }`, D-89): whichever install a tenant binds to the app for that contract may act for a person there with those keys, and no other. The door hands the keys on as `bound`, and both scope hosts count them only once they find the calling install bound for the contract (`delegationThroughBindings`); the dashboard delivers the grant to each bound install (`GET /tenants/:t/scopes/:s/contract-bindings-to`), and `PERMISSIONS.md` names the row by its contract.
+
+### Patch Changes
+
+- d5b3442: Authorize direct peer writes for a person under D-96 using the plugin's people binding in the K-72 read model. Person calls read only KV and a separate 10-second isolate cache. A rebind takes effect after KV propagation and at most another 10 seconds of isolate caching. The publisher seeds routes for peer delegations and marked people bindings. A missing KV route answers unavailable for 10 seconds per isolate and peer key, with one background publication request per window. The router carries the write facts in the signed peer invocation body, including in signed-only mode. The local serve broker marks calls from the served people master.
+
+  Deploy the publisher and complete the K-63 people-binding backfill before deploying the router's KV-only person path. Verify that the routes and write facts are published before rebuilding a dependent that relies on them. Run `POST /people-bindings/backfill` as a dry run first, then apply it with `dryRun: false` while `PEOPLE_BINDING_BACKFILL=on`. Follow `nextCursor` for each pass and have tenants choose a master for any undecided installs that need direct writes.
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [fce5762]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+- Updated dependencies [3bcad30]
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/kernel@0.271.0
+
+## 0.270.0
+
+### Minor Changes
+
+- c29549e: The delivery broker's shadow recorder is deleted, with its comparison: `ShadowRecorder`, `compareDeliveries`, `witnessQueries`, `comparisonSince`, the `shadow` delivery mode, `/internal/delivery-comparison` (`DELIVERY_COMPARISON_PATH`) and the control plane's `/delivery-broker/comparison` are gone. A scope hands an event to its broker only where its mode owes it the lake or the relay, so a live scope owing neither hands off its intents alone. A control plane from before that still says shadow is read as off. The recorder's tables stay, unread, and their rows are pruned.
+- 72945ae: D-90: a synchronous call one app makes into another as itself is written with the calling app (`peerCaller`) and whether the target declares the operation a query (`peerQuery`), and a staff read, `GET /observability/peer-calls`, names the deployed apps whose calls the query-only switch would refuse. A call placed from a queue, by the control plane or by the router for a named environment, is marked for the target's line (`PEER_CALL_PLACED_HEADER`, handed on beside a signed call's envelope) and counted apart.
+- 4a254e8: An app's routes in a routes facet reach the rest of the platform's door (`child`, `attachments`, `storeCall`, `peerAs`, the service accounts, the invite desk, `grantDeclaredShape`) through the door handle, and the door's hooks run in the routes facet (`routesDoorHooks`, `routesFacetHooks`, `defineRoutesHooks`, `loadRoutesFacetHooks`); called by nothing yet.
+- 9a80216: An app's routes in a loaded isolate, its door (Track B, RFC §6.4): vertical-host's `routesFacetDispatch`, `RoutesDoorCalls` and `pinnedNodeFor` on the new `./routes-door` subpath, and `routesThrough` and `routesFacetApp` on `./routes-facet`; the adapter's door handle `defineRoutesDoor`, which `loadRoutesFacet` now binds as `SUBSTRAT_DOOR`. Nothing calls them yet.
+- ffc1fae: An app beside supervised scopes may run its own routes in their facet with `substrat.entry.routesFacet: true`, off by default: the generated entry imports no routes module, serves its door to the routes through handles pinned to the tenant, and runs the door module's hooks in the facet (`renderRoutesFacet`, `bridgedDoorOptions`, `localRoutesFacet`). `substrat push` packs the routes facet only for a platform that says it ships one, `--check` refuses it, and `substrat serve` binds it.
+- 5b6b6a7: Track B: the platform can register, read, withdraw and roll back a move of one existing scope into a facet on a deployed app, behind `SCOPE_FACET_MOVE_APPS` (unset everywhere); each staff move is written to the admin log.
+- 186bf65: A supervised scope can hold the control plane's export, restore, rewind, redaction and delete to its own check of the control plane's version 2 signature, arguments included, behind `SUBSTRAT_SUPERVISOR_SIGNED_PLATFORM`, off by default (#3466). The platform entry now hands the control plane's verified call envelope and signature on to the app's door. A held restore's dump travels once, in the signed body.
+- dc88b71: Breaking: `requestConnectUrl`, `mintConnectLink`, `revokeConnectLink`, `upsertConnection`, `bindConnection` and `unbindConnection` are removed, and `mailInAddress` only reads. Ask by writing from your operation instead (`requestConnect`, `requestConnectLink`, `requestConnectLinkRevoke`, `requestConnectCredential`, `requestConnectionBind`, `requestConnectionUnbind`, `requestMailInAddressChange` in `@substrat-run/kernel`). `listBindings`, `syncConnections`, `requestCheckout`, `listConnectLinks` and `mailInAddress` stay and no longer take `platformSecret`.
+
+### Patch Changes
+
+- d561e17: A release whose scopes are supervised may carry its routes as a routes facet: behind the control plane's own `routesFacets` switch, off by default, the uploader puts the platform's routes module in front of the app's entry, which hands each routed request to the routes facet with the tenant pinned before any of the app's code runs (`platformRoutesFacetDecision`, `registerRoutesDoor`, `routesFacetHooksFrom`, contracts' `./routes-dispatch`). The door's own paths (`ROUTES_DOOR_PATHS`) never reach the routes, and a request handed on keeps the platform's records of it.
+- Updated dependencies [05217cb]
+- Updated dependencies [fd59c8d]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [ae542e2]
+- Updated dependencies [72945ae]
+- Updated dependencies [7f597c6]
+- Updated dependencies [c72ebd3]
+- Updated dependencies [d561e17]
+- Updated dependencies [5b6b6a7]
+- Updated dependencies [15c8e10]
+- Updated dependencies [186bf65]
+  - @substrat-run/kernel@0.270.0
+  - @substrat-run/contracts@0.264.0
+
+## 0.269.0
+
+### Minor Changes
+
+- e36b63b: A queued call from another app may start a process in its target (K-81, proposed, amending K-77; D-90 step 3). The process runs each step as the calling app, with its start key checked again before every step, so a revoked grant stops it at the next one. A synchronous call, or a call asking who a person is, is refused. The door answers the run beside the result, and `POST /internal/vertical-run-status` reads it for that app alone. The control plane's drain keeps a call that started a process pending, follows the run each pass and settles the intent when the run ends.
+
+### Patch Changes
+
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [175d316]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+- Updated dependencies [477bc89]
+  - @substrat-run/contracts@0.263.0
+  - @substrat-run/kernel@0.269.0
+
+## 0.268.0
+
+### Patch Changes
+
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+- Updated dependencies [e093f4c]
+  - @substrat-run/kernel@0.268.0
+  - @substrat-run/contracts@0.262.0
+
+## 0.267.0
+
+### Patch Changes
+
+- Updated dependencies [fca8335]
+  - @substrat-run/contracts@0.261.0
+  - @substrat-run/kernel@0.267.0
+
+## 0.266.0
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+- Updated dependencies [edaa457]
+- Updated dependencies [864118e]
+- Updated dependencies [8597299]
+- Updated dependencies [ba7cf2d]
+  - @substrat-run/kernel@0.266.0
+  - @substrat-run/contracts@0.260.0
+
+## 0.265.0
+
+### Minor Changes
+
+- a60d8bf: A copy of another app's entity hears of every loss (K-75, #4511): a module's `withheld` handler is told of each withheld event of a type it imports, and every page of a list that declares `position: true` carries each row's newest number (`rowSequences`, `rowSequencesOf`).
+- 0cc25c6: An MCP tool call to an operation declared to wait waits for the process it starts, as its route does, and answers `{ outcome: 'done', result, run }` or `{ outcome: 'accepted', handle, result }`. Beside such tools the endpoint lists `run_status`, which reads a run by that handle.
+- e43f657: A call made for a person between two apps one owner holds may write in the app that owns its people (D-96): the directory reads both apps' owners from the registry, the peer read model carries the answer, the router marks such a call (`PEER_CALL_OWNER_HEADER`), and `workerDoor({ delegations })` holds the call to reads only without that mark.
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [6ef7c6c]
+- Updated dependencies [2969d4f]
+- Updated dependencies [e43f657]
+  - @substrat-run/kernel@0.265.0
+  - @substrat-run/contracts@0.259.0
+
+## 0.264.0
+
+### Minor Changes
+
+- 6b4d98f: `serveNode(app, options)` from `@substrat-run/vertical-host/node` serves an app from node and completes the signal socket's upgrade on `GET /api/reads`; `readSignalsOn(process.env)` reads `SUBSTRAT_READ_SIGNALS`. Off by default; one process only.
+- 142f702: Open sign-up can be narrowed to whom an app's own operation admits (`substrat.entry.signUp.admits`, #4578): the door runs it as the newcomer before the record, and a refusal admits nobody. The CLI refuses a model-emit that would drop it.
+
+### Patch Changes
+
+- 72e41d4: A vertical's service accounts are minted and seated only in the roles the scope's type has, so a scope whose type lacks one of them now provisions and reconciles instead of failing every time. A host answers the question with `scopeTypeHasRole`.
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+  - @substrat-run/contracts@0.258.0
+
 ## 0.263.0
 
 ### Minor Changes

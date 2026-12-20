@@ -8,6 +8,7 @@ import {
   type PlaceReport,
 } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
+import type { People } from './people.js';
 
 /**
  * A login's PLACES, kept by the identity pool that mints its `sub` (#1670).
@@ -95,9 +96,81 @@ interface AppRow {
   name: string;
 }
 
-/** Drop one app: its registration and every entry under it. */
-function dropApp(sql: SqlExec, appScopeId: string): void {
+/**
+ * What drops an app's entries. They are its people's rows (K-71): on an issuer that is one object
+ * they go here, in the caller's transaction; a partitioned issuer queues the app in that
+ * transaction (`queueDrop`) and drops them in every partition after it (`drainDrops`).
+ */
+export type DropMembers = (appScopeId: string) => void;
+
+/** Drop an app's entries in this store. */
+export function dropMembers(sql: SqlExec, appScopeId: string): void {
   sql.exec('DELETE FROM place_member WHERE app_scope_id = ?', appScopeId);
+}
+
+const dropHere = (sql: SqlExec): DropMembers => (appScopeId) => dropMembers(sql, appScopeId);
+
+/**
+ * Queue an app's entries to be dropped in every partition (`place_member_drop`), in the caller's
+ * transaction, so the drop is not lost with the process if it fails after the commit. Queuing an
+ * app again gives it a new token: a drain under way for the earlier one leaves it queued.
+ */
+export function queueDrop(sql: SqlExec, now: number): DropMembers {
+  return (appScopeId) =>
+    sql.exec(
+      `INSERT INTO place_member_drop (app_scope_id, queued_at, token) VALUES (?, ?, ?)
+       ON CONFLICT (app_scope_id) DO UPDATE SET queued_at = excluded.queued_at, token = excluded.token`,
+      appScopeId,
+      now,
+      crypto.randomUUID(),
+    );
+}
+
+/** How long a queued drop that failed waits for its retry from the alarm. */
+export const PLACE_DROP_RETRY_MS = 60_000;
+
+/** How many apps' drops are still waiting for every partition to answer. */
+export function pendingDrops(sql: SqlExec): number {
+  return Number(sql.exec('SELECT count(*) AS n FROM place_member_drop').toArray()[0]?.n ?? 0);
+}
+
+/**
+ * Drop every queued app's entries in every partition, deleting its row only once each partition
+ * has dropped them, and only if it was not queued again meanwhile. An app a partition fails for
+ * stays queued for the next drain, which repeats the drop everywhere (it is idempotent); the
+ * others are still drained, and the first failure is thrown after them.
+ */
+export async function drainDrops(sql: SqlExec, people: People): Promise<void> {
+  const queued = sql.exec('SELECT app_scope_id FROM place_member_drop ORDER BY queued_at').toArray() as { app_scope_id: string }[];
+  let failure: { error: unknown } | undefined;
+  for (const { app_scope_id: appScopeId } of queued) {
+    try {
+      await settleDrop(sql, people, appScopeId);
+    } catch (error) {
+      failure ??= { error };
+    }
+  }
+  if (failure) throw failure.error;
+}
+
+/**
+ * Finish `appScopeId`'s queued drop, if it has one, and throw if it is still queued after. A report
+ * runs this before it writes under the app: the drop deletes every entry of the app, with no
+ * cutoff, so an entry written while it waited (the new client's, after a hand-over) would go with
+ * it. Nothing lands under an app until its earlier entries are gone.
+ */
+export async function settleDrop(sql: SqlExec, people: People, appScopeId: string): Promise<void> {
+  const queued = sql.exec('SELECT token FROM place_member_drop WHERE app_scope_id = ?', appScopeId).toArray()[0] as
+    | { token: string }
+    | undefined;
+  if (!queued) return;
+  await people.everywhere('dropMembers', appScopeId);
+  sql.exec('DELETE FROM place_member_drop WHERE app_scope_id = ? AND token = ?', appScopeId, queued.token);
+}
+
+/** Drop one app: its registration and every entry under it. */
+function dropApp(sql: SqlExec, appScopeId: string, drop: DropMembers): void {
+  drop(appScopeId);
   sql.exec('DELETE FROM place_app WHERE app_scope_id = ?', appScopeId);
 }
 
@@ -119,7 +192,12 @@ function dropApp(sql: SqlExec, appScopeId: string): void {
  * Synchronous from first read to last write; the caller owns the transaction (the DO runs
  * this inside `storage.transactionSync` with the rest of the delivery).
  */
-export function syncPlaceRegistrations(sql: SqlExec, delivery: PlacesDelivery, nowMs: number): PlacesSync {
+export function syncPlaceRegistrations(
+  sql: SqlExec,
+  delivery: PlacesDelivery,
+  nowMs: number,
+  drop: DropMembers = dropHere(sql),
+): PlacesSync {
   const { tenantId, registrations } = delivery;
   const result: PlacesSync = { registered: [], updated: [], cleared: [] };
   const wanted = new Map<string, PlaceRegistration>(registrations.map((r) => [r.appScopeId, r]));
@@ -134,12 +212,12 @@ export function syncPlaceRegistrations(sql: SqlExec, delivery: PlacesDelivery, n
   );
   for (const row of mine) {
     if (wanted.has(row.app_scope_id) || registeredHere.has(row.app_scope_id)) continue;
-    dropApp(sql, row.app_scope_id);
+    dropApp(sql, row.app_scope_id, drop);
     result.cleared.push(row.app_scope_id);
   }
 
   for (const reg of registrations) {
-    const did = registerPlace(sql, tenantId, reg, nowMs);
+    const did = registerPlace(sql, tenantId, reg, nowMs, drop);
     if (did !== 'unchanged') result[did].push(reg.appScopeId);
   }
   return result;
@@ -150,7 +228,13 @@ export function syncPlaceRegistrations(sql: SqlExec, delivery: PlacesDelivery, n
  * team's whole set above and for an app listed with its client (`ensureManagedClient`). The caller
  * owns the transaction.
  */
-export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistration, nowMs: number): 'registered' | 'updated' | 'unchanged' {
+export function registerPlace(
+  sql: SqlExec,
+  tenantId: string,
+  reg: PlaceRegistration,
+  nowMs: number,
+  drop: DropMembers = dropHere(sql),
+): 'registered' | 'updated' | 'unchanged' {
   // Another team's stale claim on this scope or this client — never this team's own row
   // for the same app, which is updated below.
   const stale = sql
@@ -162,7 +246,7 @@ export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistra
       reg.appScopeId,
     )
     .toArray() as unknown as Pick<AppRow, 'app_scope_id'>[];
-  for (const s of stale) dropApp(sql, s.app_scope_id);
+  for (const s of stale) dropApp(sql, s.app_scope_id, drop);
 
   const current = (
     sql
@@ -170,6 +254,10 @@ export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistra
       .toArray() as unknown as AppRow[]
   )[0];
   if (!current) {
+    // Nothing is under an app this issuer does not list. On one object that already holds; on a
+    // partitioned issuer the partitions drop an app's entries after the transaction that removed
+    // it, so this is what clears any that a failed drop left behind before they could reappear.
+    drop(reg.appScopeId);
     sql.exec(
       'INSERT INTO place_app (app_scope_id, tenant_id, client_id, hostname, name, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
       reg.appScopeId,
@@ -182,7 +270,7 @@ export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistra
     return 'registered';
   }
   if (current.client_id === reg.clientId && current.hostname === reg.hostname && current.name === reg.name) return 'unchanged';
-  if (current.client_id !== reg.clientId) sql.exec('DELETE FROM place_member WHERE app_scope_id = ?', reg.appScopeId);
+  if (current.client_id !== reg.clientId) drop(reg.appScopeId);
   sql.exec(
     'UPDATE place_app SET client_id = ?, hostname = ?, name = ?, updated_at = ? WHERE app_scope_id = ?',
     reg.clientId,
@@ -202,14 +290,35 @@ export function registerPlace(sql: SqlExec, tenantId: string, reg: PlaceRegistra
  * archived (`pauseManagedClient`), so it is no place to go until it is restored.
  */
 export function placesOf(sql: SqlExec, sub: string): Place[] {
-  const rows = sql
+  return placesNamed(sql, membershipsOf(sql, sub));
+}
+
+/** A login's places: its entries where the person is (`people`), the apps from this issuer's registry (`config`). */
+export async function placesWhere(people: People, config: SqlExec, sub: string): Promise<Place[]> {
+  return placesNamed(config, (await people.ofUser(sub, 'membershipsOf', sub)) ?? []);
+}
+
+/** The apps one `sub` is an entry under, as their own store holds them (K-71: with the person). */
+export function membershipsOf(sql: SqlExec, sub: string): string[] {
+  return (sql.exec('SELECT app_scope_id FROM place_member WHERE sub = ?', sub).toArray() as { app_scope_id: string }[]).map(
+    (r) => r.app_scope_id,
+  );
+}
+
+/**
+ * Those apps as places, from this issuer's registrations (`config`): an app no longer registered,
+ * or archived, is left out, as the join this replaces left it out.
+ */
+export function placesNamed(config: SqlExec, appScopeIds: readonly string[]): Place[] {
+  if (appScopeIds.length === 0) return [];
+  const rows = config
     .exec(
       `SELECT a.tenant_id AS tenantId, a.app_scope_id AS scopeId, a.hostname AS hostname, a.name AS name
-         FROM place_member m JOIN place_app a ON a.app_scope_id = m.app_scope_id
-        WHERE m.sub = ?
+         FROM place_app a
+        WHERE a.app_scope_id IN (SELECT value FROM json_each(?))
           AND NOT EXISTS (SELECT 1 FROM managed_client p WHERE p.client_id = a.client_id AND p.paused_disabled_before IS NOT NULL)
         ORDER BY a.name, a.app_scope_id`,
-      sub,
+      JSON.stringify(appScopeIds),
     )
     .toArray();
   return rows.map((r) => place.parse(r));
@@ -270,6 +379,7 @@ export function hasIssuedTo(sql: SqlExec, clientId: string, sub: string): boolea
 }
 
 /** What a report did, for the log line. Never part of the response. */
+/** What a report changed, across every store it was applied in. */
 export interface PlaceReportOutcome {
   added: number;
   removed: number;
@@ -278,28 +388,73 @@ export interface PlaceReportOutcome {
 }
 
 /**
- * Apply an AUTHENTICATED report from the client registered for `appScopeId`. Every write is
- * scoped to that app, so nothing here can reach another app's rows.
- *
- * `replace` is the repair: afterwards the app's entries are exactly the named subjects this
- * issuer has issued to the client for. Synchronous; the caller owns the transaction.
+ * Apply an authenticated report where its people are: one subject in the store holding that
+ * person, a whole set in every store, each keeping its own (`applyPlaceReportHere`).
  */
-export function applyPlaceReport(
+export async function applyReport(people: People, appScopeId: string, report: PlaceReport): Promise<PlaceReportOutcome> {
+  const applied =
+    report.op === 'replace'
+      ? await people.everywhere('applyPlaceReportHere', appScopeId, report.client_id, report)
+      : [await people.ofUser(report.sub, 'applyPlaceReportHere', appScopeId, report.client_id, report)];
+  const sum = (key: 'added' | 'removed' | 'kept') => applied.reduce((n, a) => n + (a?.[key] ?? 0), 0);
+  return { added: sum('added'), removed: sum('removed'), dropped: droppedOf(report, sum('kept')) };
+}
+
+/**
+ * `applyReport`, once the app's queued drop is finished (`settle`, a partitioned issuer's
+ * `settleDrop`): the drop deletes every entry of the app, so an entry written while it waits would
+ * go with it. `'busy'` when the drop is still queued, with nothing written; the caller asks for a retry.
+ */
+export async function applyReportSettled(
+  people: People,
+  appScopeId: string,
+  report: PlaceReport,
+  settle?: (appScopeId: string) => Promise<void>,
+): Promise<PlaceReportOutcome | 'busy'> {
+  if (settle) {
+    try {
+      await settle(appScopeId);
+    } catch {
+      return 'busy';
+    }
+  }
+  return applyReport(people, appScopeId, report);
+}
+
+/** The subjects a report named for addition that no store admitted, from what the stores kept. */
+export function droppedOf(report: PlaceReport, kept: number): number {
+  if (report.op === 'absent') return 0;
+  if (report.op === 'present') return kept ? 0 : 1;
+  return new Set(report.subs).size - kept;
+}
+
+/**
+ * Apply an AUTHENTICATED report from the client registered for `appScopeId` to the entries ONE
+ * store holds (K-71: each person's are in their partition). Every write is scoped to that app, so
+ * nothing here can reach another app's rows.
+ *
+ * `replace` is the repair: afterwards the store's entries for the app are exactly the named
+ * subjects it has issued to the client for. Synchronous; the caller owns the transaction.
+ * `kept` counts the named subjects this store admitted; a partitioned issuer runs a whole-set
+ * repair in every partition and adds them up, since a subject this store never issued for is not
+ * one of its people.
+ */
+export function applyPlaceReportHere(
   sql: SqlExec,
   appScopeId: string,
   clientId: string,
   report: PlaceReport,
-): PlaceReportOutcome {
+): { added: number; removed: number; kept: number } {
   if (report.op === 'absent') {
     const had = sql.exec('SELECT 1 FROM place_member WHERE sub = ? AND app_scope_id = ?', report.sub, appScopeId).toArray().length;
     sql.exec('DELETE FROM place_member WHERE sub = ? AND app_scope_id = ?', report.sub, appScopeId);
-    return { added: 0, removed: had, dropped: 0 };
+    return { added: 0, removed: had, kept: 0 };
   }
   if (report.op === 'present') {
-    if (!hasIssuedTo(sql, clientId, report.sub)) return { added: 0, removed: 0, dropped: 1 };
+    if (!hasIssuedTo(sql, clientId, report.sub)) return { added: 0, removed: 0, kept: 0 };
     const had = sql.exec('SELECT 1 FROM place_member WHERE sub = ? AND app_scope_id = ?', report.sub, appScopeId).toArray().length;
     sql.exec('INSERT OR IGNORE INTO place_member (sub, app_scope_id) VALUES (?, ?)', report.sub, appScopeId);
-    return { added: had ? 0 : 1, removed: 0, dropped: 0 };
+    return { added: had ? 0 : 1, removed: 0, kept: 1 };
   }
   const issued = subjectsIssuedTo(sql, clientId);
   const named = new Set(report.subs);
@@ -320,7 +475,7 @@ export function applyPlaceReport(
     sql.exec('INSERT INTO place_member (sub, app_scope_id) VALUES (?, ?)', sub, appScopeId);
     added += 1;
   }
-  return { added, removed, dropped: named.size - keep.size };
+  return { added, removed, kept: keep.size };
 }
 
 /** How a client authenticates at the token endpoint, read off its own registry row. */

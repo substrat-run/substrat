@@ -28,7 +28,31 @@ jobs:
       # step is deliberately allowed to fail without taking docs with them.
       docs: ${{ steps.docs.outcome }}
     steps:
+      # A pull request opened or updated with the built-in token gets its workflow runs held
+      # at `action_required` until a person approves them, so the Version packages PR had no CI
+      # of its own. A GitHub App's installation token is an ordinary actor and its runs start.
+      # The App needs Contents and Pull requests (read and write), and nothing else.
+      #
+      # Neither step here may stop a release: with no App configured, or a token that cannot
+      # be minted, the run warns and carries on with the built-in token, as it did before.
+      - name: Mint the release App token
+        id: app-token
+        if: vars.RELEASE_APP_CLIENT_ID != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Warn that the Version PR's runs will wait for approval
+        if: steps.app-token.outputs.token == ''
+        run: echo "::warning::No release App token, so the Version packages PR's workflow runs will wait for approval."
+      # The token goes to checkout as well as to changesets/action below. Checkout persists
+      # its credential in the git config, and `git push` uses that one over the action's.
       - uses: actions/checkout@v7
+        with:
+          token: ${{ steps.app-token.outputs.token || github.token }}
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v6
         with:
@@ -97,7 +121,7 @@ jobs:
           commit: "Version packages"
           title: "Version packages"
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token || secrets.GITHUB_TOKEN }}
 
       # Decide whether this run is a release that should deploy prod.
       #

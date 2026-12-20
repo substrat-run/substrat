@@ -12,6 +12,9 @@ import { LOGS_INCOMPLETE_HEADER } from '../src/observability.js';
 
 const T = '01HT00000000000000000000T0';
 const S = '01HS00000000000000000000S0';
+const region = { id: 'eu', provider: 'example', zone: 'eu-1', endpoint: 'https://storage.example.test',
+  bucket: 'fleet-eu', bucketRegion: 'eu', baseDomain: 'eu.example.test', nodes: [] };
+const placement = { regionId: region.id, tenantId: T as never, scopeId: S as never, vertical: 'acme/crm' };
 const BASE = 'http://cp.local';
 
 interface Seen {
@@ -49,6 +52,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   setTenantStatus: [(c) => c.setTenantStatus(T as never, 'suspended' as never), 'PATCH', `/tenants/${T}/status`, { status: 'suspended' }],
   reapTenant: [(c) => c.reapTenant(T as never), 'POST', `/tenants/${T}/reap`],
   platformRuntime: [(c) => c.platformRuntime(), 'GET', '/platform/runtime'],
+  platformRetention: [(c) => c.platformRetention(), 'GET', '/platform/retention'],
   doNamespaces: [(c) => c.doNamespaces('my script'), 'GET', '/platform/do-namespaces?script=my+script'],
   tenantStores: [(c) => c.tenantStores(T as never), 'GET', `/tenants/${T}/stores`],
   listEntitlements: [(c) => c.listEntitlements(T as never), 'GET', `/tenants/${T}/entitlements`],
@@ -83,6 +87,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   migrationProgress: [(c) => c.migrationProgress('todo'), 'GET', '/fleet/migrations?vertical=todo'],
   getScope: [(c) => c.getScope(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}`],
   scopeHealth: [(c) => c.scopeHealth(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/health`],
+  scopeMigrationStatus: [(c) => c.scopeMigrationStatus(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/migration-status`],
   denialSummary: [(c) => c.denialSummary(T as never, S as never, { actor: 'a' } as never), 'GET', `/tenants/${T}/scopes/${S}/denials/summary?actor=a`],
   listDenials: [(c) => c.listDenials(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/denials`],
   listCapabilities: [(c) => c.listCapabilities(T as never, S as never, { includeRevoked: true, limit: 5 }), 'GET', `/tenants/${T}/scopes/${S}/capabilities?includeRevoked=true&limit=5`],
@@ -114,11 +119,13 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   rebindScopeVertical: [(c) => c.rebindScopeVertical(T as never, S as never, 'v', { ackMigrations: true }), 'POST', `/tenants/${T}/scopes/${S}/rebind-vertical`, { vertical: 'v', ackMigrations: true }],
   rebindReview: [(c) => c.rebindReview(T as never, S as never, 'acme/x'), 'GET', `/tenants/${T}/scopes/${S}/rebind-review?vertical=acme%2Fx`],
   listScopeBackups: [(c) => c.listScopeBackups(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/backups`],
-  backupScope: [(c) => c.backupScope(T as never, S as never), 'POST', `/tenants/${T}/scopes/${S}/backups`],
+  backupScope: [(c) => c.backupScope(T as never, S as never, '2026-12-11T10:00:00.000Z'), 'POST', `/tenants/${T}/scopes/${S}/backups`, { capturedAt: '2026-12-11T10:00:00.000Z' }],
   listDirectoryBackups: [(c) => c.listDirectoryBackups(), 'GET', '/directory/backups'],
   backupDirectory: [(c) => c.backupDirectory(), 'POST', '/directory/backups'],
   deleteScope: [(c) => c.deleteScope(T as never, S as never), 'DELETE', `/tenants/${T}/scopes/${S}`],
   listRoles: [(c) => c.listRoles({ tenantId: T as never, source: 'vertical' }), 'GET', `/roles?tenantId=${T}&source=vertical`],
+  assignRole: [(c) => c.assignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'POST', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
+  unassignRole: [(c) => c.unassignRole(T as never, { principalId: 'p-1' as never, roleKey: 'admin' }), 'DELETE', `/tenants/${T}/role-assignments`, { principalId: 'p-1', roleKey: 'admin' }],
   listHostnames: [(c) => c.listHostnames({ scopeId: S as never }), 'GET', `/hostnames?scopeId=${S}`],
   bindHostname: [(c) => c.bindHostname({ hostname: 'a.example', tenantId: T as never, scopeId: S as never, surface: 'app' }), 'POST', '/hostnames', { hostname: 'a.example', tenantId: T, scopeId: S, surface: 'app' }],
   setHostnameStatus: [(c) => c.setHostnameStatus('a/b.example', 'active' as never, 'n'), 'PATCH', '/hostnames/a%2Fb.example/status', { status: 'active', note: 'n' }],
@@ -159,6 +166,11 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   versionInstallReview: [(c) => c.versionInstallReview('v', 'ver1'), 'GET', '/verticals/v/versions/ver1/install-review'],
   versionMigrations: [(c) => c.versionMigrations('v', 'ver1', 'base 0'), 'GET', '/verticals/v/versions/ver1/migrations?base=base%200'],
   bindScopeVersion: [(c) => c.bindScopeVersion(T as never, S as never, 'ver1'), 'POST', `/tenants/${T}/scopes/${S}/version`, { versionId: 'ver1' }],
+  listRegions: [(c) => c.listRegions(), 'GET', '/regions'],
+  regionHealth: [(c) => c.regionHealth('eu'), 'GET', '/regions/eu/health'],
+  registerRegion: [(c) => c.registerRegion(region), 'POST', '/regions', region],
+  deployRegion: [(c) => c.deployRegion('eu', { proof: 'signed', source: 'module' }), 'POST', '/regions/eu/deploy', { proof: 'signed', source: 'module' }],
+  placeApp: [(c) => c.placeApp(placement), 'POST', '/regions/placements', placement],
   listMembers: [(c) => c.listMembers(), 'GET', '/members'],
   grantStaffAccess: [(c) => c.grantStaffAccess('a@b.c', 'A'), 'POST', '/members/staff', { email: 'a@b.c', name: 'A' }],
   revokeStaffAccess: [(c) => c.revokeStaffAccess('a@b.c'), 'POST', '/members/staff/revoke', { email: 'a@b.c' }],
@@ -167,6 +179,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   recentLogsRead: [(c) => c.recentLogsRead({ service: 's', limit: 10 }), 'GET', '/observability/logs?service=s&limit=10'],
   verticalEgress: [(c) => c.verticalEgress('v', { hours: 24 }), 'GET', '/verticals/v/egress?hours=24'],
   platformRequestBacklog: [(c) => c.platformRequestBacklog(), 'GET', '/platform-requests/backlog'],
+  assistantStatus: [(c) => c.assistantStatus(), 'GET', '/assistant/status'],
+  askAssistant: [(c) => c.askAssistant([{ role: 'user', text: 'Why?' }]), 'POST', '/assistant/ask', { messages: [{ role: 'user', text: 'Why?' }], timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }],
 };
 
 describe('ControlPlaneStaffClient — the wire', () => {

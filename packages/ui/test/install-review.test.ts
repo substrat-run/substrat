@@ -45,6 +45,15 @@ describe('the install review a person confirms', () => {
     expect(section(answer, /switches on/)).toEqual([{ text: 'model:strong' }]);
   });
 
+  it('names a connector that reaches whatever address is typed in, which no listed host shows (D-98)', () => {
+    const fields = [{ reaches: true as const }, {}];
+    expect(section(asked({ review: review({ connectors: [{ label: 'Own storage', description: '', fields }, { label: 'DocBox', description: '', fields: [{}] }] }) }), /reaches outside/)).toEqual([
+      { text: 'Own storage, once somebody connects it.' },
+      { text: 'For Own storage, the server whose address the person connecting types in.' },
+      { text: 'DocBox, once somebody connects it.' },
+    ]);
+  });
+
   it('marks what is new and what is gone against the version it replaces, and names each loss of data', () => {
     const answer = asked({
       replaces: review({ outbound: ['old.example'], permissions: { permissions: [{ key: 'board:read', description: 'See the board' }], roles: [{ key: 'owner', permissions: ['board:read'] }, { key: 'viewer', permissions: ['board:read'] }] } }),

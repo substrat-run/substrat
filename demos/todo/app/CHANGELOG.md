@@ -1,5 +1,69 @@
 # @substrat-run/demo-todo-app
 
+## 0.1.89
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.30
+
+## 0.1.88
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.29
+
+## 0.1.87
+
+### Patch Changes
+
+- Updated dependencies [db4701d]
+  - @substrat-run/ui@0.5.1
+  - @substrat-run/elements@0.11.28
+
+## 0.1.86
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.27
+
+## 0.1.85
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.26
+
+## 0.1.84
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.25
+
+## 0.1.83
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.24
+
+## 0.1.82
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.23
+
+## 0.1.81
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.22
+
+## 0.1.80
+
+### Patch Changes
+
+- Updated dependencies [4f0820d]
+  - @substrat-run/app-client@0.2.1
+  - @substrat-run/elements@0.11.21
+
 ## 0.1.79
 
 ### Patch Changes

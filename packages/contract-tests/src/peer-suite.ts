@@ -35,7 +35,9 @@ import {
   type TenantId,
   type VerticalCaller,
 } from '@substrat-run/contracts';
-import { previewScopeSlug, seatedContractsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { previewScopeSlug, seatedContractsOf, seatedEntitlementsOf, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { fixtureVersion } from './fixture-version.js';
+import { heldVersion } from './held-migrations.js';
 import type { ScopeHostFixture } from './scope-host-suite.js';
 import { expectAnswered, expectSettledUnknown, withEmptyOutcomeError, withRefusedOutcome, type AdminRowFault } from './switch-audit-fault.js';
 import { PEER_BARE, PEER_CALLER, PEER_LISTENER, peerMod } from './modules.js';
@@ -716,6 +718,42 @@ export function verticalResolutionContractSuite(
       await expect(read()).resolves.toEqual(home);
     });
 
+    // K-63: the binding records that its target is the caller's people master, and only a write that says so changes that.
+    it("records a binding as the caller's people master, keeps the record when the binding moves, and drops it with the row", async () => {
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: other });
+      await host.admin.activateScope(staff, t, caller);
+      const people = async () => (await host.admin.peerBinding(staff, t, caller, slug))?.people;
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await people()).toBeUndefined();
+      // The same target, with the record: a change, so a backfill's write is not lost as a no-op.
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, primary, undefined, { people: true })).resolves.toMatchObject({ changed: true });
+      expect(await host.admin.peerBindings(staff, t, caller)).toMatchObject([{ vertical: slug, targetScopeId: primary, people: true }]);
+      await expect(host.admin.setPeerBinding(staff, t, caller, slug, secondary)).resolves.toMatchObject({ changed: true });
+      expect(await people()).toBe(true);
+      await host.admin.setPeerBinding(staff, t, caller, slug, secondary, undefined, { people: false });
+      expect(await people()).toBeUndefined();
+      await host.admin.setPeerBinding(staff, t, caller, slug, secondary, undefined, { people: true });
+      await host.admin.setPeerBinding(staff, t, caller, slug, null);
+      // `expectHeld` changes only the live row it read: a row cleared meanwhile is not written back.
+      const mark = (target: ScopeId) => host.admin.setPeerBinding(staff, t, caller, slug, target, undefined, { keepHeld: true, expectHeld: true, people: true });
+      await expect(mark(primary)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toBeUndefined();
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary);
+      expect(await people()).toBeUndefined();
+      await expect(mark(secondary)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(mark(primary)).resolves.toMatchObject({ changed: true });
+      expect(await people()).toBe(true);
+      const retired = await scope(t);
+      await host.admin.setPeerBinding(staff, t, caller, slug, retired, undefined, { people: false });
+      await host.admin.archiveScope(staff, t, retired);
+      const stale = await host.admin.peerBinding(staff, t, caller, slug);
+      expect(stale).toMatchObject({ targetScopeId: retired, invalidated: true });
+      await expect(mark(retired)).rejects.toMatchObject({ code: 'conflict' });
+      expect(await host.admin.peerBinding(staff, t, caller, slug)).toEqual(stale);
+      await host.admin.archiveScope(staff, t, caller);
+    });
+
     // App contracts step 5b: what a receipt is compared with (`provisionReconcileTarget`), and what it says.
     it('answers the contracts bound to an install, and a receipt keeps the list its reconcile delivered', async () => {
       const caller = scopeId.parse(ulid());
@@ -745,6 +783,72 @@ export function verticalResolutionContractSuite(
       expect(await boundTo()).toEqual([]);
       expect(await host.admin.peerBinding(staff, t, caller, slug)).toMatchObject({ targetScopeId: primary, invalidated: false });
       await host.admin.markScopeProvisioned(staff, t, primary, null);
+      await host.admin.archiveScope(staff, t, caller);
+    });
+
+    // #4795: what a receipt's entitlements are compared with, and that it keeps them, the empty list included.
+    it("answers every tenant's entitlements in one read, and a receipt keeps the list its reconcile delivered", async () => {
+      await host.admin.grantEntitlement(staff, t, 'fleet-read', { plan: 'pro', quota: 3 });
+      const mine = async () => (await host.admin.fleetEntitlements(staff)).filter((g) => g.tenantId === t);
+      expect(await mine()).toEqual(
+        (await host.admin.listEntitlements(staff, t)).map((g) => ({ ...g, tenantId: t })),
+      );
+      const handed = seatedEntitlementsOf(await mine());
+      for (const entitlements of [handed, []]) {
+        await host.admin.markScopeProvisioned(staff, t, primary, 'v1', { boundShapes: [], entitlements });
+        expect((await host.admin.getScopeRecord(staff, t, primary))?.boundShapes).toEqual({ versionId: 'v1', types: [], entitlements });
+      }
+      await host.admin.revokeEntitlement(staff, t, 'fleet-read');
+      expect((await mine()).map((g) => g.entitlementKey)).not.toContain('fleet-read');
+      await host.admin.markScopeProvisioned(staff, t, primary, null);
+    });
+
+    // D-89 (row 14 step 3-3): whether an offer's personal fields reach a bound caller is its RUNNING use's.
+    it("names the contracts the caller's running version uses with personal data, and moves with its version", async () => {
+      const app = `pd-${ulid().toLowerCase().slice(-8)}`;
+      await host.admin.registerVertical(staff, { slug: app, name: app, source: 'cli' });
+      const CONTRACT = '@acme/board.notes@1';
+      const LISTS = '@acme/board.lists@1';
+      const version = async (uses: unknown): Promise<string> => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, await heldVersion({
+          id, verticalSlug: app, version: fixtureVersion(id), manifestDigest: `m-${id}`, permissionDigest: 'p', migrationDigest: 'g',
+          deploymentRef: `${app}-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version: '1.0.0', entry: 'index.js', compatibilityDate: '2026-07-01',
+            registry: { permissions: [], roles: [], entityGrants: [], uses }, digests: { manifest: 'm', permission: 'p', migration: 'g' },
+          }),
+        }));
+        await host.admin.admitVersion(staff, id);
+        return id;
+      };
+      // Personal data for one bound contract, and for one this install is not bound for.
+      const taking = await version([
+        { contract: CONTRACT, as: 'person', personalData: true },
+        { contract: '@acme/board.unbound@1', as: 'app', personalData: true },
+      ]);
+      const not = await version([{ contract: CONTRACT, as: 'person', personalData: false }]);
+      // Read off the version the install's script serves, as every install is born on its app's.
+      const serve = (versionId: string) =>
+        host.admin.setVerticalServing(staff, app, { ref: `${app}-serving`, versionId, doClasses: ['ScopeDO'], migrationTag: 'v1' });
+      await serve(taking);
+      const caller = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: t, scopeId: caller, vertical: app });
+      await host.admin.activateScope(staff, t, caller);
+      await host.admin.bindScopeVersion(staff, t, caller, not);
+      await host.admin.setPeerBinding(staff, t, caller, slug, primary, [CONTRACT, LISTS]);
+      const listed = async () => (await host.admin.contractBindingsTo(staff, t, primary)).filter((b) => b.callerScopeId === caller);
+      const ofTargets = async () =>
+        ((await host.admin.contractBindingTargets(staff)).find((x) => x.targetScopeId === primary)?.bindings ?? []).filter((b) => b.callerScopeId === caller);
+      expect((await listed()).map((b) => b.personal)).toEqual([[CONTRACT]]);
+      expect(await ofTargets()).toEqual(await listed());
+      // A receipt that delivered it says so, so a version that changes it makes the install due again.
+      expect(seatedContractsOf(await listed())).toEqual([`v2 ${app} ${caller} ${LISTS}`, `v2 ${app} ${caller} ${CONTRACT} personal`].sort());
+
+      await serve(not);
+      expect(await listed()).toEqual([expect.not.objectContaining({ personal: expect.anything() })]);
+      expect((await ofTargets()).map((b) => b.personal)).toEqual([undefined]);
+      await host.admin.setPeerBinding(staff, t, caller, slug, null);
       await host.admin.archiveScope(staff, t, caller);
     });
 
@@ -826,6 +930,24 @@ export function verticalResolutionContractSuite(
         expect([await called(name), await called(pinnedName)]).toEqual([exact, first]);
         await host.admin.setPeerBinding(staff, p, caller, name, exact);
         expect(await rows()).toEqual([[pinnedName, first], [name, exact]].sort((a, b) => (a[0]! < b[0]! ? -1 : 1)));
+      });
+
+      it('a stale backfill cannot take the master marker from a newer choice under another spelling', async () => {
+        const name = bare('people');
+        const pinnedName = `${pSlug}/${name}`;
+        const exact = await install(name);
+        const pinned = await install(pinnedName);
+        await host.admin.setPeerBinding(staff, p, caller, name, exact);
+        await host.admin.setPeerBinding(staff, p, caller, pinnedName, pinned, undefined, { people: true });
+        const before = await host.admin.peerBindings(staff, p, caller);
+        for (const expectHeld of [true, false]) {
+          await expect(host.admin.setPeerBinding(staff, p, caller, name, exact, undefined, {
+            people: true, keepHeld: true, ...(expectHeld ? { expectHeld: true } : {}),
+          })).rejects.toMatchObject({ code: 'conflict' });
+          expect(await host.admin.peerBindings(staff, p, caller)).toEqual(before);
+        }
+        await host.admin.setPeerBinding(staff, p, caller, name, exact, undefined, { people: true });
+        expect((await host.admin.peerBindings(staff, p, caller)).filter((b) => b.people)).toMatchObject([{ targetScopeId: exact }]);
       });
 
       it('an exact install wins over the pinned one, rather than making the tenant ambiguous', async () => {

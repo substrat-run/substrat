@@ -148,9 +148,13 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   // Each object ships its own logs to the lake (K-70): copying the directory's queue would ship twice.
   _substrat_directory_outbox: { notMirrored: 'each object keeps and ships its own lake outbox (K-70)' },
   _substrat_directory_capture: { notMirrored: 'each object switches its own lake capture (K-70)' },
+  _substrat_directory_archive: { notMirrored: 'each object records where its own admin archive began (K-70)' },
+  _substrat_admin_archive_keys: { notMirrored: 'each object mints the archive keys of the admin rows it seals and ships (K-70)' },
   // K-67: a hold lasts a minute and is taken in the object the delivery's record is written in.
   scope_sign_in_holds: { notMirrored: 'a transient hold on one sign-in delivery, held where the record is written (K-67)' },
   scope_sign_in_detached: { notMirrored: 'a transient record of a detached sign-in delivery, beside the holds (#4134)' },
+  outside_connector_starts: { notMirrored: 'a lease on one call into an outside connector release, gone when the call returns (#2614)' },
+  outside_connector_deliveries: { notMirrored: 'the release stamped on an outside connector delivery still owed, gone when it settles (#2614)' },
 };
 
 /** The route of a mirrored table, or null for one no object takes a copy of. */

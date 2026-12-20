@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { migrationDigestOf, PLATFORM_IDENTITY_PROVIDER, orgId as orgIdSchema, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { MODULES, provisionDashboard } from '../src/index.js';
 import { APP_EVENT_KINDS } from '../src/app-event-kinds.js';
@@ -140,24 +140,137 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(theirs.entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
   });
 
-  it('a plugin installed from the studio joins the list of the team that holds its store, once, and stays deleted (D-94, D-80)', async () => {
-    const install = async (slug: string, builtForScope?: string) => {
+  it.each(['directory', 'provision', 'activate', 'identity', 'retry'])(
+    'preserves a CLI-completed home after a dashboard failure (%s)',
+    async (scenario) => {
+      const slug = 'first/desk';
+      const id = scopeId.parse(ulid());
+      const version = ulid();
+      await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+      await host.admin.publishVersion(staff, {
+        id: version, verticalSlug: slug, version: '1.0.0', manifestDigest: 'm', permissionDigest: 'p',
+        migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+      });
+      await host.admin.admitVersion(staff, version);
+      await host.admin.promoteVersion(staff, slug, 'prod', version);
+      await dash.invoke('dashboard/provision-app', { appScopeId: id, verticalSlug: slug, name: 'Desk' });
+      const step = scenario === 'retry' ? 'activate' : scenario;
+      await dash.invoke('dashboard/record-install-step', { appScopeId: id, step, seq: 1, status: 'failed', error: 'interrupted' });
+      await dash.invoke('dashboard/mark-app-failed', { appScopeId: id, reason: 'interrupted' });
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: id, vertical: slug, name: 'Desk' });
+      await host.admin.activateScope(staff, tenant, id);
+      if (scenario === 'identity') {
+        await host.admin.bindScopeVersion(staff, tenant, id, version);
+      } else {
+        const cli = tenantPlane(host, staff, {
+          authenticateBuilder: async () => ({ actor: staff, tenantId: tenant, tenantSlug: 'first', person: { id: 'sub-owner', verifiedEmail: 'owner@example.test' } }),
+          appManagement: { allowed: async () => true },
+        });
+        const res = await cli.request(`/tenants/${tenant}/installs`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ vertical: slug }),
+        });
+        expect(res.status, await res.clone().text()).toBe(201);
+        expect(await res.json()).toMatchObject({ app_scope_id: id });
+      }
+      if (scenario === 'retry') {
+        const retry = () => app.request(`/api/teams/${tenant}/apps/${id}/retry`, {
+          method: 'POST', headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' },
+        }, env, { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined });
+        const service = env.CONTROL_PLANE_SVC;
+        env.CONTROL_PLANE_SVC = { fetch: async () => Response.json({ detail: 'unavailable' }, { status: 503 }) };
+        expect((await retry()).ok).toBe(false);
+        env.CONTROL_PLANE_SVC = service;
+        const res = await retry();
+        expect(res.status).toBe(201);
+        expect(await res.json()).toMatchObject({ app_scope_id: id, status: 'active' });
+      }
+      const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
+      const row = entries.find((a) => a.app_scope_id === id);
+      expect(row?.status).toBe(scenario === 'identity' ? 'failed' : 'active');
+      if (scenario !== 'identity') expect(row?.hostname).toBeTruthy();
+      expect(await host.admin.getScopeRecord(staff, tenant, id)).toMatchObject({ status: 'active', verticalVersionId: version });
+    },
+  );
+
+  it('names prod’s versions for an install only while it runs what prod was last moved to', async () => {
+    const slug = 'first/desk';
+    await host.admin.registerVertical(staff, { slug, name: 'Desk', source: 'cli', ownerTenant: tenant });
+    const release = async (version: string) => {
+      const id = ulid();
+      await host.admin.publishVersion(staff, {
+        id, verticalSlug: slug, version, manifestDigest: `m-${id}`, permissionDigest: 'p', deploymentRef: null,
+        migrationDigest: await migrationDigestOf({ doClasses: [], migrations: [] }), manifestJson: JSON.stringify({ migrations: [] }),
+      });
+      await host.admin.admitVersion(staff, id);
+      await host.admin.promoteVersion(staff, slug, 'prod', id);
+      return id;
+    };
+    const older = await release('1.0.0');
+    const newest = await release('1.1.0');
+    const at = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
+    await host.admin.activateScope(staff, tenant, at);
+    await dash.invoke('dashboard/provision-app', { appScopeId: at, verticalSlug: slug, name: 'Desk' });
+    const traffic = async () => {
+      const res = await get(`/api/teams/${tenant}/apps/${at}/traffic`);
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as { runsProdHead?: boolean; markers: Array<{ kind: string }> };
+    };
+    await host.admin.bindScopeVersion(staff, tenant, at, older);
+    const pinned = await traffic();
+    expect(pinned.runsProdHead).toBe(false);
+    expect(pinned.markers.filter((m) => m.kind === 'went-live')).toHaveLength(2);
+    await host.admin.bindScopeVersion(staff, tenant, at, newest);
+    expect((await traffic()).runsProdHead).toBe(true);
+    // What the app runs cannot be read: its pointer matching prod is not evidence of it.
+    const plane = env.CONTROL_PLANE_SVC as { fetch(url: string | URL | Request, init?: RequestInit): Promise<Response> };
+    env.CONTROL_PLANE_SVC = {
+      fetch: async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).includes('/release-notice') ? Response.json({ detail: 'unavailable' }, { status: 503 }) : plane.fetch(url, init),
+    };
+    expect((await traffic()).runsProdHead).toBe(false);
+  });
+
+  it('an install of the team’s own app made outside the dashboard joins its list, once, and stays deleted (D-94, #4599, D-80)', async () => {
+    // A finished install: active, and bound to the version its install pinned.
+    const scopeOf = async (slug: string, bound = true) => {
       const at = scopeId.parse(ulid());
-      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
       await host.provisionScope(staff, { tenantId: tenant, scopeId: at, vertical: slug });
       await host.admin.activateScope(staff, tenant, at);
+      if (bound) {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: `m-${id}`,
+          permissionDigest: 'p', migrationDigest: 'g', deploymentRef: null, manifestJson: '{}',
+        });
+        await host.admin.admitVersion(staff, id);
+        await host.admin.bindScopeVersion(staff, tenant, at, id);
+      }
       return at;
+    };
+    const install = async (slug: string, builtForScope?: string, bound = true) => {
+      await host.admin.registerVertical(staff, { slug, name: 'Stickers', source: 'cli', ownerTenant: tenant, ...(builtForScope ? { builtForScope: scopeId.parse(builtForScope) } : {}) });
+      return scopeOf(slug, bound);
     };
     const plugin = await install('first/stickers', apps[0]);
     const other = await install('first/desk');
+    // A second scope of that app is a site of the install, not one of its own; one that never got its version stopped part way.
+    const site = await scopeOf('first/desk');
+    const unfinished = await install('first/notes', undefined, false);
+    // An install of an app another team owns, which the dashboard did not make, is not this list's.
+    const foreign = scopeId.parse(ulid());
+    await host.admin.registerVertical(staff, { slug: 'elsewhere/board', name: 'Board', source: 'cli', ownerTenant: second });
+    await host.provisionScope(staff, { tenantId: tenant, scopeId: foreign, vertical: 'elsewhere/board' });
+    await host.admin.activateScope(staff, tenant, foreign);
     await host.admin.bindHostname(staff, { hostname: 'first-stickers.global.test', tenantId: tenant, scopeId: plugin, surface: 'app', region: null, canonical: true });
     await host.admin.setHostnameStatus(staff, 'first-stickers.global.test', 'active');
     const row = { app_scope_id: plugin, vertical_slug: 'first/stickers', name: 'Stickers', status: 'active', hostname: 'first-stickers.global.test', created_by: 'studio' };
     for (let load = 0; load < 2; load++) {
       const { entries } = await json(await get(`/api/teams/${tenant}/apps`));
       expect(entries.filter((a) => a.app_scope_id === plugin)).toEqual([expect.objectContaining(row)]);
-      // An install nobody made here, of an app built for no scope, is not the dashboard's to list.
-      expect(entries.some((a) => a.app_scope_id === other)).toBe(false);
+      // An install of another of the team's apps, made from the CLI (#4599), joins it too, under its scope's name.
+      expect(entries.filter((a) => a.app_scope_id === other)).toEqual([expect.objectContaining({ vertical_slug: 'first/desk', created_by: 'cli' })]);
+      expect(entries.some((a) => [foreign, site, unfinished].some((s) => s === a.app_scope_id))).toBe(false);
     }
     expect((await json(await get(`/api/teams/${second}/apps`))).entries.map((a) => a.app_scope_id)).toEqual([secondApp]);
 
@@ -230,6 +343,11 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
       expect((await get(`/api/apps/${appScope}${suffix}`, tenant)).status, suffix).toBe(404);
       expect(planeCalls, suffix).toEqual([]);
     }
+  });
+
+  it("answers the path team's dashboard slug to a member, and a team they are not in as 404 (#4599)", async () => {
+    expect(await (await get(`/api/teams/${second}/about`, tenant)).json()).toEqual({ id: second, name: 'second', slug: 'second' });
+    expect((await get(`/api/teams/${stranger}/about`, tenant)).status).toBe(404);
   });
 
   it("the install catalog lists the path team's own verticals, whatever the cookie pins", async () => {

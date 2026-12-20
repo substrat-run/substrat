@@ -58,7 +58,7 @@ function pointer(target: Element, kind: string, x: number) {
   });
 }
 const buttonNamed = (text: string) => buttons(container).find((b) => b.textContent?.includes(text));
-const pushedGlyphs = () => [...container.querySelectorAll('svg[aria-label^="Overlay markers"] text')].filter((t) => t.textContent === '○');
+const pushBars = () => container.querySelectorAll('[data-push-bars]');
 
 describe('app traffic derivations (#1767)', () => {
   it('resolves clock inputs to their most recent occurrence, across midnight', () => {
@@ -280,7 +280,7 @@ describe('App › Overview traffic card (#1767)', () => {
             scopeId="app-a"
             hours={24}
             window={{ from: day.since, to: day.until }}
-            requestWindow={day}
+            requestWindow={undefined}
             cursor={null}
             nonce={0}
             timeError=""
@@ -294,17 +294,11 @@ describe('App › Overview traffic card (#1767)', () => {
         </>,
       ),
     );
-    const pulsePushes = () => container.querySelectorAll('[data-pulse-card] button[aria-label*=" pushed "]');
-    const pulseLines = () => container.querySelectorAll('[data-deploy-line="pushed"]');
     expect(container.querySelectorAll('[aria-label="Chart overlays"]')).toHaveLength(2);
-    expect(pushedGlyphs()).toHaveLength(1);
-    expect(pulsePushes()).toHaveLength(1);
-    expect(pulseLines()).toHaveLength(1);
+    expect(pushBars()).toHaveLength(2);
     // One chip, on the app card: the kind leaves both charts.
     act(() => buttonNamed('Pushed')!.click());
-    expect(pushedGlyphs()).toHaveLength(0);
-    expect(pulsePushes()).toHaveLength(0);
-    expect(pulseLines()).toHaveLength(0);
+    expect(pushBars()).toHaveLength(0);
     expect(JSON.parse(localStorage.getItem(OVERLAY_PREFS_KEY)!)).toMatchObject({ pushed: false, live: true });
   });
 
@@ -399,8 +393,8 @@ describe('App › Overview traffic card (#1767)', () => {
       throw new Error('blocked');
     });
     await mount();
-    expect(pushedGlyphs()).toHaveLength(1);
+    expect(pushBars()).toHaveLength(1);
     act(() => buttonNamed('Pushed')!.click());
-    expect(pushedGlyphs()).toHaveLength(0);
+    expect(pushBars()).toHaveLength(0);
   });
 });

@@ -10,6 +10,7 @@
  * If a check stops biting, tsc reports "Unused '@ts-expect-error' directive"
  * and `pnpm --filter @substrat-run/contracts typecheck` goes red.
  */
+import { peerSpec } from '../src/peer.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { defineEntities } from '../src/model.js';
@@ -818,6 +819,15 @@ describe('peersDeclaredBy (#1706)', () => {
     expect(() => peersDeclaredBy(operations, { 'acme/ledger': {} })).toThrow(/names no operation and no permissions/);
   });
 
+  // D-89: a name-only entry, both lists written out empty, grants nothing and keeps the app's name.
+  it('takes a name-only peer written out as no operation and no key, and the manifest schema admits only that empty shape', () => {
+    expect(peersDeclaredBy(operations, { 'acme/ledger': { operations: [], permissions: [] } })).toEqual({
+      peers: [{ vertical: 'acme/ledger', operations: [], permissions: [] }],
+    });
+    expect(peerSpec.safeParse({ vertical: 'acme/ledger', operations: [], permissions: [] }).success).toBe(true);
+    expect(peerSpec.safeParse({ vertical: 'acme/ledger', operations: ['customer/open'], permissions: [] }).success).toBe(false);
+  });
+
   it('refuses an operation this module does not declare', () => {
     expect(() =>
       // @ts-expect-error — not a key of this module's operations, which is the point
@@ -875,7 +885,7 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
   });
   const served = (operation: string) => ({ operation, input: {}, output: {} });
 
-  it('reads each offer’s operations and their keys off the model; an events-only offer admits no call', () => {
+  it('reads each offer’s operations and their keys off the model; an events-only offer admits no call and names its events', () => {
     expect(
       offersDeclaredBy(operations, {
         offers: {
@@ -884,7 +894,10 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
         },
       }),
     ).toEqual({
-      offers: [{ contract: '@acme/directory.person@1', operations: ['person/get', 'person/list'], permissions: ['customer:manage'] }],
+      offers: [
+        { contract: '@acme/directory.changes@1', operations: [], permissions: [], events: ['person.changed'] },
+        { contract: '@acme/directory.person@1', operations: ['person/get', 'person/list'], permissions: ['customer:manage'] },
+      ],
     });
     expect(() =>
       offersDeclaredBy(operations, { offers: { '@acme/directory.person@1': { operations: { gone: served('person/delete') } } } }),
@@ -909,6 +922,7 @@ describe('offersDeclaredBy (app contracts step 5)', () => {
     expect(manifest([entry, entry]).success).toBe(false);
     expect(manifest([{ ...entry, contract: 'directory.person' }]).success).toBe(false);
     expect(manifest([{ ...entry, operations: [] }]).success).toBe(false);
+    expect(manifest([{ ...entry, operations: [], events: ['person.changed'] }]).success).toBe(true);
     // K-75: what carries an offered entity on is sent in order per entity.
     const copied = [{ ...entry, copied: ['person.changed'] }];
     const changed = { type: 'person.changed', schemaVersion: 1 };

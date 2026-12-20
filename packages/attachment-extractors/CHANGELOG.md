@@ -1,5 +1,122 @@
 # @substrat-run/attachment-extractors
 
+## 0.2.134
+
+### Patch Changes
+
+- Updated dependencies [0f90784]
+- Updated dependencies [7262273]
+- Updated dependencies [3426f20]
+- Updated dependencies [d73b88c]
+- Updated dependencies [543d2f2]
+  - @substrat-run/kernel@0.273.0
+
+## 0.2.133
+
+### Patch Changes
+
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+  - @substrat-run/kernel@0.272.0
+
+## 0.2.132
+
+### Patch Changes
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [fce5762]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+- Updated dependencies [3bcad30]
+  - @substrat-run/kernel@0.271.0
+
+## 0.2.131
+
+### Patch Changes
+
+- Updated dependencies [05217cb]
+- Updated dependencies [c29549e]
+- Updated dependencies [7250c66]
+- Updated dependencies [c0e7cef]
+- Updated dependencies [5603d00]
+- Updated dependencies [fc055b6]
+- Updated dependencies [72945ae]
+- Updated dependencies [7f597c6]
+- Updated dependencies [5b6b6a7]
+  - @substrat-run/kernel@0.270.0
+
+## 0.2.130
+
+### Patch Changes
+
+- Updated dependencies [39fbd5d]
+- Updated dependencies [99d1d55]
+- Updated dependencies [06c68d8]
+- Updated dependencies [50f486a]
+- Updated dependencies [9cff2d3]
+- Updated dependencies [e36b63b]
+  - @substrat-run/kernel@0.269.0
+
+## 0.2.129
+
+### Patch Changes
+
+- Updated dependencies [7004cec]
+- Updated dependencies [982b7b0]
+- Updated dependencies [59d7da9]
+  - @substrat-run/kernel@0.268.0
+
+## 0.2.128
+
+### Patch Changes
+
+- @substrat-run/kernel@0.267.0
+
+## 0.2.127
+
+### Patch Changes
+
+- Updated dependencies [c721713]
+  - @substrat-run/kernel@0.266.0
+
+## 0.2.126
+
+### Patch Changes
+
+- Updated dependencies [cd1a6f4]
+- Updated dependencies [a60d8bf]
+- Updated dependencies [2969d4f]
+  - @substrat-run/kernel@0.265.0
+
+## 0.2.125
+
+### Patch Changes
+
+- Updated dependencies [a5f5d90]
+- Updated dependencies [96b2ad3]
+- Updated dependencies [1d8617a]
+  - @substrat-run/kernel@0.264.0
+
 ## 0.2.124
 
 ### Patch Changes

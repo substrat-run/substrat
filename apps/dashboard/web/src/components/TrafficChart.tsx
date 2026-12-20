@@ -112,6 +112,7 @@ export function TrafficChart({
   cursor,
   variant = 'default',
   plotOverlay,
+  above,
 }: {
   buckets: TrafficBucket[];
   plotWindow?: { since: string; until: string };
@@ -139,6 +140,8 @@ export function TrafficChart({
   /** Drawn inside the plot's own box (selection, hover, pin), so a host never has to
    *  measure where the plot sits below the glyph rail. */
   plotOverlay?: ReactNode;
+  /** Drawn over the card's plot, on the same horizontal stretch (the version band). */
+  above?: ReactNode;
 }) {
   if (buckets.length === 0) return null;
 
@@ -299,6 +302,12 @@ export function TrafficChart({
 
   return (
     <div style={card ? { display: 'grid', gridTemplateColumns: '40px minmax(0,1fr)', gap: '0 6px' } : { display: 'grid', gap: 6 }}>
+      {card && above && (
+        <>
+          <span />
+          <div style={{ minWidth: 0, marginBottom: 4 }}>{above}</div>
+        </>
+      )}
       {card && <span />}
       {rail}
       {card && (
@@ -318,7 +327,7 @@ export function TrafficChart({
         aria-label={
           (lines
             ? `Requests over ${buckets.length} buckets, one line for each of ${lines.length} apps`
-            : `Traffic over ${buckets.length} buckets with ${markers.length} deploy markers`) + overlayAria
+            : `Traffic over ${buckets.length} buckets${markers.length ? ` with ${markers.length} deploy markers` : ''}`) + overlayAria
         }
       >
         {/* The cursor sits BELOW the traffic: it is the reader's own selection, and it
@@ -445,7 +454,9 @@ export function TrafficChart({
               style={{ position: 'absolute', top: 0, bottom: 0, left: pctOf(s.from), width: `${Math.max(0.3, (fracOf(s.to) - fracOf(s.from)) * 100)}%`, background: STALE_HATCH }}
             />
           ))}
-          {railItems.map((m) => (
+          {/* The card draws no line for a migration: it arrives with a release, so a run of
+              releases would cross the plot with them. The rail above keeps the glyph. */}
+          {railItems.filter((m) => !(card && m.key === 'mig')).map((m) => (
             <span key={`${m.key}:${m.at}:${m.title}`} style={{ position: 'absolute', left: pctOf(m.at), ...VOCAB[m.key].line }} />
           ))}
         </div>

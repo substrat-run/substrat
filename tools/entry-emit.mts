@@ -44,6 +44,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { EntryEmitError, renderEntry, type EntryOperationsImport } from '../packages/model-emit/src/emit-entry.js';
 import { deployedEntryOf } from '../packages/boundary-lint/dist/index.js';
+import { foldDependencies } from '../packages/contracts/dist/index.js';
 import { packageJson, TEMPLATE_NAME } from '../packages/create-substrat/project-files.js';
 import { syncTemplate } from './template-sync.mjs';
 
@@ -93,6 +94,8 @@ interface Pkg {
     permissions?: string;
     calls?: string[];
     people?: { master?: string; ttlSeconds?: number };
+    /** D-89: one entry per app this one depends on, folded into `calls` and `people` as a push folds it. */
+    dependencies?: unknown;
     entry?: EntryDeclaration;
     runtimeNeeds?: { entry?: string; scopeStores?: unknown[] };
   };
@@ -286,13 +289,18 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // `substrat.people`, so the entry and the deploy manifest read one declaration; the entry adds the
   // master's resolve operation and the provision module's role map. A master keeps refresh tokens so
   // its routes can call another app as the person, which only means something if it calls one.
-  const calls = s.calls ?? [];
+  // Target §3: `substrat.dependencies` folds into `calls` and `people` here as at push and in the CLI's
+  // own entry (`packages/cli/src/entry.ts`), so the entry reads the same master whichever spelling the app wrote.
+  const folded = foldDependencies({ dependencies: s.dependencies, calls: s.calls, people: s.people });
+  if (folded.problems.length > 0) cannot(`${rel}: substrat.dependencies cannot be read: ${folded.problems.join('; ')}`);
+  const calls = (folded.calls ?? []) as string[];
+  const declaredPeople = folded.people as { master?: string; ttlSeconds?: number } | undefined;
   let people: { master: string; resolve: string; profile?: string; ttlSeconds?: number } | undefined;
   if (decl.people !== undefined) {
     if (!decl.people || typeof decl.people.resolve !== 'string' || !decl.people.resolve) {
       cannot(`${rel}: substrat.entry.people names the master's resolve operation: { "resolve": "<master>/resolve-person" }`);
     }
-    const master = s.people?.master;
+    const master = declaredPeople?.master;
     if (typeof master !== 'string') {
       cannot(
         `${rel}: substrat.entry.people takes its master from substrat.people, which declares none.\n` +
@@ -308,14 +316,14 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
     if (profile !== undefined && (typeof profile !== 'string' || !profile)) {
       cannot(`${rel}: substrat.entry.people.profile names the master's profile operation: { "profile": "<master>/person-profile" }, or is absent`);
     }
-    const ttlSeconds = s.people!.ttlSeconds;
+    const ttlSeconds = declaredPeople!.ttlSeconds;
     people = {
       master,
       resolve: decl.people.resolve,
       ...(profile !== undefined ? { profile } : {}),
       ...(ttlSeconds !== undefined ? { ttlSeconds } : {}),
     };
-  } else if (s.people !== undefined) {
+  } else if (declaredPeople !== undefined) {
     cannot(
       `${rel}: substrat.people takes this app's people from another app, but substrat.entry does not.\n` +
         '  Remedy: declare substrat.entry.people: { "resolve": "<master>/resolve-person" }, so the entry lets people in as the master answers.',
@@ -324,13 +332,15 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // D-96, as the CLI reads it (`packages/cli/src/entry.ts`): an app that owns its people takes a call
   // made for one of them from an app its modules delegate to on the `peer` channel. The door asks that
   // app which client it is, which is a peer call.
-  const delegated = people !== undefined
+  const onPeer = people !== undefined
     ? []
-    : (provision.MODULES as { manifest?: { delegations?: { actor: string; permissions: unknown; channels?: string[] }[] } }[])
+    : (provision.MODULES as { manifest?: { delegations?: { actor?: string; permissions: unknown; channels?: string[] }[] } }[])
         .flatMap((m) => m.manifest?.delegations ?? [])
-        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'))
-        .map((d) => d.actor);
-  const unasked = delegated.find((actor) => !calls.includes(actor));
+        .filter((d) => d.permissions !== 'own' && d.channels?.includes('peer'));
+  // The door is handed every one of them; only an entry naming an app is checked against `calls` by name.
+  // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
+  const delegated = onPeer.length > 0;
+  const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));
   if (unasked !== undefined) {
     cannot(`${rel}: ${s.permissions} delegates to '${unasked}' on the peer channel, and substrat.calls does not name it: asking which client it is is a peer call`);
   }
@@ -415,7 +425,7 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
       ...(decl.host !== undefined ? { host: specifierFor(out, decl.host) } : {}),
       ...(decl.services !== undefined ? { services: decl.services } : {}),
       ...(people !== undefined ? { people } : {}),
-      ...(delegated.length > 0 ? { delegations: true } : {}),
+      ...(delegated ? { delegations: true } : {}),
       ...(decl.refreshTokens ? { refreshTokens: true } : {}),
       // K-67: a route's store call follows the platform's switch, for an app with a store to call.
       ...(storeCalls ? { storeCalls: true } : {}),

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/contracts",
-  "version": "0.257.0",
+  "version": "0.267.0",
   "description": "Substrat kernel contract schemas — Zod is the source of truth (master plan D-22); OAS/JSON Schema are emitted artifacts",
   "license": "Apache-2.0",
   "repository": {
@@ -53,9 +53,17 @@
       "types": "./dist/wire-headers.d.ts",
       "default": "./dist/wire-headers.js"
     },
+    "./routes-dispatch": {
+      "types": "./dist/routes-dispatch.d.ts",
+      "default": "./dist/routes-dispatch.js"
+    },
     "./wire-auth": {
       "types": "./dist/wire-auth.d.ts",
       "default": "./dist/wire-auth.js"
+    },
+    "./wire-up-calls": {
+      "types": "./dist/wire-up-calls.d.ts",
+      "default": "./dist/wire-up-calls.js"
     },
     "./wire-signing": {
       "types": "./dist/wire-signing.d.ts",
@@ -68,6 +76,10 @@
     "./assistant-stream": {
       "types": "./dist/assistant-stream.d.ts",
       "default": "./dist/assistant-stream.js"
+    },
+    "./assistant-turn": {
+      "types": "./dist/assistant-turn.d.ts",
+      "default": "./dist/assistant-turn.js"
     },
     "./auth-diagnostics": {
       "types": "./dist/auth-diagnostics.d.ts",

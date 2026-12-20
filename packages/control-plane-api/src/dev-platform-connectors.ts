@@ -87,7 +87,7 @@ export function devPlatformDriver(
     probe: (row) => inspection(row.tenantId).probe(host, row),
     bind: async (row, target) => {
       if (!connector.bind) throw new Error(`the ${connector.provider} connector binds no scope: it lands through its standing grants`);
-      return connector.bind(connectionBindingDoor(host, row.id), target, row);
+      return connector.bind(connectionBindingDoor(host, row.id, { tenantId: row.tenantId }), target, row);
     },
     sweep: async (row) => (connector.sweep ? connector.sweep(ioFor(row.tenantId), row) : null),
   };
@@ -114,7 +114,7 @@ export async function dispatchDevPlatformEvent(
     vertical: ctx.vertical,
     connection: async (provider, options) => {
       const opened = await ctx.connection(provider, options);
-      return { ...opened, fetch: recordingFetch(host.admin, provider, opened.id, fetch) };
+      return { ...opened, fetch: recordingFetch(host.admin, provider, opened.id, fetch, { tenantId: ctx.tenantId }) };
     },
   });
   const handler = connector.dispatch.handler({ host, fetch });

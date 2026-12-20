@@ -11,7 +11,6 @@
  *
  * Wired here, from the script's own env:
  *
- * - the recorder (`shadow`), always: a message handed off in shadow goes nowhere else;
  * - the live receiver for intents (`liveIntentReceiver`): it reads the intent's state from its scope
  *   (`intentDeliveryState`, an object in this script's `SCOPE` namespace) and asks the control plane
  *   to drain that scope (`/internal/drain-scope` with `broker: true`, over `scopePromptOf`), as the
@@ -20,7 +19,6 @@
  *   (`eventLakeState`) and asks the control plane to ship that scope's events (`/internal/drain-scope`
  *   with `events`, `broker` and `lake`); the control plane's drain runner ships them, sealed, as it
  *   always has, and stamps each one shipped;
- * - the comparison's witness: each scope's own rows (`deliveryWitness`), read at comparison time;
  * - the relay (#3491), only where the uploader bound the relay's hosted transport
  *   (`SUPERVISOR_RELAY_BINDING`, which the control plane's `SUPERVISOR_RELAY_SERVICE` turns on, unset
  *   everywhere): its router is that binding (`supervisorRelayRouter`), and its scope ends are the
@@ -37,7 +35,6 @@ import {
   lakeEventReceiver,
   liveIntentReceiver,
   type BrokerMessage,
-  type DeliveryWitness,
   type DriveAnswer,
   type EventLakeState,
   type HandoffMarks,
@@ -45,7 +42,6 @@ import {
   type LakeShipAnswer,
   type BrokerRelayOptions,
   type ModuleRegistration,
-  type WitnessReader,
 } from '@substrat-run/kernel';
 import { PLATFORM_DELIVERY_BROKER_KEY, SUPERVISOR_RELAY_BINDING } from '@substrat-run/contracts';
 import { defineDeliveryBrokerDO, type DeliveryBrokerDOClass } from './delivery-broker-do.js';
@@ -100,9 +96,8 @@ export function platformBrokerRelay(
   return { router: supervisorRelayRouter(binding), ...relayScopeEnds(scopes.relayScopeDoors()) };
 }
 
-/** The scope's half of A5, over RPC (`ScopeDO.deliveryWitness`, `ScopeDO.intentDeliveryState`). */
+/** The scope's half of A5, over RPC (`ScopeDO.intentDeliveryState`). */
 export interface ScopeDeliveryRpc {
-  deliveryWitness(after: HandoffMarks, before: string, limit: number, since?: string): Promise<DeliveryWitness[]>;
   intentDeliveryState(id: string): Promise<IntentState>;
   /** A6 (#3472): whether one event is in the lake yet (`ScopeDO.eventLakeState`). */
   eventLakeState(id: string): Promise<EventLakeState>;
@@ -160,7 +155,7 @@ export function lakeShipAnswerOf(answer: { brokerLake?: unknown } | null | undef
   return answer?.brokerLake === 'shipping' ? 'shipping' : 'not-owned';
 }
 
-/** The platform's delivery broker class, over this kernel: recorder, live receiver, lake receiver and witness. */
+/** The platform's delivery broker class, over this kernel: live receiver and lake receiver. */
 export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = PlatformBrokerEnv>(
   overrides: {
     settleWaitsMs?: readonly number[];
@@ -174,7 +169,6 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
 ): DeliveryBrokerDOClass<Env> {
   return defineDeliveryBrokerDO<Env>({
     relay: (env) => platformBrokerRelay(env, overrides.relayHost),
-    shadow: true,
     live: {
       receiver: (env) =>
         liveIntentReceiver({
@@ -198,8 +192,6 @@ export function definePlatformDeliveryBrokerDO<Env extends PlatformBrokerEnv = P
           ...(overrides.lakeSettleWaitsMs ? { settleWaitsMs: overrides.lakeSettleWaitsMs } : {}),
         }),
     },
-    witness: (env): WitnessReader => (scope, before, limit, since) =>
-      scopeOf(env, scope.scopeId).deliveryWitness(scope.start, before, limit, ...(since === undefined ? [] : [since])),
   });
 }
 

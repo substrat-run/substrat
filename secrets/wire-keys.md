@@ -253,6 +253,20 @@ the report echoes it back. Each page lists its scripts and four lists of blocker
 page, from the start of the fleet, lists a blocker for it. Every reason is a fixed sentence, naming at
 most a setting or a vertical, never a key, a key id or a tenant.
 
+- **The faults (`faults`).** The first page says which script and version wrote the `fault` lines in
+  `counts`: each row's kind, its time buckets, and what the entry did with the call (`answer`):
+  `handed-on` to the app, or `503` before the app ran. Advisory: no gate reads it.
+  - **Its window is at most 24 hours.** Where the cutover window is longer (a week unless set), `counts`
+    covers all of it and `faults` only the last 24 hours, so an older fault in `counts` has no row here.
+    Ask for the day it was in: `-d '{"faults": {"hours": 24, "until": "<ISO 8601 instant>"}}'` answers the
+    `hours` (1 to 24) ending at `until`, back to the 7 days of lines the log store keeps, and one query
+    is all it costs. A shorter window is more often counted exactly, and the same clock a day earlier
+    shows whether a number is new.
+  - **Read its marks first.** `sampled`: every number is an estimate. `complete: false`: the log store cut
+    its answer short, so rows may be missing and the totals low. `unread`: nothing was read, which is
+    never none. `unlisted`: how many rows were read and left out, past the 200 largest. `complete` can
+    be `true` beside it: the totals count those rows, but `rows` is not then every script.
+  - The rows name scripts: do not paste them in public.
 - **Unknown blocks.** A script with no record, one the walk holds, and one it could not verify are
   `unknown`, and block every gate. Release or push them again, then walk and confirm.
 - **Confirmed.** A record is trusted as current only when it was written after the last applied

@@ -2,6 +2,10 @@ import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOption
 import {
   codeForRefusalStatus,
   instant,
+  typedAddressHost,
+  typedHostFieldOf,
+  verticalConnectorHost,
+  VERTICAL_CONNECTOR_HOST_KEY,
   connectionId,
   connectionRelayRequest,
   isVerticalConnectorProvider,
@@ -13,6 +17,7 @@ import {
   type Scope,
   type ScopeId,
   type TenantId,
+  type OutsideConnectorManifest,
   type VerticalConnectorDeclaration,
 } from '@substrat-run/contracts';
 
@@ -64,6 +69,30 @@ export class ConnectionRelayError extends Error {
     this.code = codeForRefusalStatus(this.status);
   }
 }
+
+/** The address typed for the customer's own server may not be reached (D-98, #4846): what to type instead, with nothing stored or sent. */
+export class TypedAddressRefused extends ConnectionRelayError {
+  constructor(message: string) {
+    super(message, 400);
+    this.name = 'TypedAddressRefused';
+  }
+}
+
+/**
+ * What a door a PERSON types into (the dashboard's, the platform's form) hands the relay, so that it may
+ * save the address of a customer's own server (D-98, #4846). A door without it, the app's own server's
+ * among them, is refused for a connector that declares one.
+ */
+export interface TypedHostDoor {
+  /** The platform's own domains (`typedHostRefusal`). None refuses every address. */
+  platformDomains: readonly string[];
+  /** Count one attempt of `tenantId` at an address its connection does not hold yet; false once the hour's are spent. */
+  attempt(tenantId: TenantId): Promise<boolean>;
+}
+
+/** What an app's own server is told when it sends a connection whose customer's address it may not set. */
+export const TYPED_HOST_DOOR_REFUSAL =
+  "this connector reaches the address its customer types in, so it is connected where a person types that in: in the dashboard, or on the platform's form (a `connect-credential` request), never by the app's own server";
 
 /**
  * Check a candidate credential against the provider BEFORE it is written (#605).
@@ -124,6 +153,17 @@ export type ConnectionCandidatePreparer = (provider: string) => ConnectionCandid
  * whatever the caller asks for. Its `fields` say whether the connector needs a credential at all: one
  * whose every field is optional may be connected with an empty secret (#3855).
  */
+/**
+ * #2614 (outside-connectors.md §3): the release an outside provider's connection is held to, as the
+ * control plane admits it: the one `digest` names (the release a connection already runs), or the
+ * provider's current release for a new one. `undefined` when `provider` is no outside connector's;
+ * `refused` when it is one and has no admitted release to run.
+ */
+export type OutsideConnectorReleaseOf = (
+  provider: string,
+  digest?: string,
+) => Promise<undefined | { refused: string } | { digest: string; approvalId: string; manifest: Pick<OutsideConnectorManifest, 'grants' | 'credentialFields'> }>;
+
 export type VerticalConnectorDeclarationOf = (
   provider: string,
   context: { tenantId: TenantId; vertical: string },
@@ -204,6 +244,10 @@ export async function relayConnectionUpsert(
     accountFromProbe?: ConnectionAccountFromProbe;
     /** Required for a dotted provider: a host without it refuses one. */
     declarationOf?: VerticalConnectorDeclarationOf;
+    /** #2614: the outside connectors' releases. Absent, a provider is never read as one. */
+    outsideRelease?: OutsideConnectorReleaseOf;
+    /** D-98 (#4846): given by a door a person types into, and by no other ({@link TypedHostDoor}). */
+    typedHosts?: TypedHostDoor;
     /**
      * #2732: what an `owner: 'scope'` upsert is held to; a host without them refuses one. `proven`
      * is whether the call's caller was established as the scope it names. `scopeOwnable` says a
@@ -248,8 +292,10 @@ export async function relayConnectionUpsert(
   // declaration makes every field optional — a connector that needs no credential, connected with
   // its fields left empty. That is judged below, against the declaration; any other provider is
   // refused here, before touching the host, as it always was.
+  // #2614: a door that reads outside releases asks the provider's release first, since one that
+  // declares no credential field is connected with none. Judged below, after the release answers.
   const emptySecret = Object.keys(input.secret).length === 0;
-  if (emptySecret && !isVerticalConnectorProvider(input.provider)) {
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !options.outsideRelease) {
     throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
   }
 
@@ -312,6 +358,8 @@ export async function relayConnectionUpsert(
   // never what the caller sends (a dashboard door reads the latest push, which may not serve yet).
   // Refused before the probe and the store when that version declares no such connector.
   let grants = input.grants;
+  // D-98 (#4846): the host of the address the customer typed in, judged before anything is sent or stored.
+  let typedHost: string | undefined;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
       throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
@@ -322,6 +370,13 @@ export async function relayConnectionUpsert(
       throw new ConnectionRelayError(`${EMPTY_SECRET_REFUSAL}: '${input.provider}' declares a field that is not optional`, 400);
     }
     grants = found.declaration.grants;
+    const addressField = typedHostFieldOf(found.declaration);
+    if (addressField) {
+      if (!options.typedHosts) throw new ConnectionRelayError(TYPED_HOST_DOOR_REFUSAL, 403);
+      const address = typedAddressHost(input.secret[addressField.key] ?? '', options.typedHosts.platformDomains);
+      if ('refused' in address) throw new TypedAddressRefused(`${addressField.label}: ${address.refused}`);
+      typedHost = address.host;
+    }
   }
 
   // D-93 Q4: an environment whose connector calls are answered from recordings sends nothing to the
@@ -414,6 +469,43 @@ export async function relayConnectionUpsert(
     }
   }
 
+  // #2614 (RFC §3): an outside provider's connection runs one approved release, and its fields and
+  // standing grants are that release's manifest's, never the caller's. A rotation is held to the release
+  // the connection already runs; a new connection to the provider's current one. Refused before any write.
+  let outside: { digest: string; approvalId: string } | undefined;
+  if (!isVerticalConnectorProvider(input.provider) && options.outsideRelease) {
+    const heldDigest = live.length === 1 ? (live[0]!.releaseDigest ?? undefined) : undefined;
+    const release = await options.outsideRelease(input.provider, heldDigest);
+    if (release && 'refused' in release) throw new ConnectionRelayError(release.refused, 409);
+    if (release) {
+      const declared = new Set(release.manifest.credentialFields.map((f) => f.name));
+      const undeclared = Object.keys(input.secret).filter((k) => !declared.has(k));
+      if (undeclared.length > 0) {
+        throw new ConnectionRelayError(
+          `release ${release.digest} of '${input.provider}' declares no credential field ${undeclared.map((k) => `'${k}'`).join(', ')}; it asks for ${[...declared].map((k) => `'${k}'`).join(', ') || 'none'}`,
+          400,
+        );
+      }
+      // A manifest's fields carry no optional marker, so each is one the release needs: a credential
+      // short of one would be stored and pinned, and every call fail in the relay (no candidate probe
+      // asks it at connect).
+      const missing = [...declared].filter((k) => !(k in input.secret));
+      if (missing.length > 0) {
+        throw new ConnectionRelayError(
+          `release ${release.digest} of '${input.provider}' needs the credential field ${missing.map((k) => `'${k}'`).join(', ')}`,
+          400,
+        );
+      }
+      grants = release.manifest.grants;
+      outside = { digest: release.digest, approvalId: release.approvalId };
+    }
+  }
+  // The empty secret deferred above: connected only to a release that asks for no field (one that
+  // asks for any was refused for the missing field just now), refused for any other provider as before.
+  if (emptySecret && !isVerticalConnectorProvider(input.provider) && !outside) {
+    throw new ConnectionRelayError(EMPTY_SECRET_REFUSAL, 400);
+  }
+
   // #2100: the platform's half of the credential, made here — before the probe, so what is
   // probed is exactly what is stored.
   let secret = input.secret;
@@ -431,6 +523,19 @@ export async function relayConnectionUpsert(
     expiresAt =
       input.expiresAt ??
       (prepared.expiresAt === undefined || prepared.expiresAt === null ? prepared.expiresAt : instant.parse(prepared.expiresAt));
+  }
+
+  // D-98: the check below sends a request to the address, so each one this connection does not hold yet
+  // is counted first, whatever becomes of it. The address it holds may be saved again freely.
+  let heldHost: string | null = null;
+  if (typedHost !== undefined) {
+    if (live.length === 1) {
+      const held = verticalConnectorHost.safeParse(await host.admin.getConnectorState(live[0]!.id, VERTICAL_CONNECTOR_HOST_KEY, { tenantId: input.tenantId }));
+      heldHost = held.success ? held.data.host : null;
+    }
+    if (typedHost !== heldHost && !(await options.typedHosts!.attempt(input.tenantId))) {
+      throw new ConnectionRelayError('this team has tried too many new addresses in the last hour; nothing was sent or stored, try again later', 429);
+    }
   }
 
   // Ask the provider before touching the store (#605). Deliberately here, ahead of every
@@ -461,6 +566,7 @@ export async function relayConnectionUpsert(
       // `ctx.check` before the secret ever left the operation.
       createdBy: input.createdBy,
       ...(owner ? { ownerScopeId: owner } : {}),
+      ...(typedHost !== undefined ? { typedHost } : {}),
     });
     created = true;
   } else if (live.length === 1) {
@@ -468,6 +574,7 @@ export async function relayConnectionUpsert(
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
       tenantId: input.tenantId,
+      ...(typedHost !== undefined ? { typedHost: { from: heldHost, to: typedHost } } : {}),
     });
     created = false;
   } else {
@@ -480,6 +587,14 @@ export async function relayConnectionUpsert(
     );
   }
 
+  // After the credential, never before it: until both name one host the connection's calls are opened for
+  // none (`callThrough`), so a write that fails here leaves an address nothing reaches.
+  if (typedHost !== undefined && typedHost !== heldHost) {
+    await host.admin.putConnectorState(id, VERTICAL_CONNECTOR_HOST_KEY, verticalConnectorHost.parse({ host: typedHost, typedAt: new Date().toISOString() }), {
+      tenantId: input.tenantId,
+    });
+  }
+
   for (const permission of grants) {
     await host.admin.grantToConnection(actor, {
       connectionId: id,
@@ -487,6 +602,16 @@ export async function relayConnectionUpsert(
       node: { tenantId: input.tenantId, scopeId: input.scopeId },
       grantedBy: actor,
     });
+  }
+
+  // #2614: a new outside connection runs the release it was held to above (RFC Q2), chosen once and
+  // moved only explicitly. A rotation keeps the one it runs. One that runs none yet takes it now.
+  if (outside && (created || live[0]?.releaseDigest == null)) {
+    if (!host.admin.selectOutsideConnectorRelease) {
+      throw new ConnectionRelayError('this deployment cannot keep a connection on a chosen release', 503);
+    }
+    const moved = await host.admin.selectOutsideConnectorRelease(actor, { connectionId: id, from: null, to: outside.digest, approvalId: outside.approvalId });
+    if (!moved) throw new ConnectionRelayError(`connection ${id} took another release meanwhile; read it again`, 409);
   }
 
   // The pre-flight was a real, successful call with this exact credential — moments before

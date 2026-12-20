@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,7 +32,7 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
   const asStaff = { [DEV_ACTOR_HEADER]: staff };
   const T = tenantId.parse(ulid());
   const SLUG = 'parity';
-  const DONE = { retirementsFinished: true, boundShapes: [] };
+  const DONE = { retirementsFinished: true, boundShapes: [], entitlements: [] };
 
   let dir: string;
   let host: SqliteScopeHost;
@@ -243,13 +244,12 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     const admin: Parameters<typeof readReconcileParity>[0] = {
       listScopes: (...a) => host.admin.listScopes(...a),
       verticalServing: (...a) => host.admin.verticalServing(...a),
-      auditLog: async (a, q) => {
-        const switched = q?.scopeId === at['switched'] ? 'applied' : q?.scopeId === at['unsure'] ? 'intent' : null;
-        if (q?.scopeId !== undefined) lookups.push(q.scopeId);
-        if (switched && q?.cursor !== undefined) {
-          return [{ id: ulid(), at: new Date().toISOString(), actor: staff, action: 'revokeFromSystem' as const, tenantId: K, scopeId: q.scopeId!, before: null, after: { phase: switched } }];
-        }
-        return host.admin.auditLog(a, q);
+      auditLog: (...a) => host.admin.auditLog(...a),
+      passReceiptPrior: async (a, t, scope, receipt) => {
+        const switched = scope === at['switched'] ? 'applied' : scope === at['unsure'] ? 'intent' : null;
+        lookups.push(scope);
+        if (switched) return { prior: { adminId: ulid(), action: 'revokeFromSystem', versionId: null, phase: switched } };
+        return host.admin.passReceiptPrior!(a, t, scope, receipt);
       },
     };
     const kinds = async (opts?: Parameters<typeof readReconcileParity>[4]) =>
@@ -261,6 +261,40 @@ describe('GET /verticals/:slug/reconcile-parity (K-69)', () => {
     expect(lookups).not.toContain(at['woke']);
     // Past its cap, a receipt is unjudged rather than guessed.
     expect(await kinds({ lookups: 0 })).toEqual({ first: 0, followUp: 0, behind: 0, unjudged: 6 });
+  });
+
+  it('judges each pass receipt the same once the admin log no longer holds the row before it (K-70)', async () => {
+    const P = tenantId.parse(ulid());
+    const app = 'pruned';
+    await host.admin.createTenant(staff, { id: P, slug: 'pruned-co', name: 'Pruned Co' });
+    await host.admin.registerVertical(staff, { slug: app, name: 'Pruned', source: 'cli', ownerTenant: P });
+    const p1 = await publish('1.0.0', app);
+    const p2 = await publish('2.0.0', app);
+    const at: Record<string, ScopeId> = {};
+    for (const name of ['again', 'lagged']) {
+      const id = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: P, scopeId: id, vertical: app });
+      await host.admin.activateScope(staff, P, id);
+      await host.admin.bindScopeVersion(staff, P, id, name === 'lagged' ? p1 : p2);
+      at[name] = id;
+    }
+    // The rows before the window: a receipt for the version each ran then.
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, P, at['again']!, p2, DONE);
+    await host.admin.markScopeProvisioned(RECONCILE_ON_WAKE_ACTOR, P, at['lagged']!, p1, DONE);
+    await host.admin.bindScopeVersion(staff, P, at['lagged']!, p2);
+    const opened = Date.now();
+    while (Date.now() <= opened);
+    const from = new Date().toISOString();
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, P, at['again']!, p2, DONE); // a follow-up
+    await host.admin.markScopeProvisioned(PLATFORM_SWEEP_ACTOR, P, at['lagged']!, p2, DONE); // behind on a receipt
+    const kinds = async () => (await readReconcileParity(host.admin, staff, app, { since: from })).versions.find((r) => r.versionId === p2)?.passReceiptKinds;
+    expect(await kinds()).toEqual({ first: 0, followUp: 1, behind: 1, unjudged: 0 });
+    // The window prunes the rows before `from`; each receipt's own record keeps what was before it.
+    const directory = new Database(join(dir, '_directory.sqlite'));
+    const pruned = directory.prepare(`DELETE FROM _substrat_admin_log WHERE action = 'markScopeProvisioned' AND tenant_id = ? AND at < ?`).run(P, from);
+    directory.close();
+    expect(pruned.changes).toBe(2);
+    expect(await kinds()).toEqual({ first: 0, followUp: 1, behind: 1, unjudged: 0 });
   });
 
   it('spends its lookups on the version asked for, whichever version the walk meets first (#3540)', async () => {

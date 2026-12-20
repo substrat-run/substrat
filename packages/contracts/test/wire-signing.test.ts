@@ -1271,15 +1271,22 @@ describe('wireSignerOf: one signer decision for the router and the control plane
 describe('WIRE_UNSIGNED_HEADERS: the router headers listed as carrying no authority (RFC §5)', () => {
   const ID = '01JZ0000000000000000CVG001';
 
-  it('names exactly the field-coverage sample and the three geo headers on a route, and the parent request id and the hold to queries on a call, spelled as their readers spell them', () => {
+  it('names exactly the field-coverage sample and the three geo headers on a route, and the parent request id, the hold to queries and the mark of a call placed from a queue on a call, spelled as their readers spell them; never the queued mark that lets a call start a process', () => {
     expect(WIRE_UNSIGNED_HEADERS).toEqual({
       [FIELD_COVERAGE_HEADER]: 'route',
       [PARENT_REQUEST_ID_HEADER]: 'call',
       'x-substrat-peer-hold': 'call',
+      'x-substrat-peer-placed': 'call',
       [GEO_COUNTRY_HEADER]: 'route',
       [GEO_REGION_HEADER]: 'route',
       [GEO_CONTINENT_HEADER]: 'route',
     });
+  });
+
+  it('hands on the placed mark only on a call, and only as `queue`', () => {
+    expect(wireUnsignedHeadersOf('call', new Headers({ 'x-substrat-peer-placed': 'queue', 'x-substrat-peer-queued': 'queued' }))).toEqual([['x-substrat-peer-placed', 'queue']]);
+    expect(wireUnsignedHeadersOf('route', new Headers({ 'x-substrat-peer-placed': 'queue' }))).toEqual([]);
+    expect(wireUnsignedHeadersOf('call', new Headers({ 'x-substrat-peer-placed': 'queued' }))).toEqual([]);
   });
 
   it('hands on a geo header only on a route, and only as the code the router writes', () => {

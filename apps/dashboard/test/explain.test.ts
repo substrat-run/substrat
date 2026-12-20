@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { opsFailureFingerprint, type FindingEntry, type LifecycleFlowResult, type OpsFailureEntry, type SweepRunEntry } from '@substrat-run/contracts';
+import { cleanText, redact, redactDocument } from '@substrat-run/contracts/assistant-turn';
 import {
-  cleanText,
   factsDigest,
   failuresOf,
   findingFacts,
@@ -10,8 +10,6 @@ import {
   noteIsCurrent,
   processFacts,
   processProvenance,
-  redact,
-  redactDocument,
   sweepsOf,
 } from '../src/explain.js';
 

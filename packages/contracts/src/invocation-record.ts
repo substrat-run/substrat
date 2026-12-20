@@ -64,6 +64,51 @@ export const PARENT_REQUEST_ID_HEADER = 'x-substrat-parent-request-id';
 export const PEER_CALL_HOLD_HEADER = 'x-substrat-peer-hold';
 export const PEER_CALL_HOLD_QUERY = 'query';
 
+/**
+ * Set by the router, as `one`, on a call carrying a person's token between two apps the registry
+ * says one owner holds (D-96): the door then lets an admitted call write inside its delegation.
+ * The router builds that request itself from the directory's answer. New routers also carry the
+ * fact in the signed request body. This header serves older deployments on the legacy credential.
+ */
+export const PEER_CALL_OWNER_HEADER = 'x-substrat-peer-owner';
+export const PEER_CALL_ONE_OWNER = 'one';
+
+/**
+ * D-90, a proposed K-77 amendment (K-77 step 3): the header the platform sends on the call it delivers
+ * for a queued `peer-invoke`, saying the call was queued. Only on such a call may the calling app start
+ * a process in the target (`InvokeOptions.queued`); a synchronous call never carries it. A header and
+ * not a field of the strict invoke body, so a door from before it ignores it, and the target's kernel
+ * then refuses the start as it always did. Behind the platform credential like every `/internal/*` call,
+ * and the router strips every `x-substrat-*` header from a public request.
+ *
+ * On a call the envelope alone admits, the platform entry drops every header the envelope did not sign,
+ * this one too: it grants something, so it is never one the entry hands on unsigned. The control plane
+ * also puts the mark in the call's query ({@link PEER_CALL_QUEUED_QUERY}), which the envelope's target
+ * binds, and the entry sets this header from that (#4732).
+ */
+export const PEER_CALL_QUEUED_HEADER = 'x-substrat-peer-queued';
+/** The one value of {@link PEER_CALL_QUEUED_HEADER} and of {@link PEER_CALL_QUEUED_QUERY}; anything else is not queued. */
+export const PEER_CALL_QUEUED = 'queued';
+/**
+ * #4732 (K-81): the queued mark as the signed part of a platform call carries it, a query parameter on
+ * the queued call's URL (`?substrat-peer-queued=queued`). An envelope binds the target, the path with its
+ * query, so the signature covers the mark, and no envelope line is added: every deployed verifier checks
+ * it unchanged, and an entry from before it hands nothing on for it. The door never reads the query; it
+ * reads the header, which a current entry sets only from a platform call whose envelope admitted it.
+ */
+export const PEER_CALL_QUEUED_QUERY = 'substrat-peer-queued';
+
+/**
+ * Set as `queue` on a call the platform places from a scope's queue (D-90): by the control plane on
+ * the call it delivers, and by the router on a named environment's queued call it carries. Read by
+ * the target's door for its line alone (`peerQueued`), so the read of which apps make a synchronous
+ * call that writes counts a queued one apart. It grants nothing: a process start still asks for
+ * `PEER_CALL_QUEUED_HEADER`, which the router never sends. So it is listed as a header the envelope
+ * does not sign, as the parent request id is, and survives the platform entry on a signed call.
+ */
+export const PEER_CALL_PLACED_HEADER = 'x-substrat-peer-placed';
+export const PEER_CALL_PLACED_QUEUE = 'queue';
+
 const REQUEST_ID_SHAPE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**

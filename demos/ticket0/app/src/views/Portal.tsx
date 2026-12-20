@@ -5,24 +5,17 @@
  * rendering path in this file at all, and that is deliberate: the surface that must
  * never show one is the surface that should not know how.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { View } from '../App.js';
 import { Brand } from '../App.js';
 import { api, type Conversation, type Session } from '../api.js';
-import { portalFeed, useLiveReload } from '../live.js';
-import { PACE } from '../pace.js';
-import { latestOnly } from '../sequence.js';
+import { LIVE_MODE } from '../live-mode.js';
 import { Avatar, Empty, EventDivider, StateBadge, ago, clock } from '../ui.js';
+import { useLegacyPortalData } from './legacy/portal-data.js';
+import { usePortalData } from './portal-data.js';
 
-/** What the portal reads — the customer-facing shape, with no author principal. */
-interface PublicMessage {
-  id: string;
-  author_kind: 'contact' | 'agent' | 'assistant' | 'system';
-  visibility: 'public' | 'internal';
-  body_text: string;
-  created_at: string;
-  delivered_at: string | null;
-}
+/** Chosen once: a page never changes path while it is open (`live-mode.ts`). */
+const usePortalConversation = LIVE_MODE === 'feed' ? useLegacyPortalData : usePortalData;
 
 export function Portal({
   view,
@@ -123,12 +116,10 @@ function List({ go }: { go: (v: View) => void }) {
 }
 
 function One({ id, go }: { id: string; go: (v: View) => void }) {
-  const [conv, setConv] = useState<Conversation | null>(null);
-  const [messages, setMessages] = useState<PublicMessage[]>([]);
+  const { conv, messages, error } = usePortalConversation(id);
   const [score, setScore] = useState<number | null>(null);
   const [comment, setComment] = useState('');
   const [rated, setRated] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   /**
    * Kept apart from `error`, which the early return uses.
    *
@@ -139,32 +130,6 @@ function One({ id, go }: { id: string; go: (v: View) => void }) {
   const [ratingError, setRatingError] = useState<string | null>(null);
   /** In flight. Without it, an impatient second click submits a second rating. */
   const [rating, setRating] = useState(false);
-
-  // A poll and a push can both be reading; only the latest may write (`sequence.ts`).
-  const reads = useRef(latestOnly()).current;
-  const load = useCallback(async () => {
-    const isLatest = reads();
-    try {
-      const [c, m] = await Promise.all([
-        api.getConversation({ conversationId: id }).catch(() => null),
-        api.myMessages({ conversationId: id }),
-      ]);
-      if (!isLatest()) return;
-      if (c) setConv(c);
-      setMessages(m.entries as PublicMessage[]);
-    } catch (e) {
-      if (isLatest()) setError(e instanceof Error ? e.message : String(e));
-    }
-  }, [id, reads]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
-
-  // Kept current (#938): this conversation's own feed nudges when a public message on it
-  // changes (`harness/portal-live.ts`), and the poll is the floor under it. Not ended on
-  // unmount: the feed closes its socket once nobody has listened for a few seconds.
-  useLiveReload(() => void load(), PACE.portal, { feed: portalFeed(id) });
 
   // Only before anything is shown: a poll that fails later must not replace the thread.
   if (error && !conv) return <Empty title="Could not open this conversation" note={error} />;

@@ -3,6 +3,7 @@ import type { DirectoryBackup } from '@substrat-run/contracts';
 import { Badge, Button, Card, EmptyState, Table, Tabs } from '../components';
 import type { TableColumn } from '../components';
 import { APP_SHA, APP_VERSION } from '../lib/version';
+import { SUBTABS } from '../lib/nav';
 import { ApiError, type Api } from '../lib/api';
 
 /**
@@ -14,6 +15,8 @@ import { ApiError, type Api } from '../lib/api';
 
 export interface SettingsProps {
   api: Api;
+  /** The tab to open on, from the search palette. */
+  initialTab?: string;
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
@@ -196,8 +199,8 @@ function Recovery({ api, onToast }: SettingsProps) {
   );
 }
 
-export function Settings({ api, onToast }: SettingsProps) {
-  const [tab, setTab] = useState('about');
+export function Settings({ api, onToast, initialTab }: SettingsProps) {
+  const [tab, setTab] = useState(initialTab ?? 'about');
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div>
@@ -210,10 +213,7 @@ export function Settings({ api, onToast }: SettingsProps) {
       </div>
 
       <Tabs
-        tabs={[
-          { value: 'about', label: 'About' },
-          { value: 'recovery', label: 'Recovery' },
-        ]}
+        tabs={SUBTABS.settings!}
         value={tab}
         onChange={setTab}
       />

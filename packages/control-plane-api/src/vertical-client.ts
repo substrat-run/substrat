@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { DELIVERY_COMPARISON_PATH, contractBindingsApplied, PERSONAS_PATH, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -483,6 +483,15 @@ function denialParams(scopeId: ScopeId, filter?: DenialFilter): URLSearchParams 
 export const AUDITED_CALL_DEADLINE_MS = 60_000;
 
 /**
+ * How long a rollback of a scope out of its facet may run (#3466, scope-facets.md §6). Its copy runs
+ * inline in the request and is as large as the scope's move in was, which a wake may have run for
+ * minutes, so `AUDITED_CALL_DEADLINE_MS` would cut every large rollback off part-way and leave the
+ * transition claimed until its lease lapsed. Sized to that lease (adapter-cloudflare's
+ * `SCOPE_TRANSITION_LEASE_MS`, 15 minutes), past which the scope's claim is no longer this call's.
+ */
+export const FACET_ROLLBACK_DEADLINE_MS = 15 * 60_000;
+
+/**
  * How long one call of a paged copy may run (#2450): a page read, a page staged, a stage dropped.
  * A page is at most `SCOPE_DUMP_PAGE_MAX_BYTES`, seconds of work, so a call past this has stalled.
  * Answered 504, it ends the job step it held up as a transient fault: a cancel or forget, which
@@ -541,7 +550,17 @@ export interface VerticalClientOptions {
   log?: (line: string) => void;
 }
 
+/** Only on a platform-authenticated call made for the installer. Never an editable setting. */
+export interface InstallerSetup {
+  /** Original creator when the dashboard confirmed ownership after their departure. */
+  predecessor?: PrincipalId;
+  scopeId: ScopeId;
+  principal: PrincipalId;
+  expiresAt: number;
+}
+
 export interface ProvisionInstanceInput {
+  installerSetup?: InstallerSetup;
   tenantId: TenantId;
   scopeId: ScopeId;
   /** The first admin — whoever asked for the instance. */
@@ -668,6 +687,7 @@ export interface ProvisionInstanceInput {
 }
 
 export interface ConfigureInstanceInput {
+  installerSetup?: InstallerSetup;
   /** The scope's tenant — CP-less verticals shard identity/config storage per tenant
    *  (e.g. Meridian's IdentityDO is addressed by tenant id), so the address rides along. */
   tenantId: TenantId;
@@ -935,21 +955,10 @@ export class VerticalClient {
     // body's only reader was `await res.json()` and everything beyond the ack died
     // with the response.
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    // #2993 part 3: a typed scope's provision is done only when the vertical fixed that type.
-    if (input.scopeType !== undefined && body['scopeType'] !== input.scopeType) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a '${input.scopeType}' scope (its answer named ` +
-          `${typeof body['scopeType'] === 'string' ? `'${body['scopeType']}'` : 'no type'}); it predates scope types — redeploy it`,
-      );
-    }
-    // #2995: and a child's, only when the vertical fixed its parent: its doors judge the child by it.
-    if (input.childOf !== undefined && body['childOf'] !== input.childOf) {
-      throw new ControlPlaneError(
-        502,
-        `the app did not fix scope ${input.scopeId} as a child of ${input.childOf}; it predates child scopes — redeploy it`,
-      );
-    }
+    // #2993 part 3, #2995: a typed scope's provision is done only when the vertical fixed that type, and
+    // a child's only when it fixed the parent: its doors judge the child by it.
+    const shortfall = provisionAnswerShortfall(input, body);
+    if (shortfall) throw new ControlPlaneError(502, shortfall);
     const ack = { tenantId: input.tenantId, scopeId: input.scopeId, owner: input.owner };
     const result = provisionResultFrom(body);
     return {
@@ -974,7 +983,10 @@ export class VerticalClient {
    * (K-67, `deliverSignIn`) passes one, so it ends inside its hold.
    */
   async configureInstance(input: ConfigureInstanceInput, options: { deadlineMs?: number } = {}): Promise<void> {
-    await this.postInternal<unknown>('/internal/configure', input, 'configure', options.deadlineMs);
+    const ack = await this.postInternal<{ administratorReady?: boolean }>('/internal/configure', input, 'configure', options.deadlineMs);
+    if (input.installerSetup && ack?.administratorReady !== true) {
+      throw new ControlPlaneError(409, 'The issuer did not confirm administrator setup. Check the installed version and save again.');
+    }
   }
 
   /** Read only the parent settings the new version explicitly opted into carrying. */
@@ -1261,7 +1273,7 @@ export class VerticalClient {
   async listPlatformRequests(
     tenantId: TenantId,
     scopeId: ScopeId,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
     issuerMailBrokerAfter?: (after: string | undefined) => void,
   ): Promise<PlatformRequestEntry[]> {
     const q = new URLSearchParams({
@@ -1319,7 +1331,7 @@ export class VerticalClient {
     tenantId: TenantId,
     scopeId: ScopeId,
     after: string | null,
-    broker?: { mode: 'off' | 'shadow' | 'live'; environment?: string },
+    broker?: { mode: 'off' | 'live'; environment?: string },
   ): Promise<PlatformRequestPage> {
     const q = new URLSearchParams({
       tenantId,
@@ -2760,7 +2772,8 @@ export class VerticalClient {
     try {
       return JSON.parse(text) as unknown;
     } catch {
-      throw new ControlPlaneError(502, `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`);
+      const message = `app answered ${subject} with a body that is not JSON${htmlNote(res)} — ${lost}`;
+      throw new ControlPlaneError(502, message, undefined, { malformed: true });
     }
   }
 
@@ -2940,6 +2953,8 @@ export class VerticalClient {
    */
   async appliedMigrations(
     scopeId: ScopeId,
+    /** Bounds the whole exchange, for a caller that has a page waiting on the answer. */
+    opts: { deadlineMs?: number } = {},
   ): Promise<{
     moduleId: string;
     version: string;
@@ -2947,15 +2962,24 @@ export class VerticalClient {
     durationMs: number | null;
     rowsChanged: number | null;
   }[]> {
-    const rows = await this.getInternal<{
+    type Row = {
       moduleId: string;
       version: string;
       appliedAt: string | null;
       durationMs?: number | null;
       rowsChanged?: number | null;
-    }[]>(
-      `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`,
-    );
+    };
+    const path = `/internal/migrations?scopeId=${encodeURIComponent(scopeId)}`;
+    const rows = opts.deadlineMs === undefined
+      ? await this.getInternal<Row[]>(path)
+      : await this.getInternalWithin<Row[]>(path, 'migrations', opts.deadlineMs);
+    const isRow = (row: unknown) =>
+      typeof (row as Row | null)?.moduleId === 'string' && typeof (row as Row).version === 'string';
+    if (!Array.isArray(rows) || !rows.every(isRow)) {
+      throw new ControlPlaneError(502, `app answered migrations without a journal for scope ${scopeId}`, undefined, {
+        malformed: true,
+      });
+    }
     // A deployed vertical may predate the metrics fields. Its older endpoint is
     // still readable, and absence means unrecorded rather than zero.
     return rows.map((row) => ({ ...row, durationMs: row.durationMs ?? null, rowsChanged: row.rowsChanged ?? null }));
@@ -2994,46 +3018,57 @@ export class VerticalClient {
   }
 
   /**
-   * K-74, A5 (#3471): one tenant's shadow comparison from this deployment's delivery broker: what the
-   * drain delivered against what the broker recorded, with latency. Ids, types and times only. A
-   * deployment with no broker answers 404, one whose broker records nothing 501; both throw.
-   *
-   * #3684: `filter` narrows it to one scope and to what was committed since an instant (as
-   * `comparisonSince` writes it). The answer must name each filter asked for in its own `filter`: a
-   * deployment from before #3684 ignores the parameters and answers the unfiltered comparison, which
-   * is never shown under a filtered label.
+   * Track B (scope-facets.md §6): where one scope's move into a facet stands, read from the scope's own
+   * object. A deployment built before the route answers 501 or 404, which throws; an answer of another
+   * shape is a wire disagreement and throws too, so no wrong state is counted. Each of the four calls
+   * below is bounded (a 504 past it), so one stalled deployment does not hold a staff wave or a
+   * progress page for ever: the state read, the request and the withdrawal by `AUDITED_CALL_DEADLINE_MS`,
+   * the rollback, which copies, by `FACET_ROLLBACK_DEADLINE_MS`. A write that times out may still have
+   * changed the scope.
    */
-  async deliveryComparison(
-    tenantId: TenantId,
-    cursor?: string,
-    environment?: string,
-    filter: { scopeId?: string; since?: string } = {},
-  ): Promise<unknown> {
-    // #3639: a named environment's broker; production's names none, as before.
-    const q = new URLSearchParams({
-      tenantId,
-      ...(cursor ? { cursor } : {}),
-      ...(environment ? { environment } : {}),
-      ...(filter.scopeId ? { scopeId: filter.scopeId } : {}),
-      ...(filter.since ? { since: filter.since } : {}),
-    });
-    const answer = await this.getInternal<unknown>(`${DELIVERY_COMPARISON_PATH}?${q}`);
-    const named = (answer as { filter?: { scopeId?: unknown; since?: unknown } } | null)?.filter;
-    if ((filter.scopeId && named?.scopeId !== filter.scopeId) || (filter.since && named?.since !== filter.since)) {
-      throw new ControlPlaneError(
-        501,
-        "this deployment's delivery broker cannot narrow the comparison to a scope or a commit time (#3684) — redeploy it",
-      );
-    }
-    // A named environment's answer must say it is that environment's: a deployment from before #3639
-    // ignores the parameter and answers production's comparison, which is never shown as another's.
-    if (environment && (answer as { environment?: unknown } | null)?.environment !== environment) {
-      throw new ControlPlaneError(
-        501,
-        `this deployment's delivery broker did not answer for environment ${environment} (#3639) — redeploy it`,
-      );
-    }
-    return answer;
+  async facetMoveState(scopeId: ScopeId): Promise<FacetMoveStateWire> {
+    return this.facetMoveAnswer(
+      'facet-move state',
+      facetMoveState,
+      await this.getInternalWithin<unknown>(`/internal/facet-move?scopeId=${encodeURIComponent(scopeId)}`, 'facet-move state', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Register a move of one scope into a facet, run by the scope's own wake (K-69). Idempotent. */
+  async requestFacetMove(scopeId: ScopeId): Promise<FacetMoveRequested> {
+    return this.facetMoveAnswer(
+      'facet-move',
+      facetMoveRequested,
+      await this.postInternal<unknown>('/internal/facet-move', { scopeId }, 'facet-move', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /** Withdraw a move registered on one scope and not yet run. Idempotent. */
+  async withdrawFacetMove(scopeId: ScopeId): Promise<FacetMoveWithdrawn> {
+    return this.facetMoveAnswer(
+      'facet-move withdraw',
+      facetMoveWithdrawn,
+      await this.postInternal<unknown>('/internal/facet-move/withdraw', { scopeId }, 'facet-move withdraw', AUDITED_CALL_DEADLINE_MS),
+    );
+  }
+
+  /**
+   * Roll one moved scope back into its own object, here and now: the copy, the check, the facet's copy
+   * tombstoned and the route moved back. Bounded by `deadlineMs` (`FACET_ROLLBACK_DEADLINE_MS` unless
+   * named); a call that times out may have rolled the scope back, which the state read says.
+   */
+  async rollbackScopeFromFacet(tenantId: TenantId, scopeId: ScopeId, deadlineMs: number = FACET_ROLLBACK_DEADLINE_MS): Promise<FacetRolledBack> {
+    return this.facetMoveAnswer(
+      'facet rollback',
+      facetRolledBack,
+      await this.postInternal<unknown>('/internal/facet-rollback', { tenantId, scopeId }, 'facet rollback', deadlineMs),
+    );
+  }
+
+  private facetMoveAnswer<T>(verb: string, schema: z.ZodType<T>, answer: unknown): T {
+    const parsed = schema.safeParse(answer);
+    if (!parsed.success) throw new ControlPlaneError(502, `app answered ${verb} with an unexpected shape`);
+    return parsed.data;
   }
 
   /** One `/internal/<route>?scopeId=` size read; a 200 without a non-negative integer throws. */
@@ -3185,6 +3220,12 @@ export class VerticalClient {
    * asynchronous peer call, whose caller the platform took from the scope it drained the
    * intent from. The door at the other end admits it (declared peer, switch on, operation
    * allowlisted) and every check inside runs as `{ vertical, scope }`.
+   *
+   * Said to be queued (`PEER_CALL_QUEUED_HEADER`), since it is: on such a call the calling app may
+   * start a process in the target (K-77 step 3, a proposed amendment), and the door then names the
+   * run beside the result, which `onProcess` is told. A door from before it ignores the header. The
+   * mark is in the URL's query too (`PEER_CALL_QUEUED_QUERY`), which the call's envelope signs, so on a
+   * call the envelope alone admits the platform entry hands the header on as proven (#4732).
    */
   async verticalInvoke(input: {
     caller: VerticalCaller;
@@ -3193,9 +3234,11 @@ export class VerticalClient {
     operation: string;
     input?: unknown;
     idempotencyKey?: string;
+    /** K-77 step 3: the process run the call started in the target, as the calling app reads it. */
+    onProcess?: (run: ProcessRunStatus) => void;
   }): Promise<unknown> {
-    const { result } = await this.postInternal<{ result: unknown }>(
-      '/internal/vertical-invoke',
+    const answer = await this.postInternal<unknown>(
+      `/internal/vertical-invoke?${PEER_CALL_QUEUED_QUERY}=${PEER_CALL_QUEUED}`,
       {
         caller: input.caller,
         tenantId: input.tenantId,
@@ -3205,8 +3248,33 @@ export class VerticalClient {
         ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
       },
       'peer call',
+      undefined,
+      // The second is for the target's line, and the one of the two the platform entry hands on
+      // beside a signed call's envelope (`PEER_CALL_PLACED_HEADER`).
+      { [PEER_CALL_QUEUED_HEADER]: PEER_CALL_QUEUED, [PEER_CALL_PLACED_HEADER]: PEER_CALL_PLACED_QUEUE },
     );
-    return result;
+    const parsed = queuedPeerAnswer.safeParse(answer);
+    // The run is a promise the target made about what it is still doing: one that does not parse is
+    // never read as "no process", which would settle the call done while the target is still at it.
+    if (!parsed.success) throw new Error('the peer call was answered in a shape this platform does not read');
+    if (parsed.data.process !== undefined) input.onProcess?.(parsed.data.process);
+    return parsed.data.result;
+  }
+
+  /**
+   * K-77 step 3 (a proposed amendment): follow a process run the calling app started in this
+   * deployment by a queued call (`verticalInvoke`'s `onProcess`). `null` when the deployment does not
+   * know the run as that app's: never read as "ended".
+   */
+  async verticalRunStatus(input: { caller: VerticalCaller; tenantId: TenantId; scopeId: ScopeId; runId: string }): Promise<ProcessRunStatus | null> {
+    const answer = await this.postInternal<unknown>(
+      '/internal/vertical-run-status',
+      { caller: input.caller, tenantId: input.tenantId, scopeId: input.scopeId, runId: input.runId },
+      'peer call',
+    );
+    const parsed = z.object({ run: processRunStatus.nullable() }).safeParse(answer);
+    if (!parsed.success) throw new Error('the process status was answered in a shape this platform does not read');
+    return parsed.data.run;
   }
 
   /**
@@ -3293,7 +3361,7 @@ export class VerticalClient {
   }
 
   /** `deadlineMs` bounds the call (#2064): past it the request is aborted and answered 504. */
-  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number): Promise<T> {
+  private async postInternal<T>(path: string, body: unknown, verb: string, deadlineMs?: number, headers?: Record<string, string>): Promise<T> {
     const base = this.options.baseUrl ?? 'https://vertical.invalid';
     // The request and the reading of its answer are ONE exchange, so a deadline bounds both.
     const exchange = async (signal?: AbortSignal): Promise<T> => {
@@ -3301,6 +3369,7 @@ export class VerticalClient {
         this.options.fetch(`${base}${path}`, {
           method: 'POST',
           headers: {
+            ...headers,
             'content-type': 'application/json',
             [PLATFORM_SECRET_HEADER]: this.options.platformSecret,
           },
@@ -3317,6 +3386,18 @@ export class VerticalClient {
   /** A platform-authenticated GET to the vertical's `/internal/*` surface. */
   private async getInternal<T>(path: string): Promise<T> {
     return this.parseInternal<T>('introspection', path, await this.getInternalResponse(path));
+  }
+
+  /** `getInternal`, with the request and the reading of its answer bounded as one exchange. */
+  private async getInternalWithin<T>(path: string, verb: string, deadlineMs: number): Promise<T> {
+    const base = this.options.baseUrl ?? 'https://vertical.invalid';
+    return withDeadline(verb, deadlineMs, async (signal) => {
+      const res = await this.reach(verb, () =>
+        this.options.fetch(`${base}${path}`, { headers: { [PLATFORM_SECRET_HEADER]: this.options.platformSecret }, signal }),
+      );
+      if (!res.ok) throw await this.refusal(verb, res);
+      return this.parseInternal<T>(verb, path, res);
+    });
   }
 
   /** `getInternal`'s request, answering the response itself, for a caller that reads a header too. */

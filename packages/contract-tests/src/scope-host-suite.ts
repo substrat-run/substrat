@@ -48,6 +48,7 @@ import {
   MAX_PLATFORM_REQUEST_KIND_BYTES,
   SCOPE_TABLE_PAGE_MAX,
   type ScopeId,
+  type ConnectionId,
   type TenantId,
   type ModelUsageLine,
   unheldMigrationDigest,
@@ -6253,6 +6254,22 @@ export function scopeHostContractSuite(
         expect(JSON.stringify(log)).not.toContain('tok-refreshed');
       });
 
+      it("logs the host of a customer's own server, the old and the new, and neither for a connection with none (D-98)", async () => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, {
+          id, tenantId: t1, vertical: 'handlebar', provider: 'acme.files', label: 'files', secret: { endpoint: 'https://a.example.com/in' }, typedHost: 'a.example.com',
+        });
+        await host.admin.updateConnectionSecret(staff, id, { endpoint: 'https://b.example.com/in' }, undefined, { typedHost: { from: 'a.example.com', to: 'b.example.com' } });
+        await host.admin.updateConnectionSecret(staff, id, { endpoint: 'x' });
+        const log = (await host.admin.auditLog(staff, { tenantId: t1 })).filter((e) => (e.after as { id?: string } | null)?.id === id);
+        expect(log.map((e) => [e.action, e.before, (e.after as { typedHost?: string }).typedHost])).toEqual([
+          ['createConnection', null, 'a.example.com'],
+          ['updateConnectionSecret', { typedHost: 'a.example.com' }, 'b.example.com'],
+          ['updateConnectionSecret', null, undefined],
+        ]);
+        await host.admin.revokeConnection(staff, id);
+      });
+
       it('a rotation authorized by a tenant principal records rotatedBy — never the actor alone', async () => {
         // §3.5.1's attribution, rotate-side: the connection relay rotates with platform
         // authority, but the audit must name the tenant admin whose permission-checked
@@ -9034,7 +9051,7 @@ export function scopeHostContractSuite(
         };
 
         it('records the finished version beside the receipt, and a receipt written without it clears it', async () => {
-          const { v, routed } = await retiringFleet();
+          const { v, routed, pinned } = await retiringFleet();
           const record = async () => {
             const r = await host.admin.getScopeRecord(staff, t1, routed);
             return { provisioned: r?.provisionedVersionId, finished: r?.retirementsFinishedVersionId ?? null };
@@ -9051,6 +9068,12 @@ export function scopeHostContractSuite(
           // A cleared receipt (a rewind) clears it too.
           await host.admin.markScopeProvisioned(staff, t1, routed, null, FINISHED);
           expect(await record()).toEqual({ provisioned: null, finished: null });
+          // Each receipt keeps the row before it on its install in its own record (K-70), read for that install only.
+          const [rewound, before] = await host.admin.auditLog(staff, { action: 'markScopeProvisioned', scopeId: routed, order: 'desc', limit: 2 });
+          expect(await host.admin.passReceiptPrior!(staff, t1, routed, rewound!.id)).toEqual({
+            prior: { adminId: before!.id, action: 'markScopeProvisioned', versionId: v.retired, phase: null },
+          });
+          expect(await host.admin.passReceiptPrior!(staff, t1, pinned, rewound!.id)).toBeNull();
         });
 
         it('(a) a reconcile that left a retirement open blocks the drop at every door, naming the install; finished, the drop passes', async () => {
@@ -12288,6 +12311,114 @@ export function scopeHostContractSuite(
           expect(rows[0]!.after).toEqual(step);
         }
       });
+
+      it("keeps each release's newest upload and decision in its own record, written with the row (K-70)", async () => {
+        const provider = `docbox-${ulid().slice(-10).toLowerCase()}`;
+        const digest = 'c'.repeat(64);
+        const manifest = {
+          provider, packageName: '@acme/docbox-connector', packageVersion: '1.2.0', protocolMajor: 1, entry: 'index.js',
+          roles: ['probe'] as 'probe'[], grants: [], outbound: [], credentialFields: [],
+        } as OutsideConnectorManifest;
+        const met = { met: true, evidence: 'reviewed' };
+        const approve: OutsideConnectorReleaseAudit = {
+          action: 'approve', provider, digest, approvalId: 'A1', reason: 'reviewed', manifest, sourceReferences: [],
+          isolationReview: { egressLimitedToDeclaredHosts: met, credentialBehindRelay: met, resourceLimitsEnforced: met },
+        };
+        const records = () => host.admin.outsideConnectorReleases!(staff, { provider, limit: 10 });
+        const rowOf = async (action: 'uploadOutsideConnectorRelease' | 'approveOutsideConnectorRelease' | 'revokeOutsideConnectorRelease') =>
+          (await host.admin.auditLog(staff, { action })).find((r) => (r.after as { provider?: string }).provider === provider)!;
+        expect(await records()).toEqual([]);
+
+        await host.admin.recordOutsideConnectorRelease!(staff, { action: 'upload', provider, digest, manifest, sourceReferences: [] });
+        const uploaded = await rowOf('uploadOutsideConnectorRelease');
+        expect(await records()).toEqual([{ provider, digest, upload: { adminId: uploaded.id, at: uploaded.at }, decision: null }]);
+
+        await host.admin.recordOutsideConnectorRelease!(staff, approve);
+        const approved = await rowOf('approveOutsideConnectorRelease');
+        expect((await records())[0]!.decision).toEqual({ adminId: approved.id, actor: staff, at: approved.at, entry: approve });
+
+        // A normal revoke nothing holds is written, and its record moves with it.
+        expect((await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        })).connections).toEqual([]);
+        const revoked = await rowOf('revokeOutsideConnectorRelease');
+        expect((await records())[0]).toMatchObject({ upload: { adminId: uploaded.id }, decision: { adminId: revoked.id, entry: { action: 'revoke' } } });
+        expect(await host.admin.outsideConnectorReleases!(staff, { provider, decided: true, digest: 'd'.repeat(64), limit: 1 })).toEqual([]);
+      });
+
+      it('moves a connection between releases by compare-and-set, and revokes one only while no live connection holds it', async () => {
+        const tenant = ulid() as TenantId;
+        const id = ulid() as ConnectionId;
+        const provider = `docbox-${id.slice(-10).toLowerCase()}`;
+        const [first, second] = ['a'.repeat(64), 'b'.repeat(64)] as [string, string];
+        await host.admin.createTenant(staff, { id: tenant, slug: `t-${tenant.toLowerCase()}`, name: 'Acme' });
+        await host.admin.createConnection(staff, { id, tenantId: tenant, vertical: 'todo', provider, label: 'Docbox', secret: { apiKey: 'k' } });
+        const held = async () => (await host.admin.listConnections(staff, { tenantId: tenant, includeRevoked: true }))[0]!.releaseDigest;
+        const move = (from: string | null, to: string) =>
+          host.admin.selectOutsideConnectorRelease!(staff, { connectionId: id, from, to, approvalId: 'A1' });
+        const moves = () => host.admin.auditLog(staff, { tenantId: tenant, action: 'selectOutsideConnectorRelease' });
+        const revoke = async (digest: string) => (await host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        })).connections;
+        const revokes = async (digest: string) =>
+          (await host.admin.auditLog(staff, { action: 'revokeOutsideConnectorRelease' })).filter((r) => (r.after as { digest?: string }).digest === digest).length;
+
+        expect(await held()).toBeNull();
+        expect(await move(first, second)).toBe(false);
+        expect(await moves()).toEqual([]);
+        expect(await move(null, first)).toBe(true);
+        expect(await held()).toBe(first);
+        expect(await revoke(first)).toEqual([id]);
+        expect(await revokes(first)).toBe(0);
+        expect(await move(first, second)).toBe(true);
+        expect((await moves()).map((r) => [r.before, r.after]).find(([before]) => (before as { digest: unknown }).digest === first))
+          .toEqual([{ digest: first }, { id, provider, digest: second, approvalId: 'A1' }]);
+        expect(await revoke(first)).toEqual([]);
+        expect(await revokes(first)).toBe(1);
+
+        // A revoked connection holds nothing back, and is moved no more.
+        await host.admin.revokeConnection(staff, id);
+        expect(await move(second, first)).toBe(false);
+        expect(await revoke(second)).toEqual([]);
+        expect(await held()).toBe(second);
+      });
+
+      it('stamps a delivery with the release of its first start, holds a revoke on it until it settles, and keeps start leases', async () => {
+        const tenant = ulid() as TenantId;
+        const id = ulid() as ConnectionId;
+        const provider = `docbox-${id.slice(-10).toLowerCase()}`;
+        const [first, second] = ['c'.repeat(64), 'd'.repeat(64)] as [string, string];
+        const key = `${tenant}/scope/${ulid()}`;
+        const start = (digest: string, delivery = true) =>
+          host.admin.beginOutsideConnectorStart!({ provider, digest, connectionId: id, leaseMs: 5_000, ...(delivery ? { delivery: { key, tenantId: tenant } } : {}) });
+        const revoke = (digest: string) => host.admin.revokeOutsideConnectorReleaseUnlessSelected!(staff, {
+          action: 'revoke', provider, digest, approvalId: 'A1', reason: 'withdrawn', emergency: false,
+        });
+
+        // The first start stamps the release; a retry after the connection moved still runs it.
+        const a = await start(first);
+        expect(a.digest).toBe(first);
+        const b = await start(second);
+        expect(b.digest).toBe(first);
+        expect(Date.parse(b.leaseExpiresAt)).toBeGreaterThanOrEqual(Date.parse(a.leaseExpiresAt));
+
+        // Both starts are in flight; ending one leaves the other's lease as what a revoke waits for.
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBe(b.leaseExpiresAt >= a.leaseExpiresAt ? b.leaseExpiresAt : a.leaseExpiresAt);
+        await host.admin.endOutsideConnectorStart!(a.startId);
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBe(b.leaseExpiresAt);
+        await host.admin.endOutsideConnectorStart!(b.startId);
+        expect(await host.admin.outsideConnectorStartsPending!(provider, first)).toBeNull();
+
+        // The stamp holds a normal revoke back until the delivery settles; another release is not held.
+        expect(await revoke(first)).toEqual({ connections: [], deliveries: [key] });
+        expect(await revoke(second)).toEqual({ connections: [], deliveries: [] });
+        await host.admin.settleOutsideConnectorDelivery!(key);
+        expect(await revoke(first)).toEqual({ connections: [], deliveries: [] });
+
+        // A start for no delivery stamps nothing, and runs the release it names.
+        expect((await start(second, false)).digest).toBe(second);
+        await expect(() => host.admin.beginOutsideConnectorStart!({ provider, digest: first, connectionId: id, leaseMs: 60_000 })).rejects.toThrow(/lease/);
+      });
     });
 
     // -- the capability record (RFC wire-signing §7, Q8) ---------------------------
@@ -12650,6 +12781,34 @@ export function scopeHostContractSuite(
         expect(rows).toHaveLength(1);
         expect(rows[0]!.actor).toBe(staff);
         expect(rows[0]!.after).toEqual(entry);
+      });
+
+      it('keeps the down channel the newest applied walk pass gave in its own record, which a dry run does not move (K-70)', async () => {
+        const pass = (apply: boolean, downChannel?: 'dual' | 'signed-only') => ({
+          apply, confirm: false, from: null, next: null, walked: 0, updated: [], held: [], released: [], skipped: [], failed: [],
+          ...(downChannel ? { downChannel } : {}),
+        });
+        await host.admin.recordWireWalk!(staff, pass(true, 'signed-only'));
+        const [admitted] = await host.admin.auditLog(staff, { action: 'walkWireAuth', order: 'desc', limit: 1 });
+        expect(await host.admin.wireDownChannel!(staff)).toEqual({ downChannel: 'signed-only', adminId: admitted!.id, at: admitted!.at });
+        await host.admin.recordWireWalk!(staff, pass(false, 'dual'));
+        expect((await host.admin.wireDownChannel!(staff))?.adminId).toBe(admitted!.id);
+        await host.admin.recordWireWalk!(staff, pass(true));
+        expect((await host.admin.wireDownChannel!(staff))?.downChannel).toBeNull();
+      });
+
+      it('keeps the passes of the newest walk in their own record, from its start, without its dry runs (K-70)', async () => {
+        const pass = (apply: boolean, from: string | null, next: string | null) => ({
+          apply, confirm: true, startedAt: '2026-12-17T10:00:00.000Z', from, next, walked: 0, updated: [], held: [], released: [], skipped: [], failed: [],
+        });
+        await host.admin.recordWireWalk!(staff, pass(true, null, 'acme/crm|'));
+        await host.admin.recordWireWalk!(staff, pass(false, 'acme/crm|', null));
+        await host.admin.recordWireWalk!(staff, pass(true, 'acme/crm|', null));
+        const rows = await host.admin.auditLog(staff, { action: 'walkWireAuth', order: 'desc', limit: 3 });
+        expect(await host.admin.wireWalkPasses!(staff, 10)).toEqual([
+          { adminId: rows[0]!.id, after: rows[0]!.after, at: rows[0]!.at },
+          { adminId: rows[2]!.id, after: rows[2]!.after, at: rows[2]!.at },
+        ]);
       });
 
       it('restores the owners and the records together, from one dump', async () => {

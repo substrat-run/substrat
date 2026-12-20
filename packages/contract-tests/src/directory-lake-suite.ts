@@ -66,7 +66,44 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
       }
     });
 
-    it('prunes nothing for a data set not capturing or not backfilled, and records no row when it pruned nothing', async () => {
+    it('hands an admin row whole only when asked, seals it under its owner\'s archive key, and shreds an owner for good, audited', async () => {
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      try {
+        await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+        const t = await newTenant(host, staff);
+        const mine = async (whole?: boolean) =>
+          (await host.admin.directoryOutbox!(staff, 10_000, whole ? { whole: true } : undefined)).filter((r) => r.tenantId === t);
+        expect((await mine())[0]).not.toHaveProperty('whole');
+        const [row] = await mine(true);
+        expect(JSON.parse(row!.whole!)).toMatchObject({ action: 'createTenant', tenant_id: t });
+
+        // One key per owner, minted on first use and kept: two seals of one owner name the same key.
+        const owner = `tenant:${t}`;
+        const [first, second] = await host.admin.sealAdminArchive!(staff, [{ owner, plaintext: row!.whole! }, { owner, plaintext: '{}' }]);
+        expect(first!.ciphertext).not.toContain(t);
+        expect(second!.keyId).toBe(first!.keyId);
+
+        expect(await host.admin.shredAdminArchive!(staff, owner)).toEqual({ existed: true });
+        // A shredded owner is never minted a key again.
+        expect(await host.admin.sealAdminArchive!(staff, [{ owner, plaintext: '{}' }])).toEqual([null]);
+        const receipts = await host.admin.auditLog(staff, { action: 'shredAdminArchive', actor: staff });
+        expect(receipts.map((r) => r.after)).toEqual([{ owner, keyDestroyed: true, tombstoned: true }]);
+        await expect(host.admin.shredAdminArchive!(staff, t)).rejects.toThrow('not an archive owner');
+
+        // The owner's rule (2026-12-17): a tenant's archive lives as long as the tenant, and goes with its reap.
+        const gone = await newTenant(host, staff);
+        expect(await host.admin.sealAdminArchive!(staff, [{ owner: `tenant:${gone}`, plaintext: '{}' }])).not.toEqual([null]);
+        await host.admin.setTenantStatus(staff, gone, 'deleting');
+        await host.admin.reapTenant(staff, gone);
+        expect(await host.admin.sealAdminArchive!(staff, [{ owner: `tenant:${gone}`, plaintext: '{}' }])).toEqual([null]);
+      } finally {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
+    it('prunes nothing for a data set not capturing, not backfilled or (the admin log) not archived whole, and records no row when it pruned nothing', async () => {
       const { host, cleanup } = await makeFixture();
       const staff = platformActorId.parse(ulid());
       // A cut far in the past: this case asserts the refusals and the no-op, and never deletes a
@@ -78,7 +115,32 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: 'not-backfilled' });
         const [state] = await host.admin.directoryLakeCapture!(staff);
         await host.admin.advanceDirectoryLakeBackfill!(staff, 'admin_log', { after: 0, next: state!.backfillUntil, done: true });
+        // K-70: the lake holds the admin log's projections now, but not its rows whole.
+        expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: 'not-archived' });
+        await expect(host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: 1, done: true, archive: { since: 'x', until: 1 } }))
+          .rejects.toThrow('archive is off');
+
+        const on = await host.admin.setDirectoryLakeCapture!(staff, ['admin_log'], { archive: true });
+        expect(on.archive).toBe('enabled');
+        const archive = on.current[0]!.archive!;
+        expect(archive).toMatchObject({ backfillAfter: 0, backfilledAt: null });
+        // The walk hands each row whole for the seal, and its mark is its own.
+        const read = await host.admin.directoryLakeBackfill!(staff, 'admin_log', 0, 1, { archive: true });
+        expect(JSON.parse(read.rows[0]!.whole!)).toHaveProperty('action');
+        // The page names the record it was read against, and only that record's walk takes it.
+        const walk = { since: archive.since, until: archive.backfillUntil };
+        expect(read.archive).toEqual(walk);
+        await expect(host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true, archive: { ...walk, until: walk.until - 1 } }))
+          .rejects.toThrow('read the page again');
+        const walked = await host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true, archive: walk });
+        expect(walked.backfilledAt).not.toBeNull();
+        expect((await host.admin.directoryLakeCapture!(staff))[0]).toMatchObject({ backfillAfter: state!.backfillUntil, archive: { backfillAfter: archive.backfillUntil } });
         expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: null });
+
+        const switched = await host.admin.auditLog(staff, { action: 'setDirectoryLakeCapture', actor: staff });
+        expect(switched.map((r) => (r.after as { archive?: string }).archive)).toContain('enabled');
+        const receipts = await host.admin.auditLog(staff, { action: 'backfillAdminArchive', actor: staff });
+        expect(receipts.map((r) => r.after)).toEqual([{ after: 0, next: archive.backfillUntil, done: true, archive: walk }]);
         expect(await host.admin.auditLog(staff, { action: 'pruneDirectoryLake', actor: staff })).toEqual([]);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);

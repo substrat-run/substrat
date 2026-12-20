@@ -55,10 +55,10 @@ async function metadataOf(
     passRecords?: 'on';
     scopePrompts?: { service: string };
     egressGate?: { service: string };
-    processResume?: 'on';
     storeCallPersonApps?: ReadonlySet<string>;
     intentCapsBrokerApps?: ReadonlySet<string> | 'all';
     readSignalsApps?: ReadonlySet<string> | 'all';
+    scopeFacetMoveApps?: ReadonlySet<string> | 'all';
     inPlace?: { priorDoClasses: string[]; priorMigrationTag: string };
   } = {},
 ): Promise<Record<string, unknown>> {
@@ -87,10 +87,10 @@ async function metadataOf(
     ...(extra.passRecords !== undefined ? { passRecords: extra.passRecords } : {}),
     ...(extra.scopePrompts ? { scopePrompts: extra.scopePrompts } : {}),
     ...(extra.egressGate ? { egressGate: extra.egressGate } : {}),
-    ...(extra.processResume !== undefined ? { processResume: extra.processResume } : {}),
     ...(extra.storeCallPersonApps !== undefined ? { storeCallPersonApps: extra.storeCallPersonApps } : {}),
     ...(extra.intentCapsBrokerApps !== undefined ? { intentCapsBrokerApps: extra.intentCapsBrokerApps } : {}),
     ...(extra.readSignalsApps !== undefined ? { readSignalsApps: extra.readSignalsApps } : {}),
+    ...(extra.scopeFacetMoveApps !== undefined ? { scopeFacetMoveApps: extra.scopeFacetMoveApps } : {}),
   });
   await upload('callout-01k', extra.bundle ?? bundle, extra.inPlace);
   const meta = await (body!.get('metadata') as File).text();
@@ -426,6 +426,29 @@ describe('createWfpUploader — version identity (#1242)', () => {
     expect(await switched(undefined, 'all')).toEqual([]);
   });
 
+  it('binds the scope-move switch only on a named app that ships the supervisor class and its facet (Track B)', async () => {
+    const supervised = { type: 'durable_object_namespace', name: 'SCOPE_SUPERVISED', class_name: 'SupervisedScopeDO' } as (typeof bundle.bindings)[number];
+    const switched = async (apps: ReadonlySet<string> | 'all' | undefined, shape: { facet?: boolean; both?: boolean } = { facet: true, both: true }) => {
+      const meta = await metadataOf({}, {
+        bundle: {
+          ...bundle,
+          bindings: [...bundle.bindings, ...scopeWorkBindings('acme/todo', 'preview'), ...(shape.both ? [supervised] : [])],
+          ...(shape.facet ? { supplyScopeFacet: true } : {}),
+        },
+        ...(apps ? { scopeFacetMoveApps: apps } : {}),
+      });
+      return (meta['bindings'] as { type: string; name: string }[]).filter((b) => b.name === 'SUBSTRAT_SCOPE_FACET_MOVE');
+    };
+    const on = [{ type: 'plain_text', name: 'SUBSTRAT_SCOPE_FACET_MOVE', text: 'on' }];
+    expect(await switched(new Set(['acme/todo']))).toEqual(on);
+    expect(await switched('all')).toEqual(on);
+    expect(await switched(new Set(['other/todo']))).toEqual([]);
+    expect(await switched(undefined)).toEqual([]);
+    // Nowhere to move to: an app that runs one class, or ships no facet.
+    expect(await switched('all', { facet: true })).toEqual([]);
+    expect(await switched('all', { both: true })).toEqual([]);
+  });
+
   it('binds the purge-due switch only when the platform turns it on (#3540)', async () => {
     const plain = async (purgeDue?: 'event') =>
       ((await metadataOf({}, purgeDue ? { purgeDue } : {}))['bindings'] as { type: string; name: string }[]).filter(
@@ -436,7 +459,6 @@ describe('createWfpUploader — version identity (#1242)', () => {
 
   it.each([
     ['the pass-record switch (D-85)', { passRecords: 'on' as const }, 'SUBSTRAT_PASS_RECORDS'],
-    ['the process resume switch (process v1)', { processResume: 'on' as const }, 'SUBSTRAT_PROCESS_RESUME'],
     ['the cadence switch (K-69)', { cadenceDue: 'alarm' as const }, 'SUBSTRAT_CADENCE_DUE'],
   ])('binds %s only when the platform turns it on', async (_name, extra, binding) => {
     const plain = (await metadataOf({}, extra))['bindings'] as { type: string; name: string }[];
@@ -616,6 +638,12 @@ describe('createWfpUploader — upload failure', () => {
     expect(upstreamStatusOf(badBundle)).toBe(400);
     const platform = await uploadWith(503, 'upstream unavailable');
     expect(upstreamStatusOf(platform)).toBe(503);
+  });
+
+  it('marks a script Cloudflare refused for its slow start, however long the answer is', async () => {
+    const padded = { errors: [{ code: 10021, message: 'Error: Script startup exceeded CPU time limit.\n' }], messages: ['x'.repeat(3000)] };
+    expect(await uploadWith(400, JSON.stringify(padded))).toMatchObject({ upstreamStatus: 400, startupTooSlow: true });
+    expect(await uploadWith(400, '{"errors":[{"code":10021,"message":"Uncaught Error"}]}')).toMatchObject({ startupTooSlow: false });
   });
 
   it('marks a clipped body explicitly instead of ending mid-token', async () => {

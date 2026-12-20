@@ -3,11 +3,14 @@ import type { ReactNode } from 'react';
 import { AccountMenu } from '@substrat-run/ui/wa';
 import { Breadcrumbs, IconButton, SideNav, SubIcon, SubIcons, useMediaQuery } from './components';
 import type { BreadcrumbItem } from './components';
+import { NAV_SECTIONS } from './lib/nav';
+import { shortcutLabel } from './lib/palette';
 
 export type ViewKey =
   | 'tenants'
   | 'scopes'
   | 'domains'
+  | 'regions'
   | 'verticals'
   | 'observability'
   | 'meters'
@@ -32,6 +35,13 @@ export type ViewKey =
  * is still owed and would be a different view.)
  */
 
+/** The menu entries that carry a count, read from the directory the app walked. */
+const COUNTS: Partial<Record<ViewKey, (c: { tenants?: number; scopes?: number; domains?: number }) => number | undefined>> = {
+  tenants: (c) => c.tenants,
+  scopes: (c) => c.scopes,
+  domains: (c) => c.domains,
+};
+
 export interface ConsoleShellProps {
   active: ViewKey;
   onNav: (v: ViewKey) => void;
@@ -40,6 +50,8 @@ export interface ConsoleShellProps {
   tenantCount?: number;
   scopeCount?: number;
   hostnameCount?: number;
+  /** Open the search palette (the button; ⌘K / Ctrl+K is bound by whoever owns the palette). */
+  onSearch: () => void;
   /** The signed-in staff identity shown in the footer (session mode). */
   identityLabel?: string;
   /** When set, the footer offers sign-out (session mode). */
@@ -55,6 +67,7 @@ export function ConsoleShell({
   tenantCount,
   scopeCount,
   hostnameCount,
+  onSearch,
   identityLabel,
   onSignOut,
   children,
@@ -64,6 +77,7 @@ export function ConsoleShell({
   // card — narrow enough that a table's trailing Actions cell (Admit, Vouch, Retire) was
   // off-screen with nothing able to scroll to it. 900px, not a phone width: the squeeze
   // starts long before the viewport is a phone.
+  const counts = { tenants: tenantCount, scopes: scopeCount, domains: hostnameCount };
   const compact = useMediaQuery('(max-width: 900px)');
   const [navOpen, setNavOpen] = useState(false);
   // Never leave the drawer latched open when the layout goes back to a column — it would
@@ -128,54 +142,15 @@ export function ConsoleShell({
             </span>
           </div>
         }
-        sections={[
-          {
-            title: 'Fleet',
-            items: [
-              { value: 'tenants', label: 'Tenants', icon: <SubIcon d={SubIcons.users} />, count: tenantCount },
-              { value: 'scopes', label: 'Scopes', icon: <SubIcon d={SubIcons.layers} />, count: scopeCount },
-              { value: 'domains', label: 'Domains', icon: <SubIcon d={SubIcons.globe} />, count: hostnameCount },
-              { value: 'verticals', label: 'Apps', icon: <SubIcon d={SubIcons.box} /> },
-              { value: 'observability', label: 'Observability', icon: <SubIcon d={SubIcons.pulse} /> },
-              { value: 'meters', label: 'Meters', icon: <SubIcon d={SubIcons.gauge} /> },
-              { value: 'admin-log', label: 'Admin log', icon: <SubIcon d={SubIcons.scroll} /> },
-              { value: 'permissions', label: 'Permissions', icon: <SubIcon d={SubIcons.cog} /> },
-            ],
-          },
-          {
-            // What the platform could NOT do (#559) — a separate stratum from Fleet's
-            // state-of-the-world, so a red day is one click, not a filter recipe.
-            title: 'Operations',
-            items: [
-              { value: 'failures', label: 'Failures', icon: <SubIcon d={SubIcons.alert} /> },
-              // Failures grouped by fingerprint into counted defects (#1233).
-              { value: 'issues', label: 'Issues', icon: <SubIcon d={SubIcons.layers} /> },
-              // The fleet's sweep record (#1232) — the staff twin of the
-              // dashboard's per-app strips, one page instead of a tenant tour.
-              { value: 'sweeps', label: 'Sweeps', icon: <SubIcon d={SubIcons.bell} /> },
-              // Every builder-studio turn, every team — the ones that went wrong first.
-              { value: 'builder-turns', label: 'Builder turns', icon: <SubIcon d={SubIcons.scroll} /> },
-            ],
-          },
-          {
-            // Is the platform healthy right now (#1690) — the pull half of fleet health.
-            title: 'Health',
-            items: [
-              // Every tenant's connections with their derived health, one page.
-              { value: 'connections', label: 'Connections', icon: <SubIcon d={SubIcons.pulse} /> },
-              // The fleet-wide overview (#1690 §2) — composed from the other Health,
-              // Operations and Fleet views, each tile linking back to its detail.
-              { value: 'services', label: 'Services', icon: <SubIcon d={SubIcons.grid} /> },
-            ],
-          },
-          {
-            title: 'Console',
-            items: [
-              { value: 'members', label: 'Members', icon: <SubIcon d={SubIcons.users} /> },
-              { value: 'settings', label: 'Settings', icon: <SubIcon d={SubIcons.sliders} /> },
-            ],
-          },
-        ]}
+        sections={NAV_SECTIONS.map((section) => ({
+          title: section.title,
+          items: section.items.map((item) => ({
+            value: item.value,
+            label: item.label,
+            icon: <SubIcon d={SubIcons[item.icon]} />,
+            count: COUNTS[item.value]?.(counts),
+          })),
+        }))}
         footer={
           <div style={{ padding: '6px 8px', borderTop: '1px solid var(--border-subtle)' }}>
             <AccountMenu name={identityLabel ?? 'dev actor'} email={identityLabel} items={[{ value: 'theme', label: 'Toggle theme' }]} onSelect={onToggleDark} onSignOut={onSignOut} />
@@ -204,41 +179,52 @@ export function ConsoleShell({
           )}
           <Breadcrumbs items={crumbs} />
           <div style={{ flex: 1 }} />
-          {/* The search box is chrome for a shortcut that does not exist yet, so it is the
-              first thing to go when there is no room for it. */}
-          <div
-            style={{
-              display: compact ? 'none' : 'flex',
-              alignItems: 'center',
-              gap: 8,
-              height: 32,
-              padding: '0 10px',
-              width: 240,
-              borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--border-default)',
-              background: 'var(--surface-card)',
-              color: 'var(--text-placeholder)',
-              fontSize: 13,
-            }}
-          >
-            <SubIcon d={SubIcons.search} size={14} />
-            <span style={{ flex: 1 }}>Search scopes…</span>
-            <span
+          {/* Not the bell that used to sit here: it opened nothing, and nothing in the console
+              produces a notification for it to open. */}
+          {compact ? (
+            <IconButton label="Search" onClick={onSearch}>
+              <SubIcon d={SubIcons.search} />
+            </IconButton>
+          ) : (
+            <button
+              type="button"
+              onClick={onSearch}
+              aria-label="Search"
+              aria-keyshortcuts="Control+K Meta+K"
               style={{
-                fontFamily: 'var(--font-mono)',
-                fontSize: 10,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                height: 32,
+                padding: '0 10px',
+                width: 240,
+                borderRadius: 'var(--radius-sm)',
                 border: '1px solid var(--border-default)',
-                borderRadius: 4,
-                padding: '1px 4px',
-                color: 'var(--text-tertiary)',
+                background: 'var(--surface-card)',
+                color: 'var(--text-placeholder)',
+                fontSize: 13,
+                fontFamily: 'inherit',
+                cursor: 'pointer',
+                textAlign: 'left',
               }}
             >
-              ⌘K
-            </span>
-          </div>
-          <IconButton label="Notifications">
-            <SubIcon d={SubIcons.bell} />
-          </IconButton>
+              <SubIcon d={SubIcons.search} size={14} />
+              <span style={{ flex: 1 }}>Search the console…</span>
+              <span
+                aria-hidden
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: 10,
+                  border: '1px solid var(--border-default)',
+                  borderRadius: 4,
+                  padding: '1px 4px',
+                  color: 'var(--text-tertiary)',
+                }}
+              >
+                {shortcutLabel()}
+              </span>
+            </button>
+          )}
         </header>
         <main style={{ flex: 1, overflow: 'auto', padding: compact ? 12 : 24 }}>
           <div style={{ maxWidth: 'var(--content-max-w)', margin: '0 auto' }}>{children}</div>

@@ -52,6 +52,8 @@ import {
   traceHop,
   traceIdSchema,
   traceView,
+  supportGrantEntry,
+  SUPPORT_GRANT_MAX_DAYS,
   LIST_PAGE_MAX,
   MAIL_IN_MAX_ALLOWLIST,
   mailInAddress,
@@ -98,7 +100,7 @@ import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser'
 import { appAuthChoiceBody } from './app-auth-body.js';
 import { logOutputDrift } from './output-drift.js';
 import { CONNECT_LINK_MAX_TTL_MS, appEvent, appRow, explanationProvenance, installStep, memberRow } from './rows.js';
-import { ASK_TURN_MAX, ASK_TURNS_MAX } from './ask.js';
+import { ASK_TURN_MAX, ASK_TURNS_MAX } from '@substrat-run/contracts/assistant-turn';
 
 // The rows the module shares, declared where module code may import them (`rows.ts`); the
 // browser client's schemas are read off this file's exports, so they stay exported here.
@@ -351,7 +353,12 @@ const findingRuleIn = z
 
 /** An install's contract choice, as the control plane's contract-bindings route takes it. */
 const contractChoice = z
-  .object({ host: z.string().min(1).optional(), uses: z.record(z.string(), z.string().min(1)).optional() })
+  .object({
+    host: z.string().min(1).optional(),
+    uses: z.record(z.string(), z.string().min(1)).optional(),
+    /** D-89: the other installs' optional uses the form showed (`contractChoices.hostUses`), which the install binds. */
+    hostUses: z.array(z.object({ scopeId: z.string().min(1), contract: z.string().min(1) }).strict()).max(50).optional(),
+  })
   .strict();
 
 /** What the install form posts. */
@@ -394,13 +401,21 @@ export const peopleMasterChoices = z.object({
  * install form to ask. `hosts` are a plugin's possible hosts, `uses` an app's uses with the installs
  * whose offer fits each, and `refusal` why the install would be refused whatever is chosen (no
  * install offers a use, a plugin with no one host), or null. An app that uses no contract answers
- * `plugin: false` and nothing to choose.
+ * `plugin: false` and nothing to choose. An `optional` use (D-89) owes no choice: left unchosen, the
+ * install leaves it unbound.
  */
 export const contractChoices = z.object({
   plugin: z.boolean(),
   hosts: z.array(z.object({ scopeId: z.string(), name: z.string() })),
-  uses: z.array(z.object({ contract: z.string(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
+  uses: z.array(z.object({ contract: z.string(), optional: z.boolean().optional(), candidates: z.array(z.object({ scopeId: z.string(), name: z.string() })) })),
   refusal: z.string().nullable(),
+  /**
+   * D-89 (owner decision 2026-12-17): the other installs' optional uses this install would be bound for,
+   * the one install that fits each. Shown with how each calls (`as`, `personalData`); the install binds them.
+   */
+  hostUses: z.array(
+    z.object({ scopeId: z.string(), name: z.string(), contract: z.string(), as: z.string().optional(), personalData: z.boolean().optional() }),
+  ),
 });
 
 /** One custom domain, as the team's Domains view lists it. */
@@ -534,7 +549,7 @@ export const catalogRow = z.object({
 });
 
 /** A vertical this team pushed: its versions and where the `prod` channel points. */
-export const deploymentRow = z.object({
+const deploymentBase = z.object({
   /** The full registry id, e.g. `acme-co/helpdesk` — what the routes below take. */
   slug: z.string(),
   displaySlug: z.string(),
@@ -545,6 +560,16 @@ export const deploymentRow = z.object({
   versions: z.array(deploymentVersion),
   /** `servingVersionId` is what prod's serving script actually runs (#321); it trails `versionId` after a failed serve. */
   channels: z.array(z.object({ channel: z.string(), versionId: z.string(), servingVersionId: z.string().nullish() })),
+});
+
+export const deploymentRow = deploymentBase.extend({
+  // The plane may ship another repository kind before the dashboard (#2401).
+  repository: z.object({
+    state: z.string(), kind: z.string(), projectId: z.string().optional(), branch: z.string().optional(),
+    owner: z.string().optional(), repo: z.string().optional(), directory: z.string().optional(),
+  }),
+  versionsTotal: z.number().int().nonnegative(),
+  gitRepo: z.string().nullable(),
 });
 
 /** The binding an acknowledgement carries to the review it answers (#2333): the base version and the digest read with it. */
@@ -594,8 +619,8 @@ const exportBreakOut = z.object({
  * acknowledgement of THIS review carries. A `null` is "cannot show", never "no change".
  */
 export const promotionReviewRow = z.object({
-  serving: z.object({ versionId: z.string() }).nullable(),
-  incoming: z.object({ versionId: z.string() }),
+  serving: z.object({ versionId: z.string(), version: z.string().optional() }).nullable(),
+  incoming: z.object({ versionId: z.string(), version: z.string().optional() }),
   // A registry or SQL diff this dashboard cannot parse reads as "cannot show": the dialog then
   // asks for the acknowledgement it would ask for anyway, instead of the review failing to open.
   servingRegistry: orNull(permissionRegistry, 'promotionReview.servingRegistry'),
@@ -684,6 +709,10 @@ export const trafficSeries = z.object({
   bucketMinutes: z.number(),
   /** False = the plane cannot bucket; the chart says so instead of drawing silence. */
   available: z.boolean(),
+  /** The version prod was running when the window opened. */
+  liveAtStart: z.object({ version: z.string(), versionId: z.string() }).optional(),
+  /** True = the app runs prod's newest version; only then may the history name what it ran. */
+  runsProdHead: z.boolean().optional(),
 });
 
 const flowNode = z.object({
@@ -947,7 +976,7 @@ const appReleaseSide = z.object({
 const planeDocument = z.unknown();
 
 /** The per-app Deployments tab: one page of versions, plus what THIS scope runs and whether the team pushed it. */
-export const appDeploymentsView = deploymentRow.extend({
+export const appDeploymentsView = deploymentBase.extend({
   owned: z.boolean(),
   /** The version this scope is bound to: a pointer, which the router dispatches on only for a scope with no serving script. */
   boundVersionId: z.string().nullable(),
@@ -1440,6 +1469,45 @@ export const dashboardRoutes = defineRoutes({
     input: z.object({ traceId: traceIdSchema, at: z.string().datetime({ offset: true }) }),
     output: dashboardTraceView,
     http: { method: 'GET', path: '/traces/{traceId}' },
+  },
+  // D-92 Q3: the team's support grants, each a time-bound read of its traces for one app's developer.
+  'dashboard/list-support-grants': {
+    summary: "This team's support grants, newest first: each lets one app's developer read the team's traces until it ends",
+    input: z.object({ active: z.enum(['true', 'false']).optional() }),
+    output: z.object({ entries: z.array(supportGrantEntry) }),
+    http: { method: 'GET', path: '/support-grants' },
+  },
+  'dashboard/give-support-grant': {
+    summary: `Give the developer of one of this team's apps a read of the team's traces, from \`readsFrom\` until \`expiresAt\` (at most ${SUPPORT_GRANT_MAX_DAYS} days): owners and admins only`,
+    input: z.object({
+      vertical: z.string().min(1).max(200),
+      readsFrom: z.string().datetime({ offset: true }),
+      expiresAt: z.string().datetime({ offset: true }),
+      reason: z.string().trim().min(1).max(500),
+    }),
+    output: supportGrantEntry,
+    http: { method: 'POST', path: '/support-grants' },
+  },
+  'dashboard/revoke-support-grant': {
+    summary: "End one of this team's support grants now: owners and admins only",
+    input: z.object({ grantId: z.string().min(1).max(64) }),
+    output: supportGrantEntry,
+    http: { method: 'DELETE', path: '/support-grants/{grantId}' },
+  },
+  'dashboard/get-support-trace': {
+    summary:
+      "One trace of another team, read under a support grant that team gave one of this team's apps: only the app's own hops, inside the grant's window, and recorded in that team's admin log",
+    input: z.object({
+      traceId: traceIdSchema,
+      grantorTeamId: z.string().min(1).max(64),
+      grantId: z.string().min(1).max(64),
+      at: z.string().datetime({ offset: true }),
+    }),
+    output: z.object({
+      grant: z.object({ id: z.string(), tenantId: z.string(), vertical: z.string(), readsFrom: z.string(), expiresAt: z.string() }),
+      trace: dashboardTraceView,
+    }),
+    http: { method: 'GET', path: '/support-traces/{traceId}' },
   },
   'dashboard/fleet-health': {
     summary: "Every app of this team with its health verdict, worst first",
@@ -2035,6 +2103,16 @@ export const dashboardRoutes = defineRoutes({
     http: { method: 'DELETE', path: '/apps/{scopeId}/hostnames/{hostname}' },
   },
 
+  // -- the team itself (#4599) ------------------------------------------------
+  // Any member may read it, as `/api/me` shows every member their teams: the CLI's sign-in
+  // reads it to print the segment the team's pages are addressed by (`/<slug>/apps/…`).
+  'dashboard/get-team': {
+    summary: "This team's id, name and the slug its dashboard pages are addressed by",
+    input: z.object({}),
+    output: z.object({ id: z.string(), name: z.string(), slug: z.string() }),
+    http: { method: 'GET', path: '/about' },
+  },
+
   // -- members & invites (#2170) ----------------------------------------------
   // Each invokes the dashboard-scope operation the cookie route invoked, as the caller, so the
   // checks are that operation's: the roster read is `dashboard:read`; inviting, re-sending,
@@ -2262,7 +2340,10 @@ export const dashboardRoutes = defineRoutes({
   // cookie routes they replace did. Every route below resolves the slug against the TEAM'S OWN
   // verticals, so a slug another team pushed answers as an unknown one.
   'dashboard/list-deployments': {
-    summary: 'The verticals this team pushed, with their versions and where the prod channel points',
+    summary: 'Newest and channel versions per app, newest first. Pass versions=all for history or a count for recent versions.',
+    input: z.object({
+      versions: z.string().regex(/^(all|[1-9][0-9]*)$/).optional(),
+    }),
     output: z.array(deploymentRow),
     http: { method: 'GET', path: '/deployments' },
   },
@@ -2634,6 +2715,11 @@ export const accountView = z.object({
   roleKey: z.string().nullable(),
 });
 
+export const workspaceDeployments = teamSummary.extend({
+  deployments: z.array(deploymentRow),
+  error: z.string().optional(),
+});
+
 /**
  * The team-less routes (#2170): the ones that are about the signed-in LOGIN rather than one
  * team, so no path can name a team for them — who am I, make a team, pick the team `/` opens
@@ -2652,6 +2738,11 @@ export const accountView = z.object({
  * (their callers are providers or a top-level navigation, not this app's client).
  */
 export const accountRoutes = defineRoutes({
+  'dashboard/workspace-deployments': {
+    summary: 'Latest and served deployments grouped by workspace the signed-in person can read',
+    output: z.array(workspaceDeployments),
+    http: { method: 'GET', path: '/workspaces/deployments' },
+  },
   'dashboard/me': {
     summary: 'Who is signed in: their teams and the current one, or that they have none yet',
     output: z.union([onboardingView, accountView]),

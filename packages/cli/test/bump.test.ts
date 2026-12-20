@@ -460,6 +460,18 @@ describe('model.json — app contracts', () => {
     expect(offered((m) => (m.offers[C].operations.resolve = served('todo/resolve', ['sub', 'extra']))).bump).toBe('major');
   });
 
+  // D-89 (row 14 step 3-3): a field newly withheld no longer reaches a use without personal data.
+  it('an output field newly withheld from a use without personal data is major; one no longer withheld is minor', () => {
+    const withheld = (m: Json) => (m.offers[C].operations.resolve.personal = ['id']);
+    expect(offered(withheld).bump).toBe('major');
+    const base = clone(MODEL);
+    offering(base);
+    withheld(base);
+    const head = clone(base);
+    delete head.offers[C].operations.resolve.personal;
+    expect(classifyModel(JSON.stringify(base), JSON.stringify(head))).toMatchObject({ bump: 'minor', changes: [{ detail: 'id no longer withheld' }] });
+  });
+
   it('an enum value added is major where a bound use reads it, and minor where the use sends it', () => {
     // The match refuses an offer that may send a value the use does not list.
     const status = (...values: string[]) => ({ type: 'object', properties: { status: { type: 'string', enum: values } } });
@@ -508,6 +520,24 @@ describe('model.json — app contracts', () => {
     using.uses = { [C]: use };
     expect(classifyModel(JSON.stringify(using), JSON.stringify(MODEL)).bump).toBe('minor');
     expect(model((m) => (m.contracts = { '@acme/board.notes@1': use })).bump).toBe('minor');
+  });
+
+  it('a use moving to act as the person, or to receive personal data, is minor: the permission diff flags it (D-89 Q3)', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    const using = (u: object) => JSON.stringify({ ...clone(MODEL), uses: { [C]: u } });
+    expect(classifyModel(using(use), using({ ...use, as: 'person' }))).toMatchObject({ bump: 'minor', changes: [{ path: `uses.${C}`, level: 'minor' }] });
+    expect(classifyModel(using(use), using({ ...use, personalData: true })).bump).toBe('minor');
+    // What it relies on is still judged as before.
+    expect(classifyModel(using(use), using({ operations: {}, as: 'person' })).bump).toBe('major');
+  });
+
+  // D-89 (owner decision 2026-12-17): an install made before runs without an optional use.
+  it('an optional use added, or a use made optional, is minor; one made required is major', () => {
+    const use = { operations: { resolve: { input: { type: 'object' }, output: { type: 'object' } } } };
+    const using = (u: object) => JSON.stringify({ ...clone(MODEL), uses: { [C]: u } });
+    expect(model((m) => (m.uses = { [C]: { ...use, optional: true } })).bump).toBe('minor');
+    expect(classifyModel(using(use), using({ ...use, optional: true }))).toMatchObject({ bump: 'minor', changes: [{ path: `uses.${C}`, level: 'minor' }] });
+    expect(classifyModel(using({ ...use, optional: true }), using(use)).bump).toBe('major');
   });
 });
 
@@ -882,6 +912,50 @@ describe('PERMISSIONS.md', () => {
     });
   });
 
+  it('flags received offer events separately from held keys when the first event adds a column', () => {
+    const offers = (events?: string, keys = '`customer:list`') => PERMS + [
+      '', '## 6. Offered to bound installs', '',
+      '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : ''),
+      '| --- | --- | --- | --- |' + (events ? ' --- |' : ''),
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/list\\|search` | ' + keys + ' |' + (events ? ' ' + events + ' |' : ''),
+      '| `@fixture/crm.orders@1` | `@fixture/crm` | `crm/orders` | `order:list` |' + (events ? ' — none — |' : ''),
+      '',
+    ].join('\n');
+    const path = 'offered contract @fixture/crm.customers@1 (declared by @fixture/crm)';
+    const first = '`crm.customer-created` (without `customer:read`)';
+    const more = first + ', `crm.customer-updated` (without `customer:read`)';
+    const change = (base: string, head: string, detail: string) =>
+      expect(classifyPermissions(base, head)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true, detail }] });
+    change(offers(), offers(first), 'now receives crm.customer-created — widening');
+    change(offers(first), offers(), 'no longer receives crm.customer-created — narrowing');
+    change(offers(first), offers(more), 'now receives crm.customer-updated — widening');
+    change(offers(first), offers(first, '`customer:list`, `customer:edit`'), 'now holds customer:edit — widening');
+  });
+
+  // D-89 (row 14 step 3-3): the Withheld column is found by its header, beside or without Receives.
+  it('flags a field no longer withheld as a widening, and reads Receives by its header beside it', () => {
+    const offers = (withheld: string, events?: string) => PERMS + [
+      '', '## 6. Offered to bound installs', '',
+      '| Contract | Declared by | May invoke | Holds |' + (events ? ' Receives |' : '') + ' Withheld |',
+      '| --- | --- | --- | --- |' + (events ? ' --- |' : '') + ' --- |',
+      '| `@fixture/crm.customers@1` | `@fixture/crm` | `crm/get` | `customer:read` |' + (events ? ' ' + events + ' |' : '') + ' ' + withheld + ' |',
+      '',
+    ].join('\n');
+    const path = 'offered contract @fixture/crm.customers@1 (declared by @fixture/crm)';
+    const both = '`crm/get`: `phone`, `email`; `crm/list`: `phone`';
+    const change = (base: string, head: string, detail: string) =>
+      expect(classifyPermissions(base, head)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true, detail }] });
+    change(offers(both), offers('`crm/get`: `phone`, `email`'), 'crm/list.phone now reach a use without personal data — widening');
+    change(offers('— none —'), offers('`crm/get`: `email`'), 'crm/get.email now withheld from a use without personal data — narrowing');
+    const event = '`crm.customer-created` (without `customer:read`)';
+    expect(parsePermissions(offers(both, event)).offers[`@fixture/crm.customers@1 (declared by @fixture/crm)`]).toMatchObject({
+      events: ['crm.customer-created'],
+      withheld: ['crm/get.phone', 'crm/get.email', 'crm/list.phone'],
+    });
+    // Without Receives, the Withheld cell sits where Receives would: it is no event.
+    expect(parsePermissions(offers(both)).offers[`@fixture/crm.customers@1 (declared by @fixture/crm)`]?.events).toEqual([]);
+  });
+
   it("a file an earlier emitter wrote in D-75's retired words is the same surface, prose only", () => {
     const peers = (who: string, head: string) =>
       `\n## 6. Other ${who} — what each may do here\n\n| ${head} | Declared by | May invoke | Holds |\n| --- | --- | --- | --- |\n| \`notes\` | \`@acme/vertical\` | \`todo/get\` | \`list:read\` |\n`;
@@ -911,6 +985,24 @@ describe('PERMISSIONS.md', () => {
     });
     expect(classifyPermissions(wide, narrow)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }, { path, level: 'major', flagged: true }] });
     expect(classifyPermissions(narrow, PERMS)).toMatchObject({ bump: 'major', changes: [{ path, level: 'major', flagged: true }] });
+  });
+
+  it('a use acting as the person, or receiving personal data, is a flagged minor either way; never an unread section (D-89 Q3)', () => {
+    const uses = (actsAs: string, data: string) =>
+      `\n## 6. Used through a binding — as whom this app calls, and what it receives\n\n| Contract | Declared by | Acts as | Personal data |\n| --- | --- | --- | --- |\n| \`@acme/people.person@1\` | \`@acme/vertical\` | ${actsAs} | ${data} |\n`;
+    const path = 'use @acme/people.person@1 (declared by @acme/vertical)';
+    const plain = PERMS + uses('the app', 'withheld');
+    expect(parsePermissions(plain).unread).toEqual({});
+    expect(classifyPermissions(PERMS, plain)).toMatchObject({ bump: 'minor', changes: [{ path, level: 'minor', flagged: true }] });
+    const wide = PERMS + uses('**the person**', '**received**');
+    expect(classifyPermissions(plain, wide)).toMatchObject({
+      bump: 'minor',
+      changes: [
+        { path, flagged: true, detail: expect.stringMatching(/as the person — widening/) },
+        { path, flagged: true, detail: expect.stringMatching(/receives a person's data — widening/) },
+      ],
+    });
+    expect(classifyPermissions(wide, plain)).toMatchObject({ bump: 'minor', changes: [{ path, flagged: true }, { path, flagged: true }] });
   });
 
   it("a delegation moving onto the person's own keys is a flagged minor; moving off them is major (#3360)", () => {

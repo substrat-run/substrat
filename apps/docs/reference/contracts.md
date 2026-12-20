@@ -43,8 +43,9 @@ jurisdiction, so they must never encode anything.
 `provisionableJurisdiction` — the subset the control plane currently accepts), and `createTenantInput`.
 Also `org` / `Org` and `createOrgInput` — organizations inside a tenant, which
 membership tuples point at and `grantToOrg` targets. `migrationFailure` on a scope is
-non-null when its last migration attempt failed, which is what stops a scope that
-serves nothing from rendering as healthy. See [Tenants & scopes](/concepts/tenancy).
+non-null when its last migration attempt failed on a host that runs its modules; a
+hosted app's scope keeps it null, so null is not a sign of health there. See
+[Tenants & scopes](/concepts/tenancy).
 
 ## Control plane (`control-plane.ts`)
 
@@ -136,7 +137,7 @@ nextCursor }` out. `ListPage` (`limit`, `cursor`, `order` — the kernel-side pa
 unset limit meaning *unbounded* for an internal caller), `listPageQuery` /
 `ListPageQuery` (the HTTP query, which always defaults a page), `Page<T>` and
 `CountedPage<T>` (`total`, opt-in per operation because it is a second query),
-`PositionedPage<T>` (`position`, opt-in: where the event stream stood at the first page, K-75),
+`PositionedPage<T>` (`position`, opt-in: where the event stream stood at the first page, and `rowSequences`, each row's newest number in its entity's stream, K-75),
 `pageOf` / `countedPageOf` / `mapPage` / `isPage` / `pageSchema`, `listLimitOf`
 (`LIST_PAGE_DEFAULT` 20, `LIST_PAGE_MAX` 200 — one resolution for the HTTP layer,
 `ctx.page` and handler-composed reads), the `Link` and `X-Total-Count` headers
@@ -297,8 +298,7 @@ the way it was before the broker.
 Field-by-field walkthrough in [Modules & the manifest](/concepts/modules).
 
 The platform's names for what an upload supplies beside the sweeper live here
-(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`,
-`DELIVERY_COMPARISON_PATH`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
+(`PLATFORM_BROKER_CLASS`, `PLATFORM_BROKER_BINDING`, `PLATFORM_DELIVERY_BROKER_KEY`, K-74), and `signInSetupOf` judges one install's sign-in setup the way
 the running app selects its provider.
 
 `checkSubject` — who a permission check is *about*: `{ kind: 'principal' | 'connection'
@@ -423,7 +423,9 @@ another's credential. A `provider` is a lowercase slug, or `<namespace>.<name>` 
 [connector that runs in the app's worker](#vertical-defined-connectors-vertical-connector-ts). A connection
 is tenant-owned unless `ownerScopeId` names the scope that made it through the connection relay
 (#2732): the owner is part of the live key, so two scopes can connect the same account and each
-hold its own, and only the owning scope binds it. `connectionRevoke` takes one key back from a
+hold its own, and only the owning scope binds it. `releaseDigest` names the release an outside
+connector's connection runs (#2614); it is `null` for every connector compiled into the platform.
+`connectionRevoke` takes one key back from a
 connection on one scope while the connection stays live, and `connectionSendTest` /
 `connectionSenders` / `connectionSendTestResult` are the send test of a connection that sends
 mail. `connectionConsent` is what a connection's consent covers as the provider reports it
@@ -670,6 +672,7 @@ router need has subpaths of its own, each importing nothing at run time but one 
 | `@substrat-run/contracts/invocation-record` | the invocation record the router meters a request by, and `invocationLevelOf`, also exported from the root |
 | `@substrat-run/contracts/wire-auth` | `assertPlatformCall`, `PlatformCallError` and `secretMatches`: is the platform itself calling? It **fails closed with no configuration at all** — an unset secret is a refusal, never a bypass, because an open provisioning endpoint lets a stranger mint tenants inside an app. Its callers are apps (through [`@substrat-run/vertical-host`](/reference/vertical-host), which re-exports the first two), the control plane and the social relay. `secretMatches` is the constant-time compare behind it and behind `readRoutedNode` |
 | `@substrat-run/contracts/wire-signing` | The Ed25519 envelope the router and the control plane are to put on a call to an app, so that a deployment holds public keys only. Proposed in RFC wire-signing. There is one version, `substrat-wire/2`, which names the caller app, caller scope and actor (K-66); an envelope in any other form is refused. The router and the control plane sign one beside the legacy headers once their own `sign` flag is on (`wireSigningOn`: exactly `on`); the platform's entry module verifies one, inert until a deployment is given key lists. `signWireEnvelope` and `importWireSigningKey` sign, `wireSigningKeyOf` imports a signer's key once per isolate, `wireSignerOf` is a signer's whole decision (`null` while its flag is off; on, sign or hand the request back whole with the reason), and `signWireRequest` puts a fresh envelope on a request about to be sent, every other header kept and a call's exact body bound; `WIRE_UNSIGNED_HEADERS` names the router headers listed as carrying no authority (the field-coverage sample, a peer call's parent request id, and the three client geo headers), and `wireUnsignedHeadersOf` the ones a request of a kind hands on (each only in the form its reader checks: one ULID, or a geo code as the router writes it); `verifyWireEnvelope` checks in one fixed order and returns the one refusal `WIRE_REFUSED` for every failure the caller caused. `wireVerificationKeys` builds the only key set it accepts, and any other throws. Also `canonicalWireEnvelope`/`parseWireEnvelope`, `wireRequestBinding`, `wireDigest`, and the `WireNonceCache` interface behind a call's required replay policy (`'none'` or a cache). What a deployment is given and writes: the setting names (`WIRE_ROUTER_KEYS_VAR`, `WIRE_PLATFORM_KEYS_VAR`, `WIRE_AUDIENCE_VAR`, `WIRE_STATE_VAR`), `wireUploadSettings` (what one upload gives a deployment: both lists, judged as the entry loads them, its own name and `WIRE_UPLOAD_STATE`, which is `dual`, with each list's key ids), `wireStateOf` (no key lists is `legacy-only`, an unknown state with keys is `dual`), `wireEndpoint` (which kind of envelope, from which issuers, a path accepts), `wireReplayOf` with its `WIRE_REPLAY_FREE_CALLS` table (a call keeps nonces unless its method is safe or the table lists it), `decodeWireEnvelope` (the verifier's own decode, nothing verified), a call's body as a `WireBodyReader` (read only once the signature, audience, time, method and target have passed), and the per-request `WireVerificationLine` with its `WIRE_OUTCOMES` and `WIRE_FAULTS`. The key forms and key ids are the scope-store envelope's, through the `./scope-store-envelope` subpath it imports |
+| `@substrat-run/contracts/wire-up-calls` | `WIRE_UP_CALLS`: the route paths that tell which up-calls a bundle makes with the shared credential, by family (the families themselves, `WIRE_UP_CALL_FAMILIES`, are in the root). The control plane reads a pushed bundle's text for these paths. It is never exported from the root, because the root is in every app's bundle and the table would be found there |
 | `@substrat-run/contracts/routed-geo` | the client geo the router asserts on a route (`GEO_COUNTRY_HEADER`, `GEO_REGION_HEADER`, `GEO_CONTINENT_HEADER`, `ROUTED_GEO_HEADERS`), `routedGeo`, the one normaliser that judges what the router writes and what a reader reads, `routedGeoHeaders` and `routedGeoFromHeaders`; also exported from the root |
 | `@substrat-run/contracts/trace-sink` | `TraceSink`, the slot a host reads it from (`TRACE_SINK_KEY`), the plain types of a trace's head and steps, and the shared time axis (`markTraceStart`, `traceOffsetMs`) every recorder stamps a step with. `substrat dev` installs a sink; a host with none records nothing. The matching schemas (`requestTrace`, `traceStep`) are in the root |
 

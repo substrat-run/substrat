@@ -1,4 +1,4 @@
-import type { ScopeDumpTable } from '@substrat-run/contracts';
+import { DUMP_OBJECTS_QUERY, dumpObjectsOf, isRuntimeTable, type DumpObjectRow, type ScopeDumpTable } from '@substrat-run/contracts';
 import type { SqlExec } from './introspect.js';
 
 /**
@@ -15,8 +15,8 @@ import type { SqlExec } from './introspect.js';
  * every other vertical's export.
  *
  * Mirrors the platform ScopeDO's `exportDump` (adapter-cloudflare scope-do.ts): every
- * real table with its DDL and positional rows, dropping only SQLite's own `sqlite_*`
- * internals (auto-managed, and `CREATE TABLE sqlite_*` is rejected on reload). Safe as
+ * issuer table with its DDL, indexes and positional rows. SQLite and the runtime own
+ * their internal tables. KV and alarms expose names in sqlite_master but forbid SQL reads. Safe as
  * a consistent snapshot because the DO is single-threaded — no concurrent writer.
  */
 export function exportDump(sql: SqlExec): ScopeDumpTable[] {
@@ -27,10 +27,20 @@ export function exportDump(sql: SqlExec): ScopeDumpTable[] {
         ORDER BY name`,
     )
     .toArray() as { name: string; sql: string }[];
-  return defs.map(({ name, sql: ddl }) => {
+  const objects = dumpObjectsOf(sql.exec(DUMP_OBJECTS_QUERY).toArray() as DumpObjectRow[]);
+  // Filter by ownership before reading. Any failure reading an issuer table fails the entire export.
+  return defs.filter(({ name }) => !isRuntimeTable(name)).map(({ name, sql: ddl }) => {
     const cursor = sql.exec(`SELECT * FROM "${name}"`);
     const columns = cursor.columnNames;
-    const rows = Array.from(cursor.raw(), (row) => row as unknown[]);
-    return { name, ddl, columns, rows };
+    const rows = Array.from(cursor.raw(), (row) => {
+      // The issuer uses JSON scalars. A blob would silently become {} on the wire.
+      for (const cell of row) {
+        if (cell === null || typeof cell === 'string') continue;
+        if (typeof cell === 'number' && Number.isFinite(cell) && (!Number.isInteger(cell) || Number.isSafeInteger(cell))) continue;
+        throw new Error(`Cannot export issuer table "${name}" without losing data in JSON`);
+      }
+      return row;
+    });
+    return { name, ddl, columns, rows, ...objects(name) };
   });
 }

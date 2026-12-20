@@ -12,7 +12,6 @@ import {
   type BindAcknowledgement,
   type ExportBreak,
   type Page,
-  type PeopleMasterBinding,
   type PermissionKey,
   type PlatformActorId,
   type PrincipalId,
@@ -22,14 +21,34 @@ import {
   type ScopeStoreDump,
   type ScopeId,
   type TenantId,
-  bareSlug,
-  declarableEntitlementKey,
 } from '@substrat-run/contracts';
-import { bindExportBreakRefusal, ulid, type ScopeHost } from '@substrat-run/kernel';
+import { bindExportBreakRefusal, ulid, type SecretBox, type ScopeHost } from '@substrat-run/kernel';
 import { invitesModule } from '@substrat-run/engine-invites';
+import { walkAll } from './walk-all.js';
 import { MEMBER_ROLES, dashboardModule, type DashboardAppRow } from './module.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, wipeRefusal, type DnsRecordRow, type SnapshotRecord } from './authority.js';
 import type { ContractBindingChoice } from '@substrat-run/control-plane-api';
+import {
+  INSTALL_STEPS,
+  bindContractsStep,
+  bindDeclaredSurfaces,
+  bindPeopleMasterStep,
+  declaredSurfacesOn,
+  installEntitlements,
+  primarySurface,
+  provisionOnPlane,
+  UnsupportedIssuerVersion,
+  slugify,
+  unrecorded,
+  updateOnPlane,
+  type InstallStepName,
+  type ProvisionOutcome,
+  type RunInstallStep,
+  type UpdateAppResult,
+} from '@substrat-run/control-plane-api/app-install';
+
+// Moved to the shared install sequence (#4599), and still read from here by the rest of the dashboard.
+export { installEntitlements, slugify, type UpdateAppResult };
 import { authConfigFor, sharedIssuerEntry, type AppAuthChoice, type RegisterOidcClientFn } from './auth-wiring.js';
 import { clearAppMcpResources, isSharedIssuer, registerAppMcpResources, type TeamIssuer } from './mcp-resources.js';
 import { clearAppDelegations } from './delegations.js';
@@ -178,38 +197,17 @@ export async function provisionDashboard(
     roleKey: 'owner',
     node: { tenantId: input.tenantId, scopeId: null },
   });
+  // K-82 (#1343 step 3): where the scope's roles are its own, a tenant-node role confers nothing
+  // there, so the owner is seated in the scope too. The tenant-node seat above stays, as the
+  // rollback copy a switch back reads.
+  if (host.declaresOwnRoles?.() === true) {
+    await host.admin.assignRole(staff, {
+      principalId: input.owner,
+      roleKey: 'owner',
+      node: { tenantId: input.tenantId, scopeId: input.scopeId },
+    });
+  }
   return { tenantId: input.tenantId, scopeId: input.scopeId, principal: input.owner };
-}
-
-/**
- * The entitlement set an install grants the installing tenant: the first DECLARED
- * (non-empty) set wins, else the vertical's slug — the manifest contract's documented
- * default ("absent ⇒ derive from `entitlementKey`", whose convention is the slug).
- *
- * The derivation must treat an EMPTY list as undeclared (#443): a pushed vertical
- * whose registry row carries no `entitlements` used to resolve to `[]`, which defeated
- * every `?? [slug]` fallback downstream — so the installing tenant held ZERO
- * entitlements and the vertical's own gate failed closed on its very first operation.
- *
- * The fallback takes the slug's BARE last segment (#691). A builder-pushed vertical's
- * registry slug is workspace-prefixed (`t-0wv2mwk4j5/crm-eff`, api.ts `registerVertical`),
- * but `manifest.entitlementKey` is `/^[a-z0-9-]+$/` — a slash is not a legal key, so the
- * prefixed form is a value the thing it claims to derive from can never equal. Granting it
- * plants a mismatch that stays dormant until the first projection flips the scope to strict
- * enforcement, then denies every gated operation. De-prefixing is retroactive: it repairs
- * already-pushed verticals on their next install without a re-push.
- *
- * A declared set is taken as given (#2388): the caller has already reduced it to what the vertical
- * may declare. The shared plane's catalog does that for a pushed vertical (a manager's plan SKUs
- * included), and `installSpecFor` does it for the deployment's own registry.
- */
-export function installEntitlements(
-  verticalSlug: string,
-  ...declared: Array<readonly string[] | undefined>
-): string[] {
-  for (const set of declared) if (set && set.length > 0) return [...set];
-  // The slug fallback is judged like any declared key, so a reserved slug requests nothing (as the grant paths).
-  return declarableEntitlementKey(verticalSlug, bareSlug(verticalSlug)) ? [bareSlug(verticalSlug)] : [];
 }
 
 
@@ -234,6 +232,8 @@ export function installEntitlements(
 export async function createApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     /** The caller's dashboard node — ambient, from their session. The tenant comes from HERE. */
     node: DashboardNode;
     /** The app's own scope id (minted by the caller). */
@@ -328,7 +328,19 @@ export async function createApp(
   //    "can they?" half of §4 — the kernel's permission check, in the caller's scope
   //    — and it runs the same in both modes, before any effect.
   const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+  const entries = input.appConfig ?? [];
+  if (issuer && entries.some((e) => e.key === 'ADMIN_PASSWORD') && !input.installBox) {
+    throw new Error('Administrator settings require encrypted dashboard storage.');
+  }
+  // Plain settings are read from Environment at retry time. Secret fields are
+  // write-only there, so keep a sealed copy while the installation is pending.
+  const secrets = entries.filter((e) => e.secret || (issuer && e.key === 'ADMIN_PASSWORD'));
+  const sealedInstall = input.installBox && secrets.length ? JSON.stringify(await input.installBox.seal(JSON.stringify({
+    tenant: input.node.tenantId, scope: input.appScopeId, vertical: input.verticalSlug, entries: secrets,
+  }))) : undefined;
   await scope.invoke('dashboard/provision-app', {
+    ...(sealedInstall ? { sealedInstall } : {}),
     appScopeId: input.appScopeId,
     verticalSlug: input.verticalSlug,
     name: input.name,
@@ -338,11 +350,11 @@ export async function createApp(
   });
 
   // 1.5. AUTHOR the install form's config before any platform effect (#426), so what
-  //      the user typed survives even a failed install (visible on the Env tab, ready
-  //      for a retry) — the whole point of the form is that these values never exist
-  //      only in one in-flight request.
-  if (input.appConfig?.length) {
-    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: input.appConfig, modelKeys: input.modelKeys ?? [] });
+  //      the user typed survives a failed install. The bootstrap password belongs
+  //      exclusively in the encrypted retry payload, never in Environment.
+  const authored = issuer ? entries.filter((e) => e.key !== 'ADMIN_PASSWORD') : entries;
+  if (authored.length) {
+    await scope.invoke('dashboard/set-app-env', { appScopeId: input.appScopeId, entries: authored, modelKeys: input.modelKeys ?? [] });
   }
 
   // 2. Effect the app scope IN THE CALLER'S OWN TENANT (node.tenantId, ambient —
@@ -354,9 +366,10 @@ export async function createApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnSharedPlane(input.controlPlane, input, step)
+      ? await provisionOnPlane(input.controlPlane, { ...input, issuer: input.issuer ?? input.verticalSlug === 'auth-server', owner: input.node.principal }, step)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // Record WHY on the app's audit trail (e.g. "no deployment is bound for vertical 'meridian'"),
     // not just the toast — so the failure is visible on the app's Activity panel afterward.
     const reason = e instanceof Error ? e.message : String(e);
@@ -444,23 +457,6 @@ export async function createApp(
 }
 
 /**
- * The install sequence (#424), in order. Step rows are keyed by these names and
- * rendered in this order (`seq` = index). 'provision' and 'identity' only exist in
- * connected mode (they are vertical round-trips); a step that never ran has no row.
- * 'people' (K-63) is appended rather than placed, so no stored row's `seq` moves; it has a
- * row only for an app that takes its people from another. 'contracts' (app-contracts §6) is
- * appended after it for the same reason, and has a row only for an app that uses a contract.
- */
-export const INSTALL_STEPS = ['directory', 'provision', 'activate', 'hostname', 'identity', 'people', 'contracts'] as const;
-export type InstallStepName = (typeof INSTALL_STEPS)[number];
-
-/** Run `fn` as one recorded install step: running → done, or failed with the error verbatim. */
-type RunInstallStep = <T>(step: InstallStepName, fn: () => Promise<T>) => Promise<T>;
-
-/** The default when no recorder is threaded (older callers, tests): run the stage unrecorded. */
-const unrecorded: RunInstallStep = (_step, fn) => fn();
-
-/**
  * The durable step recorder (#424): wraps each stage of the install in a
  * `dashboard/record-install-step` running → done/failed transition, so the Apps view
  * renders the sequence live and a failed install names its step + the downstream error
@@ -496,95 +492,6 @@ function installStepRecorder(
       throw e;
     }
   };
-}
-
-/**
- * Why an install of a dependent bound no master (K-63), worded for the app's install record: what
- * the tenant does next. Null when there is nothing to say.
- */
-export function peopleBindingProblem(binding: PeopleMasterBinding): string | null {
-  switch (binding.outcome) {
-    case 'not-installed':
-      return `this app takes its people from '${binding.master}', which this team has not installed; ` +
-        `nobody can sign in to it until '${binding.master}' is installed and chosen under this app's peers`;
-    case 'ambiguous':
-      return `this app takes its people from '${binding.master}', which this team has ${binding.candidates.length} installs of; ` +
-        `choose the one it takes its people from under this app's peers`;
-    case 'bound-unavailable':
-      return `this app takes its people from an install of '${binding.master}' that is no longer active; ` +
-        `choose another under this app's peers`;
-    default:
-      return null;
-  }
-}
-
-/**
- * The install's `people` step (K-63): bind a dependent to its master, through the control plane,
- * which reads the version and the tenant's installs. An app that takes no one's people records
- * no step. A dependent that bound nothing records a FAILED step naming what to do, and the install
- * still completes, as an exhausted hostname ladder does: the app is installed, the tenant's choice
- * is what is missing, and the peers panel is where it is made. A control plane that could not be
- * reached is recorded the same way: until a binding is made the person question resolves by slug,
- * as every install did before this step. One that has no such route records nothing. `chosen` is
- * the master install the person picked, for a team with several.
- */
-async function bindPeopleMasterStep(
-  cp: TenantNarrowedControlPlane,
-  appScopeId: ScopeId,
-  step: RunInstallStep,
-  chosen?: ScopeId,
-): Promise<void> {
-  let binding: PeopleMasterBinding;
-  try {
-    // A refused choice (409: not a live install of the master) is a failed step like any other.
-    binding = await cp.bindPeopleMaster(appScopeId, chosen);
-  } catch (e) {
-    // A control plane that predates the route answers 404 (the scope itself exists by now), and
-    // one with no directory 501: it binds nothing, which says nothing about this app, so no row.
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
-    await step('people', () => Promise.reject(e)).catch(() => {});
-    return;
-  }
-  if (binding.outcome === 'no-master' || binding.outcome === 'no-version') return;
-  const problem = peopleBindingProblem(binding);
-  await step('people', async () => {
-    if (problem) throw new Error(problem);
-  }).catch(() => {});
-}
-
-/**
- * The install's `contracts` step (app-contracts §6): bind the uses its version declares, through the
- * control plane, which plans them against the tenant's active installs and writes one peer binding per
- * offering app (a plugin's one, to its host). An app that uses no contract records no step, nor does
- * a control plane without the route (404, 501). A refusal records a FAILED step carrying the control
- * plane's words, and the install still completes, as the people step's does: the install route
- * refused, before anything was made, what the plan refused then, so this one is something that moved
- * since, or a resume, and the app's peers panel is where the binding is made.
- */
-async function bindContractsStep(
-  cp: TenantNarrowedControlPlane,
-  appScopeId: ScopeId,
-  step: RunInstallStep,
-  choice?: ContractBindingChoice,
-): Promise<void> {
-  let answer: Awaited<ReturnType<TenantNarrowedControlPlane['bindContracts']>>;
-  try {
-    answer = await cp.bindContracts(appScopeId, choice);
-  } catch (e) {
-    // 404 is only a route or a scope that is not there: a refused target is a 409 (`binding_unavailable`).
-    if (e instanceof ControlPlaneError && (e.status === 404 || e.status === 501)) return;
-    await step('contracts', () => Promise.reject(e)).catch(() => {});
-    return;
-  }
-  if (answer.outcome === 'no-uses') return;
-  await step('contracts', async () => {}).catch(() => {});
-}
-
-/** What the platform effect reports back: the bound hostname + the vertical's provision result. */
-interface ProvisionOutcome {
-  hostname: string | null;
-  /** Non-secret first-run facts from the vertical's provision response (#426); connected mode only. */
-  provisionResult?: Record<string, string>;
 }
 
 /**
@@ -849,6 +756,52 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
   return null;
 }
 
+type InstallEntry = NonNullable<CreateAppInput['appConfig']>[number];
+
+async function openPending(box: SecretBox | undefined, sealed: string, node: DashboardNode, scope: string, vertical: string) {
+  if (!box) throw new Error('Encrypted installation settings are unavailable.');
+  const saved = JSON.parse(await box.open(JSON.parse(sealed)));
+  if (saved.scope !== scope || saved.tenant !== node.tenantId || saved.vertical !== vertical) {
+    throw new Error('These settings belong to a different install.');
+  }
+  return saved.entries as InstallEntry[];
+}
+
+/** Replace edited write-only fields in the same Environment save. Never expose them to the tab. */
+export async function updatedPendingSecrets(
+  host: ScopeHost, node: DashboardNode, appScopeId: string, vertical: string, box: SecretBox | undefined,
+  changes: Array<{ key: string; value: string; secret?: boolean }>,
+) {
+  if (!box || !changes.some((e) => e.value && e.secret)) return undefined;
+  const scope = await host.getScope(node.principal, node.tenantId, node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  const entries = sealed ? await openPending(box, sealed, node, appScopeId, vertical) : [];
+  const next = new Map(entries.filter((e) => e.secret).map((e) => [e.key, e]));
+  for (const e of changes) if (e.value && e.secret) next.set(e.key, { ...e, secret: true });
+  return JSON.stringify(await box.seal(JSON.stringify({ tenant: node.tenantId, scope: appScopeId, vertical, entries: [...next.values()] })));
+}
+
+async function pendingSettings(
+  host: ScopeHost,
+  input: Pick<CreateAppInput, 'node' | 'verticalSlug' | 'installBox' | 'issuer'>,
+  appScopeId: ScopeId,
+): Promise<Pick<CreateAppInput, 'appConfig'>> {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  const { sealed } = await scope.invoke<{ sealed: string | null }>('dashboard/pending-install', { appScopeId });
+  const secrets = sealed ? await openPending(input.installBox, sealed, input.node, appScopeId, input.verticalSlug) : [];
+  const current = await walkAll(scope, 'dashboard/list-app-env', { appScopeId });
+  const issuer = input.issuer ?? input.verticalSlug === 'auth-server';
+  const appConfig: InstallEntry[] = [];
+  for (const row of current) {
+    if (issuer && row.key === 'ADMIN_PASSWORD') continue;
+    const value = row.isSecret ? secrets.find((e) => e.key === row.key)?.value : row.value;
+    if (value) appConfig.push({ key: row.key, value, secret: row.isSecret });
+  }
+  const password = secrets.find((e) => e.key === 'ADMIN_PASSWORD');
+  if (issuer && password) appConfig.push(password);
+  return { appConfig };
+}
+
 /**
  * Retry a FAILED app: best-effort tear down the failed attempt, then re-provision
  * fresh under a NEW scope with the same vertical + name. Composing the proven
@@ -864,6 +817,8 @@ export async function deleteApp(host: ScopeHost, input: Parameters<typeof deprov
 export async function retryApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The failed app's current scope, released (with its hostnames) before the fresh attempt. */
     failedScopeId: ScopeId;
@@ -885,6 +840,7 @@ export async function retryApp(
     contracts?: ContractBindingChoice;
   },
 ): Promise<DashboardAppRow> {
+  const settings = await pendingSettings(host, input, input.failedScopeId);
   await deprovisionApp(host, {
     node: input.node,
     appScopeId: input.failedScopeId,
@@ -893,6 +849,9 @@ export async function retryApp(
     if (isInstallBound(e)) throw e;
   });
   return createApp(host, {
+    ...settings,
+    issuer: input.issuer,
+    installBox: input.installBox,
     node: input.node,
     appScopeId: input.newScopeId,
     verticalSlug: input.verticalSlug,
@@ -925,6 +884,8 @@ export async function retryApp(
 export async function resumeApp(
   host: ScopeHost,
   input: {
+    issuer?: boolean | undefined;
+    installBox?: SecretBox | undefined;
     node: DashboardNode;
     /** The stuck app's scope — resumed in place, never re-minted. */
     appScopeId: ScopeId;
@@ -962,9 +923,15 @@ export async function resumeApp(
   let provisioned: ProvisionOutcome;
   try {
     provisioned = input.controlPlane
-      ? await provisionOnSharedPlane(input.controlPlane, input, step)
+      ? await provisionOnPlane(input.controlPlane, {
+          ...input,
+          ...await pendingSettings(host, input, input.appScopeId),
+          issuer: input.issuer ?? input.verticalSlug === 'auth-server',
+          owner: input.node.principal,
+        }, step, true)
       : await provisionEmbedded(host, input, step);
   } catch (e) {
+    if (e instanceof UnsupportedIssuerVersion) throw e;
     // A resume that still can't come up is a REAL failure: mark it so (unlocking Retry)
     // and record why on the Activity trail, exactly like a failed create.
     const reason = e instanceof Error ? e.message : String(e);
@@ -993,16 +960,6 @@ export class ExportBreakRefused extends Error {
     super(bindExportBreakRefusal(breaks));
     this.name = 'ExportBreakRefused';
   }
-}
-
-/** The outcome of an update: whether it moved, and the version labels either side. */
-export interface UpdateAppResult {
-  /** False when the app was already on the prod version (no rebind, no event). */
-  updated: boolean;
-  /** The version label the app runs after this call, e.g. "0.0.12" (null if unlabelled). */
-  version: string | null;
-  /** The version label it ran before, e.g. "0.0.9" (null if it had none/unknown). */
-  previousVersion: string | null;
 }
 
 /**
@@ -1036,64 +993,56 @@ export async function updateApp(
   // the recording `dashboard/update-app` operation below remains the gate for a real move.
   await scope.invoke('dashboard/authorize-scope-change', {});
 
-  // Resolve the vertical's current prod version and the scope's currently-bound one,
-  // plus the version labels (id → "0.0.12") for a readable audit line.
-  let prodVersionId: string | undefined;
-  let boundVersionId: string | null;
-  let versions: Array<{ id: string; version: string }>;
-  if (input.controlPlane) {
-    const cp = input.controlPlane;
-    prodVersionId = (await cp.listChannels(input.verticalSlug)).find((ch) => ch.channel === 'prod')?.versionId;
-    boundVersionId = await cp.boundVersionId(input.appScopeId);
-    versions = await cp.listVersions(input.verticalSlug);
-  } else {
-    const staff = platformActorId.parse(ulid());
-    prodVersionId = (await host.admin.listChannels(staff, input.verticalSlug)).find((ch) => ch.channel === 'prod')?.versionId;
-    boundVersionId = (await host.admin.getScopeRecord(staff, input.node.tenantId, input.appScopeId))?.verticalVersionId ?? null;
-    versions = await host.admin.listVersions(staff, input.verticalSlug);
-  }
-  const label = (id: string | null | undefined): string | null =>
-    (id ? versions.find((v) => v.id === id)?.version ?? null : null);
-
-  if (!prodVersionId) throw new Error(`vertical '${input.verticalSlug}' has no prod version to update to`);
-  const toLabel = label(prodVersionId);
-  const fromLabel = label(boundVersionId);
-  // Already current — nothing to rebind, and nothing worth an Activity entry.
-  if (prodVersionId === boundVersionId) return { updated: false, version: toLabel, previousVersion: fromLabel };
-
   // #1756: asked BEFORE the move is recorded, so a refused Update — answered No, or answered
   // by sending it again acknowledged — writes no Activity line of its own. The bind below still
   // refuses whoever calls; only a promote landing between the two can leave a line behind.
-  if (!input.acknowledge?.exportBreak) {
-    const breaks = input.controlPlane
-      ? await input.controlPlane.bindingImpact(input.appScopeId, prodVersionId)
-      : await host.admin.bindingImpact(platformActorId.parse(ulid()), input.node.tenantId, input.appScopeId, prodVersionId);
-    if (breaks.length > 0) throw new ExportBreakRefused(breaks);
-  }
-
-  // Authorize in-scope + record the move (the assert gates the effect below), then
-  // rebind the scope so the router dispatches on the new version's deploymentRef.
+  // Then authorize in-scope + record the move (the assert gates the effect that follows).
   // `snapshot` is fork-before-promote (preview-and-snapshots.md §4): the platform
   // snapshots the pre-migration data first when the rebind crosses a migration
   // digest — and does nothing extra on a code-only update.
-  await scope.invoke('dashboard/update-app', {
-    appScopeId: input.appScopeId,
-    detail:
-      `${fromLabel ?? '—'} → ${toLabel ?? prodVersionId}${input.snapshot ? ' (snapshot first)' : ''}` +
-      (input.acknowledge?.exportBreak ? ' (export break acknowledged)' : ''),
-  });
+  const recordMove = async (prodVersionId: string, from: string | null, to: string | null, impact: () => Promise<ExportBreak[]>) => {
+    if (!input.acknowledge?.exportBreak) {
+      const breaks = await impact();
+      if (breaks.length > 0) throw new ExportBreakRefused(breaks);
+    }
+    await scope.invoke('dashboard/update-app', {
+      appScopeId: input.appScopeId,
+      detail:
+        `${from ?? '—'} → ${to ?? prodVersionId}${input.snapshot ? ' (snapshot first)' : ''}` +
+        (input.acknowledge?.exportBreak ? ' (export break acknowledged)' : ''),
+    });
+  };
+
+  let result: UpdateAppResult;
   if (input.controlPlane) {
-    await input.controlPlane.bindScopeVersion(input.appScopeId, prodVersionId, {
+    const cp = input.controlPlane;
+    // The shared sequence the CLI's update runs too (#4599); the check and the record are this dashboard's.
+    result = await updateOnPlane(cp, {
+      appScopeId: input.appScopeId,
+      verticalSlug: input.verticalSlug,
       snapshot: input.snapshot,
       acknowledge: input.acknowledge,
+      beforeBind: (move) => recordMove(move.prodVersionId, move.from, move.to, () => cp.bindingImpact(input.appScopeId, move.prodVersionId)),
     });
   } else {
     const staff = platformActorId.parse(ulid());
+    const prodVersionId = (await host.admin.listChannels(staff, input.verticalSlug)).find((ch) => ch.channel === 'prod')?.versionId;
+    const boundVersionId = (await host.admin.getScopeRecord(staff, input.node.tenantId, input.appScopeId))?.verticalVersionId ?? null;
+    const versions = await host.admin.listVersions(staff, input.verticalSlug);
+    const label = (id: string | null | undefined): string | null => (id ? versions.find((v) => v.id === id)?.version ?? null : null);
+    if (!prodVersionId) throw new Error(`vertical '${input.verticalSlug}' has no prod version to update to`);
+    const to = label(prodVersionId);
+    const from = label(boundVersionId);
+    // Already current — nothing to rebind, and nothing worth an Activity entry.
+    if (prodVersionId === boundVersionId) return { updated: false, version: to, previousVersion: from };
+    await recordMove(prodVersionId, from, to, () => host.admin.bindingImpact(staff, input.node.tenantId, input.appScopeId, prodVersionId));
     await host.admin.bindScopeVersion(staff, input.node.tenantId, input.appScopeId, prodVersionId, {
       snapshot: input.snapshot,
       acknowledge: input.acknowledge,
     });
+    result = { updated: true, version: to, previousVersion: from };
   }
+  if (!result.updated) return result;
 
   // The new version may DECLARE a surface the app didn't have before (surfaces evolve
   // additively). Bind a URL for any newly-declared surface now, so "add a surface in a PR,
@@ -1113,7 +1062,7 @@ export async function updateApp(
     ...(input.controlPlane ? { controlPlane: input.controlPlane } : {}),
   }).catch(() => {});
 
-  return { updated: true, version: toLabel, previousVersion: fromLabel };
+  return result;
 }
 
 /**
@@ -1398,140 +1347,6 @@ export async function restoreAppData(
 /** Long enough to notice a bad restore; short enough that safety copies self-reap. */
 const RESTORE_SAFETY_TTL_DAYS = 7;
 
-/**
- * CONNECTED mode: provision through the shared control plane, tenant-narrowed —
- * the production path (dashboard.md §6). Mirrors the operator console's proven
- * create-instance sequence (apps/console/src/lib/create-instance.ts): a directory
- * row (`provisionScope`), the vertical instance (`provisionInstance` → the vertical
- * grants entitlements + assigns the owner its role), activation, then a bound
- * default hostname the router resolves. No `bindScopeVersion`: with WfP off the
- * router dispatches on a static `VERTICAL_<slug>` binding, which needs no version.
- */
-async function provisionOnSharedPlane(
-  cp: TenantNarrowedControlPlane,
-  input: CreateAppInput,
-  step: RunInstallStep = unrecorded,
-): Promise<ProvisionOutcome> {
-  const nameSlug = slugify(input.name);
-  const scopeTail = input.appScopeId.toLowerCase().slice(-6);
-  // The SCOPE slug must be UNIQUE within the tenant. Suffixing the scope id keeps two apps
-  // with the same name — or a fresh attempt after one left an orphaned scope (a failed
-  // provision marks the row failed but doesn't release its shared-plane scope) — from
-  // colliding on "scope slug 'x' already taken". The hostname below still prefers the clean
-  // name, so the URL stays `meridian.global.substrat.run` whenever it's free.
-  const slug = `${nameSlug}-${scopeTail}`;
-  const tenantSlug = `t-${cp.tenantId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(-10)}`;
-
-  await step('directory', async () => {
-    await cp.ensureTenant(tenantSlug, input.tenantName ?? 'Workspace');
-    // The tenant must hold the vertical's SKU flags BEFORE the instance provisions:
-    // the control plane gathers entitlements at provision time and delivers them with
-    // it (#310), and the vertical's projected gate fails closed on an empty set (#443).
-    // `installEntitlements` derives `[slug]` when nothing is declared, so a fresh
-    // install is never born unentitled to its own vertical.
-    for (const key of installEntitlements(input.verticalSlug, input.appEntitlements)) {
-      await cp.grantEntitlement(key);
-    }
-    // #3625 (K-64): an install, refused while the tenant already has this app's home scope.
-    await cp.provisionScope({ scopeId: input.appScopeId, slug, name: input.name, vertical: input.verticalSlug, jurisdiction: 'global', install: true });
-  });
-
-  // The install form's config rides WITH provisioning (#426): the instance is born
-  // configured — an issuer with its admin, an app with its keys — instead of live-but-
-  // unconfigured until a later Env-tab save. Empty values are omitted (an untouched
-  // optional field is not a delivery).
-  const config = Object.fromEntries(
-    (input.appConfig ?? []).filter((e) => e.value !== '').map((e) => [e.key, e.value]),
-  );
-  // The vertical round-trip: tenant stores minted + bound and /internal/provision called
-  // (control-plane side). A failure here carries the vertical's refusal VERBATIM (#428) —
-  // recorded on this step, so the diagnosis survives the toast.
-  const provision = (ownerEmail?: string) =>
-    cp.provisionInstance(input.verticalSlug, {
-      scopeId: input.appScopeId,
-      owner: input.node.principal,
-      slug,
-      name: input.name,
-      ...(Object.keys(config).length > 0 ? { config } : {}),
-      ...(ownerEmail ? { ownerEmail } : {}),
-    });
-  // #3723: the seat is reserved for the installer's verified address, so their first sign-in
-  // claims it whenever it comes, with no window to miss. A vertical that cannot reserve refuses
-  // with 501 before it writes a seat, or after recording a window; either way provisioning again
-  // without the address converges (K-31) on today's first-sign-in window, rather than failing an
-  // install the vertical would otherwise take.
-  const instance = await step('provision', async () => {
-    if (!input.ownerEmail) return provision();
-    try {
-      return await provision(input.ownerEmail);
-    } catch (e) {
-      if (e instanceof ControlPlaneError && e.status === 501) return provision();
-      throw e;
-    }
-  });
-  const provisionResult = instance?.result;
-
-  await step('activate', async () => {
-    await cp.activateScope(input.appScopeId);
-    // Pin the scope to the vertical's prod version so the router dispatches on it once
-    // Workers-for-Platforms is enabled (D-35). No promoted version today ⇒ this is a
-    // no-op and the router serves via the static `VERTICAL_<slug>` binding. It is the
-    // ONLY thing that differs between the static bring-up and dynamic dispatch, so the
-    // dashboard needs NO change when WfP flips on — only the deploy mechanism does.
-    const prod = (await cp.listChannels(input.verticalSlug)).find((ch) => ch.channel === 'prod');
-    if (prod) await cp.bindScopeVersion(input.appScopeId, prod.versionId);
-  });
-
-  const domain = input.baseDomain ?? 'substrat.run';
-  // Tenant-suffixed by preference (`callout-sesamy`), the scope-tailed slug as the
-  // collision fallback; the unsuffixed ladder only for callers with no handle.
-  const labels = input.teamHandle
-    ? [`${nameSlug}-${input.teamHandle}`, `${slug}-${input.teamHandle}`]
-    : [nameSlug, slug];
-  // The vertical's DECLARED surfaces (K-26): the clean hostname fronts the primary
-  // surface; every OTHER declared surface gets its own `<base>-<surface>` hostname —
-  // the same mint the Domains tab uses — so a multi-surface app arrives with a URL per
-  // surface, not just one. A vertical that declares none keeps the historic
-  // single `app` binding, so nothing changes for the common case.
-  const surfaces = await declaredSurfacesFor({ controlPlane: cp }, input.verticalSlug);
-  const primary = primarySurface(surfaces);
-  // An exhausted ladder records a FAILED hostname step (honest — the app has no URL)
-  // but does not fail the install: the row still goes active URL-less, exactly as
-  // before, and the hostname self-heal / Domains tab can repair it later.
-  const bound = await step('hostname', async () => {
-    for (const label of labels) {
-      const hostname = `${label}.global.${domain}`;
-      try {
-        await cp.bindHostname({ hostname, scopeId: input.appScopeId, surface: primary, canonical: true });
-      } catch {
-        // Global-uniqueness collision or transient on the primary — try the next candidate.
-        continue;
-      }
-      // The primary hostname is bound at the router now — the app is reachable, and this is
-      // the value the dashboard must record. Everything below is best-effort: a failure in
-      // activation or a secondary surface must NOT discard the hostname we just bound (that
-      // stranded the dashboard's record — a null column — while the app ran fine).
-      await cp.setHostnameStatus(hostname, 'active').catch(() => {});
-      // Bind the remaining surfaces off the SAME base that won the collision ladder, so they
-      // share the app's chosen label (`acme` → `acme-eka`).
-      await bindDeclaredSurfaces({
-        base: label,
-        suffix: `global.${domain}`,
-        surfaces,
-        primary,
-        alreadyBound: new Set(),
-        bind: async (h, surface) => {
-          await cp.bindHostname({ hostname: h, scopeId: input.appScopeId, surface, canonical: true });
-          await cp.setHostnameStatus(h, 'active');
-        },
-      });
-      return hostname;
-    }
-    throw new Error(`no hostname could be bound under global.${domain} (every name candidate was taken)`);
-  }).catch(() => null);
-  return { hostname: bound, ...(provisionResult ? { provisionResult } : {}) };
-}
-
 /** EMBEDDED mode (M0 / tests): provision into this deployment's own host + directory.
  *  No vertical HTTP round-trip here, so there is never a provision result to report. */
 async function provisionEmbedded(
@@ -1586,57 +1401,16 @@ async function provisionEmbedded(
 }
 
 /**
- * The surface that a scope's CLEAN default hostname fronts. A vertical that declares an
- * `app` surface keeps it there (the historic default); one that declares surfaces but no
- * `app` puts its FIRST declared surface on the clean URL; one that declares none falls
- * back to `app`. Every other declared surface is bound to its own `<base>-<surface>`
- * hostname alongside.
- */
-function primarySurface(surfaces: Array<{ name: string; label: string }>): string {
-  return surfaces.find((s) => s.name === 'app')?.name ?? surfaces[0]?.name ?? 'app';
-}
-
-/**
- * Bind a hostname for every DECLARED surface (K-26) other than the primary that has no
- * active binding yet — `<base>-<surface>.<suffix>` off the app's chosen label, active and
- * canonical for its surface. Idempotent (the primary and anything in `alreadyBound` are
- * skipped) and best-effort per surface (a collision on one never blocks the rest), so it is
- * safe to run at install AND on every update. `bind` carries the mode: the tenant-narrowed
- * control plane when connected, `host.admin` when embedded.
- */
-async function bindDeclaredSurfaces(opts: {
-  base: string;
-  suffix: string;
-  surfaces: Array<{ name: string; label: string }>;
-  primary: string;
-  alreadyBound: Set<string>;
-  bind: (hostname: string, surface: string) => Promise<void>;
-}): Promise<void> {
-  for (const s of opts.surfaces) {
-    if (s.name === opts.primary || opts.alreadyBound.has(s.name)) continue;
-    try {
-      await opts.bind(`${opts.base}-${s.name}.${opts.suffix}`, s.name);
-    } catch {
-      // Collision or transient on a secondary surface — skip it.
-    }
-  }
-}
-
-/**
  * The surfaces a vertical DECLARES (package.json `substrat.surfaces` → the registry). Read
- * from the shared plane's catalog when connected, else this host's local registry; `[]` when
- * the vertical declares none, isn't registered, or the lookup fails — i.e. the historic
- * single-surface default. The catalog method may be absent on a test seam, hence the guard.
+ * from the shared plane's catalog when connected (`declaredSurfacesOn`), else this host's local
+ * registry; `[]` when the vertical declares none, isn't registered, or the lookup fails — i.e.
+ * the historic single-surface default.
  */
 async function declaredSurfacesFor(
   src: { host?: ScopeHost; controlPlane?: TenantNarrowedControlPlane },
   verticalSlug: string,
 ): Promise<Array<{ name: string; label: string }>> {
-  if (src.controlPlane) {
-    if (typeof src.controlPlane.listCatalog !== 'function') return [];
-    const catalog = await src.controlPlane.listCatalog().catch(() => []);
-    return catalog.find((v) => v.slug === verticalSlug)?.surfaces ?? [];
-  }
+  if (src.controlPlane) return declaredSurfacesOn(src.controlPlane, verticalSlug);
   if (src.host) {
     const staff = platformActorId.parse(ulid());
     return src.host.admin
@@ -1698,16 +1472,6 @@ export async function reconcileSurfaceHostnames(
         await host.admin.setHostnameStatus(staff, hostname, 'active');
       };
   await bindDeclaredSurfaces({ base: base!, suffix, surfaces, primary: primarySurface(surfaces), alreadyBound, bind });
-}
-
-/** A URL-safe slug from an app or team name. */
-export function slugify(name: string): string {
-  return (
-    name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'app'
-  );
 }
 
 /**
@@ -1996,17 +1760,24 @@ export async function removeAppHostname(
     hostname: string;
     /** The app's stored default hostname (refused for removal). */
     defaultHostname?: string | null;
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
   },
 ): Promise<void> {
   const hostname = input.hostname.trim().toLowerCase();
-  if (input.defaultHostname && hostname === input.defaultHostname.toLowerCase()) {
+  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
+  if (!input.defaultHostname) await scope.invoke('dashboard/authorize-scope-change', {});
+  const bound = await listAppHostnames(host, input);
+  // Adoption can precede the primary binding. Check the same live rows used for removal.
+  const suffix = `global.${input.baseDomain ?? 'substrat.run'}`;
+  const primary = input.defaultHostname ?? bound.find((h) =>
+    h.canonical && h.status === 'active' && parseHostname(h.hostname)?.rest === suffix,
+  )?.hostname;
+  if (primary && hostname === primary.toLowerCase()) {
     throw new Error(`'${hostname}' is the app's default hostname — delete the app to retire it`);
   }
-  const bound = await listAppHostnames(host, input);
   const row = bound.find((h) => h.hostname === hostname);
   if (!row) throw substratError('not_found', `'${hostname}' is not bound to this app`);
-  const scope = await host.getScope(input.node.principal, input.node.tenantId, input.node.scopeId);
   await scope.invoke('dashboard/unbind-app-hostname', {
     appScopeId: input.appScopeId,
     detail: `${hostname} (surface '${row.surface}')`,

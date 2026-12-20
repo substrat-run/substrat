@@ -18,6 +18,7 @@ import {
   credentialBindingsOf,
   matchesOutboundHost,
   undeclaredOutboundRefusal,
+  EGRESS_HEADER,
   CONNECTION_LEVEL_CONNECTOR_ROLES,
   isConnectionLevelConnectorRole,
   CONNECTOR_CALL_PATH,
@@ -266,10 +267,35 @@ function errorText(e: unknown): string {
 }
 
 /**
+ * The platform's own refusal of a connector's request, in words (#4846), or null for any other answer:
+ * the egress worker's 403, which it alone marks. It reads like the provider's 403, so without this a
+ * tenant is told their credential is wrong when nothing was sent. Reads a copy: the connector is handed
+ * the answer whole.
+ */
+async function egressRefusalOf(provider: string, input: string, response: ConnectorResponse): Promise<string | null> {
+  const r = response as ConnectorResponse & { headers?: { get(name: string): string | null }; clone?(): ConnectorResponse };
+  if (r.status !== 403 || r.headers?.get(EGRESS_HEADER) !== 'refused') return null;
+  // The refusal's own `host`: after a redirect it is not the one the connector asked for.
+  const problem = ((await r.clone?.().json().catch(() => null)) ?? {}) as { host?: unknown; detail?: unknown };
+  const host = typeof problem.host === 'string' ? problem.host : new URL(input).hostname;
+  return errorText(
+    new Error(
+      `the platform refused this app's request to '${host}' before it was sent, so ${provider} never saw it` +
+        (typeof problem.detail === 'string' ? `: ${problem.detail}` : ''),
+    ),
+  );
+}
+
+/**
  * Serve one platform call into a vertical-defined connector (§6.3). Never throws: every failure
  * is an `ok: false` answer, and only a success carries state writes. A failure the connector threw
  * carries its HTTP status and who refused (`connectorCallFailureOf`, #3377); the platform settles a
  * routed event by the status, and does not take the vertical's word for who refused.
+ *
+ * A call that fails on the platform's own egress refusal says so (#4846), whatever the connector made of
+ * the 403: the provider never answered, so its status and its refusal are not reported. A credential
+ * being tried is then refused, since it could never work; any other role may be tried again, since the
+ * app's next version may declare the host.
  */
 export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps): Promise<ConnectorCallResponse> {
   const parsed = connectorCallRequest.safeParse(request);
@@ -303,13 +329,35 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     secret: req.role === 'probe-candidate' ? req.secret : req.connection.secret,
     bindings: credentialBindingsOf(def.fields),
   });
+  // The platform's refusal, while it may be why the call fails. Requests can overlap, so what ended last
+  // does not decide it: a provider's failure alongside the refusal, or after it, explains the call instead,
+  // and a success clears the refusal only if its request started after the refusal arrived.
+  let blocked: string | null = null;
+  let tick = 0;
+  let blockedAt = 0;
+  let providerFailedAt = 0;
+  const probing = req.role === 'probe' || req.role === 'probe-candidate';
   const fetch: FetchLike = async (input, init) => {
     const started = Date.now();
+    const begun = ++tick;
     try {
       const response = await guarded(input, init);
-      record(settleConnectionUse(req.provider, Math.max(0, Date.now() - started), { response }));
+      const durationMs = Math.max(0, Date.now() - started);
+      const refusal = await egressRefusalOf(req.provider, input, response);
+      // No status: the provider gave none.
+      const use = refusal !== null ? ({ ok: false, error: refusal, durationMs } as const) : settleConnectionUse(req.provider, durationMs, { response });
+      if (refusal !== null) {
+        blocked = providerFailedAt > begun ? null : refusal;
+        blockedAt = ++tick;
+      } else if (!use.ok) {
+        blocked = null;
+        providerFailedAt = ++tick;
+      } else if (begun > blockedAt) blocked = null;
+      record(use);
       return response;
     } catch (error) {
+      providerFailedAt = ++tick;
+      blocked = null;
       record(settleConnectionUse(req.provider, Math.max(0, Date.now() - started), { error }));
       throw error;
     }
@@ -319,7 +367,10 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
   const writes = new Map<string, unknown>();
 
   try {
-    const result = await runRole(req, def, deps, fetch, store, writes);
+    const answered = await runRole(req, def, deps, fetch, store, writes);
+    // A probe answers its failure rather than throwing it.
+    const probe = blocked !== null && probing ? connectionProbe.safeParse(answered).data : undefined;
+    const result = probe?.ok === false ? { ...probe, refused: req.role === 'probe-candidate', error: blocked } : answered;
     const answer = connectorCallResponse.safeParse({
       ok: true,
       result,
@@ -330,7 +381,14 @@ export async function runConnectorCall(request: unknown, deps: ConnectorCallDeps
     return { ok: false, refused: false, error: errorText(`connector state writes exceed the call's limits: ${answer.error.issues[0]?.message ?? ''}`), uses };
   } catch (e) {
     // #3377: what the platform reads off a throw (the status, who refused), read by its own rules.
-    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...connectorCallFailureOf(e) };
+    const failure = connectorCallFailureOf(e);
+    // A platform code is another refusal (a landing's, say), which the last request did not cause.
+    if (blocked !== null && failure.origin !== 'platform') {
+      // A probe's failure is read by the person connecting; the rest keep the connector's own sentence for its author.
+      const error = probing ? blocked : `${blocked} The connector said: ${errorText(e)}`.slice(0, ERROR_MAX);
+      return { ok: false, refused: req.role === 'probe-candidate', error, uses, origin: 'unknown' };
+    }
+    return { ok: false, refused: isConnectorRefusal(e), error: errorText(e), uses, ...failure };
   }
 }
 
@@ -480,6 +538,8 @@ export interface OutboundHold {
   hosts: readonly string[];
   /** The vertical's slug, named in the refusal as the egress worker names it. */
   slug: string | null;
+  /** D-98 (#4846): the host this one call's customer typed in, admitted beside `hosts` over https on its own port. */
+  connectionHost?: string;
 }
 
 /**
@@ -495,8 +555,10 @@ export interface OutboundHold {
 export function heldToOutbound(fetch: FetchLike, hold: OutboundHold): FetchLike {
   return async (input, init) => {
     // A URL that does not parse cannot be sent: the runtime's fetch throws before any egress.
-    const hostname = new URL(input).hostname.toLowerCase();
+    const { hostname: named, protocol, port } = new URL(input);
+    const hostname = named.toLowerCase();
     if (matchesOutboundHost(hostname, hold.hosts)) return fetch(input, init);
+    if (hostname === hold.connectionHost && protocol === 'https:' && port === '') return fetch(input, init);
     return undeclaredOutboundRefusal(hostname, hold.slug) as unknown as ConnectorResponse;
   };
 }
@@ -526,6 +588,8 @@ export function connectorDoorOf(host: ConnectorDoorHost): ConnectorCallDeps['hos
 export interface LocalConnectorTarget {
   slug: string;
   hosts: readonly string[];
+  /** D-98 (#4846): the host this connection's customer typed in, as the platform's target carries it. */
+  connectionHost?: string;
   /** The tenant the call is for, as the platform's target carries it: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
   tenantId?: string;
   /** The scope a scoped call is for, `null` for a connection-level one: read only by {@link LocalConnectorCallsOptions.fetchFor}. */
@@ -566,7 +630,7 @@ export function localConnectorCalls(options: LocalConnectorCallsOptions): LocalC
   return async (target, request) => {
     const path = isConnectionLevelConnectorRole(request.role) ? CONNECTOR_PROBE_PATH : CONNECTOR_CALL_PATH;
     const sent = options.fetchFor ? options.fetchFor(target) : network;
-    const env: LocalEnv = { fetch: heldToOutbound(sent, { hosts: target.hosts, slug: target.slug }) };
+    const env: LocalEnv = { fetch: heldToOutbound(sent, { hosts: target.hosts, slug: target.slug, ...(target.connectionHost === undefined ? {} : { connectionHost: target.connectionHost }) }) };
     const response = await app.request(
       path,
       { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) },

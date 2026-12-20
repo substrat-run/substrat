@@ -9,7 +9,7 @@ import type {
   VerticalChannel,
   VerticalVersion,
 } from '@substrat-run/contracts';
-import { clipReviewText, credentialsTheAppSees, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
+import { clipReviewText, connectorNote, credentialsTheAppSees, REACHES_TYPED_HOST_NOTE, typedHostFieldOf, delegationNote, offerNote, isPrereleaseVersion, discardTally, scopeTypeNote, scopeTypesRunning, grantShapeHolderNotes, installReviewReasonIn, promoteReviewReasonIn, RESERVED_KEY_MARK, reservationNote, reviewLine, reviewSql, roleHolderNote, type MigrationEntry } from '@substrat-run/contracts';
 import {
   Badge,
   Button,
@@ -1480,6 +1480,7 @@ export function PermissionDiffView({ review }: { review: PermissionReview }) {
     ...diff.offerChanges.map((c) => `! ${offerNote(c)}`),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '−' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
+    ...diff.connectorChanges.map((c) => `! ${connectorNote(c)}`),
     ...unitemised.map((f) => `~ ${f} (not itemised)`),
   ];
   return (
@@ -1637,6 +1638,11 @@ export function InstallReviewView({ review }: { review: InstallReview }) {
                   <div key={c.provider} style={{ marginLeft: 12 }}>
                     <Tag mono>{reviewLine(c.provider)}</Tag> {reviewLine(c.label)}
                     {c.grants.length > 0 && <> — grants {tags(c.grants)}</>}
+                    {typedHostFieldOf(c) && (
+                      <div style={{ marginLeft: 12 }}>
+                        <Badge status="warning">any address</Badge> This connector {REACHES_TYPED_HOST_NOTE}: no host above names it.
+                      </div>
+                    )}
                     {credentialsTheAppSees(c).map((f) => (
                       <div key={f.key} style={{ marginLeft: 12 }}>
                         This app sees this credential: {reviewLine(f.label)}

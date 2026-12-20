@@ -14,6 +14,14 @@
  * (the object records them owed).
  */
 import {
+  copyIsLater,
+  MEMBERSHIP_COPIES_TABLE,
+  MEMBERSHIP_COPY_POSITION_SQL,
+  membershipCopyPlan,
+  RECORD_MEMBERSHIP_COPY_SQL,
+  tenantRoleKeyOf,
+  type MembershipCopy,
+  type MembershipCopyResult,
   MEMBERSHIP_FENCE_SINCE_SQL,
   memberAddedAudit,
   orgChangeBound,
@@ -69,7 +77,7 @@ import { runRecordOp, runRecordRead, type RecordOp, type RecordOpResult, type Re
 import { runCopyOp, runCopyRead, type CopyOp, type CopyOpResult, type CopyRead } from './directory-tenant-copies.js';
 import { runEnvironmentOpFor, runEnvironmentRead, type EnvironmentOp, type EnvironmentOpResult, type EnvironmentRead, type EnvironmentReadResult } from './directory-tenant-environments.js';
 import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type LedgerRead, type LedgerReadResult } from './directory-tenant-ledgers.js';
-import { readTenantRowIn, runTenantRowOp, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
+import { readTenantRowIn, runPeerRead, runTenantRowOp, type PeerRead, type PeerReadResult, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
 import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
@@ -264,6 +272,49 @@ export function applyMembershipIn(
     store.admin({ ...org.row!, after: memberAddedAudit(principal, org.orgId, org.expiresAt), at });
   }
   return { applied: true };
+}
+
+/**
+ * K-82's rollback copy as one unit (`HostAdmin.copyScopeMembership`): the position held for the
+ * person and scope, each role's reservation (#2430: the copy seats a person's role), then the
+ * person's tenant-node roles set to the scope's, the position recorded, and the admin row when a role
+ * moved. No bound and no fence: the scope decided, and a role taken here is tombstoned without one.
+ */
+export function copyMembershipIn(
+  store: TupleStore,
+  copy: MembershipCopy,
+  row: TupleAdminEntry,
+  reserved: readonly string[],
+): MembershipCopyResult {
+  const { tenantId, scopeId, principal, position, roles } = copy;
+  const held = (store.sql.exec(MEMBERSHIP_COPY_POSITION_SQL, tenantId, scopeId, principal).toArray()[0] as { position: string } | undefined)?.position ?? null;
+  if (!copyIsLater(held, position)) return { applied: false, heldAt: held! };
+  const reservedKeys = new Set(reserved);
+  for (const roleKey of roles) {
+    const role = readRole(store.sql, tenantId, roleKey);
+    if (!role) return { applied: false, unknownRole: roleKey };
+    const refused = reservedRoleRefusal(role, reservedKeys, 'person');
+    if (refused) return { applied: false, reserved: refused };
+  }
+  const heldRoles = tenantTupleRows(store.sql, tenantId, `principal:${principal}`, 'role:')
+    .filter((t) => t.revoked_at === null)
+    .flatMap((t) => tenantRoleKeyOf(t.relation, t.object, tenantId) ?? [])
+    .sort();
+  const plan = membershipCopyPlan(heldRoles, roles);
+  const at = store.now();
+  for (const roleKey of plan.grant) writeTenantTupleIn(store, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, null);
+  for (const roleKey of plan.revoke) revokeTenantTupleIn(store, tenantId, `principal:${principal}`, `role:${roleKey}`, `tenant:${tenantId}`, at);
+  store.sql.exec(RECORD_MEMBERSHIP_COPY_SQL, tenantId, scopeId, principal, position);
+  store.touched?.(MEMBERSHIP_COPIES_TABLE, [tenantId, scopeId, principal]);
+  if (plan.grant.length > 0 || plan.revoke.length > 0) {
+    store.admin({
+      ...row,
+      before: { principal, roles: heldRoles },
+      after: { principal, roles: [...new Set(roles)].sort(), scopeId, position },
+      at,
+    });
+  }
+  return { applied: true, granted: plan.grant, revoked: plan.revoke };
 }
 
 // -- step 3e: the units a cut-over tenant's object runs first -----------------
@@ -502,7 +553,8 @@ export type TupleRead =
   | { kind: 'environmentRead'; q: EnvironmentRead }
   | { kind: 'ledgerRead'; q: LedgerRead }
   | { kind: 'storageRead'; q: StorageRead }
-  | { kind: 'tenantRow' };
+  | { kind: 'tenantRow' }
+  | { kind: 'peerRead'; q: PeerRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -524,6 +576,7 @@ export function runTupleRead(
   | ScopeRow
   | ScopeRow[]
   | HostnameRow[]
+  | HostnameRow
   | RecordReadResult
   | SwitchReadResult
   | ReturnType<typeof runCopyRead>
@@ -531,6 +584,7 @@ export function runTupleRead(
   | LedgerReadResult
   | StorageReadResult
   | ReturnType<typeof readTenantRowIn>
+  | PeerReadResult
   | boolean
   | null {
   switch (q.kind) {
@@ -582,5 +636,7 @@ export function runTupleRead(
       return runStorageRead(sql, tenantId, q.q);
     case 'tenantRow':
       return readTenantRowIn(sql, tenantId);
+    case 'peerRead':
+      return runPeerRead(sql, kernelSql, tenantId, q.q);
   }
 }

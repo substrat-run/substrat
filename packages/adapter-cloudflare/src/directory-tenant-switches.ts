@@ -29,6 +29,7 @@ import {
   switchesOwedOf,
   switchesTableOf,
   switchRecordsOf,
+  switchedOffByOf,
   switchRecordStatesOf,
   type SwitchKind,
   type SwitchRecordPrior,
@@ -190,6 +191,7 @@ export function runSwitchOp(store: SwitchStore, tenantId: string, op: SwitchOp, 
 /** The family's reads, as the directory asks a cut-over tenant's object. */
 export type SwitchRead =
   | { kind: 'records'; switchKind: SwitchKind; scopeId: string }
+  | { kind: 'switchedOffBy'; switchKind: SwitchKind; scopeId: string }
   | { kind: 'states'; switchKind: SwitchKind; scopeId: string }
   | { kind: 'owed'; switchKind: SwitchKind; scopeId: string }
   | { kind: 'list'; filter: SystemSwitchRecordFilter }
@@ -197,6 +199,7 @@ export type SwitchRead =
 
 export type SwitchReadResult =
   | [string, 'on' | 'off'][]
+  | [string, { actor: string; reason: string; at: string }][]
   | [string, { position: 'on' | 'off'; fence: string }][]
   | [string, string][]
   | SystemSwitchRecordRow[]
@@ -207,6 +210,8 @@ export function runSwitchRead(sql: SqlStorage, tenantId: string, q: SwitchRead):
   switch (q.kind) {
     case 'records':
       return [...switchRecordsOf(db, q.switchKind, tenantId, q.scopeId)];
+    case 'switchedOffBy':
+      return [...switchedOffByOf(db, q.switchKind, tenantId, q.scopeId)];
     case 'states':
       return [...switchRecordStatesOf(db, q.switchKind, tenantId, q.scopeId)];
     case 'owed':

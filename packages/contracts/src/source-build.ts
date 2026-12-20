@@ -216,6 +216,11 @@ export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   dataLoss: sourceDataLossCheck,
+  /**
+   * The heap the app's module scope leaves after a collection, in MB, when the build could measure it. It only feeds a warning,
+   * so a value that is no size is read as none and never refuses the release.
+   */
+  startupHeapMB: z.number().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -335,6 +340,7 @@ export interface BuiltSource {
   projectId: string;
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
+  startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
@@ -449,6 +455,8 @@ export interface SourceBuildService {
   record(tenantId: string, buildId: string, builtForScope?: string): Promise<SourceBuildRecord | null>;
   /** The tenant's studio project for `slug` and its open chat branches; `repository: null` when it keeps none. */
   changes(tenantId: string, slug: string): Promise<HostedChanges>;
+  /** One tenant's project repository metadata, without access credentials or chat history. */
+  repositories?(tenantId: string): Promise<Array<{ slug: string; status: ProjectRepositoryStatus }> | undefined>;
   /**
    * Which repository the tenant's project for `slug` builds from (#2953), and, given an
    * association, the `github` project created for it when there was none. An existing project is

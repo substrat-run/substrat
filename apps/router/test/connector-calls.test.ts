@@ -150,6 +150,35 @@ describe('ConnectorCalls', () => {
   });
 });
 
+describe("the host of the address a connection's customer typed in (#4846)", () => {
+  const HOST = 'storage.example.com';
+  const OWN = { ...CONNECTION, secret: { endpoint: `https://${HOST}/bucket`, accessKey: 'k' } };
+  const probe = (connection: object) => ({ role: 'probe', provider: 'acme.docbox', connection, state: [] });
+  const candidate = (endpoint: string) => ({ role: 'probe-candidate', provider: 'acme.docbox', secret: { endpoint } });
+
+  it.each([
+    ['a sweep', target({ connectionHost: HOST }), sweep({ connection: OWN })],
+    ['a probe', target({ connectionHost: HOST, scopeId: null }), probe(OWN)],
+    ['a typed credential being tried', target({ connectionHost: HOST, scopeId: null }), candidate(`https://${HOST}`)],
+  ])('travels on the egress policy of %s, beside the declared hosts and never among them', async (_, t, r) => {
+    const ns = dispatch();
+    expect((await call({ DISPATCH: ns }, t, r)).status).toBe(200);
+    expect(ns.seen()[0]!.outbound).toMatchObject({ OUTBOUND_POLICY: { hosts: ['api.docbox.example'], connectionHost: HOST } });
+  });
+
+  it.each([
+    ["another connection's", target({ connectionHost: HOST }), sweep({ connection: { ...OWN, secret: { endpoint: 'https://other.example.com' } } }), /no field of the connection holds/],
+    ['a connection with no address', target({ connectionHost: HOST }), sweep(), /no field of the connection holds/],
+    ['another typed address', target({ connectionHost: HOST, scopeId: null }), candidate('https://other.example.com'), /no field of the connection holds/],
+    ['a wildcard', target({ connectionHost: '*.example.com' }), sweep({ connection: OWN }), /connectionHost: one exact host/],
+    ['an IP address', target({ connectionHost: '203.0.113.7' }), sweep({ connection: OWN }), /the target is malformed \(connectionHost/],
+  ])('is refused, with nothing dispatched, for %s', async (_, t, r, message) => {
+    const ns = dispatch();
+    expect(await call({ DISPATCH: ns }, t, r)).toEqual({ status: 400, body: { error: expect.stringMatching(message) } });
+    expect(ns.seen()).toHaveLength(0);
+  });
+});
+
 describe('a connector call carries its trace (#3368)', () => {
   const TRACE = '4bf92f3577b34da6a3ce929d0e0e4736';
 

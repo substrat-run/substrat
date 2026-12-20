@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { signInSetupOf } from '@substrat-run/contracts';
+import { useEffect, useRef, useState } from 'react';
+import { signInSetupOf, usesInstallerSetup } from '@substrat-run/contracts';
 import { RequestIdNote, requestIdOf } from '../components/RequestIdNote';
 import { Button, Input, RequestView, Select, Skeleton, SkeletonRegion, mapOk, valueOr, type RequestState } from '@substrat-run/ui/wa';
 import { type AppAuthChoice, type AppRow, type CatalogEntry, type ContractChoice, type ContractChoices, type EnvVarSpec, type ModelCatalogOption, type PeopleMasterChoices } from '../lib/api';
@@ -70,6 +70,7 @@ export function CreateApp({
   loadModelCatalog,
   loadPeopleChoices,
   loadContractChoices,
+  preselect,
 }: {
   /** A request, not an array (#3244): "Nothing is published" waits for an answer. */
   catalog: RequestState<CatalogEntry[]>;
@@ -86,13 +87,24 @@ export function CreateApp({
   loadPeopleChoices?: (verticalSlug: string) => Promise<PeopleMasterChoices>;
   /** App-contracts guard 2: what an install of the picked vertical would bind its contract uses to. */
   loadContractChoices?: (verticalSlug: string) => Promise<ContractChoices>;
+  /**
+   * The app `?app=<slug>` names (#4599): once the catalog answers with it installable, the page opens
+   * on its Configure step, and Back returns to the picker. A slug matches a catalog entry exactly, or
+   * the name after a team's `<team>/` prefix when only one entry has it; anything else shows the picker.
+   */
+  preselect?: string | null;
 }) {
-  const [source, setSource] = useState<Source | null>(null);
+  const [picked, setPicked] = useState<Source | null>(null);
+  const [dismissed, setDismissed] = useState(false);
+  const wanted = picked || dismissed || !preselect ? undefined : preselectedIn(valueOr(catalog, []), preselect);
+  const source = picked ?? (wanted ? sourceOf(wanted) : null);
 
   if (!source) {
-    return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setSource} />;
+    return <ChooseVertical catalog={catalog} onRetry={onRetryCatalog} onCancel={onCancel} onPick={setPicked} />;
   }
-  return <Configure source={source} teamName={teamName} authServers={authServers} onBack={() => setSource(null)} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
+  // Remount before a catalog refresh can render or submit a private value as plain text.
+  const privateFields = source.envSpec.filter((s) => s.secret).map((s) => s.key).sort();
+  return <Configure key={JSON.stringify([source.verticalSlug, privateFields])} source={source} teamName={teamName} authServers={authServers} onBack={() => { setPicked(null); setDismissed(true); }} onCancel={onCancel} onCreate={onCreate} loadModelCatalog={loadModelCatalog} loadPeopleChoices={loadPeopleChoices} loadContractChoices={loadContractChoices} disabled={valueOr(catalog, []).length === 0} />;
 }
 
 function Stepper({ step }: { step: 1 | 2 }) {
@@ -141,6 +153,40 @@ function CatalogSkeleton() {
   );
 }
 
+/** What the Configure step is opened with for one catalog entry. */
+function sourceOf(entry: CatalogEntry): Source {
+  const meta = verticalMeta(entry.slug);
+  return {
+    title: entry.name,
+    engineLine: `${meta.label} · installed as your instance`,
+    accent: meta.accent,
+    defaultName: entry.name,
+    verticalSlug: entry.slug,
+    envSpec: (entry.envSpec ?? []).map((field) => {
+      if (!usesInstallerSetup(entry.slug, entry.provides, entry.envSpec)) return field;
+      if (field.key === 'ADMIN_EMAIL') return { ...field, required: true };
+      if (field.key === 'ADMIN_PASSWORD') return { ...field, required: true, secret: true, description: 'Use 8–128 characters.' };
+      return field;
+    }),
+    provides: entry.provides ?? [],
+    requires: entry.requires ?? [],
+  };
+}
+
+/**
+ * The installable entry `?app=<slug>` names: the exact slug, else one owned `<team>/<slug>`. Only the
+ * team's own apps answer to a bare name, so a link to the team's app never opens another publisher's
+ * listed `<publisher>/<slug>` when the team has none by that name.
+ */
+export function preselectedIn(entries: readonly CatalogEntry[], slug: string): CatalogEntry | undefined {
+  const exact = entries.find((e) => e.slug === slug);
+  const match = exact ?? (() => {
+    const tail = entries.filter((e) => e.owned && e.slug.endsWith(`/${slug}`));
+    return tail.length === 1 ? tail[0] : undefined;
+  })();
+  return match?.installable ? match : undefined;
+}
+
 function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Source) => void }) {
   const meta = verticalMeta(entry.slug);
   // An owned vertical shows its visibility; a not-yet-promoted one can't be installed
@@ -164,18 +210,7 @@ function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Sourc
         variant="secondary"
         size="sm"
         disabled={!entry.installable}
-        onClick={() =>
-          onPick({
-            title: entry.name,
-            engineLine: `${meta.label} · installed as your instance`,
-            accent: meta.accent,
-            defaultName: entry.name,
-            verticalSlug: entry.slug,
-            envSpec: entry.envSpec ?? [],
-            provides: entry.provides ?? [],
-            requires: entry.requires ?? [],
-          })
-        }
+        onClick={() => onPick(sourceOf(entry))}
       >
         Install
       </Button>
@@ -250,9 +285,13 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   // declared default; secrets always start blank.
   // A model setting (#1054) starts blank instead: its declared default is preselected only once the
   // catalog says it is listed, since the install refuses a model the catalog does not price.
-  const [config, setConfig] = useState<Record<string, string>>(() =>
-    Object.fromEntries(source.envSpec.map((s) => [s.key, s.secret || s.kind === 'model' ? '' : s.default ?? ''])),
-  );
+  const [config, setConfig] = useState<Record<string, string>>(() => initialConfig(source.envSpec));
+  useEffect(() => {
+    // A catalog refresh can add fields. Keep even an explicitly cleared value.
+    setConfig((current) => source.envSpec.every((s) => Object.hasOwn(current, s.key))
+      ? current
+      : { ...initialConfig(source.envSpec), ...current });
+  }, [source.envSpec]);
   const declaresModel = source.envSpec.some((s) => s.kind === 'model');
   const [modelCatalog, setModelCatalog] = useState<ModelCatalogOption[]>([]);
   const [modelCatalogError, setModelCatalogError] = useState<string>();
@@ -311,7 +350,7 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const contractsSent = contractChoiceSent(contractChoices, contracts);
   // A plugin whose host its people can come from is asked once: the host answers both.
   const hostPeople = peopleFromHost(contractChoices, contracts, peopleChoices);
-  const requiredMissing = source.envSpec.filter((s) => s.required && !(config[s.key] ?? '').trim());
+  const fields = useRef(new Map<string, HTMLDivElement>());
   const configGroups = new Map<string, EnvVarSpec[]>();
   for (const s of source.envSpec) {
     const g = s.group ?? 'Configuration';
@@ -365,12 +404,26 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
   const externalIncomplete = identity === 'external' && (!issuer.trim() || !clientId.trim());
 
   const submit = async () => {
+    setErrorRequestId(undefined);
+    // Autofill can update only the native input or only its custom element, without
+    // firing an input event. Prefer the changed native value, including a cleared one.
+    const filled: Record<string, string> = {};
+    const missing: string[] = [];
+    for (const spec of source.envSpec) {
+      const field = fields.current.get(spec.key)?.querySelector<HTMLElement & { value?: string }>('wa-input');
+      const native = field?.shadowRoot?.querySelector('input');
+      const stored = config[spec.key] ?? '';
+      const value = native && native.value !== stored ? native.value : field?.value ?? stored;
+      if (value.trim()) filled[spec.key] = value;
+      else if (spec.required) missing.push(spec.label ?? spec.key);
+    }
+    if (missing.length) return setError('Fill ' + missing.join(', ') + ' to continue.');
+    const password = filled.ADMIN_PASSWORD;
+    if (usesInstallerSetup(source.verticalSlug, source.provides, source.envSpec) && password && (password.length < 8 || password.length > 128)) {
+      return setError('Admin password must be at least 8 and at most 128 characters.');
+    }
     setBusy(true);
     setError(undefined);
-    setErrorRequestId(undefined);
-    // Only touched fields ride: an empty optional stays undelivered, so the vertical's
-    // own defaults apply instead of an explicit empty string overriding them.
-    const filled = sent;
     try {
       await onCreate({
         verticalSlug: source.verticalSlug,
@@ -429,16 +482,17 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
                   : s.description && <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{s.description}</div>}
               </div>
             ) : (
-              <Input
-                key={s.key}
-                label={`${s.label ?? s.key}${s.required ? '' : ' (optional)'}`}
-                type={s.secret ? 'password' : 'text'}
-                value={config[s.key] ?? ''}
-                onChange={(e) => setConfig((m) => ({ ...m, [s.key]: e.target.value }))}
-                placeholder={s.placeholder ?? ''}
-                hint={s.description}
-                style={{ maxWidth: 420 }}
-              />
+              <div key={s.key} ref={(el) => { if (el) fields.current.set(s.key, el); else fields.current.delete(s.key); }}>
+                <Input
+                  label={`${s.label ?? s.key}${s.required ? '' : ' (optional)'}`}
+                  type={s.secret ? 'password' : 'text'}
+                  value={config[s.key] ?? ''}
+                  onChange={(e) => setConfig((m) => ({ ...m, [s.key]: e.target.value }))}
+                  placeholder={s.placeholder ?? ''}
+                  hint={s.description}
+                  style={{ maxWidth: 420 }}
+                />
+              </div>
             ))}
             <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
               Delivered with provisioning, so the app starts configured. Editable later under Settings → Environment.
@@ -488,16 +542,11 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
 
         {contractChoices && <ContractPicker choices={contractChoices} value={contracts} onChange={setContracts} />}
 
-        {error && <div style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
+        {error && <div role="alert" style={{ fontSize: 12.5, color: 'var(--status-danger-fg)' }}>{error}</div>}
         <RequestIdNote id={errorRequestId} />
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingTop: 8, borderTop: '1px solid var(--border-subtle)' }}>
-          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || requiredMissing.length > 0 || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
-          {requiredMissing.length > 0 && !busy && (
-            <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-              Fill {requiredMissing.map((s) => s.label ?? s.key).join(', ')} to continue.
-            </span>
-          )}
+          <Button onClick={submit} disabled={busy || disabled || externalIncomplete || contractsBlocked}>{busy ? 'Creating…' : 'Create app'}</Button>
           <Button variant="ghost" onClick={onBack}>Back</Button>
           <div style={{ flex: 1 }} />
           <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Appears in your grid immediately — provisions in the background.</div>
@@ -505,4 +554,8 @@ function Configure({ source, teamName, authServers, onBack, onCancel, onCreate, 
       </div>
     </Page>
   );
+}
+
+function initialConfig(fields: EnvVarSpec[]): Record<string, string> {
+  return Object.fromEntries(fields.map((s) => [s.key, s.secret || s.kind === 'model' ? '' : s.default ?? '']));
 }

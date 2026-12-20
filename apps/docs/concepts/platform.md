@@ -57,6 +57,18 @@ have their own rollout and rollback, separate from an app's code release, and a 
 is used only once staff have approved it. None is approved yet, so a hosted push declaring
 a graph store passes the push check and is refused before anything is uploaded.
 
+### Routing in a managed celld region
+
+Every three minutes the control plane sends each configured region an encrypted
+directory of hostnames and running releases for the tenant apps placed there.
+The regional router looks up each request locally. It never asks the dashboard
+to resolve a hostname. A missing entry returns 404.
+
+The router allows 90 seconds for delivery after the control plane encrypts the
+snapshot. It uses the time the build **started** to order snapshots, so a slow
+build cannot overwrite a newer one. If 45 minutes pass from that start time
+without a replacement, the router stops serving those routes.
+
 ## Why the deployments don't merge
 
 The obvious follow-up: if the platform is shared anyway, why not run every app's modules
@@ -186,7 +198,8 @@ the drain settles it `failed` rather than act on what it could not read.
 ## Scheduled work {#scheduled-work}
 
 The platform runs one recurring pass — the **platform sweep** — that does every unit of
-scheduled work the system has, in a fixed order: reconciling stragglers' migrations,
+scheduled work the system has, in a fixed order: reconciling stragglers' migrations (only
+for a host that runs the modules itself; a hosted app migrates in its own deployment),
 draining retryable effects and pending platform intents, sampling scope storage for the
 stored gauge, re-running the provision hook where the version a scope runs has moved past
 the one it was provisioned against, running each app's declared

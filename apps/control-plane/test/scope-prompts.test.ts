@@ -5,7 +5,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Scope } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { answerScopePrompt, scopePromptsUploadOptions, type ScopePromptDeps } from '../src/scope-prompts.js';
+import { answerScopePrompt, SCOPE_PROMPT_NO_APP, scopePromptsUploadOptions, type ScopePromptDeps } from '../src/scope-prompts.js';
 
 describe('the drain door (K-58 step 6)', () => {
   const [t, s] = [ulid(), ulid()];
@@ -39,6 +39,17 @@ describe('the drain door (K-58 step 6)', () => {
     const answered = await ask(over, body, path);
     expect(answered.status).toBe(status);
     expect(answered.drain).not.toHaveBeenCalled();
+  });
+
+  it('writes one line when a binding names no app: the scope asked for, and nothing else', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect((await ask({ props: undefined }, { exports: true })).status).toBe(503);
+    expect((await ask({ props: {} }, { tenantId: 'x' })).status).toBe(503);
+    expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+      { message: SCOPE_PROMPT_NO_APP, tenantId: t, scopeId: s },
+      { message: SCOPE_PROMPT_NO_APP, tenantId: null, scopeId: s },
+    ]);
+    warn.mockRestore();
   });
 
   it('gives scripts the door only where the setting names a Worker service', () => {

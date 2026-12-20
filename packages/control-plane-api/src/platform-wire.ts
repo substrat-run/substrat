@@ -19,6 +19,7 @@
  * client's to check against the record the deployment answers with (`connectorUploadAttachment`).
  */
 import { ULID_PATTERN, type Scope } from '@substrat-run/contracts';
+import { ulidTime } from '@substrat-run/kernel';
 import {
   wireSignerOf,
   wireStreamCallOf,
@@ -37,6 +38,12 @@ export interface PlatformWireSettings {
   readonly key?: string;
   /** Where the signer's count goes, one line per call. `console.log` unless a test injects one. */
   readonly log?: (line: string) => void;
+  /** How a resend after the entry's own fault waits ({@link faultResendWait}); a test injects its own clock. */
+  readonly resend?: {
+    readonly delaysMs?: readonly number[];
+    readonly now?: () => number;
+    readonly sleep?: (ms: number, signal: AbortSignal | undefined) => Promise<void>;
+  };
 }
 
 /**
@@ -255,6 +262,61 @@ async function entryFault(answer: Response): Promise<boolean> {
   }
 }
 
+/** The wait before each resend after the first, which goes at once. Used only for a script just made ({@link faultResendWait}). */
+export const FAULT_RESEND_DELAYS_MS: readonly number[] = [750, 2_500, 5_000, 10_000, 10_000];
+
+/**
+ * How long after its id was minted a script counts as just made. Of 208 version scripts uploaded in one
+ * week, 20 answered the fault when called at once, and the last did so 40 s after its version's id.
+ */
+export const FRESH_SCRIPT_MS = 60_000;
+
+/** A script made for one version or one environment ends in the ulid minted for it (`deploymentRefFor`, `environmentServingRefFor`). */
+const MINTED_REF = /(?:-|_e)([0-9a-hjkmnp-tv-z]{26})$/i;
+
+/**
+ * Until when the entry's own fault is waited out at the script named `aud`, in epoch ms; null for a script
+ * whose name carries no time, as a vertical's stable serving script. A scope object cannot be reached in the
+ * first seconds of a new script, and the entry then answers its fault in a tenth of a second. The end is a
+ * fixed moment, read off the name, so every caller shares it: a caller that retries the whole call, a
+ * command line that asks again, and a scheduled pass add no wait of their own, and no pass over old
+ * scripts ever waits, whatever is wrong with them.
+ */
+export function freshScriptUntil(aud: string): number | null {
+  const id = MINTED_REF.exec(aud)?.[1];
+  if (id === undefined) return null;
+  try {
+    return ulidTime(id.toUpperCase()) + FRESH_SCRIPT_MS;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The wait before resend number `resend` (from 0), or null to let the fault stand. The first goes at once, to
+ * any script. A later one goes only while the script is just made and the wait ends before it no longer is.
+ */
+function faultResendWait(resend: number, until: number | null, now: number, delays: readonly number[]): number | null {
+  if (resend === 0) return 0;
+  const wait = delays[resend - 1];
+  return wait === undefined || until === null || now + wait > until ? null : wait;
+}
+
+/** `setTimeout`, ended early by the caller's signal: a call past its deadline is not sent again. */
+const sleepUnlessAborted = (ms: number, signal: AbortSignal | undefined): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const aborted = () => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', aborted);
+      resolve();
+    }, ms);
+    if (signal?.aborted) aborted();
+    else signal?.addEventListener('abort', aborted, { once: true });
+  });
+
 /**
  * The `fetch` a client for the deployment the dispatch namespace knows as `aud` is given: `send`
  * itself while the flag is off; on, `send` behind the signer, so every call, a retry included, is
@@ -266,7 +328,9 @@ async function entryFault(answer: Response): Promise<boolean> {
  * counted `skipped`; to any other route it is refused (`stream-unlisted`).
  *
  * A signed call the entry answers with its own fault ({@link entryFault}) is signed again and sent
- * once more, its line marked `resent`; the second answer stands. A streamed call is not: its body is spent.
+ * once more, its line marked `resent`. To a script just made it is sent again after each of
+ * `FAULT_RESEND_DELAYS_MS` too, until the script no longer is ({@link freshScriptUntil}); then the last
+ * answer stands. Any other answer is the call's, never resent. A streamed call is not resent: its body is spent.
  *
  * `on` is the scope the client is resolved for, which completes what a call leaves out ({@link platformCallScope}).
  */
@@ -275,6 +339,8 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
   const streamSigner = wireStreamSignerOf(settings);
   if (!signer) return send;
   const log = settings.log ?? ((line: string) => console.log(line));
+  const { delaysMs: delays = FAULT_RESEND_DELAYS_MS, now = Date.now, sleep = sleepUnlessAborted } = settings.resend ?? {};
+  const freshUntil = freshScriptUntil(aud);
   const count = (outcome: WireSignResult['outcome'] | 'skipped', reason?: string, resent = false) =>
     log(JSON.stringify({ substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome, ...(reason ? { reason } : {}), ...(resent ? { resent } : {}) }));
   const refuse = (reason: string): never => {
@@ -313,7 +379,14 @@ export function platformSignedFetch(settings: PlatformWireSettings, aud: string,
       if (result.outcome === 'failed') refuse(result.reason);
       return send(result.request);
     };
-    const answer = await signedSend(false);
-    return (await entryFault(answer)) ? signedSend(true) : answer;
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    let answer = await signedSend(false);
+    for (let resend = 0; await entryFault(answer); resend++) {
+      const wait = faultResendWait(resend, freshUntil, now(), delays);
+      if (wait === null) break;
+      if (wait > 0) await sleep(wait, signal);
+      answer = await signedSend(true);
+    }
+    return answer;
   }) as typeof fetch;
 }

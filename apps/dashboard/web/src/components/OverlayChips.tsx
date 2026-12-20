@@ -3,8 +3,8 @@ import { OVERLAY_KEYS, OVERLAY_LABELS, setOverlayVisible, useOverlayPrefs, type 
 
 /** Each kind's swatch — a small drawing of the line or tick it puts on the chart. */
 const SWATCH: Record<OverlayKey, CSSProperties> = {
-  pushed: { width: 8, height: 8, borderRadius: '50%', border: '1.5px solid var(--text-secondary)', boxSizing: 'border-box' },
-  live: { width: 2, height: 10, background: 'var(--text-secondary)' },
+  pushed: { width: 4, height: 8, borderRadius: 1, background: 'var(--text-tertiary)' },
+  live: { width: 12, height: 9, borderRadius: 2, border: '1px solid var(--text-secondary)', boxSizing: 'border-box' },
   mig: { width: 8, height: 8, background: 'var(--text-secondary)' },
   fail: { width: 8, height: 2, background: 'var(--status-danger-fg)', transform: 'rotate(45deg)' },
   rec: { width: 2, height: 10, background: 'var(--status-danger-fg)' },

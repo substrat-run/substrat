@@ -269,8 +269,9 @@ export interface WorkerDoorDeps<E extends object> {
    * The caller is an app one of them names on the `peer` channel, which the modules' `peers` admit
    * and `substrat.calls` names (its client id is asked of it). The person is who this app's own
    * directory says the login is: a login bound to nobody here is refused, never let in, and claims
-   * no seat. The call reads within the declared keys and never writes, since the door is not told
-   * whether one owner runs both apps. Omit it and every such call is refused. Not with `people`.
+   * no seat. The call reads within the declared keys, and writes within them only when the router
+   * says the registry holds both apps under one owner (D-96). Omit it and every such call is
+   * refused. Not with `people`.
    */
   delegations?: DoorPeople['delegations'];
   /**
@@ -506,7 +507,7 @@ export interface DoorPeople {
    * registered manifests. An entry of the person's own keys (`'own'`, #3360) caps nothing here: the
    * peer door has no per-tool gate, so they never reach it, as the issuer refuses a peer exchange for them.
    */
-  delegations: readonly { actor: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
+  delegations: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
 }
 
 /**
@@ -514,10 +515,27 @@ export interface DoorPeople {
  * names it there (absent `channels` is `mcp` alone, as for a delivered grant).
  */
 function peerDelegationCeiling(delegations: DoorPeople['delegations'], actor: string): ReadonlySet<string> | null {
+  // An entry naming a contract (D-89, row 14) names no app, so it is never this one's by name.
   const entries = delegations.filter(
     (d): d is typeof d & { permissions: readonly string[] } => d.actor === actor && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
   );
   return entries.length === 0 ? null : new Set(entries.flatMap((d) => d.permissions));
+}
+
+/**
+ * D-89 (row 14): the keys each contract this vertical delegates through may carry on the `peer`
+ * channel, one entry per contract. Whichever install a tenant bound here for it may act with them;
+ * the scope host is what checks the binding.
+ */
+function contractDelegations(delegations: DoorPeople['delegations']): { contract: string; keys: ReadonlySet<string> }[] {
+  const out = new Map<string, Set<string>>();
+  for (const d of delegations) {
+    if (d.contract === undefined || d.permissions === 'own' || !(d.channels ?? []).includes('peer')) continue;
+    const keys = out.get(d.contract) ?? new Set<string>();
+    for (const k of d.permissions) keys.add(k);
+    out.set(d.contract, keys);
+  }
+  return [...out].map(([contract, keys]) => ({ contract, keys }));
 }
 
 /** The scope-local verbs a dependent seats and unseats a person's roles with (#3161). */
@@ -559,6 +577,12 @@ export interface PersonaSeatHost {
   assignScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string, door?: 'person' | 'platform'): Promise<void>;
   grantEntityShapeLocal?(scopeId: ScopeId, principal: PrincipalId, entity: EntityRef, permissions: readonly PermissionKey[]): Promise<void>;
   hasScopeRoleLocal?(tenantId: TenantId, scopeId: ScopeId, principal: PrincipalId): Promise<boolean>;
+  /**
+   * #2993: whether `roleKey` exists on `scopeId`'s type — true on a host that declares no types, and for
+   * a role no type names. The service accounts are minted and seated only for the roles that do. A host
+   * without it predates the question, and every service role is seated as before.
+   */
+  scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
 }
 
 /**
@@ -1143,7 +1167,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * not say which client it is fails closed, as `unavailable`.
    */
   const delegatedPeer = (master: DoorPeople): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // A push pinned to the tenant registers `<tenantSlug>/<slug>`: the same master, spelled as
       // `substrat.calls` and the peer door spell it.
       const callerVertical = samePeerVertical(caller.vertical, master.master, caller.tenantSlug ?? null) ? master.master : caller.vertical;
@@ -1166,34 +1190,52 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
       // Admitted only from the master, whose entry was found above.
-      return answer.admitted ? { ...answer, scope: answer.scope.filter((k) => ceiling!.has(k)) } : answer;
+      return answer.admitted ? {
+        ...answer,
+        scope: answer.scope.filter((k) => ceiling!.has(k)),
+        ...(facts?.boundHost === true || facts?.oneOwner === true ? {} : { readOnly: true as const }),
+      } : answer;
     };
 
   /**
    * A peer call made for a person of an app that owns its people (D-96): admitted from an app its
    * `delegations` name, with a token the issuer minted for THIS app whose actor is that app's own
    * client, for a login this directory already binds. The read of the binding claims no seat, and
-   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations} says.
+   * nothing is admitted or written. Read-only whatever the keys, as {@link WorkerDoorDeps.delegations}
+   * says, unless the router says one owner holds the caller's app and this one (`facts.oneOwner`):
+   * then the call may write, within the same keys (D-96).
    */
   const delegatedToOwner = (delegations: DoorPeople['delegations']): NonNullable<PlatformSurfaceDeps<E>['delegatedPeer']> =>
-    async (env, node, caller, token) => {
+    async (env, node, caller, token, facts) => {
       // The entry's own spelling, for a caller pushed pinned to the tenant, as above.
-      const actor = delegations.find((d) => samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
+      const actor = delegations.find((d) => d.actor !== undefined && samePeerVertical(caller.vertical, d.actor, caller.tenantSlug ?? null))?.actor;
       const ceiling = actor === undefined ? null : peerDelegationCeiling(delegations, actor);
-      if (actor === undefined || ceiling === null) return { admitted: false, reason: 'not-delegated' };
-      const asked = await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor });
+      // D-89 (row 14): an entry naming a contract delegates to whichever install a tenant bound here for it.
+      // The door cannot read the bindings; it hands the keys on as `bound`, and the scope host counts them
+      // only once it finds this caller's install bound for that contract (`delegationThroughBindings`).
+      const throughContracts = contractDelegations(delegations);
+      if (ceiling === null && throughContracts.length === 0) return { admitted: false, reason: 'not-delegated' };
+      // The client to verify the token's actor against: the named app's, or, for a contract, the calling install's own.
+      const asked = actor !== undefined
+        ? await actorsOf(node, actor, 'door-caller-client-unavailable', { caller: actor })
+        : await actorsOf(node, caller.vertical, 'door-caller-client-unavailable', { caller: caller.vertical }, caller.scope);
       if ('refused' in asked) return { admitted: false, reason: asked.refused === 'conflict' ? 'caller-conflict' : 'unavailable' };
       const provider = providerOf(await wiring(env, node, { actors: asked.actors, channels: ['peer'] }));
       const subject = provider.resolveOnBehalf ? await provider.resolveOnBehalf(token) : null;
       if (!subject?.delegation) return { admitted: false, reason: 'token-refused' };
       const principal = await deps.directory(env, node).boundPrincipal(node.scopeId, subject.sub);
       if (principal === null) return { admitted: false, reason: 'unknown' };
+      const delegated = subject.delegation.scope;
+      const bound = throughContracts
+        .map((c) => ({ contract: c.contract, keys: delegated.filter((k) => c.keys.has(k)) }))
+        .filter((c) => c.keys.length > 0);
       return {
         admitted: true,
         principal: principalId.parse(principal),
-        scope: subject.delegation.scope.filter((k) => ceiling.has(k)),
+        scope: ceiling === null ? [] : delegated.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
         actor: subject.delegation.actor,
-        readOnly: true,
+        ...(facts?.oneOwner === true ? {} : { readOnly: true as const }),
       };
     };
 
@@ -1276,17 +1318,23 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
    * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
    * record would hold its key forever while a retry, finding nothing, minted another. A role
    * granted again is a no-op, so every recorded one is granted on every pass.
+   *
+   * Only the roles the scope's type has (#2993): a role the app declares on other scope types only
+   * does not exist here, and seating it is refused, which failed the whole provision and every
+   * reconcile of such a scope. Its account is neither minted nor seated here; a recorded one is kept.
    */
   const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
+    const host = deps.hostFor(env);
+    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
+    const has = host.scopeTypeHasRole;
+    const roles = has ? (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat() : services.roles;
     const existing = (await servicesOf(env, node)) ?? {};
-    const missing = services.roles.filter((role) => !existing[role]);
+    const missing = roles.filter((role) => !existing[role]);
     const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
     if (missing.length > 0) {
       await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
     }
-    const host = deps.hostFor(env);
-    if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
-    for (const role of services.roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+    for (const role of roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
   };
 
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */

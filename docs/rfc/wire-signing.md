@@ -252,7 +252,8 @@ turns into an outage.
 One case is refined, not reversed: **a fault that is a fact about the version or its settings,
 not a failure of the request.** There are two. A version may have **no nonce store at all**: the
 store lives in the scope object (Q4), which is the vertical's own code, so a version built before it
-has none, and the re-upload of step 3 gives it the verifier without one. And a deployment's **key
+has none, and the re-upload of step 3 gives it the verifier without one; an app that registers no
+scope host, as the auth server does not, has none on any release. And a deployment's **key
 lists may not load** (a malformed key, a key listed for both issuers): step 2 injects the same lists
 into every deployment of an environment, so a bad value there would otherwise answer every request
 of every deployment with the 5xx. In `dual` either is counted, as `no-nonce-store` or `keys`, and the
@@ -1007,7 +1008,8 @@ or on a kernel from before it, asks on the shared credential as it did.
    a fleet walk gives `signed-only` only while §7's gate holds as the pass begins, reading §8's counts
    from the entries' `wire` lines, and records it; each script needs clean lines of its own and a
    bundle that can serve it (an entry that verifies the stream marker, and a scope
-   host that keeps nonces, recorded as `nonceStore`); an upload follows the newest applied pass, and
+   host that keeps nonces, recorded as `nonceStore` from the bundle's text: the host registration, the
+   claim and the table's DDL, all three, since every bundle holds the names alone); an upload follows the newest applied pass, and
    leaves a script that pass left `dual` as it is. The readiness report's `signed-only` gate is no
    longer advisory. The signers' release gate (follow-on 4's last part) is `tools/wire-release-gate.mjs`,
    run by both signers' `cf:deploy` before `wrangler deploy`: while any environment's control plane

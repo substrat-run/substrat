@@ -26,7 +26,7 @@
  * re-publishes the restored directory AND deletes every route it no longer holds.
  */
 import { ROUTE_SCOPE_HOSTNAMES_MAX } from '@substrat-run/contracts';
-import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow } from '@substrat-run/kernel';
+import { earlierMajorsOf, ENVIRONMENT_SCRIPT_JOIN_SQL, isPrimaryScopeRow, SCRIPT_SERVING_VERSION_SQL } from '@substrat-run/kernel';
 import {
   peerCallKeyPart,
   publicReadOf,
@@ -76,6 +76,14 @@ export function routeKvWriterOf(value: unknown): RouteKvWriter | null {
  */
 export const ROUTE_LEDGER_MARKER_KEY = 'route/v1/meta/ledger';
 const LEDGER_SOURCE = 'ledger-namespace';
+/** K-63: the `route_read_model_cursor` row holding the people-binding position the peer entries were computed under. */
+const PEOPLE_MASTER_SOURCE = 'people-master-binding';
+
+/** What the directory's own switches make of an entry. Each is the CONTROL PLANE's, never a router's. */
+export interface RouteReadModelRules {
+  /** K-63, `PEOPLE_MASTER_BINDING=enforce`: a peer call to an unbound people master is no entry (`readPeerCallTarget`). */
+  readonly peopleMaster?: boolean;
+}
 
 const TABLES_DDL = [
   // Append-only: `id` is the rowid, so no insert here can meet a constraint.
@@ -147,18 +155,20 @@ const TRIGGERS: Array<[name: string, ddl: string]> = [
 ];
 
 /**
- * Peer-call answers (`c:<tenant>/…`, #3395 follow-up) are published only once a router asked for
- * one, so their capture re-dirties only the answers of the changed tenant that are published or
- * queued: a range of keys, since the tenant leads the key. With no peer answer requested (every
- * router's `PEER_READ_MODEL` off) these find nothing and append nothing. A queued key counts as well
- * as a published one, because a flush computes a key, awaits, and only then records it in the
- * ledger: a change landing in between still finds the key's outbox row and queues it again.
+ * Peer-call answers (`c:<tenant>/…`, #3395 follow-up) are discovered by app calls or seeded for
+ * marked people bindings. These triggers re-dirty the changed tenant's published and queued
+ * answers. A queued key counts because a flush awaits before recording its result in the ledger.
+ * A concurrent change still finds the outbox row and queues the key again.
  *
  * A peer call is answered inside one tenant (the caller's), so every input of the answer is a row
  * of that tenant: its scopes (the caller and every candidate), the tenant itself (status, and the
  * slug the pinned spellings read), its peer bindings, and its scopes' hostnames (residency). The
  * one input outside a tenant row is a legacy target's own version; its trigger finds the tenants
- * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds.
+ * bound to it. A promote moves the serving policy (`v:`), which no peer entry holds, with one
+ * exception: under `PEOPLE_MASTER_BINDING=enforce` (K-63) the answer depends on the CALLER's people
+ * master, read from the version its script runs, so a caller on its app's serving script has that
+ * version as an input too, and a promote or an earlier major's write re-marks its tenant's answers
+ * (`rrm_peer_verticals_serving_au`).
  */
 const peersOfTenantsIn = (tenants: string) => {
   const range = (t: string, k: string) => `${k}.key >= 'c:' || ${t}.tenant_id || '/' AND ${k}.key < 'c:' || ${t}.tenant_id || '0'`;
@@ -248,10 +258,100 @@ const PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
   ['rrm_peer_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_au', `AFTER UPDATE OF id, deployment_ref, manifest_json ON vertical_versions BEGIN ${peersOfVersion('OLD')} ${peersOfVersion('NEW')} END`],
   ['rrm_peer_versions_ad', `AFTER DELETE ON vertical_versions BEGIN ${peersOfVersion('OLD')} END`],
+  // K-63: a caller on its app's serving script takes its people master from the version that script runs.
+  [
+    'rrm_peer_verticals_serving_au',
+    `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals BEGIN
+       ${peersOfTenantsIn(`SELECT DISTINCT tenant_id FROM scopes WHERE vertical IN (OLD.slug, NEW.slug) AND serving_ref IS NOT NULL`)} END`,
+  ],
 ];
 
 /** Every published or queued peer-call key: `c:` up to the next character, `;`. */
 const ALL_PEER_KEYS = `key >= 'c:' AND key < 'c;'`;
+
+/** Queue both by-name and exact-scope keys. The normal resolver judges which can be published. */
+const seedPeerKeys = (pairs: string) => append(`
+  SELECT DISTINCT 'c:' || tenant_id || '/' || caller_scope || '/' || replace(caller_app, '/', '%2F') || '/' ||
+    replace(CASE WHEN bare AND substr(target_app, 1, length(tenant_slug) + 1) = tenant_slug || '/'
+      THEN substr(target_app, length(tenant_slug) + 2) ELSE target_app END, '/', '%2F') ||
+    CASE WHEN named THEN '/' || target_scope ELSE '' END
+  FROM (${pairs})
+  CROSS JOIN (SELECT 0 AS bare UNION ALL SELECT 1)
+  CROSS JOIN (SELECT 0 AS named UNION ALL SELECT 1)`);
+
+/** D-96: a marked people binding seeds both directions of the pair. */
+const peoplePeerKeys = (where: string) => seedPeerKeys(`
+    SELECT b.tenant_id, t.slug AS tenant_slug,
+      CASE WHEN reverse THEN plugin.scope_id ELSE host.scope_id END AS caller_scope,
+      CASE WHEN reverse THEN plugin.vertical ELSE host.vertical END AS caller_app,
+      CASE WHEN reverse THEN host.scope_id ELSE plugin.scope_id END AS target_scope,
+      CASE WHEN reverse THEN host.vertical ELSE plugin.vertical END AS target_app
+    FROM peer_bindings b
+    JOIN tenants t ON t.tenant_id = b.tenant_id
+    JOIN scopes plugin ON plugin.scope_id = b.caller_scope_id AND plugin.tenant_id = b.tenant_id
+    JOIN scopes host ON host.scope_id = b.target_scope_id AND host.tenant_id = b.tenant_id
+    CROSS JOIN (SELECT 0 AS reverse UNION ALL SELECT 1)
+    WHERE b.people = 1 AND b.invalidated = 0 AND plugin.vertical IS NOT NULL AND host.vertical IS NOT NULL AND (${where})
+  `);
+
+const peoplePeersOfBinding = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND b.caller_scope_id = NEW.caller_scope_id AND b.vertical = NEW.vertical');
+const peoplePeersOfScope = peoplePeerKeys('b.tenant_id = NEW.tenant_id AND (b.caller_scope_id = NEW.scope_id OR b.target_scope_id = NEW.scope_id)');
+const PEOPLE_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_people_peers_binding_ai', `AFTER INSERT ON peer_bindings WHEN NEW.people = 1 BEGIN ${peoplePeersOfBinding} END`],
+  ['rrm_people_peers_binding_au', `AFTER UPDATE ON peer_bindings WHEN NEW.people = 1 BEGIN ${peoplePeersOfBinding} END`],
+  ['rrm_people_peers_scope_au', `AFTER UPDATE OF status, serving_ref, vertical_version_id, vertical, jurisdiction ON scopes
+    BEGIN ${peoplePeersOfScope} END`],
+];
+
+/** D-96: re-evaluate a tenant's declared peer delegations in the publisher, off directory writes. */
+const DELEGATION_WORK_PREFIX = 'd:';
+const delegationWork = (tenants: string) => append(`SELECT '${DELEGATION_WORK_PREFIX}' || tenant_id FROM (${tenants})`);
+const allDelegationWork = () => delegationWork("SELECT DISTINCT tenant_id FROM scopes WHERE status = 'active' AND vertical IS NOT NULL");
+const scopeDelegationWork = delegationWork('SELECT NEW.tenant_id AS tenant_id');
+const verticalDelegationWork = (vertical: string) => delegationWork(
+  `SELECT DISTINCT tenant_id FROM scopes WHERE vertical = ${vertical} AND status = 'active'`,
+);
+const DELEGATION_PEER_TRIGGERS: Array<[name: string, ddl: string]> = [
+  ['rrm_delegation_scopes_ai', `AFTER INSERT ON scopes WHEN NEW.status = 'active' AND NEW.vertical IS NOT NULL BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_scopes_au', `AFTER UPDATE OF status, vertical, vertical_version_id, serving_ref, jurisdiction ON scopes
+    WHEN NEW.status = 'active' AND NEW.vertical IS NOT NULL BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_tenants_au', `AFTER UPDATE OF status, slug ON tenants WHEN NEW.status = 'active' BEGIN ${scopeDelegationWork} END`],
+  ['rrm_delegation_versions_ai', `AFTER INSERT ON vertical_versions BEGIN ${verticalDelegationWork('NEW.vertical_slug')} END`],
+  ['rrm_delegation_versions_au', `AFTER UPDATE OF manifest_json, deployment_ref ON vertical_versions
+    BEGIN ${verticalDelegationWork('NEW.vertical_slug')} END`],
+  ['rrm_delegation_verticals_au', `AFTER UPDATE OF serving_version_id, earlier_majors ON verticals
+    BEGIN ${verticalDelegationWork('NEW.slug')} END`],
+];
+
+/** The receiving version's registry names the apps allowed to delegate on the peer channel. */
+const delegatedPeerKeys = seedPeerKeys(`
+  WITH targets AS (
+    SELECT s.tenant_id, t.slug AS tenant_slug, s.scope_id, s.vertical,
+      CASE WHEN s.serving_ref IS NULL THEN vv.manifest_json ELSE sv.manifest_json END AS manifest
+    FROM scopes s
+    JOIN tenants t ON t.tenant_id = s.tenant_id AND t.status = 'active'
+    LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+    LEFT JOIN verticals vr ON vr.slug = s.vertical
+    LEFT JOIN vertical_versions sv ON sv.id = ${SCRIPT_SERVING_VERSION_SQL}
+    ${ENVIRONMENT_SCRIPT_JOIN_SQL}
+    WHERE s.tenant_id = ? AND s.status = 'active' AND s.vertical IS NOT NULL AND ae.serving_ref IS NULL
+  ), grants AS (
+    SELECT targets.*, CASE WHEN d.type = 'object' THEN d.value ELSE '{}' END AS terms
+    FROM targets
+    JOIN json_each(CASE WHEN json_valid(manifest) THEN manifest ELSE '{}' END, '$.registry.delegations') d
+  )
+  SELECT d.tenant_id, d.tenant_slug, caller.scope_id AS caller_scope, caller.vertical AS caller_app,
+    d.scope_id AS target_scope, d.vertical AS target_app
+  FROM grants d
+  JOIN scopes caller ON caller.tenant_id = d.tenant_id AND caller.status = 'active'
+    AND caller.vertical IN (
+      json_extract(d.terms, '$.actor'),
+      d.tenant_slug || '/' || json_extract(d.terms, '$.actor')
+    )
+  WHERE caller.scope_id <> d.scope_id AND json_type(d.terms, '$.permissions') = 'array'
+    AND EXISTS (SELECT 1 FROM json_each(d.terms, '$.channels') WHERE value = 'peer')
+`);
+
 /** Every published or queued login key (`login-teams-read-model.ts`). */
 const ALL_LOGIN_KEYS = `key >= 'm:' AND key < 'm;'`;
 
@@ -554,6 +654,8 @@ export function peerCallEntryOf(
     peer: true,
     caller_tenant_slug: row.caller.tenantSlug,
     ...(row.caller.heldUntil ? { caller_held_until: row.caller.heldUntil } : {}),
+    ...(row.oneOwner ? { one_owner: true as const } : {}),
+    ...(row.boundHost ? { bound_host: true as const } : {}),
     target: { scope_id: t.scope_id, tenant_id: t.tenant_id, vertical: t.vertical, dispatch },
   };
 }
@@ -697,7 +799,7 @@ export function routeEntryOfRead(read: RouteSourceRead, version: RouteVersionFie
 }
 
 /** What a dirty key publishes now, read from the directory: an entry, or null for no entry. */
-export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null {
+export function computeRouteReadModelEntry(sql: Sql, key: string, rules: RouteReadModelRules = {}): Entry | null {
   if (key.startsWith('h:')) {
     const hostname = key.slice(2);
     const r = (sql.exec(ROUTE_ENTRY_SQL, hostname).toArray()[0] as Record<string, unknown> | undefined) ?? null;
@@ -713,7 +815,9 @@ export function computeRouteReadModelEntry(sql: Sql, key: string): Entry | null 
     const peer = peerCallKeyOf(key);
     if (!peer) return null;
     return peerCallEntryOf(peer, readPeerCallTarget(sql, peer.tenantId, peer.callerScopeId, peer.callerVertical, peer.vertical, {
+      publishWriteFacts: true,
       ...(peer.scopeId === undefined ? {} : { scopeId: peer.scopeId }),
+      ...(rules.peopleMaster === true ? { peopleMaster: true } : {}),
     }));
   }
   if (key.startsWith('v:')) {
@@ -792,14 +896,67 @@ export interface RouteReadModelStatus {
 const FLUSH_BATCH = 100;
 const FLUSH_CONCURRENCY = 8;
 
+/**
+ * K-68 step 3f: a hostname's route read where its tenant's rows are, for a route the directory's copy does
+ * not hold: its tenant's directory object, once that tenant is cut over (`routeSources`). `undefined` when
+ * no cut-over tenant holds the name, so the copy's answer (no entry) stands. A throw means it cannot be
+ * told now: the key is neither published nor queued as absent, and is tried again.
+ */
+export type RouteSourceElsewhere = (hostname: string) => Promise<RouteSourceRead | undefined>;
+
 export class RouteReadModelPublisher {
   private readonly ledger: PublishedLedger;
 
   constructor(
     private readonly sql: Sql,
     private readonly kv: RouteKvWriter,
+    private readonly elsewhere?: RouteSourceElsewhere,
+    private readonly rules: RouteReadModelRules = {},
   ) {
     this.ledger = sqlPublishedLedger(sql);
+  }
+
+  /**
+   * K-63: a published peer entry was computed under the people-binding position it was published at. When
+   * the position moved since (a deploy switched `PEOPLE_MASTER_BINDING`), every published or queued peer
+   * answer is computed again, so a router answering from KV refuses an unbound master as the directory
+   * does, and stops refusing once switched back. The first position recorded re-marks nothing unless it
+   * enforces: before it, no entry was computed under any rule. True when it re-marked.
+   */
+  applyPeopleMasterPosition(): boolean {
+    const want = this.rules.peopleMaster === true ? 'enforce' : 'off';
+    const held = (this.sql.exec('SELECT after FROM route_read_model_cursor WHERE source = ?', PEOPLE_MASTER_SOURCE).toArray()[0] as
+      | { after: string }
+      | undefined)?.after;
+    if (held === want) return false;
+    const remark = held !== undefined || want === 'enforce';
+    if (remark) {
+      this.sql.exec(append(
+        `SELECT key FROM route_read_model_published WHERE key >= 'c:' AND key < 'c;'
+         UNION SELECT key FROM route_read_model_outbox WHERE key >= 'c:' AND key < 'c;'`,
+      ));
+    }
+    this.sql.exec(
+      `INSERT INTO route_read_model_cursor (source, after) VALUES (?, ?) ON CONFLICT(source) DO UPDATE SET after = excluded.after`,
+      PEOPLE_MASTER_SOURCE, want,
+    );
+    return remark;
+  }
+
+  /**
+   * A route the copy holds no active name for, read where its cut-over tenant's rows are, with its bound
+   * version's fields from this directory's own versions (the registry's rows, never dropped). `undefined`
+   * when the key is not a route, or no cut-over tenant holds it.
+   */
+  private async entryElsewhere(key: string): Promise<Entry | null | undefined> {
+    if (!this.elsewhere || !key.startsWith('h:')) return undefined;
+    const read = await this.elsewhere(key.slice(2));
+    if (!read) return undefined;
+    const id = read.row?.['vertical_version_id'];
+    const version = typeof id === 'string'
+      ? routeVersionOfRow(this.sql.exec(VERSION_POLICY_SQL, id).toArray()[0] as Record<string, unknown> | undefined)
+      : null;
+    return routeEntryOfRead(read, version);
   }
 
   /**
@@ -828,6 +985,23 @@ export class RouteReadModelPublisher {
       peerFresh = true;
     }
     if (peerFresh && !fresh) this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
+    let peoplePeersFresh = false;
+    for (const [name, ddl] of PEOPLE_PEER_TRIGGERS) {
+      if (present.has(name)) continue;
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      peoplePeersFresh = true;
+    }
+    if (peoplePeersFresh && !fresh) {
+      this.sql.exec(peoplePeerKeys('1'));
+      this.sql.exec(append(`SELECT key FROM route_read_model_published WHERE ${ALL_PEER_KEYS}`));
+    }
+    let delegationPeersFresh = false;
+    for (const [name, ddl] of DELEGATION_PEER_TRIGGERS) {
+      if (present.has(name)) continue;
+      this.sql.exec(`CREATE TRIGGER IF NOT EXISTS ${name} ${ddl}`);
+      delegationPeersFresh = true;
+    }
+    if (delegationPeersFresh && !fresh) this.sql.exec(allDelegationWork());
     // K-65 (#3539 part 2): no vertical held an earlier major before this trigger existed, so its
     // arrival re-marks nothing.
     for (const [name, ddl] of MAJOR_TRIGGERS) {
@@ -857,6 +1031,8 @@ export class RouteReadModelPublisher {
   markAll(): void {
     this.sql.exec(append(`SELECT 'h:' || hostname FROM hostnames WHERE status = 'active'`));
     this.sql.exec(append(`SELECT 'v:' || slug FROM verticals`));
+    this.sql.exec(peoplePeerKeys('1'));
+    this.sql.exec(allDelegationWork());
     this.sql.exec(append(`SELECT key FROM route_read_model_published`));
   }
 
@@ -928,7 +1104,7 @@ export class RouteReadModelPublisher {
    */
   async flush(maxKeys = 1_000, quiet: () => boolean = () => true): Promise<RouteReadModelFlush> {
     const out: RouteReadModelFlush = { written: 0, deleted: 0, unchanged: 0, unreadable: 0, remaining: 0, deferred: false };
-    // A key KV refused goes to the back of the outbox and is not tried again in this flush, so one
+    // A key KV refused (or whose cut-over tenant's object could not be asked) goes to the back of the outbox and is not tried again in this flush, so one
     // failing key never holds back the changes queued behind it; the caller's retry (the alarm) tries
     // it again. The flush still throws at its end, once every write it started has settled.
     const failed = new Map<string, unknown>();
@@ -998,16 +1174,26 @@ export class RouteReadModelPublisher {
   }
 
   private async publishOne({ key, id }: { key: string; id: number }, out: RouteReadModelFlush): Promise<void> {
+    if (key.startsWith(DELEGATION_WORK_PREFIX)) {
+      this.sql.exec(delegatedPeerKeys, key.slice(DELEGATION_WORK_PREFIX.length));
+      this.sql.exec('DELETE FROM route_read_model_outbox WHERE key = ? AND id <= ?', key, id);
+      return;
+    }
     let value: Entry | null;
+    let read = true;
     try {
-      value = computeRouteReadModelEntry(this.sql, key);
+      value = computeRouteReadModelEntry(this.sql, key, this.rules);
     } catch (err) {
       // A directory row the read cannot parse: the router's own read throws on it too. Absent is
       // the safe entry — the router then asks the directory, as it does today.
       console.error(`route read model: ${key} could not be read; publishing it as absent`, err);
       value = null;
+      read = false;
       out.unreadable += 1;
     }
+    // A route the copy does not hold may be a cut-over tenant's whose copy is gone. An object that cannot
+    // be asked throws here, and the flush keeps the key for its retry rather than publish it as absent.
+    if (value === null && read) value = (await this.entryElsewhere(key)) ?? null;
     const outcome = await writeRouteReadModelEntry({ kv: this.kv, ledger: this.ledger }, key as RouteReadModelKey, value);
     out[outcome] += 1;
     // Only up to the row this publish read: a change landed meanwhile keeps its own row.
@@ -1034,10 +1220,21 @@ export class RouteReadModelPublisher {
         const key = source === 'p' ? k : `${source}:${k}`;
         checked += 1;
         let value: Entry | null;
+        let read = true;
         try {
-          value = computeRouteReadModelEntry(this.sql, key);
+          value = computeRouteReadModelEntry(this.sql, key, this.rules);
         } catch {
           value = null; // the flush publishes an unreadable key as absent, so compare it as that
+          read = false;
+        }
+        if (value === null && read) {
+          // As the flush reads it: a route the copy does not hold, from its cut-over tenant's object. One
+          // that could not be asked tells nothing, and queuing the key would unpublish a live route.
+          try {
+            value = (await this.entryElsewhere(key)) ?? null;
+          } catch {
+            continue;
+          }
         }
         if (await routeReadModelEntryDiffers(this.ledger, key as RouteReadModelKey, value)) {
           this.sql.exec('INSERT INTO route_read_model_outbox (key) VALUES (?)', key);

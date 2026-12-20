@@ -72,6 +72,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   createOrg: after('id', 'tenantId'),
   addMember: after('orgId', 'principal', 'expiresAt'),
   removeMember: both(['principal', 'orgId'], []),
+  // K-82: a person's roles as a scope decided them, and that scope event's id.
+  copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked'),
   // Kill switches and their restores: module, vertical and permission keys.
@@ -81,7 +83,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   reassertPeerSwitch: after(...SWITCH_PEER, 'inUnit'),
   restoreToPeer: after(...SWITCH_PEER),
   revokeFromPeer: after(...SWITCH_PEER),
-  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts'),
+  setPeerBinding: after(...PHASE, 'vertical', 'targetScopeId', 'previousScopeId', 'contracts', 'people'),
   // D-83: an environment's app and its preview's scope; never its name, which a person typed.
   defineEnvironment: after('vertical', 'scopeId'),
   removeEnvironment: both(['vertical', 'scopeId'], []),
@@ -132,6 +134,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   ),
   markScopeProvisioned: after('versionId', 'retirementsFinished', 'boundShapes'),
   markScopeStoresFenced: both(['storesFencedAt'], ['storesFenced']),
+  issueProjectClone: after('projectId', 'phase', 'operationId'),
   markScopeCopy: after('outcome'),
   clearScopeCopyMark: after('outcome'),
   backfillScopeCopy: both(['erasureEpoch'], ['scriptRef', 'fromLogId']),
@@ -148,6 +151,9 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   provisionBlobStore: after('binding', 'kind', 'ref'),
   moveImportCursor: after(...PHASE, 'replayId', 'mode', 'from', 'source', 'cursor', 'previous', 'archived'),
   redriveDelivery: after('intentId', 'eventId', 'executorId', 'moved'),
+  requestScopeFacetMove: after('outcome', 'class'),
+  withdrawScopeFacetMove: after('outcome', 'class'),
+  rollBackScopeFacet: after('outcome', 'class'),
   resendBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   discardBrokerDeadLetter: after('messageId', 'receiver', 'moved'),
   resumeBrokerReceiver: after('receiver', 'moved'),
@@ -205,6 +211,7 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   uploadOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   approveOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
   revokeOutsideConnectorRelease: after(...OUTSIDE_RELEASE),
+  selectOutsideConnectorRelease: both(['digest'], ['id', 'provider', 'digest', 'approvalId']),
   uploadStoreKindRelease: NONE,
   rollOutStoreKind: NONE,
   rollBackStoreKind: NONE,
@@ -214,10 +221,12 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   redrainEvents: after('intent', 'drainedBefore', 'delegated', 'redrained'),
   drainAccessLog: after('drained', 'upToId', 'drainedAt'),
   pruneAccessLog: after('pruned'),
-  setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing'),
+  setDirectoryLakeCapture: after('enabled', 'disabled', 'capturing', 'archive'),
   drainDirectoryOutbox: after('acked', 'upToSeq', 'ref'),
   backfillDirectoryLake: after('dataset', 'after', 'next', 'done'),
+  backfillAdminArchive: after('after', 'next', 'done', 'archive.since', 'archive.until'),
   pruneDirectoryLake: after('dataset', 'pruned', 'before'),
+  shredAdminArchive: after('owner', 'keyDestroyed', 'tombstoned'),
   restoreDirectory: after('capturedAt', 'tables', 'paged', 'stagedPages'),
   // Erasure and access (K-37): the subject's id is the pseudonymous key the witness exists to keep.
   // Never the case reference staff typed.
@@ -267,6 +276,10 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
     'rule.id', 'rule.tenantId', 'rule.kind', 'rule.operation', 'rule.code', 'rule.expiresAt', 'rule.createdBy', 'rule.createdAt', 'suppressed',
   ),
   revokeFindingRule: both(['id', 'expiresAt'], ['id', 'expiresAt']),
+  // D-92 Q3: support grants and the reads under them. Ids, the app's slug and times; never the reason.
+  giveSupportGrant: after('id', 'tenantId', 'vertical', 'granteeTenantId', 'readsFrom', 'expiresAt', 'grantedBy', 'grantedAt'),
+  revokeSupportGrant: both(['id', 'revokedAt', 'expiresAt'], ['id', 'revokedAt']),
+  readUnderSupportGrant: after('grantId', 'granteeTenantId', 'traceId', 'at'),
   setMarkup: after('id', 'tenantId', 'dimension', 'kind', 'effectiveFrom', 'percent', 'setAt', 'setBy'),
 };
 
@@ -288,12 +301,15 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // How long the question was and how many turns; its words are in no row to begin with.
+  assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,
   auditedOperations: FILTER,
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
   brokerQueue: FILTER,
   contractBindingTargets: FILTER,
+  fleetEntitlements: FILTER,
   contractBindingsTo: FILTER,
   deadLetters: FILTER,
   directoryLakeBackfill: FILTER,
@@ -335,6 +351,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listEnvironments: FILTER,
   listFindingRules: FILTER,
   listFindings: FILTER,
+  listSupportGrants: FILTER,
   listHostnames: FILTER,
   listIdentityLinks: FILTER,
   listIdentityMemberships: FILTER,
@@ -381,6 +398,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
+  // K-70: a release is named by the digest of its bytes, which is no one's data.
+  outsideConnectorReleases: [...FILTER, 'digest', 'decided'],
   peerBinding: FILTER,
   peerBindings: FILTER,
   peerGrantsStatus: FILTER,
@@ -401,17 +420,27 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   scopeDatabaseSize: FILTER,
   scopeMigrationBookmarks: FILTER,
   scopeStoreSizes: FILTER,
+  // K-70: counts only (owners, rows); the lake keeps the receipt's method, actor and count.
+  sealAdminArchive: FILTER,
   sealSubjectPayloads: FILTER,
   // #3464: its params are verdicts; the lake keeps the receipt's method, actor and count alone.
   secretBoxCanaryPreflight: FILTER,
+  // K-70: the owner (`tenant:<id>` or `platform`) is a pseudonymous id, kept as `shredSubject` keeps its subject.
+  shredAdminArchive: ['owner'],
   shredSubject: FILTER,
+  // K-70: a registration digest names a configuration, no one's data.
+  storeDriverAttestation: [...FILTER, 'registrationDigest'],
   storeDriverApprovals: FILTER,
   storeDriverDeclarations: FILTER,
+  storeDriverGoodRollout: FILTER,
   storeDriverRebuild: FILTER,
   storeDriverRevokeWalk: FILTER,
   storeDriverRolloutPending: FILTER,
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
+  studioAdmission: FILTER,
+  // K-70: a receipt's admin id names a row of the admin log, no one's data.
+  passReceiptPrior: [...FILTER, 'receiptAdminId'],
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,
@@ -424,4 +453,6 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   versionMigrationsExtracted: FILTER,
   verticalScopeStores: FILTER,
   verticalServing: FILTER,
+  wireDownChannel: FILTER,
+  wireWalkPasses: FILTER,
 };

@@ -12,6 +12,9 @@ import { endingOnUnauthorized } from './feed.js';
 import { feeds } from './live.js';
 
 export { ApiError };
+export { reads } from './api.generated.js';
+// What keeps a page current (#4361 row 8): a page names its reads with `useLive`, and writes with `act`.
+export { act, useLive } from '@substrat-run/app-client/react';
 export type {
   AgentProfile,
   AiTurn,

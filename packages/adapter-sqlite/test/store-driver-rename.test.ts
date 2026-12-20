@@ -42,6 +42,8 @@ async function legacyDirectory(): Promise<string> {
     db.exec('DROP TABLE store_driver_rollout_walks');
     // D-65's approval and revoke-walk tables also came later.
     db.exec('DROP TABLE store_driver_revoke_walks; DROP TABLE store_driver_approvals');
+    // K-70's deploy records (attestations, good rollouts) came later too.
+    db.exec('DROP TABLE store_driver_attestations; DROP TABLE store_driver_good_rollouts');
     db.prepare(
       'INSERT INTO store_kind_releases (kind, sha256, source_commit, uploaded_by, uploaded_at) VALUES (?, ?, ?, ?, ?)',
     ).run('graph', SHA, 'b'.repeat(40), staff, '2026-10-15T00:00:00.000Z');

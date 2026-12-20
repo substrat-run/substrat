@@ -1,5 +1,67 @@
 # @substrat-run/portal-starter
 
+## 0.1.79
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.30
+
+## 0.1.78
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.29
+
+## 0.1.77
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.28
+
+## 0.1.76
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.27
+
+## 0.1.75
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.26
+
+## 0.1.74
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.25
+
+## 0.1.73
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.24
+
+## 0.1.72
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.23
+
+## 0.1.71
+
+### Patch Changes
+
+- @substrat-run/elements@0.11.22
+
+## 0.1.70
+
+### Patch Changes
+
+- Updated dependencies [4f0820d]
+  - @substrat-run/app-client@0.2.1
+  - @substrat-run/elements@0.11.21
+
 ## 0.1.69
 
 ### Patch Changes

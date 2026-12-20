@@ -24,6 +24,7 @@
  * without one, and is recorded with the acknowledgements.
  */
 import {
+  connectorNote,
   delegationNote,
   offerNote,
   scopeTypeNote,
@@ -54,10 +55,25 @@ import {
   type PromoteResult,
   type PromoteReviewBinding,
 } from '@substrat-run/control-plane-client';
+import type { AckFlag } from './promote-review.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
-import { failureMessage, readRefused } from './problem.js';
+import { failureMessage, readProblem, readRefused } from './problem.js';
+
+// A tool reads the review as data itself. Do not fetch a second, possibly different
+// review just to render the terminal explanation first.
+export class PromotionWaiting extends Error {
+  constructor(
+    message: string,
+    readonly needs: AckFlag[],
+    readonly exportBreaks?: ExportBreaks | null,
+    readonly exportBreakCounts?: { eventTypes: number; apps: number },
+  ) {
+    super(message);
+  }
+}
 
 export interface PromoteOptions {
+  structuredReview?: boolean;
   controlPlaneUrl: string;
   header: Record<string, string>;
   slug: string;
@@ -116,7 +132,9 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
               ...(opts.earlierMajorEndsAt ? { earlierMajorEndsAt: opts.earlierMajorEndsAt } : {}),
               ...(opts.earlierMajor !== undefined ? { earlierMajor: opts.earlierMajor } : {}),
             }
-          : undefined),
+          : undefined).catch(async (e: unknown) => {
+            throw e instanceof ControlPlaneError && answerLost(e) ? new Error(await lostAnswer(opts, e), { cause: e.cause ?? e }) : e;
+          }),
       (e) => e,
     );
   } catch (e) {
@@ -126,7 +144,7 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
     // checkpoints answer 4xx with the digests that need acknowledging (#971) — and, since
     // #1677, with the two diffs those digests stand for, so `--ack-*` is an informed answer.
     // An export-break refusal (#1705 PR 3) carries its own listing of the apps it breaks.
-    let parsed: { exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
+    let parsed: { entitlementRename?: unknown; exportBreaks?: ExportBreaks | null; exportBreaksUnavailable?: string } = {};
     try {
       parsed = JSON.parse(body) as typeof parsed;
     } catch {
@@ -138,20 +156,55 @@ export async function promote(opts: PromoteOptions): Promise<PromoteResult> {
         ? `\n  (${parsed.exportBreaksUnavailable}; re-run with --ack-export-break to promote anyway)`
         : '';
     const message = failureMessage('promote failed', e.status, body);
+    const needsReview = message.includes(NEEDS_ACK) || promoteReviewReasonIn(parsed) !== undefined;
+    const refused = {
+      permission: message.includes('changes the permission surface'),
+      migration: message.includes('changes migrations'),
+    };
+    if (opts.structuredReview && e.status >= 400 && e.status < 500) {
+      const needs: AckFlag[] = [];
+      if (needsReview && refused.permission) needs.push('--ack-permissions');
+      if (needsReview && refused.migration) needs.push('--ack-migrations');
+      // If the host discovers a break during binding, the post-serve 409 has
+      // only the bind gate's counts. No structured list or reason accompanies it.
+      const stranded = e.status === 409 && message.includes('promoted and served, but an app still on its own version') &&
+        message.includes('Promote again with the export-break acknowledgement');
+      const counts = stranded && !listing
+        ? /(\d+) exported event type\(s\) that (\d+) installed app\(s\)/.exec(message)
+        : null;
+      if (listing || stranded) needs.push('--ack-export-break');
+      if (parsed.entitlementRename) needs.push('--ack-entitlement-change');
+      if (isPrePromoteCopyRefusal(body)) needs.push('--without-copy');
+      if (needsReview || needs.length) {
+        throw new PromotionWaiting(message, needs, parsed.exportBreaks,
+          counts ? { eventTypes: Number(counts[1]), apps: Number(counts[2]) } : undefined);
+      }
+    }
     if (isPrePromoteCopyRefusal(body)) {
-      throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand(opts)}`);
+      let acknowledge = opts.acknowledge;
+      if (!acknowledge?.review) {
+        let binding: PromoteReviewBinding | undefined;
+        try {
+          const channels = await walkAll((page) => client.listChannels(opts.slug, page));
+          const base = channels.find((ch) => ch.channel === opts.channel)?.versionId ?? null;
+          binding = (await client.getVersionMigrations(opts.slug, opts.versionId, base)).review;
+        } catch {
+          // A waiver command without its binding would be refused.
+        }
+        if (!binding) throw new Error(`${message}\nThe current review could not be read. Retry the promotion with a copy.`);
+        // Prod may have moved after the refusal. Only the waiver answers this new
+        // binding. Let the gate ask again for any changes the person has not reviewed.
+        acknowledge = { review: binding };
+      }
+      throw new Error(`${message}\n\nto release it without a copy:\n  ${withoutCopyCommand({ ...opts, acknowledge })}`);
     }
     // A review that moved under the acknowledgement, or an acknowledgement sent with none
     // (#2333), is answered like a digest refusal: by the diffs as they stand now, and their token.
-    const review = promoteReviewReasonIn(parsed);
-    if (!message.includes(NEEDS_ACK) && review === undefined) {
+    if (!needsReview) {
       // An export break alone waits on a person too; anything else is a failure, said as it is.
       throw new Error(listing ? `${message}${listing}\n\n${waitingLine(opts.slug)}` : message);
     }
-    const lines = await explainRefusal(opts, {
-      permission: message.includes('changes the permission surface'),
-      migration: message.includes('changes migrations'),
-    });
+    const lines = await explainRefusal(opts, refused);
     throw new Error(`${message}${listing}\n\n${lines.join('\n')}\n\n${waitingLine(opts.slug)}`);
   }
 }
@@ -178,6 +231,41 @@ export function safetyCopyLines(result: Pick<PromoteResult, 'safetyCopies'>): st
       ? `  copied install ${copy.scopeId} before the release: backup ${copy.capturedAt}, ${until}`
       : `  copied install ${copy.scopeId} before the release: snapshot ${copy.snapshotScopeId}, ${until}`;
   });
+}
+
+/**
+ * A promote nobody answered: the connection went, or what came back is not the control plane's own
+ * (a killed request). Its own answer is a problem document, which has a title even when it names no
+ * code (`about:blank`, as its 502s are), and says what to do next itself.
+ */
+const answerLost = (e: ControlPlaneError): boolean => {
+  if (e.status === 0) return true;
+  const { code, title } = readProblem(e.body ?? '');
+  return e.status >= 500 && code === undefined && title === undefined;
+};
+
+/**
+ * What to say of a promote whose answer was lost (K-79). It may have died while it copied the data,
+ * with nothing released, or after the release. So prod is read, and only what it says is said. The
+ * likeliest cause of the first is an app too large to copy in one request, which no refusal names.
+ */
+async function lostAnswer(opts: PromoteOptions, e: ControlPlaneError): Promise<string> {
+  const cause = e.cause instanceof Error ? e.cause.message : e.message;
+  const lost = e.status === 0 ? `promote: no answer from the control plane (${cause})` : failureMessage('promote failed', e.status, e.body ?? '');
+  // K-65: a release into an earlier major never moves the channel, so the channel cannot answer for it.
+  if (opts.earlierMajor !== undefined) {
+    return `${lost}\nwhether this version was released into major ${opts.earlierMajor} is not known: such a release leaves ${opts.channel} as it is, so ${opts.channel} does not show it.`;
+  }
+  const check = `substrat versions ${idOf(opts.slug)}`;
+  const channels = await walkAll((page) => planeFor(opts.controlPlaneUrl, opts.header).listChannels(opts.slug, page)).catch(() => null);
+  const now = channels?.find((c) => c.channel === opts.channel);
+  const pointer = channels === null
+    ? `${opts.channel} could not be read.`
+    : `${opts.channel} names ${now ? idOf(now.versionId) : 'no version'}.`;
+  const serving = now?.servingVersionId && now.servingVersionId !== now.versionId
+    ? ` Currently serving ${idOf(now.servingVersionId)}.`
+    : '';
+  return `${lost}\nThe outcome of this request is unknown. ${pointer}${serving}\nCheck again with:\n  ${check}`;
 }
 
 /**
@@ -300,6 +388,7 @@ export function formatRegistryDiff(from: PermissionRegistry | null, to: Permissi
     ...diff.offerChanges.map((c) => reviewLine(`${c.isGone ? '-' : c.isNew ? '+' : '~'} offer ${offerNote(c)}`)),
     // #2993 part 4: the declared scope types, one line per type that moved.
     ...diff.scopeTypeChanges.map((t) => `${t.isGone ? '-' : t.isNew ? '+' : '~'} ${scopeTypeNote(t)}`),
+    ...diff.connectorChanges.map((c) => `${c.isGone ? '-' : c.isNew ? '+' : '~'} connector ${connectorNote(c)}`),
   ];
   const unitemised = unitemisedRegistryChanges(from, to, diff);
   if (unitemised.length > 0) {

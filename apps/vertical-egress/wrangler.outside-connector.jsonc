@@ -1,0 +1,42 @@
+{
+	// The relay in front of an outside connector's release (#2614, docs/rfc/outside-connectors.md §4, Q1):
+	// the outbound worker of the outside connectors' own dispatch namespace, a worker of its own beside
+	// `substrat-vertical-egress` and never in its place (src/outside-connector-egress.ts says what it lets out).
+	// The control plane names it in its `OUTSIDE_CONNECTORS` binding's `outbound`, with the
+	// `OUTSIDE_CONNECTOR` parameter, so deploy this before the control plane.
+	//
+	// Deployed to TEST only (`cf:deploy:outside-connector-relay:test`, owner decision 2026-12-17). The top
+	// level below is the shape production would take; no script deploys it, and production binds no
+	// outside-connector namespace.
+	"name": "substrat-outside-connector-egress",
+	"main": "src/outside-connector-egress.ts",
+	"compatibility_date": "2025-01-01",
+
+	// CREDENTIALS: the control plane's `CredentialResolverCalls`, whose outside-connector caller answers a
+	// credential for the one connection the control plane named on the call, while it still selects that
+	// release. The script never holds it. Deploy the control plane first: the entrypoint must exist.
+	"services": [{ "binding": "CREDENTIALS", "service": "substrat-control-plane", "entrypoint": "CredentialResolverCalls" }],
+
+	// The platform's own domains, comma-separated, to which a release may never send: the routed apps'
+	// and the console's. None named would refuse every request.
+	"vars": { "PLATFORM_BASE_DOMAINS": "substrat.run,substrat.net" },
+
+	// One datapoint per decision, verdicts prefixed `outside-`, so they read apart from a vertical's egress.
+	"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress" }],
+
+	// Reached only as the namespace's outbound worker, never addressed directly.
+	"workers_dev": false,
+
+	// Invocation logs off, as the vertical egress: the runtime's record of a request carries its headers.
+	"observability": { "enabled": true, "logs": { "invocation_logs": false } },
+
+	"env": {
+		"test": {
+			"services": [{ "binding": "CREDENTIALS", "service": "substrat-control-plane-test", "entrypoint": "CredentialResolverCalls" }], // differs
+			"vars": { "PLATFORM_BASE_DOMAINS": "substrat.run,substrat.net" },
+			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
+			"workers_dev": false,
+			"observability": { "enabled": true, "logs": { "invocation_logs": false } }
+		}
+	}
+}

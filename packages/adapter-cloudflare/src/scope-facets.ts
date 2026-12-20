@@ -209,8 +209,6 @@ export interface ScopePlatformSwitches {
   readonly cadenceDue?: string;
   /** `SUBSTRAT_PASS_RECORDS` (D-85). */
   readonly passRecords?: string;
-  /** `SUBSTRAT_PROCESS_RESUME` (process v1). */
-  readonly processResume?: string;
   /** `SUBSTRAT_INTENT_CAPS` (B18). */
   readonly intentCaps?: string;
   /** #4361 row 9: `SUBSTRAT_READ_SIGNALS=on`, signals for reads, whose sockets the supervisor holds. */
@@ -342,10 +340,10 @@ export const SCOPE_RPC_METHODS = [
   'importPushed', 'markEventsDrained', 'pruneDrainedEvents', 'redrainEvents', 'redrainCount', 'facetEvents',
   'entityHistory', 'eventCause', 'eventEffects', 'invocationEvents', 'deadLetters', 'lifecycleFlow',
   'operationSeries', 'migrationBookmarks', 'rewindToBookmark', 'listConnectionGrants', 'writeTuple',
-  'writeTupleAndAuditIntent', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
+  'writeTupleAndAuditIntent', 'writeRoleTupleUnlessRemoved', 'seatTuple', 'seatTuples', 'seatTuplesFor', 'applyContractBindingsFor', 'grantEntityShape',
   'grantEntityShapeAndAuditIntent', 'grantEntityShapeOnce', 'grantEntityShapeUnheld',
   'topUpEntityGrantShapes', 'hasEffectiveRoleGrantFor', 'revokeTuple', 'revokeTupleAndAuditIntent', 'invoke', 'invokeApprovedProcess', 'invokeReadOnly', 'readTogether',
-  'applyDeliveryMode', 'deliveryWitness', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
+  'applyDeliveryMode', 'intentDeliveryState', 'eventLakeState', 'attachmentAdd',
   'attachmentAddReply', 'attachmentList', 'attachmentRedeemUploadLinkReply', 'orphanAttachmentsReply',
   'orphanSweepLicenceReply', 'sweepFenceFacts', 'uploadLinkInspectReply', 'downloadLinkResolveReply',
   'storeProofRedeemReply', 'storeProofConfirmReply', 'attachmentListReply', 'attachmentAuthorize', 'attachmentAuthorizeReply',
@@ -359,7 +357,7 @@ export const SCOPE_RPC_METHODS = [
   'importCursorMove', 'switchPeer', 'peerDoorState', 'peerCovers', 'canAssignFor',
   'assignScopeRoleBoundedFor', 'scopeRoleHoldersFor', 'changeScopeRoleBoundedFor', 'reservedRoleRefusalFor',
   'reservedRoleRefusalHere', 'reservedGrantRefusalFor', 'reservedShapeRefusalFor', 'roleStateHere',
-  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'systemGrantsStatus', 'rewindProbe',
+  'reservationHere', 'reservedAmong', 'revokeScopeRolesBoundedFor', 'applyScopeMembershipFor', 'scopeMembershipStateFor', 'systemGrantsStatus', 'rewindProbe',
   'switchHoldToken', 'switchHoldOn', 'switchHoldClaim', 'switchHoldJoin', 'switchHoldYoungestMs',
   'switchHoldArm', 'switchHoldDrop', 'switchHoldsAll', 'switchHoldClaims', 'switchHoldRelease',
   'principalHoldings', 'peerGrantsStatus', 'exchangeCapability', 'exchangeBecomeLinkById',
@@ -367,22 +365,22 @@ export const SCOPE_RPC_METHODS = [
   'becomeLinkStatesFor', 'revokeBecomeCapabilityFor', 'mintBecomeCapability',
   'mintBecomeCapabilityAndAuditIntent', 'revokeCapabilityAsPlatform', 'listCapabilities', 'runPurgeSweep',
   'dueScheduleGate', 'scheduleLastRun', 'freshnessProbe', 'freshnessByAlarm', 'recordScheduleRun', 'jobRunStartOrJoin',
-  'jobRunById', 'processRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
-  'jobRunMiss', 'processStepCheck', 'processResumeHere', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
+  'jobRunById', 'processRunStatus', 'appProcessRunStatus', 'jobRunInsert', 'jobRunsDue', 'jobRunsDueKeys', 'jobRunList', 'jobRunPatch', 'jobRunClaim',
+  'jobRunMiss', 'processStepCheck', 'jobRunBegin', 'jobStepBegin', 'jobStepRow', 'jobStepRecord', 'jobCommitPass',
   'jobPassOpen', 'jobPassList', 'jobPassEgress', 'fixScopeTypeReply', 'fixScopeParentReply', 'scopeTypeHere', 'pendingExecutorDeliveries', 'isCopy',
   'isCleanRoomCopy', 'lifecycle', 'setLifecycle', 'markCopy', 'claimWireNonce', 'clearCopyMark',
   'pendingExecutorEvents', 'recordExecutorAttempt', 'executorAttempts', 'pendingPlatformRequests', 'pendingPlatformRequestPage', 'pendingPlatformRequestById',
   'platformRequestHistory', 'settlePlatformRequest', 'settlePlatformRequestWithEvent',
   'routeExecutorEventToPlatform', 'retryPlatformRequest', 'retryExecutorDelivery', 'enqueueSweepRuns',
-  'executorDeadLetters', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
+  'executorDeadLetters', 'executorOwed', 'introspectTables', 'introspectTable', 'introspectTableReply', 'introspectQuery',
   'introspectQueryReply', 'listDenials', 'listRefusals', 'summarizeDenials', 'exportDump', 'exportDumpPage',
   'estimateDump', 'exportDumpChanges', 'endDumpCapture', 'exportDumpStamped', 'importDump',
   'importDumpChecked', 'importDumpJudged', 'importDumpProjected', 'commitStagedDumpJudged', 'stageDumpPage',
   'stageDumpChanges', 'commitStagedDumpChecked', 'discardStagedDump', 'keptCopy', 'releaseKeptCopy',
   'discardKeptCopy', 'loadMarker', 'wipeCarried', 'destroyStorage', 'redactSubject', 'readSubject',
   'setPermissionSource', 'applyProjectionReply', 'applyJudgedProjectionReply', 'applyProjection',
-  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
-  'facetMoveState', 'claimScopeTransition', 'releaseScopeTransition',
+  'resolveProjectedIdentity', 'moveCheck', 'scopeWorkState', 'takeScopeWorkState', 'scopeClassHere', 'serveCall', 'serveSigned', 'setScopeClassHere', 'beginSupervisedHere', 'requestFacetMove',
+  'facetMoveState', 'withdrawFacetMove', 'claimScopeTransition', 'releaseScopeTransition',
 ] as const;
 
 export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
@@ -400,6 +398,8 @@ export type ScopeRpcMethod = (typeof SCOPE_RPC_METHODS)[number];
 export const SCOPE_CALL_TENANT_ARG = {
   admission: 0,
   applyContractBindingsFor: 0,
+  applyScopeMembershipFor: 0,
+  scopeMembershipStateFor: 0,
   applyDeliveryMode: 0,
   assignScopeRoleBoundedFor: 0,
   attachmentAdd: 2,
@@ -437,6 +437,7 @@ export const SCOPE_CALL_TENANT_ARG = {
   peerCovers: 0,
   principalHoldings: 1,
   processRunStatus: 1,
+  appProcessRunStatus: 2,
   processStepCheck: 1,
   readTogether: 1,
   reservedRoleRefusalFor: 0,

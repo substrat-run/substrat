@@ -58,20 +58,26 @@ export {
   checksAgree,
   classMoveTarget,
   FacetMoveError,
+  FacetMovePaused,
+  FACET_MOVE_WAKE_BUDGET_MS,
   SCOPE_FACET_MOVE_SWITCH,
   SCOPE_SUPERVISED_BINDING,
   type CopyAndSealAnswer,
   type CopyAndSealInput,
   type FacetMoveCheck,
+  type FacetMoveCopyProgress,
   type FacetMoveRegistration,
+  type FacetMoveWakeOptions,
   type FacetMoveSide,
   type ScopeClass,
   type ScopeClassRecord,
 } from './scope-facet-move.js';
-// Track B (#3466): the delivery broker as a facet behind its supervisor, switched — nothing exports
-// them from a deployed script, and the uploader supplies the broker as an object.
+// Track B (#3466): the delivery broker as a facet behind its supervisor, switched — an upload carries
+// the facet only behind the control plane's `SCOPE_FACETS`, and the platform's supplied broker forwards
+// to the supervisor a generated entry registers (`registerSupervisedDeliveryBroker`).
 export {
   defineDeliveryBrokerSupervisorDO,
+  registerSupervisedDeliveryBroker,
   brokerFacetEntrySource,
   brokerFacetCodeFrom,
   BROKER_FACET_EXPORT,
@@ -100,12 +106,18 @@ export {
   type BrokerScopeRead,
   type BrokerSupervisedReply,
 } from './broker-facet-seam.js';
-// #3466: the signed identity a supervisor checks before it takes a relayed message or a peer call,
-// each off by default.
+// #3466: the signed identity a supervisor checks before it takes a relayed message, a peer call or
+// one of the control plane's own calls, each off by default.
 export {
   admitSignedPeer,
+  admitSignedPlatform,
   admitSignedRelay,
+  PLATFORM_HELD_SCOPE_METHODS,
+  PLATFORM_SIGNED_SCOPE_CALLS,
+  type PlatformCallServes,
   SIGNED_PEER_PATH,
+  supervisorPlatformKeys,
+  type SupervisorPlatformVerdict,
   type PeerCallAsked,
   type SignedPeerCall,
   type SupervisorPeerVerdict,
@@ -128,6 +140,45 @@ export {
   type FacetEgressEnv,
   type FacetEgressProps,
 } from './facet-egress.js';
+// 25d, alternative A (scope-facets.md §9): the platform's side of an app's routes in a loaded isolate.
+// The generated entry calls it under `supervisor.routesFacet`. The routes side (`liveReadsThrough`) is the
+// `./routes-facet` subpath.
+export {
+  defineRoutesDoor,
+  defineRoutesLiveDoor,
+  RoutesDoorEntrypoint,
+  RoutesLiveDoorEntrypoint,
+  loadRoutesFacet,
+  loadRoutesFacetHooks,
+  registerRoutesDoor,
+  localRoutesFacet,
+  routesFacetCodeFrom,
+  routesFacetHooksFrom,
+  ROUTES_FACET_VAR,
+  routesFacetId,
+  routesScopeTarget,
+  ROUTES_FACET_DOOR_BINDING,
+  ROUTES_FACET_LIVE_BINDING,
+  type RoutesDoorCallsLike,
+  type LocalRoutesFacet,
+  type LocalRoutesFacetOptions,
+  type RoutesDoorProps,
+  type RoutesScopeCallsLike,
+  type RoutesFacetCode,
+  type RoutesFacetPin,
+  type RoutesLiveProps,
+} from './routes-facet.js';
+export {
+  defineRoutesHooks,
+  liveReadsThrough,
+  ROUTES_FACET_HOOKS_ENTRYPOINT,
+  RoutesHooksEntrypoint,
+  ROUTES_LIVE_ASK_HEADER,
+  routesLiveAsk,
+  type RoutesHooksLike,
+  type RoutesLiveAsk,
+  type RoutesLiveHandle,
+} from './routes-live.js';
 export type { DirectoryInventory } from './control-plane-do.js';
 // K-68 (directory split), step 3a: the registry and the per-tenant directory object, empty of traffic.
 export {
@@ -173,9 +224,6 @@ export {
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
-  scopeCopyOwnerTenants,
-  scopeCopyProbeOf,
-  scopeCopySelectorSeen,
   tenantDueWorkName,
   type ReconcileOwnerEnv,
   type ScopeCopyOwnerEnv,
@@ -246,7 +294,6 @@ export {
   type DeliveryBrokerRelayRpc,
   type DeliveryBrokerRpc,
   type DeliveryBrokerSubscription,
-  type DeliveryComparisonOptions,
 } from './delivery-broker-do.js';
 export { DELIVERY_HANDOFF_KEY, DELIVERY_MODE_KEY, type DeliveryModeState, type HandoffState } from './delivery-handoff.js';
 // A5 (#3471): the broker the platform supplies to a pushed vertical, and what it reads.
@@ -310,3 +357,5 @@ export {
   connectorCallDataPoint,
 } from './connector-calls.js';
 export type { AnalyticsEngineDatasetLike } from './connector-calls.js';
+
+export { signV4 } from './directory-object-export.js';

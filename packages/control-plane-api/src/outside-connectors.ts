@@ -8,46 +8,61 @@
  * `outside-connectors/<provider>/<digest>`, and every read of them hashes them again; bytes that are
  * not the ones named are refused, never served.
  *
- * The admin log is the record, as it is for a version's admission (#3612): an upload, an approval and
- * a revoke are each one row naming the provider and the digest, and a release's live approval is the
- * newest approval or revoke row naming it, read on every ask with nothing cached. A log that cannot
- * be read refuses (503) and never reads as approved. Only a person's staff sign-in writes either
- * (the routes in `api.ts`), and the approval records the isolation review beside the reason.
+ * An upload, an approval and a revoke are each one admin row naming the provider and the digest, and
+ * the release's own record (`HostAdmin.outsideConnectorReleases`, K-70) is caught up from each in the
+ * unit that writes it: its newest upload row and its newest approval or revoke row. A release's live
+ * approval is that newest decision when it is an approval, read on every ask with nothing cached, and
+ * never from the admin log, which may keep only a window. A record that cannot be read refuses (503)
+ * and never reads as approved. Only a person's staff sign-in writes either (the routes in `api.ts`),
+ * and the approval records the isolation review beside the reason.
  *
  * `admitOutsideConnectorRelease` is the check a selection or an invocation makes before it uses a
  * release, and `callOutsideConnector` is the invocation: one call of the connector worker protocol
  * (contracts' `outsideConnectorCallRequest`) to the release's entry, through a transport its caller
- * supplies. Nothing calls it in a deployment: no connection selects a release (RFC Q2), and where the
- * entry runs (Q1) is the transport's, not this file's.
+ * supplies. Nothing calls it in a deployment: where the entry runs (Q1) is the transport's, not this
+ * file's.
+ *
+ * A connection selects its release by digest and moves between approved ones explicitly
+ * (`selectOutsideConnectorRelease`, RFC §3, Q2). A normal revoke refuses while a connection holds the
+ * digest; an emergency one leaves such a connection refused at every use until it is moved.
  */
 import {
   connectorCallResponse,
   OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS,
   OUTSIDE_CONNECTOR_MANIFEST_MODULE,
   OUTSIDE_CONNECTOR_PROTOCOL_HEADER,
+  OUTSIDE_CONNECTOR_START_EXPIRED_STATUS,
+  OUTSIDE_CONNECTOR_START_LEASE_HEADER,
+  OUTSIDE_CONNECTOR_START_LEASE_MS,
+  OUTSIDE_CONNECTOR_START_REFUSED_HEADER,
+  type OutsideConnectorStart,
+  type OutsideConnectorStartAsk,
   OUTSIDE_CONNECTOR_PROTOCOL_MAJORS,
   OUTSIDE_CONNECTOR_RESPONSE_MAX_BYTES,
   outsideConnectorCallPath,
   outsideConnectorCallRequest,
   outsideConnectorResultOf,
+  type ConnectionId,
   type ConnectorCallResponse,
   type OutsideConnectorCallRequest,
   type OutsideConnectorRole,
-  OUTSIDE_CONNECTOR_RELEASE_ACTIONS,
   OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES,
   outsideConnectorManifest,
+  outsideConnectorProvider,
   outsideConnectorReleaseUpload,
+  SubstratError,
   substratError,
   type OutsideConnectorIsolationCondition,
+  type OutsideConnectorBindingOption,
   type OutsideConnectorManifest,
   type OutsideConnectorReleaseAudit,
   type PlatformActorId,
 } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
-import { ulid, type HostAdmin } from '@substrat-run/kernel';
+import { ulid, type HostAdmin, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord } from '@substrat-run/kernel';
 import { bundleDigestOf } from './bundle-digest.js';
+import type { OutsideConnectorReleaseOf } from './connection-relay.js';
 import { PLATFORM_MODULES } from './platform-entry.js';
-import { newestAdminRow } from './store-releases.js';
 
 /** Where a release's bytes are kept. The store-driver release bucket's interface satisfies it. */
 export interface OutsideConnectorReleaseBytes {
@@ -61,7 +76,10 @@ export const outsideConnectorReleaseKey = (provider: string, digest: string): st
 /** The JSON/base64 envelope around at most the release cap of module bytes. */
 export const OUTSIDE_CONNECTOR_RELEASE_REQUEST_MAX_BYTES = Math.ceil((OUTSIDE_CONNECTOR_RELEASE_MAX_BYTES * 4) / 3) + 1024 * 1024;
 
-/** How many approval and revoke rows a live-approval read walks, newest first, before it stops. */
+/**
+ * How many release records a provider's read takes, newest decision first: the current release is the
+ * newest admitted one among them, and the catalog lists the providers they name.
+ */
 export const OUTSIDE_CONNECTOR_APPROVAL_SCAN = 500;
 
 /** The `reason` on a refusal of a release no live approval names. */
@@ -163,14 +181,42 @@ const audit = (admin: HostAdmin): NonNullable<HostAdmin['recordOutsideConnectorR
   return admin.recordOutsideConnectorRelease.bind(admin);
 };
 
+/** Release records, from their own record (K-70). One that cannot be read refuses (503), never reads as none. */
+async function releaseRecords(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  filter: OutsideConnectorReleaseFilter,
+  unreadable: string,
+): Promise<OutsideConnectorReleaseRecord[]> {
+  if (!admin.outsideConnectorReleases) throw new ControlPlaneError(501, 'this control plane keeps no outside connector releases');
+  try {
+    return await admin.outsideConnectorReleases(actor, filter);
+  } catch {
+    throw new ControlPlaneError(503, unreadable);
+  }
+}
+
+/** A release's live approval, read off its record: its newest decision, when that is an approval. */
+function approvalOf(record: OutsideConnectorReleaseRecord | undefined): OutsideConnectorApproval | undefined {
+  const decision = record?.decision;
+  if (!decision || decision.entry.action !== 'approve') return undefined;
+  const approved = decision.entry;
+  return {
+    approvalId: approved.approvalId,
+    approvedBy: decision.actor,
+    approvedAt: decision.at,
+    isolationReview: approved.isolationReview,
+    unmet: OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.filter((c) => approved.isolationReview?.[c]?.met !== true),
+  };
+}
+
 /**
  * Store an uploaded release (RFC §2): inert until a person approves its digest. The provider in the
  * path must be the manifest's, and must not be one a compiled connector registers (409). The bytes
  * go first, then one upload row. Whether an upload is a repeat is decided by its ROW, not its bytes:
  * a retry after the row's write failed finds the bytes and still writes the row, so a release never
- * has bytes and no record of who uploaded it. An upload row naming the digest makes it a repeat,
- * which writes nothing; one older than the scan reads as none and writes a second row, which is
- * harmless. A log that cannot be read refuses (503).
+ * has bytes and no record of who uploaded it. A release whose record holds an upload is a repeat,
+ * which writes nothing. A record that cannot be read refuses (503).
  */
 export async function storeOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -191,17 +237,13 @@ export async function storeOutsideConnectorRelease(input: {
   const digest = await bundleDigestOf([...decoded.modules]);
   const key = outsideConnectorReleaseKey(input.provider, digest);
   const release: OutsideConnectorRelease = { ...decoded, provider: input.provider, digest };
-  const recorded = await newestAdminRow<true>({
-    admin: input.admin,
-    actor: input.actor,
-    action: OUTSIDE_CONNECTOR_RELEASE_ACTIONS.upload,
-    max: OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: `the uploads of outside connector '${input.provider}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as { provider?: unknown; digest?: unknown } | null;
-      return after?.provider === input.provider && after.digest === digest ? true : undefined;
-    },
-  });
+  const [found] = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, digest, limit: 1 },
+    `the uploads of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  const recorded = found?.upload != null;
   if (!(await input.bytes.get(key))) {
     await input.bytes.put(
       key,
@@ -243,41 +285,135 @@ export async function readOutsideConnectorRelease(input: {
 
 /**
  * The live approval of `(provider, digest)`: the newest approval or revoke row naming it, when that
- * row is an approval. Read on every ask, newest first, at most {@link OUTSIDE_CONNECTOR_APPROVAL_SCAN}
- * rows; an approval older than that reads as none, which refuses rather than admits. A log that
- * cannot be read is 503.
+ * row is an approval, read off the release's own record on every ask (K-70), so an approval stays
+ * live however long ago it was written. A record that cannot be read is 503.
  */
 export async function liveOutsideConnectorApproval(input: {
   admin: HostAdmin;
   actor: PlatformActorId;
   provider: string;
   digest: string;
+  /** Unused since K-70: one release's record is one row, with no log to scan. */
   scan?: number;
 }): Promise<OutsideConnectorApproval | undefined> {
-  type Found = { approval: OutsideConnectorApproval | null };
-  const found = await newestAdminRow<Found>({
-    admin: input.admin,
-    actor: input.actor,
-    action: [OUTSIDE_CONNECTOR_RELEASE_ACTIONS.approve, OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke],
-    max: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN,
-    unreadable: `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
-    match: (entry) => {
-      const after = entry.after as Partial<OutsideConnectorReleaseAudit> | null;
-      if (after?.provider !== input.provider || after.digest !== input.digest) return undefined;
-      if (entry.action === OUTSIDE_CONNECTOR_RELEASE_ACTIONS.revoke) return { approval: null };
-      const approved = after as OutsideConnectorReleaseAuditApproval;
-      return {
-        approval: {
-          approvalId: approved.approvalId,
-          approvedBy: entry.actor,
-          approvedAt: entry.at,
-          isolationReview: approved.isolationReview,
-          unmet: OUTSIDE_CONNECTOR_ISOLATION_CONDITIONS.filter((c) => approved.isolationReview?.[c]?.met !== true),
-        },
-      };
-    },
-  });
-  return found?.approval ?? undefined;
+  const [record] = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, digest: input.digest, limit: 1 },
+    `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  return approvalOf(record);
+}
+
+/**
+ * The release a new connection of `provider` runs (RFC §3, Q2): its newest live approval that records
+ * no isolation condition unmet, admitted on this read. Approving is the staff action that sets it, so a
+ * newer approval becomes the default for new connections and an existing connection stays where it is
+ * until it is moved. Undefined when no such approval is among the newest records read
+ * ({@link OUTSIDE_CONNECTOR_APPROVAL_SCAN}).
+ */
+export async function currentOutsideConnectorRelease(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  scan?: number;
+}): Promise<{ release: OutsideConnectorRelease; approval: OutsideConnectorApproval } | undefined> {
+  // A record's newest decision is its state: an approval is live, a revoke is not.
+  const records = await releaseRecords(
+    input.admin,
+    input.actor,
+    { provider: input.provider, decided: true, limit: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN },
+    `the approvals of outside connector '${input.provider}' could not be read; try again shortly`,
+  );
+  const digest = records.find((r) => approvalOf(r)?.unmet.length === 0)?.digest;
+  return digest === undefined ? undefined : admitOutsideConnectorRelease({ ...input, digest });
+}
+
+/**
+ * #2614 (RFC §3): the release an outside provider's connection is held to at every door into the
+ * upsert relay (the tenant's, a consent round's, a vertical's own relay): the one `digest` names,
+ * admitted, or the provider's current release. A provider `compiled` names, a provider no outside
+ * connector may be, or one with no admitted release, is no outside connector here, and is connected
+ * as before. One function, so no door holds a connection to the caller's grants by leaving it out.
+ */
+export function outsideConnectorReleaseOf(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  compiled: (provider: string) => boolean;
+}): OutsideConnectorReleaseOf {
+  return async (provider, digest) => {
+    if (input.compiled(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+    try {
+      const admitted = digest
+        ? await admitOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider, digest })
+        : await currentOutsideConnectorRelease({ admin: input.admin, actor: input.actor, bytes: input.bytes, provider });
+      if (!admitted) return undefined;
+      return { digest: admitted.release.digest, approvalId: admitted.approval.approvalId, manifest: admitted.release.manifest };
+    } catch (e) {
+      // A refusal of the release (403, 404, 409) is the caller's answer. An unreadable admin log
+      // (503), or any other 5xx, is the platform's: it reaches the boundary as itself, to be retried.
+      if ((e instanceof SubstratError || e instanceof ControlPlaneError) && e.status < 500) {
+        return { refused: `the release '${provider}' would run cannot be used: ${e.message}` };
+      }
+      throw e;
+    }
+  };
+}
+
+/**
+ * The providers an approval names among the newest release records read, newest decision first: the
+ * outside connectors the catalog may list. Each is then read through {@link outsideConnectorCatalogEntry}, which leaves out
+ * one with no admitted release.
+ */
+export async function outsideConnectorProviders(input: { admin: HostAdmin; actor: PlatformActorId; scan?: number }): Promise<string[]> {
+  const records = await releaseRecords(
+    input.admin,
+    input.actor,
+    { decided: true, limit: input.scan ?? OUTSIDE_CONNECTOR_APPROVAL_SCAN },
+    'the approvals of outside connectors could not be read; try again shortly',
+  );
+  const providers = [...new Set(records.map((r) => r.provider))];
+  return providers;
+}
+
+/** One provider's entry in the catalog a connect form reads: what its current release asks for. */
+export interface OutsideConnectorCatalogEntry {
+  readonly provider: string;
+  readonly digest: string;
+  readonly packageName: string;
+  readonly packageVersion: string;
+  readonly roles: readonly string[];
+  readonly grants: readonly string[];
+  readonly outbound: readonly string[];
+  /** The credential's fields; a value is sent only to its hosts, added by the relay. */
+  readonly credentialFields: readonly { readonly name: string; readonly sentTo: readonly string[] }[];
+  /** The options a binding takes, as declared: what a bind form draws, and what the platform checks before the release sees them. */
+  readonly bindingOptions: readonly OutsideConnectorBindingOption[];
+}
+
+/** The catalog entry of `provider`, from its current release (RFC §3), or undefined when it has none. */
+export async function outsideConnectorCatalogEntry(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+}): Promise<OutsideConnectorCatalogEntry | undefined> {
+  const current = await currentOutsideConnectorRelease(input);
+  if (!current) return undefined;
+  const { manifest } = current.release;
+  return {
+    provider: input.provider,
+    digest: current.release.digest,
+    packageName: manifest.packageName,
+    packageVersion: manifest.packageVersion,
+    roles: manifest.roles,
+    grants: manifest.grants,
+    outbound: manifest.outbound,
+    credentialFields: manifest.credentialFields.map((f) => ({ name: f.name, sentTo: f.sentTo })),
+    bindingOptions: manifest.bindingOptions ?? [],
+  };
 }
 
 /**
@@ -314,9 +450,14 @@ export async function approveOutsideConnectorRelease(input: {
   return live;
 }
 
+/** The `reason` on a normal revoke refused because a live connection holds the release (RFC §3). */
+export const OUTSIDE_CONNECTOR_SELECTED_REASON = 'outside_connector_release_selected';
+
 /**
- * A person revokes a live approval (RFC §2, §3). No connection can select a release yet, so there
- * are no references to walk; `emergency` is recorded as given. Revoking what is not approved is 409.
+ * A person revokes a live approval (RFC §2, §3). A normal revoke is refused (409,
+ * {@link OUTSIDE_CONNECTOR_SELECTED_REASON}, naming them) while a live connection holds the digest, judged
+ * in the unit that writes the revoke. An emergency one is written whatever holds it, and each such
+ * connection is refused at every use until it is moved. Revoking what is not approved is 409.
  */
 export async function revokeOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -325,14 +466,71 @@ export async function revokeOutsideConnectorRelease(input: {
   digest: string;
   reason: string;
   emergency: boolean;
+  /** How the wait for earlier starts sleeps between reads. Tests shorten it. */
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<{ approvalId: string }> {
   const record = audit(input.admin);
   const live = await liveOutsideConnectorApproval(input);
   if (!live) throw new ControlPlaneError(409, `release ${input.digest} of '${input.provider}' has no live approval to revoke`);
-  await record(input.actor, {
+  const entry = {
     action: 'revoke', provider: input.provider, digest: input.digest, approvalId: live.approvalId, reason: input.reason, emergency: input.emergency,
-  });
+  } as const;
+  if (input.emergency) {
+    await record(input.actor, entry);
+    await awaitOutsideConnectorStarts(input);
+    return { approvalId: live.approvalId };
+  }
+  if (!input.admin.revokeOutsideConnectorReleaseUnlessSelected) {
+    throw new ControlPlaneError(501, 'this control plane cannot tell which connections hold a release, so it takes only an emergency revoke');
+  }
+  const holders = await input.admin.revokeOutsideConnectorReleaseUnlessSelected(input.actor, entry);
+  if (holders.connections.length > 0) {
+    throw substratError('conflict', `release ${input.digest} of '${input.provider}' is held by connections ${holders.connections.join(', ')}; move them to another release first, or revoke it as an emergency`, {
+      reason: OUTSIDE_CONNECTOR_SELECTED_REASON,
+    });
+  }
+  if (holders.deliveries.length > 0) {
+    throw substratError('conflict', `release ${input.digest} of '${input.provider}' still owes deliveries ${holders.deliveries.join(', ')}; revoke it once they settle, or as an emergency`, {
+      reason: OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON,
+    });
+  }
+  await awaitOutsideConnectorStarts(input);
   return { approvalId: live.approvalId };
+}
+
+/** The `reason` on a normal revoke refused because a delivery stamped with the release has not settled (RFC §3). */
+export const OUTSIDE_CONNECTOR_DELIVERIES_OWED_REASON = 'outside_connector_release_deliveries_owed';
+
+/** The longest a written revoke waits for earlier starts: every lease written before it has run out by then. */
+export const OUTSIDE_CONNECTOR_REVOKE_WAIT_MS = OUTSIDE_CONNECTOR_START_LEASE_MS + 1_000;
+
+/**
+ * The provider's exclusive hold, once a revoke is written (RFC §3): wait until every start of the
+ * release has returned or its lease has run out. A start written after the revoke reads it and is
+ * refused, and its row goes as soon as it is; one written before may still begin, and the script's
+ * start module refuses it once its lease has run out. So when this returns, no call that read the
+ * approval as live can begin. Bounded by {@link OUTSIDE_CONNECTOR_REVOKE_WAIT_MS}, after which every
+ * lease written before the revoke has run out, whatever the rows still say. A host that keeps no
+ * starts has none to wait for.
+ */
+export async function awaitOutsideConnectorStarts(input: {
+  admin: HostAdmin;
+  provider: string;
+  digest: string;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}): Promise<void> {
+  const pending = input.admin.outsideConnectorStartsPending;
+  if (!pending) return;
+  const now = input.now ?? Date.now;
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const deadline = now() + OUTSIDE_CONNECTOR_REVOKE_WAIT_MS;
+  for (;;) {
+    const until = await pending.call(input.admin, input.provider, input.digest);
+    const at = now();
+    if (until === null || at >= deadline) return;
+    await sleep(Math.max(1, Math.min(Date.parse(until) - at + 50, deadline - at, 1_000)));
+  }
 }
 
 /**
@@ -342,8 +540,8 @@ export async function revokeOutsideConnectorRelease(input: {
  * activation). Refused 403 with {@link OUTSIDE_CONNECTOR_NOT_APPROVED_REASON} when no approval does,
  * or {@link OUTSIDE_CONNECTOR_ISOLATION_UNMET_REASON} when a condition is unmet; 409 when the bytes
  * are not the digest's; 503 when the approvals cannot be read. An approval is never edited, so a
- * condition met later is a revoke and a new approval. Only the admission read and
- * {@link callOutsideConnector} call it.
+ * condition met later is a revoke and a new approval. The admission read,
+ * {@link selectOutsideConnectorRelease} and {@link callOutsideConnector} call it.
  */
 export async function admitOutsideConnectorRelease(input: {
   admin: HostAdmin;
@@ -363,6 +561,133 @@ export async function admitOutsideConnectorRelease(input: {
     });
   }
   return { release, approval };
+}
+
+/** The `reason` on a refused move between releases whose manifests do not line up (RFC §3). */
+export const OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON = 'outside_connector_release_incompatible';
+/** The `reason` on a refused move of a connection that does not hold the release the caller read on it. */
+export const OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON = 'outside_connector_selection_moved';
+
+/**
+ * What a move from one release to another would change under a connection (RFC §3), each in words: the
+ * protocol, a role the target drops, the standing grants, the credential's fields or where each is sent,
+ * the file-source contract, and a binding option the target would judge differently. Any one refuses the
+ * move: the connection's grants and stored credential are the ones its present release was connected
+ * with, and its bindings were checked against the present release's options. A binding option the target
+ * adds is no change if it is optional, and nor is an option's label or description. The hosts a release
+ * may call are not compared: they are the release's own, which a person reviewed when approving it.
+ */
+export function outsideConnectorMoveProblems(from: OutsideConnectorManifest, to: OutsideConnectorManifest): string[] {
+  const set = (list: readonly string[]) => [...list].sort().join(', ');
+  const fields = (m: OutsideConnectorManifest) => m.credentialFields.map((f) => `${f.name} → ${set(f.sentTo)}`).sort().join('; ');
+  const problems: string[] = [];
+  const changed = (what: string, before: string, after: string) => {
+    if (before !== after) problems.push(`${what} (${before || 'none'} → ${after || 'none'})`);
+  };
+  changed('the protocol major', String(from.protocolMajor), String(to.protocolMajor));
+  const dropped = from.roles.filter((r) => !to.roles.includes(r));
+  if (dropped.length > 0) problems.push(`roles it no longer serves (${set(dropped)})`);
+  changed('the standing grants', set(from.grants), set(to.grants));
+  changed('the credential fields', fields(from), fields(to));
+  changed('the file-source contract', String(from.fileSourceContract ?? ''), String(to.fileSourceContract ?? ''));
+  problems.push(...bindingOptionMoveProblems(from.bindingOptions ?? [], to.bindingOptions ?? []));
+  return problems;
+}
+
+/** How binding options checked against `from` would be judged differently by `to`, each in words. */
+function bindingOptionMoveProblems(from: readonly OutsideConnectorBindingOption[], to: readonly OutsideConnectorBindingOption[]): string[] {
+  // What judges a value: everything but the words a form shows.
+  const judged = (o: OutsideConnectorBindingOption) => {
+    const { label: _label, description: _description, ...rest } = o;
+    return JSON.stringify(Object.fromEntries(Object.entries({ ...rest, required: rest.required ?? false }).sort(([a], [b]) => a.localeCompare(b))));
+  };
+  const target = new Map(to.map((o) => [o.name, o]));
+  const problems: string[] = [];
+  for (const option of from) {
+    const next = target.get(option.name);
+    if (!next) problems.push(`the binding option '${option.name}', which it no longer takes`);
+    else if (judged(option) !== judged(next)) problems.push(`the binding option '${option.name}' (${judged(option)} → ${judged(next)})`);
+  }
+  const held = new Set(from.map((o) => o.name));
+  for (const option of to) if (option.required && !held.has(option.name)) problems.push(`a binding option it now requires ('${option.name}')`);
+  return problems;
+}
+
+/**
+ * Choose the release a connection runs, or move it between two (RFC §3, Q2): always by the caller naming
+ * both the digest it read on the connection (`from`, `null` when it holds none) and the one it wants. In
+ * order, writing nothing unless every step passes:
+ *
+ * 1. the connection is this provider's and not revoked (404), and holds `from` (409,
+ *    {@link OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON}); one already on `to` is answered `moved: false`;
+ * 2. the target is admitted, as any use of it is ({@link admitOutsideConnectorRelease});
+ * 3. its manifest lines up with the one the connection holds ({@link outsideConnectorMoveProblems}, 409,
+ *    {@link OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON}). The release held is read by its bytes and need not be
+ *    approved any more: leaving a revoked one is what a move is for.
+ *
+ * Then a compare-and-set writes the digest and its admin row. A rollback is the same move to an earlier
+ * digest. The approval is read again afterwards: a revoke committed between the admission and the move is
+ * answered 409, and the connection, left on that digest, is refused at every use until it is moved.
+ */
+export async function selectOutsideConnectorRelease(input: {
+  admin: HostAdmin;
+  actor: PlatformActorId;
+  bytes: OutsideConnectorReleaseBytes;
+  provider: string;
+  connectionId: ConnectionId;
+  from: string | null;
+  to: string;
+}): Promise<{ moved: boolean; approvalId: string }> {
+  const { admin, actor, bytes, provider, from, to } = input;
+  if (!admin.selectOutsideConnectorRelease) throw new ControlPlaneError(501, 'this control plane cannot keep a connection on a chosen release');
+  // Live ones only, as the list answers them.
+  const connection = (await admin.listConnections(actor, { provider })).find((c) => c.id === input.connectionId);
+  if (!connection) throw new ControlPlaneError(404, `no live connection of outside connector '${provider}' has that id`);
+  const movedMeanwhile = () =>
+    substratError('conflict', `connection ${connection.id} does not hold release ${from ?? '(none)'}; read it again before moving it`, {
+      reason: OUTSIDE_CONNECTOR_SELECTION_MOVED_REASON,
+    });
+  const repeated = connection.releaseDigest === to;
+  if (!repeated && connection.releaseDigest !== from) throw movedMeanwhile();
+  const target = await admitOutsideConnectorRelease({ admin, actor, bytes, provider, digest: to });
+  if (repeated) return { moved: false, approvalId: target.approval.approvalId };
+  if (from !== null) {
+    const held = await readOutsideConnectorRelease({ bytes, provider, digest: from });
+    const problems = outsideConnectorMoveProblems(held.manifest, target.release.manifest);
+    if (problems.length > 0) {
+      throw substratError('conflict', `release ${to} of '${provider}' changes ${problems.join('; ')}; connect the account again instead of moving it`, {
+        reason: OUTSIDE_CONNECTOR_INCOMPATIBLE_REASON,
+      });
+    }
+  }
+  const { approvalId } = target.approval;
+  if (!(await admin.selectOutsideConnectorRelease(actor, { connectionId: connection.id, from, to, approvalId }))) throw movedMeanwhile();
+  const still = await liveOutsideConnectorApproval({ admin, actor, provider, digest: to });
+  if (!still) {
+    throw substratError('conflict', `release ${to} of '${provider}' was revoked while connection ${connection.id} moved to it; move the connection to another release`, {
+      reason: OUTSIDE_CONNECTOR_NOT_APPROVED_REASON,
+    });
+  }
+  return { moved: true, approvalId };
+}
+
+/** The `reason` on a call refused because no start could be written (RFC §3: a failed hold refuses with 503). */
+export const OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON = 'outside_connector_hold_unavailable';
+/** The `reason` on a call the script's start module refused, its lease having run out before it was reached. */
+export const OUTSIDE_CONNECTOR_START_EXPIRED_REASON = 'outside_connector_start_expired';
+
+/** Write a start, or refuse the call 503: a host that keeps no starts, or one that cannot write one now. */
+async function beginOutsideConnectorStart(admin: HostAdmin, ask: OutsideConnectorStartAsk): Promise<OutsideConnectorStart> {
+  const unavailable = (why: string) =>
+    substratError('unavailable', `a call into outside connector '${ask.provider}' could not take its hold: ${why}`, {
+      reason: OUTSIDE_CONNECTOR_HOLD_UNAVAILABLE_REASON,
+    });
+  if (!admin.beginOutsideConnectorStart) throw unavailable('this control plane keeps no starts of outside connector releases');
+  try {
+    return await admin.beginOutsideConnectorStart(ask);
+  } catch (e) {
+    throw unavailable(String((e as Error)?.message ?? e).slice(0, 200));
+  }
 }
 
 /** The `reason` on a refusal of a call for a role the release's manifest does not declare (RFC §1). */
@@ -429,7 +754,8 @@ async function boundedText(response: Response, max: number): Promise<string | nu
  * role's `result` on success. An entry that cannot be reached, or answers anything else, is a 502; a
  * failure it answers (`ok: false`) is returned as it came, for the caller to settle as any connector's.
  *
- * Who may make the call, and for which connection, is the caller's: no connection selects a release yet.
+ * Who may make the call, and for which connection, is the caller's: `digest` is the one that connection
+ * holds (`Connection.releaseDigest`).
  */
 export async function callOutsideConnector(input: {
   admin: HostAdmin;
@@ -439,6 +765,13 @@ export async function callOutsideConnector(input: {
   digest: string;
   call: unknown;
   transport: OutsideConnectorTransport;
+  /**
+   * A delivery the call is one attempt of: its first start stamps the release on it, and every later
+   * attempt runs that one, whatever `digest` now names. Absent for a call no retry repeats (a probe, a bind).
+   */
+  delivery?: { key: string; tenantId: string };
+  /** The start's lease. Tests shorten it; the contract's is the ceiling. */
+  leaseMs?: number;
 }): Promise<ConnectorCallResponse> {
   const parsed = outsideConnectorCallRequest.safeParse(input.call);
   if (!parsed.success) {
@@ -448,24 +781,56 @@ export async function callOutsideConnector(input: {
   if (call.provider !== input.provider) throw new ControlPlaneError(422, `the call is for provider '${call.provider}', not '${input.provider}'`);
   // The protocol admits only an outside role (`outsideConnectorCallRequest`), so this names one.
   const role = call.role as OutsideConnectorRole;
-  const { release } = await admitOutsideConnectorRelease(input);
-  if (!release.manifest.roles.includes(role)) {
-    throw substratError('forbidden', `release ${input.digest} of outside connector '${input.provider}' does not declare the '${role}' role`, {
-      reason: OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+  const connectionId = (call as { connection?: { id: ConnectionId } }).connection?.id;
+  if (!connectionId) throw new ControlPlaneError(422, `a ${role} call into an outside connector names the connection it is for`);
+  // The provider's shared hold (RFC §3): the start is written before the approval is read, so a revoke
+  // written first is read and refuses the call, and one written after waits for the start to end.
+  const start = await beginOutsideConnectorStart(input.admin, {
+    provider: input.provider,
+    digest: input.digest,
+    connectionId,
+    ...(input.delivery ? { delivery: input.delivery } : {}),
+    leaseMs: input.leaseMs ?? OUTSIDE_CONNECTOR_START_LEASE_MS,
+  });
+  // A delivery runs the release its first start was stamped with.
+  const digest = start.digest;
+  let response: Response;
+  let release: OutsideConnectorRelease;
+  try {
+    ({ release } = await admitOutsideConnectorRelease({ ...input, digest }));
+    if (!release.manifest.roles.includes(role)) {
+      throw substratError('forbidden', `release ${digest} of outside connector '${input.provider}' does not declare the '${role}' role`, {
+        reason: OUTSIDE_CONNECTOR_ROLE_NOT_DECLARED_REASON,
+      });
+    }
+    const request = new Request(`https://${input.provider}.outside-connector.invalid${outsideConnectorCallPath(role)}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        [OUTSIDE_CONNECTOR_PROTOCOL_HEADER]: String(release.manifest.protocolMajor),
+        [OUTSIDE_CONNECTOR_START_LEASE_HEADER]: start.leaseExpiresAt,
+      },
+      body: JSON.stringify(call),
+    });
+    try {
+      response = await input.transport(release, request);
+    } catch (e) {
+      // A refusal the transport itself words (a script not deployed) is the answer; anything else is an entry not reached.
+      if (e instanceof ControlPlaneError || e instanceof SubstratError) throw e;
+      throw new ControlPlaneError(502, `release ${digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
+    }
+  } finally {
+    // The script has answered, or nothing was sent: the start no longer holds a revoke back. Best-effort,
+    // since a row left behind only holds a revoke until its lease runs out.
+    await input.admin.endOutsideConnectorStart?.(start.startId).catch(() => undefined);
+  }
+  const broken = (why: string) => new ControlPlaneError(502, `release ${digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
+  if (response.status === OUTSIDE_CONNECTOR_START_EXPIRED_STATUS && response.headers.get(OUTSIDE_CONNECTOR_START_REFUSED_HEADER) === 'expired') {
+    await discard(response.body);
+    throw substratError('unavailable', `release ${digest} of outside connector '${input.provider}' was reached after its start lease ran out, so nothing of it ran; try again`, {
+      reason: OUTSIDE_CONNECTOR_START_EXPIRED_REASON,
     });
   }
-  const request = new Request(`https://${input.provider}.outside-connector.invalid${outsideConnectorCallPath(role)}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', [OUTSIDE_CONNECTOR_PROTOCOL_HEADER]: String(release.manifest.protocolMajor) },
-    body: JSON.stringify(call),
-  });
-  let response: Response;
-  try {
-    response = await input.transport(release, request);
-  } catch (e) {
-    throw new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' could not be reached: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
-  }
-  const broken = (why: string) => new ControlPlaneError(502, `release ${input.digest} of outside connector '${input.provider}' answered outside the protocol: ${why}`);
   if (response.status !== 200) {
     await discard(response.body);
     throw broken(`status ${response.status}`);

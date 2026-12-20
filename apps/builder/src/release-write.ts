@@ -2,7 +2,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { CHUNK_BYTES, releaseChunkPath, releaseIndexPath, type ReleasePart } from './release-files.js';
 
-export async function writeRelease(form: FormData, dataLoss: unknown, dir: string): Promise<void> {
+export async function writeRelease(form: FormData, dataLoss: unknown, dir: string, startupHeapMB?: number): Promise<void> {
 	mkdirSync(dir, { recursive: true });
 	const parts: ReleasePart[] = [];
 	for (const [i, [name, value]] of [...form.entries()].entries()) {
@@ -13,5 +13,5 @@ export async function writeRelease(form: FormData, dataLoss: unknown, dir: strin
 		}
 		parts.push({ name, bytes: bytes.length, chunks, ...(typeof value === 'string' ? {} : { type: value.type }) });
 	}
-	writeFileSync(releaseIndexPath(dir), JSON.stringify({ parts, dataLoss }));
+	writeFileSync(releaseIndexPath(dir), JSON.stringify({ parts, dataLoss, startupHeapMB }));
 }

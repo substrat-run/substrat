@@ -1,5 +1,11 @@
 # @substrat-run/app-client
 
+## 0.2.1
+
+### Patch Changes
+
+- 4f0820d: A re-read a `stale` asked for is named to the scope with `have` even when the answer came back the same, so the scope does not hold the read as owed (#4577).
+
 ## 0.2.0
 
 ### Minor Changes

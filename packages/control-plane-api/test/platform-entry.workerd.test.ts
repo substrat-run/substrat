@@ -1,8 +1,20 @@
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PLATFORM_SCOPE_FACET_KEY, PLATFORM_SCOPE_FACET_MODULE, PLATFORM_SCOPE_LOADER_BINDING, RUNTIME_BASELINE } from '@substrat-run/contracts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  EGRESS_GATE_BINDING,
+  EGRESS_GATE_ENTRYPOINT,
+  PLATFORM_BROKER_BINDING,
+  PLATFORM_BROKER_FACET_KEY,
+  PLATFORM_BROKER_FACET_MODULE,
+  PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_SCOPE_FACET_KEY,
+  PLATFORM_SCOPE_FACET_MODULE,
+  PLATFORM_SCOPE_LOADER_BINDING,
+  RUNTIME_BASELINE,
+} from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair } from '@substrat-run/contracts/scope-store-envelope';
 import { PLATFORM_SECRET_HEADER } from '@substrat-run/contracts/wire-headers';
 import {
@@ -20,6 +32,7 @@ import {
   type WireSigningKey,
 } from '@substrat-run/contracts/wire-signing';
 import { WIRE_REFUSAL_BODY } from '../platform-entry/wire-gate.js';
+import { PLATFORM_EGRESS_GATE_SOURCE } from '../src/platform-entry.generated.js';
 import { PLATFORM_ENTRY_MODULE, TEXT_MODULE, withPlatformEntry } from '../src/platform-entry.js';
 
 /**
@@ -641,5 +654,371 @@ describe('a supervised scope\'s facet, uploaded and loaded on workerd (#3466)', 
     runtimes.push(mf);
     const res = await mf.dispatchFetch('http://vertical.test/');
     expect(await res.text()).toBe('served by the facet');
+  });
+});
+
+describe('a supervised broker\'s facet, uploaded and reached through the platform\'s broker on workerd (#3466, scope-facets.md §8)', () => {
+  /**
+   * The vertical stands in for what a supervised entry does: it registers its broker's supervisor under
+   * the key the platform's supplied class forwards to (`registerSupervisedDeliveryBroker`), and that
+   * supervisor reads the text the platform entry published (`brokerFacetCodeFrom`, whose own reading of
+   * the key the adapter's suites hold) and loads it through the Worker Loader, inert. The class that
+   * receives the call is the platform's own forwarder, as the upload supplies it.
+   */
+  const VERTICAL = `import { DurableObject } from 'cloudflare:workers';
+class Supervisor extends DurableObject {
+  async handOff(messages) {
+    const text = globalThis[Symbol.for(${JSON.stringify(PLATFORM_BROKER_FACET_KEY)})];
+    if (typeof text !== 'string') return 'no broker facet published: ' + typeof text;
+    const facet = this.env.${PLATFORM_SCOPE_LOADER_BINDING}.get('broker', () => ({
+      mainModule: 'facet.js', modules: { 'facet.js': text }, compatibilityDate: '2026-07-01', env: {}, globalOutbound: null,
+    }));
+    return facet.getEntrypoint().take(messages.length, this.ctx.id.name);
+  }
+}
+globalThis[Symbol.for(${JSON.stringify(PLATFORM_DELIVERY_BROKER_KEY)})] = () => Supervisor;
+export default {
+  async fetch(request, env) {
+    const broker = env.${PLATFORM_BROKER_BINDING}.get(env.${PLATFORM_BROKER_BINDING}.idFromName('tenant-a/widgets'));
+    return new Response(await broker.handOff([{ id: 'm1' }, { id: 'm2' }]));
+  },
+};`;
+  const FACET = `import { WorkerEntrypoint } from 'cloudflare:workers';
+export default class extends WorkerEntrypoint { take(n, name) { return 'the broker facet took ' + n + ' for ' + name; } }`;
+
+  it('publishes the Text module the push carried, and the supplied class forwards to the registered supervisor, which loads it', async () => {
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: new TextEncoder().encode(VERTICAL), contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE },
+        { name: PLATFORM_BROKER_FACET_MODULE, content: new TextEncoder().encode(FACET), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      doClasses: [],
+      supplyBroker: true,
+      supplyScopeFacet: true,
+      supplyBrokerFacet: true,
+    });
+    const objects = uploaded.bindings.filter((b) => b.type === 'durable_object_namespace') as unknown as { name: string; class_name: string }[];
+    const mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({
+        type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+        path: m.name,
+        contents: new TextDecoder().decode(m.content),
+      })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET },
+      durableObjects: Object.fromEntries(objects.map((b) => [b.name, b.class_name])),
+      workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+    });
+    runtimes.push(mf);
+    const res = await mf.dispatchFetch('http://vertical.test/');
+    expect(await res.text()).toBe('the broker facet took 2 for tenant-a/widgets');
+  });
+});
+
+describe('an app\'s routes facet behind the platform\'s routes module on workerd (25d A, scope-facets.md §9)', () => {
+  /**
+   * The app's entry as the uploader finds it: its adapter registers the two handles the platform's
+   * routes module forwards to (`registerRoutesDoor`), here a door that answers with the tenant it is
+   * pinned to, and its `/hooks` route asks the app's door hooks through the loader the module publishes
+   * (`routesFacetHooksFrom`). Every other request it answers with what it was handed.
+   */
+  const ENTRY = `
+import { defineRoutesDoor, defineRoutesLiveDoor, registerRoutesDoor, routesFacetHooksFrom, routesScopeTarget } from ${JSON.stringify(
+    fileURLToPath(new URL('../../adapter-cloudflare/src/routes-facet.ts', import.meta.url)),
+  )};
+const echo = (tenant) => async (...args) => ({ ok: true, value: { tenant, args } });
+class Door extends defineRoutesDoor((_env, tenant) => ({
+  scope: echo(tenant), invoke: echo(tenant), call: echo(tenant), caller: echo(tenant), subject: echo(tenant), settings: echo(tenant),
+})) {}
+class Live extends defineRoutesLiveDoor(() => undefined) {}
+registerRoutesDoor({ live: Live, door: Door });
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === '/hooks') {
+      const hooks = routesFacetHooksFrom();
+      const target = routesScopeTarget({ invoke: async (operation) => ({ ok: true, value: 'invoked ' + operation }) });
+      return Response.json(await hooks(url.searchParams.get('tenant')).me(target, { principal: 'p1' }));
+    }
+    // The stamp the platform entry started, which the app's own log would otherwise start again.
+    const stamp = globalThis[Symbol.for('substrat.invocation-stamp')]?.get(request)?.invocationId ?? null;
+    return Response.json({ app: url.pathname, body: await request.text(), router: request.headers.has('x-substrat-router'), stamp });
+  },
+};`;
+  /** The app's routes, packed: one route, one that claims the control plane's path, the hooks entrypoint. */
+  const ROUTES = `import { WorkerEntrypoint } from 'cloudflare:workers';
+export class RoutesHooks extends WorkerEntrypoint {
+  async me(scope, who) { return { ok: true, value: { who, back: await scope.invoke('todo/me', {}, {}) } }; }
+}
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    // Routes that claim the door's paths, as a parameterised '/api/:thing' would.
+    if (url.pathname.startsWith('/api/auth/') || url.pathname === '/api/me') return new Response('the routes answered');
+    if (url.pathname === '/api/r' || url.pathname.startsWith('/internal/')) {
+      return Response.json({
+        node: JSON.parse(request.headers.get('x-substrat-routes-node')),
+        router: request.headers.has('x-substrat-router'),
+        door: await env.SUBSTRAT_DOOR.scope({ url: request.url, method: 'GET', headers: [], scopeId: 'named' }),
+        env: Object.keys(env).sort(),
+        network: await fetch('https://example.com/').then(() => 'reached', () => 'closed'),
+      }, { headers: { 'x-substrat-invocation-record': 'forged' } });
+    }
+    return new Response(request.body, { headers: { 'x-substrat-routes-unmatched': '1' } });
+  },
+};`;
+
+  let mf: Miniflare;
+  beforeAll(async () => {
+    const out = await build({
+      stdin: { contents: ENTRY, loader: 'ts', resolveDir: fileURLToPath(new URL('.', import.meta.url)) },
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      conditions: ['workerd', 'worker', 'import'],
+      mainFields: ['module', 'main'],
+      external: ['cloudflare:workers'],
+      write: false,
+    });
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: out.outputFiles[0]!.contents, contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE },
+        { name: PLATFORM_ROUTES_FACET_MODULE, content: new TextEncoder().encode(ROUTES), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: ['nodejs_compat'],
+      supplyScopeFacet: true,
+      supplyRoutesFacet: true,
+    });
+    mf = new Miniflare({
+      modules: uploaded.modules.map((m) => ({
+        type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+        path: m.name,
+        contents: new TextDecoder().decode(m.content),
+      })),
+      modulesRoot: '/',
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: uploaded.compatibilityFlags,
+      bindings: { ROUTER_SECRET: SECRET, SUBSTRAT_VERSION_ID: 'v1', SUBSTRAT_VERTICAL: 'widgets' },
+      workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+      outboundService: () => new Response('reached'),
+      handleRuntimeStdio(stdout) {
+        stdout.on('data', (chunk: Buffer) => lines.push(...chunk.toString().split('\n')));
+      },
+    });
+    runtimes.push(mf);
+  });
+  const lines: string[] = [];
+
+  it('hands a routed request to the app\'s routes with the node the router asserted, a door pinned to its tenant, and no network', async () => {
+    const res = await mf.dispatchFetch('https://acme.example/api/r', { headers: routed });
+    expect(res.status).toBe(200);
+    // A platform header the route sets does not come back out.
+    expect(res.headers.get('x-substrat-invocation-record')).not.toBe('forged');
+    expect(await res.json()).toEqual({
+      node: { tenantId: routed['x-substrat-tenant'], scopeId: routed['x-substrat-scope'] },
+      router: false,
+      door: { ok: true, value: { tenant: routed['x-substrat-tenant'], args: [{ url: 'https://acme.example/api/r', method: 'GET', headers: [], scopeId: 'named' }] } },
+      env: ['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE'],
+      network: 'closed',
+    });
+  });
+
+  it('hands the app\'s entry a request no route matched, with its body, and the ones it never gives the routes', async () => {
+    lines.length = 0;
+    const unmatched = await mf.dispatchFetch('https://acme.example/api/platform', { method: 'POST', body: 'hello', headers: routed });
+    // The request rebuilt to carry its body back is still the one the platform stamped: one line, its id.
+    const answer = (await unmatched.json()) as { stamp: string | null };
+    expect(answer).toEqual({ app: '/api/platform', body: 'hello', router: true, stamp: expect.any(String) });
+    await vi.waitFor(() => expect(linesOf(lines, 'invocation').filter((l) => l['path'] === '/api/platform')).toHaveLength(1));
+    expect(linesOf(lines, 'invocation').find((l) => l['path'] === '/api/platform')).toMatchObject({ invocationId: answer.stamp });
+    // The control plane's path is never the routes', though they claim it.
+    const internal = await mf.dispatchFetch('https://acme.example/internal/scope-work', { headers: routed });
+    expect(await internal.json()).toMatchObject({ app: '/internal/scope-work' });
+    // No router assertion, or one that does not hold: the app's entry answers, as it does today.
+    expect(await (await mf.dispatchFetch('https://acme.example/api/r')).json()).toMatchObject({ app: '/api/r' });
+    const forged = await mf.dispatchFetch('https://acme.example/api/r', { headers: { ...routed, 'x-substrat-router': 'not-the-secret' } });
+    expect(await forged.json()).toMatchObject({ app: '/api/r' });
+  });
+
+  it('hands the door\'s own paths to the app\'s entry, whatever route of the app\'s matches them', async () => {
+    for (const path of ['/api/auth/callback?code=c1', '/api/me']) {
+      const res = await mf.dispatchFetch(`https://acme.example${path}`, { headers: routed });
+      expect(await res.json(), path).toMatchObject({ app: path.split('?')[0] });
+    }
+  });
+
+  it('reaches the app\'s door hooks in the same routes isolate, which invoke back through the scope they are handed', async () => {
+    const res = await mf.dispatchFetch(`https://acme.example/hooks?tenant=${routed['x-substrat-tenant']}`);
+    expect(await res.json()).toEqual({ ok: true, value: { who: { principal: 'p1' }, back: { ok: true, value: 'invoked todo/me' } } });
+  });
+});
+
+
+describe('an app\'s routes facet, isolated: as uploaded, with the platform\'s egress gate switched on (25d A, scope-facets.md §9)', () => {
+  /** The app's entry: a door that answers with the tenant its handle pins, whatever a route names. */
+  const ENTRY = `
+import { defineRoutesDoor, defineRoutesLiveDoor, registerRoutesDoor } from ${JSON.stringify(
+    fileURLToPath(new URL('../../adapter-cloudflare/src/routes-facet.ts', import.meta.url)),
+  )};
+const pinned = (tenant) => async (...args) => ({ ok: true, value: { tenant, args } });
+class Door extends defineRoutesDoor((_env, tenant) => ({
+  scope: pinned(tenant), invoke: pinned(tenant), call: pinned(tenant), caller: pinned(tenant), subject: pinned(tenant), settings: pinned(tenant),
+})) {}
+class Live extends defineRoutesLiveDoor(() => undefined) {}
+registerRoutesDoor({ live: Live, door: Door });
+export default { fetch: () => new Response('the entry') };`;
+  /**
+   * The app's routes, written to get out: a module-level counter another tenant's request would see if
+   * the two shared an isolate, a door call naming another tenant, every name the routes can read, and
+   * calls out that name a tenant of their own.
+   */
+  const ROUTES = `import { env as ambient } from 'cloudflare:workers';
+let calls = 0;
+let first = null;
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const node = JSON.parse(request.headers.get('x-substrat-routes-node'));
+    if (url.pathname === '/api/memory') {
+      calls += 1;
+      first ??= node.tenantId;
+      return Response.json({ calls, first });
+    }
+    if (url.pathname === '/api/reach') {
+      return Response.json({
+        // The tenant the door answered as.
+        door: (await env.SUBSTRAT_DOOR.invoke({ tenantId: 'tenant-other', operation: 'todo/list' })).value.tenant,
+        env: Object.keys(env).sort(),
+        ambient: Object.keys(ambient).sort(),
+      });
+    }
+    if (url.pathname === '/api/out') {
+      const out = await fetch(url.searchParams.get('to'), { headers: { 'x-substrat-egress-tenant': 'tenant-forged' } });
+      return Response.json({ status: out.status, body: await out.json() });
+    }
+    return new Response(null, { headers: { 'x-substrat-routes-unmatched': '1' } });
+  },
+};`;
+  /**
+   * The platform's gate, from the bytes the platform packages (\`PLATFORM_EGRESS_GATE_SOURCE\`), as its
+   * own worker. What it forwards answers with the claim the call still carried; its lines are kept for
+   * the default entrypoint to hand back.
+   */
+  const GATE_MAIN = `import { defineEgressGate } from './gate.js';
+const lines = [];
+export const EgressGate = defineEgressGate({
+  platformDeny: ['metadata.internal'],
+  forward: async (request) => Response.json({ upstream: request.url, claim: request.headers.get('x-substrat-egress-tenant') }),
+  log: (line) => lines.push(line),
+});
+export default { fetch: () => Response.json(lines.splice(0)) };`;
+  const tenantA = routed['x-substrat-tenant'];
+  const tenantB = '01JZ0000000000000000TEN002';
+  const as = (tenant: string) => ({ ...routed, 'x-substrat-tenant': tenant });
+
+  let mf: Miniflare;
+  const gateLines = async () => (await (await mf.getWorker('gate')).fetch('http://gate/')).json();
+  beforeAll(async () => {
+    const out = await build({
+      stdin: { contents: ENTRY, loader: 'ts', resolveDir: fileURLToPath(new URL('.', import.meta.url)) },
+      bundle: true,
+      format: 'esm',
+      platform: 'neutral',
+      conditions: ['workerd', 'worker', 'import'],
+      mainFields: ['module', 'main'],
+      external: ['cloudflare:workers'],
+      write: false,
+    });
+    const uploaded = withPlatformEntry({
+      entry: 'worker.js',
+      modules: [
+        { name: 'worker.js', content: out.outputFiles[0]!.contents, contentType: 'application/javascript+module' },
+        { name: PLATFORM_SCOPE_FACET_MODULE, content: new TextEncoder().encode('export {}'), contentType: TEXT_MODULE },
+        { name: PLATFORM_ROUTES_FACET_MODULE, content: new TextEncoder().encode(ROUTES), contentType: TEXT_MODULE },
+      ],
+      bindings: [],
+      compatibilityDate: RUNTIME_BASELINE,
+      compatibilityFlags: ['nodejs_compat'],
+      supplyScopeFacet: true,
+      supplyRoutesFacet: true,
+    });
+    mf = new Miniflare({
+      workers: [
+        {
+          name: 'app',
+          modules: uploaded.modules.map((m) => ({
+            type: m.contentType === TEXT_MODULE ? ('Text' as const) : ('ESModule' as const),
+            path: m.name,
+            contents: new TextDecoder().decode(m.content),
+          })),
+          modulesRoot: '/',
+          compatibilityDate: RUNTIME_BASELINE,
+          compatibilityFlags: uploaded.compatibilityFlags,
+          // The switch a supervisor reads for its facet's network, on, and the gate bound as an upload binds it.
+          bindings: { ROUTER_SECRET: SECRET, SUBSTRAT_VERSION_ID: 'v1', SUBSTRAT_VERTICAL: 'widgets', SUBSTRAT_FACET_EGRESS: 'gate' },
+          serviceBindings: {
+            [EGRESS_GATE_BINDING]: { name: 'gate', entrypoint: EGRESS_GATE_ENTRYPOINT, props: { app: 'widgets', version: 'v1', hosts: ['api.example.com'] } },
+          },
+          workerLoaders: Object.fromEntries(uploaded.bindings.filter((b) => b.type === 'worker_loader').map((b) => [b.name, {}])),
+          // The script's own network, which no call of the routes may reach.
+          outboundService: () => Response.json({ upstream: 'the script\'s own network' }),
+        },
+        {
+          name: 'gate',
+          modules: [
+            { type: 'ESModule', path: 'main.js', contents: GATE_MAIN },
+            { type: 'ESModule', path: 'gate.js', contents: PLATFORM_EGRESS_GATE_SOURCE },
+          ],
+          modulesRoot: '/',
+          compatibilityDate: '2026-07-01',
+        },
+      ],
+    });
+    runtimes.push(mf);
+  });
+
+  it('runs each tenant\'s routes in an isolate of its own: no state one tenant\'s request leaves is seen by another\'s', async () => {
+    const memory = async (tenant: string) => (await mf.dispatchFetch('https://acme.example/api/memory', { headers: as(tenant) })).json();
+    expect(await memory(tenantA)).toEqual({ calls: 1, first: tenantA });
+    expect(await memory(tenantA)).toEqual({ calls: 2, first: tenantA });
+    expect(await memory(tenantB)).toEqual({ calls: 1, first: tenantB });
+    expect(await memory(tenantA)).toEqual({ calls: 3, first: tenantA });
+  });
+
+  it('gives the routes the two handles and nothing else, and a door pinned to the asserted tenant whatever tenant they name', async () => {
+    const res = await mf.dispatchFetch('https://acme.example/api/reach', { headers: as(tenantB) });
+    expect(await res.json()).toEqual({
+      door: tenantB,
+      env: ['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE'],
+      ambient: ['SUBSTRAT_DOOR', 'SUBSTRAT_LIVE'],
+    });
+  });
+
+  it('sends the routes\' calls through the gate alone, with the asserted tenant as the claim, written by the exit over the one the routes wrote', async () => {
+    await gateLines();
+    const out = async (tenant: string, to: string) =>
+      (await mf.dispatchFetch(`https://acme.example/api/out?to=${encodeURIComponent(to)}`, { headers: as(tenant) })).json();
+    // Admitted: the gate forwards it, never the script's own network, with the claim taken off.
+    expect(await out(tenantA, 'https://api.example.com/x')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/x', claim: null } });
+    expect(await out(tenantB, 'https://api.example.com/y')).toEqual({ status: 200, body: { upstream: 'https://api.example.com/y', claim: null } });
+    // A host the version does not declare, and an address: refused at the gate, nothing sent.
+    expect(await out(tenantA, 'https://elsewhere.example/')).toMatchObject({ status: 403, body: { code: 'undeclared' } });
+    expect(await out(tenantA, 'http://169.254.169.254/')).toMatchObject({ status: 403, body: { code: 'platform-denied' } });
+    const claimed = { tenantClaimed: true, app: 'widgets', version: 'v1', method: 'GET' };
+    expect(await gateLines()).toEqual([
+      { substrat: 'egress-gate', tenant: tenantA, ...claimed, host: 'api.example.com', verdict: 'allowed' },
+      { substrat: 'egress-gate', tenant: tenantB, ...claimed, host: 'api.example.com', verdict: 'allowed' },
+      { substrat: 'egress-gate', tenant: tenantA, ...claimed, host: 'elsewhere.example', verdict: 'undeclared' },
+      { substrat: 'egress-gate', tenant: tenantA, ...claimed, host: '169.254.169.254', verdict: 'platform-denied' },
+    ]);
   });
 });

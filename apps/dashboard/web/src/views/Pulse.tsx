@@ -16,8 +16,12 @@ import {
   type TeamTrafficSeries,
 } from '../lib/api';
 import { DEV_MOCK, MOCK_APP_METRICS, MOCK_APP_OVERLAYS, MOCK_BUSINESS_VOLUMES, MOCK_FLEET_HEALTH, MOCK_TEAM_TRAFFIC } from '../lib/mock';
-import { MOCK_PULSE_MARKERS } from '../lib/mock-pulse';
-import { navigate, obsPath, teamPath } from '../lib/router';
+import { MOCK_PULSE_LIVE_AT_START, MOCK_PULSE_MARKERS } from '../lib/mock-pulse';
+import { isPlainClick, navigate, obsPath, teamPath } from '../lib/router';
+import { liveSpans, logsPath } from '../lib/log-links';
+import { boxAt, within, type BandBox } from '../lib/version-band';
+import { bucketWindow } from '../lib/app-traffic';
+import { BarPanel, PeriodPanel, PushBars, UNCONFIRMED_VERSIONS, VersionBand, useBandBoxes, useNarrow } from '../components/VersionBand';
 import { dragWindow, type ObsQuery } from '../lib/observability-query';
 import { VERDICTS, compact, duration, errorRate } from '../lib/fleet-rows';
 import { applyOverlayPrefs, useOverlayPrefs } from '../lib/overlay-prefs';
@@ -29,7 +33,6 @@ import {
   bucketSpans,
   businessChange,
   businessLabel,
-  deployPills,
   isBusinessOutcome,
   errorBarsPath,
   metricLinePath,
@@ -75,13 +78,11 @@ const RANGES = [
 interface ChartRead {
   series: TeamTrafficSeries;
   markers: ReleaseMarker[];
+  liveAtStart?: ReleaseMarkerVersion | undefined;
+  runsProdHead?: boolean | undefined;
 }
 
-/** Five minutes either side of an instant — the window a marker opens Logs with. */
-function around(at: string): { from: string; to: string } {
-  const t = Date.parse(at);
-  return { from: new Date(t - 5 * 60_000).toISOString(), to: new Date(t + 5 * 60_000).toISOString() };
-}
+type ReleaseMarkerVersion = { version: string; versionId: string };
 
 /** Display app traffic and health with release, failure, and schedule evidence on one clock. */
 export function Pulse({
@@ -127,6 +128,11 @@ export function Pulse({
   const app = scopeId ? apps.find((a) => a.app_scope_id === scopeId) : undefined;
   const [series, setSeries] = useState<TeamTrafficSeries | null>(null);
   const [markers, setMarkers] = useState<ReleaseMarker[]>([]);
+  const [liveAtStart, setLiveAtStart] = useState<ReleaseMarkerVersion | undefined>(undefined);
+  const [runsProdHead, setRunsProdHead] = useState<boolean | undefined>(undefined);
+  // An instant inside the version period the reader chose.
+  const [picked, setPicked] = useState<string | null>(null);
+  const narrow = useNarrow();
   const [overlays, setOverlays] = useState<AppOverlays | undefined>(undefined);
   const [overlayError, setOverlayError] = useState(false);
   const [chartError, setChartError] = useState(false);
@@ -145,6 +151,9 @@ export function Pulse({
     // another is the misreading the whole page exists to prevent.
     setSeries(null);
     setMarkers([]);
+    setLiveAtStart(undefined);
+    setRunsProdHead(undefined);
+    setPicked(null);
     setOverlays(undefined);
     setChartError(false);
     setOverlayError(false);
@@ -152,6 +161,8 @@ export function Pulse({
       setSeries(scopeId ? { ...MOCK_TEAM_TRAFFIC, series: MOCK_TEAM_TRAFFIC.series.filter((s) => s.scopeId === scopeId) } : MOCK_TEAM_TRAFFIC);
       if (scopeId) {
         setMarkers(MOCK_PULSE_MARKERS);
+        setLiveAtStart(MOCK_PULSE_LIVE_AT_START);
+        setRunsProdHead(true);
         setOverlays(MOCK_APP_OVERLAYS);
       }
       return;
@@ -162,6 +173,8 @@ export function Pulse({
       ? teamApi(teamId).getAppTraffic({ scopeId, hours: String(hours), ...requestWindow }).then((t) => ({
           series: { window: t.window, series: [{ scopeId, buckets: t.buckets }], bucketMinutes: t.bucketMinutes, available: t.available },
           markers: t.markers,
+          liveAtStart: t.liveAtStart,
+          runsProdHead: t.runsProdHead,
         }))
       : api.teamTraffic(teamId, { hours, ...requestWindow }).then((s) => ({ series: s, markers: [] }));
     // The overlays ride a second route, started beside the first and never awaited with
@@ -178,6 +191,8 @@ export function Pulse({
         if (!live) return;
         setSeries(r.series);
         setMarkers(r.markers);
+        setLiveAtStart(r.liveAtStart);
+        setRunsProdHead(r.runsProdHead);
       })
       .catch((e) => {
         if (!live) return;
@@ -253,8 +268,55 @@ export function Pulse({
     [connectorCalls, window.from, window.to, connectorBucketMinutes],
   );
   const shown = applyOverlayPrefs(prefs, markers, overlays);
-  const pills = oneApp ? deployPills(shown.markers.filter((m) => m.kind === 'went-live'), window) : [];
-  const pushes = oneApp ? shown.markers.filter((m) => m.kind === 'pushed') : [];
+  // The read marks from its first bucket's start, which can be earlier than the card's.
+  const inWindow = shown.markers.filter((m) => xOf(m.at, window) !== null);
+  const pushes = oneApp ? inWindow.filter((m) => m.kind === 'pushed').map((m) => m.at) : [];
+  const spans = oneApp && prefs.live && runsProdHead ? liveSpans(markers, window, liveAtStart) : [];
+  const unconfirmed = oneApp && prefs.live && runsProdHead === false;
+  const { ref: bandRef, boxes, width: bandWidth } = useBandBoxes(spans, window);
+  const chosen = boxAt(boxes, picked);
+  const appBuckets = series?.series.find((s) => s.scopeId === scopeId)?.buckets ?? [];
+  const minutes = series?.bucketMinutes ?? 60;
+  const barOf = (b: (typeof appBuckets)[number]) => bucketWindow(b, minutes, { since: window.from, until: window.to });
+  // The bars on the card's clock: a read may start with one that was over before it.
+  const bars = appBuckets.filter((b) => Date.parse(barOf(b).to) > Date.parse(barOf(b).from));
+  // A phone has one detail box, on the tapped bar or else the last one.
+  const pickedBar = bars.findIndex((b) => picked !== null && within(picked, barOf(b)));
+  const barIndex = pickedBar >= 0 ? pickedBar : bars.length - 1;
+  const phoneBar = narrow ? bars[barIndex] : undefined;
+  const migrations = (shown.overlays?.markers ?? []).filter((m) => m.kind === 'migration').map((m) => m.at);
+  const panel = !scopeId ? null : narrow ? (
+    phoneBar && (
+      <BarPanel
+        scopeId={scopeId}
+        bars={bars}
+        index={barIndex}
+        onIndex={(i) => setPicked(barOf(bars[i]!).from)}
+        bucketMinutes={minutes}
+        window={window}
+        measured={series?.available === true}
+        spans={prefs.live && runsProdHead !== undefined ? spans : null}
+        unconfirmed={unconfirmed}
+        pushes={pushes}
+        migrations={migrations}
+      />
+    )
+  ) : (
+    chosen >= 0 && (
+      <PeriodPanel
+        scopeId={scopeId}
+        boxes={boxes}
+        index={chosen}
+        window={window}
+        buckets={appBuckets}
+        measured={series?.available === true}
+        bucketMinutes={minutes}
+        pushes={pushes}
+        migrations={migrations}
+        onPick={setPicked}
+      />
+    )
+  );
   const loading = health === undefined || metrics === undefined;
   const stamp = pulseStamp(window.to);
   const range = RANGES.find((r) => Number(r.value) === hours);
@@ -292,7 +354,20 @@ export function Pulse({
       if (w) {
         dragged.current = true;
         onRange(w);
+      } else if (narrow && bars.length > 0 && d.width > 0) {
+        // On a phone a tap on the chart chooses the bar under the finger.
+        dragged.current = true;
+        const from = Date.parse(window.from);
+        setPicked(new Date(from + Math.max(0, Math.min(0.999, d.x0 / d.width)) * (Date.parse(window.to) - from)).toISOString());
       }
+    },
+    // The click a drag or a choosing tap ends in is stopped here, before an app's row takes
+    // it as its own. A touch browser may send it in a later task, or not at all, so nothing
+    // times it out: the next press clears the flag.
+    onClick: (e: React.MouseEvent) => {
+      if (!dragged.current) return;
+      dragged.current = false;
+      e.stopPropagation();
     },
     onPointerCancel: () => {
       drag.current = null;
@@ -306,10 +381,6 @@ export function Pulse({
     },
   };
   const openRow = (r: PulseAppRow) => {
-    if (dragged.current) {
-      dragged.current = false;
-      return;
-    }
     if (r.verdict === 'failing') {
       onNav({ app: r.scopeId, view: 'failures', hours: '24', from: undefined, to: undefined });
       return;
@@ -370,95 +441,109 @@ export function Pulse({
       <div className="m-scroll-x">
         <div data-pulse-card style={{ position: 'relative', border: '1px solid var(--border-default)', borderRadius: 12, background: 'var(--surface-card)', boxShadow: 'var(--shadow-sm)', overflow: 'hidden' }}>
           {oneApp && (
-            <DeployStrip
-              pills={pills}
-              pushes={pushes}
+            <VersionStrip
+              /* Told only where the history was read and its lines are on: no list is not "no release". */
+              wentLive={prefs.live && runsProdHead !== undefined ? inWindow.filter((m) => m.kind === 'went-live').length : null}
+              unconfirmed={unconfirmed}
               window={window}
+              boxes={boxes}
+              bandRef={bandRef}
+              bandWidth={bandWidth}
+              selected={chosen}
+              onPick={setPicked}
+              narrow={narrow}
+              pushes={pushes}
+              buckets={appBuckets}
+              bucketMinutes={series?.bucketMinutes ?? 60}
               overlayMarkers={shown.overlays?.markers ?? []}
-              onRelease={(m) => onNav({ ...(scopeId ? { app: scopeId } : {}), view: 'logs', ...around(m.at) })}
               onMarker={onMarker}
             />
           )}
-          <SectionHead
-            cells={['Apps', 'Requests', 'Errors', 'p95', bins ? `Requests · errors · p95 trend, ${bins} bins` : 'Requests · errors · p95 trend', 'Status']}
-            first={!oneApp}
-          />
-          <RequestView
-            state={appsReq}
-            what="this team's apps"
-            onRetry={onRetryApps}
-            errorStyle={{ borderTop: '1px solid var(--border-subtle)' }}
-            skeleton={<AppLinesSkeleton />}
-            empty={<Note>No apps yet — traffic appears here once one is serving.</Note>}
-          >
-            {() => rows.map((r) => (
-              <AppLine
-                key={r.scopeId}
-                row={r}
-                loading={loading}
-                series={series}
-                window={window}
-                stale={oneApp ? (shown.overlays?.spans ?? []) : []}
-                handle={handle}
-                onOpen={() => openRow(r)}
-                href={teamPath(r.verdict === 'failing' ? obsPath({ app: r.scopeId, view: 'failures', hours: '24' }) : oneApp ? `/apps/${r.scopeId}/overview` : obsPath({ app: r.scopeId }))}
-              />
-            ))}
-          </RequestView>
-          {series && !series.available && (
-            <Note>
-              {chartError
-                ? 'Traffic over time is unavailable right now.'
-                : 'Traffic over time is not available on this plane — no sparkline is drawn rather than one that would read as silence.'}
-            </Note>
-          )}
-          <SectionHead cells={[oneApp ? 'Connectors · team' : 'Connectors', 'Calls', 'Failed', 'Latest p95', 'Calls · failed · p95', '']} />
-          {connectorCalls === null ? <Note>Reading connector calls…</Note> : connectorCalls.available ? (
-            connectorRows.length ? connectorRows.map((row) => (
-              <ConnectorLine key={row.provider} row={row} bucketMinutes={connectorBucketMinutes} window={window} handle={handle} />
-            )) : <Note>No connector calls in this window.</Note>
-          ) : <Note>{connectorError ? 'Connector calls are unavailable right now.' : 'Connector call analytics are not available on this plane.'}</Note>}
-          <SectionHead cells={['Business today', 'Today', 'Yesterday', 'Change', business ? `Moves per ${binLabel(business.bucketMinutes)}` : 'Moves per bucket', '']} />
-          {businessError ? <Note>Business volumes are unavailable right now.</Note> : business === null ? <Note>Reading business volumes…</Note> : businessShown.length ? (
-            businessShown.map((row) => (
-              <BusinessLine
-                key={`${row.scopeId}:${row.entityType}:${row.state}:${row.fromInitial}`}
-                row={row}
-                app={oneApp ? null : (apps.find((a) => a.app_scope_id === row.scopeId)?.name ?? null)}
-                bucketMinutes={business.bucketMinutes}
-                window={window}
-                handle={handle}
-              />
-            ))
-          ) : <Note>{business.rows.length ? 'No app declares a move that opens or ends a record.' : 'No app declares a lifecycle whose moves can be counted yet.'}</Note>}
-          {hiddenMoves > 0 && (
-            <div style={{ padding: '6px 16px', borderTop: '1px solid var(--border-subtle)' }}>
-              <Button variant="ghost" size="sm" onClick={() => setAllMoves((v) => !v)}>
-                {allMoves ? 'Show outcomes only' : `Show all moves (${hiddenMoves} more)`}
-              </Button>
-            </div>
-          )}
-          {scopeId && (
-            <AppSchedules
-              key={`${scopeId}:${nonce}`}
-              embedded
-              teamId={teamId}
-              scopeId={scopeId}
-              window={window}
-              focused={cursor !== null}
-              {...(app ? { appName: app.name } : {})}
-              onOpen={(next) => onNav({ app: scopeId, ...next })}
+          {!narrow && panel && <div style={{ padding: '8px 16px', borderBottom: '1px solid var(--border-default)' }}>{panel}</div>}
+          <div data-pulse-rows style={{ position: 'relative' }}>
+            <SectionHead
+              cells={['Apps', 'Requests', 'Errors', 'p95', bins ? `Requests · errors · p95 trend, ${bins} bins` : 'Requests · errors · p95 trend', 'Status']}
+              first={!oneApp}
             />
-          )}
-          <AxisRow window={window} schedules={oneApp} />
-          <Lines oneApp={oneApp} pills={pills} pushes={pushes} window={window} migrations={(shown.overlays?.markers ?? []).filter((m) => m.kind === 'migration')} brush={brush} />
+            <RequestView
+              state={appsReq}
+              what="this team's apps"
+              onRetry={onRetryApps}
+              errorStyle={{ borderTop: '1px solid var(--border-subtle)' }}
+              skeleton={<AppLinesSkeleton />}
+              empty={<Note>No apps yet — traffic appears here once one is serving.</Note>}
+            >
+              {() => rows.map((r) => (
+                <AppLine
+                  key={r.scopeId}
+                  row={r}
+                  loading={loading}
+                  series={series}
+                  window={window}
+                  stale={oneApp ? (shown.overlays?.spans ?? []) : []}
+                  handle={handle}
+                  onOpen={() => openRow(r)}
+                  href={teamPath(r.verdict === 'failing' ? obsPath({ app: r.scopeId, view: 'failures', hours: '24' }) : oneApp ? `/apps/${r.scopeId}/overview` : obsPath({ app: r.scopeId }))}
+                />
+              ))}
+            </RequestView>
+            {series && !series.available && (
+              <Note>
+                {chartError
+                  ? 'Traffic over time is unavailable right now.'
+                  : 'Traffic over time is not available on this plane — no sparkline is drawn rather than one that would read as silence.'}
+              </Note>
+            )}
+            <SectionHead cells={[oneApp ? 'Connectors · team' : 'Connectors', 'Calls', 'Failed', 'Latest p95', 'Calls · failed · p95', '']} />
+            {connectorCalls === null ? <Note>Reading connector calls…</Note> : connectorCalls.available ? (
+              connectorRows.length ? connectorRows.map((row) => (
+                <ConnectorLine key={row.provider} row={row} bucketMinutes={connectorBucketMinutes} window={window} handle={handle} />
+              )) : <Note>No connector calls in this window.</Note>
+            ) : <Note>{connectorError ? 'Connector calls are unavailable right now.' : 'Connector call analytics are not available on this plane.'}</Note>}
+            <SectionHead cells={['Business today', 'Today', 'Yesterday', 'Change', business ? `Moves per ${binLabel(business.bucketMinutes)}` : 'Moves per bucket', '']} />
+            {businessError ? <Note>Business volumes are unavailable right now.</Note> : business === null ? <Note>Reading business volumes…</Note> : businessShown.length ? (
+              businessShown.map((row) => (
+                <BusinessLine
+                  key={`${row.scopeId}:${row.entityType}:${row.state}:${row.fromInitial}`}
+                  row={row}
+                  app={oneApp ? null : (apps.find((a) => a.app_scope_id === row.scopeId)?.name ?? null)}
+                  bucketMinutes={business.bucketMinutes}
+                  window={window}
+                  handle={handle}
+                />
+              ))
+            ) : <Note>{business.rows.length ? 'No app declares a move that opens or ends a record.' : 'No app declares a lifecycle whose moves can be counted yet.'}</Note>}
+            {hiddenMoves > 0 && (
+              <div style={{ padding: '6px 16px', borderTop: '1px solid var(--border-subtle)' }}>
+                <Button variant="ghost" size="sm" onClick={() => setAllMoves((v) => !v)}>
+                  {allMoves ? 'Show outcomes only' : `Show all moves (${hiddenMoves} more)`}
+                </Button>
+              </div>
+            )}
+            {scopeId && (
+              <AppSchedules
+                key={`${scopeId}:${nonce}`}
+                embedded
+                teamId={teamId}
+                scopeId={scopeId}
+                window={window}
+                focused={cursor !== null}
+                {...(app ? { appName: app.name } : {})}
+                onOpen={(next) => onNav({ app: scopeId, ...next })}
+              />
+            )}
+            <AxisRow window={window} schedules={oneApp} />
+            <PeriodMark window={window} period={narrow ? phoneBar && barOf(phoneBar) : boxes[chosen]} brush={brush} />
+          </div>
         </div>
       </div>
+
+      {narrow && panel && <div style={{ border: '1px solid var(--border-default)', borderRadius: 12, background: 'var(--surface-card)', padding: '8px 12px' }}>{panel}</div>}
 
       <PublicReadsCard teamId={teamId} hours={hours} window={requestWindow} nonce={nonce} />
 
       {oneApp && !!overlays?.incompleteSources?.length && <Footnote>Partial change history: {overlays.incompleteSources.join(', ')}. Older records may be omitted.</Footnote>}
-      {oneApp && overlayError && <Footnote>Change overlays are unavailable. Traffic is still shown.</Footnote>}
+      {oneApp && overlayError && <Footnote>Change overlays are unavailable.{series?.available ? ' Traffic is still shown.' : ''}</Footnote>}
       {oneApp && !!overlays?.unavailableSources?.length && <Footnote>Unavailable change sources: {overlays.unavailableSources.join(', ')}.</Footnote>}
       {notYet.length > 0 && (
         <Footnote>
@@ -470,7 +555,7 @@ export function Pulse({
       {metrics && !metrics.available && <Footnote>Per-app requests, errors and p95 are not measured on this platform.</Footnote>}
       <Footnote>
         Traffic to your installations — approximate, sampled at high volume. Drag across a sparkline to narrow the window.
-        {!oneApp && ' Narrow to one app for its deploys and schedules on the same clock.'}
+        {!oneApp && ' Narrow to one app for the versions it ran and its schedules on the same clock.'}
       </Footnote>
     </Page>
   );
@@ -499,6 +584,7 @@ type Handle = {
   onPointerDown: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerMove: (e: ReactPointerEvent<HTMLElement>) => void;
   onPointerUp: (e: ReactPointerEvent<HTMLElement>) => void;
+  onClick: (e: React.MouseEvent) => void;
   onPointerCancel: () => void;
   onKeyDown: (e: React.KeyboardEvent) => void;
 };
@@ -551,26 +637,50 @@ function AppLine({
     };
   }, [row.buckets, series, window.from, window.to]);
   return (
-    <a
+    // A row, not one link: it holds two ways on. The name opens what the row always
+    // opened (as does a click anywhere else in it), and Logs goes to this app's lines.
+    <div
       role="row"
-      href={href}
+      data-app-row
       title={row.why}
-      // A link drags natively, which would swallow the sparkline's own drag-to-zoom.
-      draggable={false}
-      onDragStart={(e) => e.preventDefault()}
       onClick={(e) => {
-        e.preventDefault();
-        onOpen();
+        if (!(e.target as Element).closest('a')) onOpen();
       }}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
-      style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, alignItems: 'center', padding: '0 16px', height: 48, borderTop: '1px solid var(--border-subtle)', color: 'var(--text-primary)', textDecoration: 'none', cursor: 'pointer', background: hover ? 'var(--surface-hover)' : undefined }}
+      style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, alignItems: 'center', padding: '0 16px', height: 48, borderTop: '1px solid var(--border-subtle)', color: 'var(--text-primary)', cursor: 'pointer', background: hover ? 'var(--surface-hover)' : undefined }}
     >
-      <span role="cell" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-        <span style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{row.name}</span>
-        <span title={row.scopeId} style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          {row.vertical}
+      <span role="cell" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, paddingRight: 8 }}>
+        <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flex: 1 }}>
+          <a
+            href={href}
+            draggable={false}
+            onClick={(e) => {
+              if (!isPlainClick(e)) return;
+              e.preventDefault();
+              onOpen();
+            }}
+            style={{ fontSize: 13.5, fontWeight: 500, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'inherit', textDecoration: 'none' }}
+          >
+            {row.name}
+          </a>
+          <span title={row.scopeId} style={{ fontSize: 11.5, color: 'var(--text-tertiary)', fontFamily: 'var(--font-mono)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {row.vertical}
+          </span>
         </span>
+        <a
+          href={teamPath(logsPath(row.scopeId, window))}
+          aria-label={`Logs for ${row.name}`}
+          draggable={false}
+          onClick={(e) => {
+            if (!isPlainClick(e)) return;
+            e.preventDefault();
+            navigate(logsPath(row.scopeId, window));
+          }}
+          style={{ flexShrink: 0, fontSize: 12, fontWeight: 600, lineHeight: '22px', padding: '0 8px', borderRadius: 6, border: '1px solid var(--border-default)', background: 'var(--surface-card)', color: 'var(--text-link)', textDecoration: 'none' }}
+        >
+          Logs
+        </a>
       </span>
       <span role="cell" style={num}>{row.requests === null ? dash(row.unread) : compact(row.requests)}</span>
       <span role="cell" style={{ ...num, color: hot ? 'var(--status-danger-fg)' : 'var(--text-primary)' }}>{rate ?? dash(row.unread)}</span>
@@ -580,7 +690,7 @@ function AppLine({
         data-pulse-axis
         aria-label={spark?.latency ? `p95 per bucket: ${spark.latencyValues.join(', ')}` : 'No p95 bucket trend available'}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
         {stale.map((s) => {
           const a = Math.max(0, xOf(s.from, window) ?? (Date.parse(s.from) < Date.parse(window.from) ? 0 : 1));
@@ -594,7 +704,7 @@ function AppLine({
           ) : null;
         })}
         {spark?.paths && (
-          <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+          <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
             <path d={spark.paths.area} fill="color-mix(in srgb, var(--text-secondary) 12%, transparent)" stroke="none" />
             <path d={spark.paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
             {spark.bars && <path d={spark.bars} fill="var(--status-danger-fg)" stroke="none" />}
@@ -605,7 +715,7 @@ function AppLine({
       <span role="cell" style={{ display: 'flex', justifyContent: 'flex-end' }}>
         {loading ? <span style={{ color: 'var(--text-placeholder)' }}>…</span> : <Badge status={v.status}>{v.label}</Badge>}
       </span>
-    </a>
+    </div>
   );
 }
 
@@ -637,9 +747,9 @@ function ConnectorLine({ row, bucketMinutes, window, handle }: {
           ? `Connector p95 per bucket: ${row.buckets.map((b) => `${b.start}: ${b.durationP95 === null ? 'unavailable' : duration(b.durationP95)}`).join(', ')}`
           : 'No connector p95 bucket trend available'}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
-        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
           {paths && <path d={paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
           {bars && <path d={bars} fill="var(--status-danger-fg)" stroke="none" />}
           {p95 && <path d={p95} fill="none" stroke="var(--status-info-fg)" strokeWidth={1.5} strokeDasharray="3 2" vectorEffect="non-scaling-stroke"><title>Connector p95 per bucket, scaled separately from calls</title></path>}
@@ -680,9 +790,9 @@ function BusinessLine({ row, app, bucketMinutes, window, handle }: {
         data-pulse-axis
         aria-label={`${row.entityType} moved to ${row.state} per bucket: ${row.buckets.map((b) => `${b.start}: ${b.count}`).join(', ')}`}
         {...handle}
-        style={{ position: 'relative', display: 'block', height: 32, touchAction: 'none' }}
+        style={{ position: 'relative', display: 'block', height: 44, touchAction: 'none' }}
       >
-        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', inset: 0, width: '100%', height: 32, display: 'block' }}>
+        <svg viewBox="0 0 480 32" preserveAspectRatio="none" aria-hidden style={{ position: 'absolute', top: 6, left: 0, width: '100%', height: 32, display: 'block' }}>
           {paths && <path d={paths.area} fill="var(--surface-inset)" stroke="none" />}
           {paths && <path d={paths.line} fill="none" stroke="var(--text-secondary)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
         </svg>
@@ -695,144 +805,106 @@ function BusinessLine({ row, app, bucketMinutes, window, handle }: {
 }
 
 /**
- * The deploy strip over one app's card: a pill per release that went live, two rows so
- * neighbours do not collide, and a rail of the other facts — pushes (○), migrations (■),
- * failed runs (×) and recorded failures (!) — each a way into what explains it.
+ * The strip over one app's card: the version band on the sparkline column, the pushes as
+ * small bars under it, and a rail of the other facts — migrations (■), failed runs (×)
+ * and recorded failures (!) — each a way into what explains it.
  */
-function DeployStrip({
-  pills,
-  pushes,
+function VersionStrip({
+  wentLive,
+  unconfirmed,
   window,
+  boxes,
+  bandRef,
+  bandWidth,
+  selected,
+  onPick,
+  narrow,
+  pushes,
+  buckets,
+  bucketMinutes,
   overlayMarkers,
-  onRelease,
   onMarker,
 }: {
-  pills: ReturnType<typeof deployPills>;
-  pushes: ReleaseMarker[];
+  /** Null = nothing is known to say about releases. */
+  wentLive: number | null;
+  unconfirmed: boolean;
   window: { from: string; to: string };
+  boxes: BandBox[];
+  bandRef: (node: HTMLElement | null) => void;
+  bandWidth: number;
+  selected: number;
+  onPick: (instant: string | null) => void;
+  narrow: boolean;
+  pushes: string[];
+  buckets: TeamTrafficSeries['series'][number]['buckets'];
+  bucketMinutes: number;
   overlayMarkers: OverlayMarker[];
-  onRelease: (m: ReleaseMarker) => void;
   onMarker: (m: OverlayMarker) => void;
 }) {
-  const rail: Array<{ key: string; x: number; glyph: string; color: string; title: string; go: () => void }> = [
-    ...pushes.flatMap((m) => {
-      const x = xOf(m.at, window);
-      return x === null ? [] : [{ key: `p:${m.versionId}`, x, glyph: '○', color: 'var(--text-secondary)', title: `${m.version} pushed · ${clock(m.at)} UTC`, go: () => onRelease(m) }];
-    }),
-    ...overlayMarkers.flatMap((m, i) => {
-      const x = xOf(m.at, window);
-      if (x === null) return [];
-      const [glyph, color] = m.kind === 'migration' ? ['■', 'var(--text-secondary)'] : m.kind === 'run-failed' ? ['×', 'var(--status-danger-fg)'] : ['!', 'var(--status-danger-fg)'];
-      return [{ key: `o:${i}`, x, glyph, color, title: `${m.label}${m.detail ? ` · ${m.detail}` : ''} · ${clock(m.at)} UTC`, go: () => onMarker(m) }];
-    }),
-  ];
+  const rail = overlayMarkers.flatMap((m, i) => {
+    const x = xOf(m.at, window);
+    if (x === null) return [];
+    const [glyph, color] = m.kind === 'migration' ? ['■', 'var(--text-secondary)'] : m.kind === 'run-failed' ? ['×', 'var(--status-danger-fg)'] : ['!', 'var(--status-danger-fg)'];
+    return [{ key: `o:${i}`, x, glyph, color, title: `${m.label}${m.detail ? ` · ${m.detail}` : ''} · ${clock(m.at)} UTC`, go: () => onMarker(m) }];
+  });
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, padding: '0 16px', height: 62, borderBottom: '1px solid var(--border-default)', background: 'var(--surface-inset)' }}>
+    <div style={{ display: 'grid', gridTemplateColumns: PULSE_GRID, padding: '4px 16px', borderBottom: '1px solid var(--border-default)', background: 'var(--surface-inset)' }}>
       <span style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
-        <span style={caps}>Timeline</span>
-        <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
-          {pills.length === 0 ? 'No release went live' : `${pills.length} ${pills.length === 1 ? 'release' : 'releases'} went live`}
-        </span>
+        <span style={caps}>Versions</span>
+        {wentLive !== null && (
+          <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>
+            {wentLive === 0 ? 'No release went' : `${wentLive} ${wentLive === 1 ? 'release' : 'releases'} went`} {unconfirmed ? 'to prod' : 'live'}
+          </span>
+        )}
+        {unconfirmed && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>{UNCONFIRMED_VERSIONS}</span>}
+        {pushes.length > 0 && <span style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>Small bars are pushes</span>}
       </span>
       <span />
       <span />
       <span />
-      <span style={{ position: 'relative' }} aria-label="Releases and changes" role="group">
-        {pills.map((p, i) => {
-          const newest = i === pills.length - 1;
-          return (
-            <button
-              key={p.marker.versionId + p.marker.at}
-              type="button"
-              title={`${p.marker.version} went live · ${clock(p.marker.at)} UTC — logs around it`}
-              onClick={() => onRelease(p.marker)}
-              style={{
-                position: 'absolute',
-                left: `${(p.x * 100).toFixed(2)}%`,
-                top: p.row ? 27 : 8,
-                transform: p.anchorLeft ? 'translateX(-100%)' : 'translateX(-50%)',
-                marginLeft: p.anchorLeft ? 1 : 0,
-                whiteSpace: 'nowrap',
-                fontFamily: 'var(--font-mono)',
-                fontSize: 11,
-                lineHeight: '16px',
-                padding: '0 5px',
-                borderRadius: 4,
-                border: `1px solid ${newest ? 'var(--border-strong)' : 'var(--border-default)'}`,
-                background: 'var(--surface-card)',
-                color: newest ? 'var(--text-primary)' : 'var(--text-secondary)',
-                cursor: 'pointer',
-              }}
-            >
-              {p.marker.version}
-            </button>
-          );
-        })}
-        {rail.map((r) => (
-          <button
-            key={r.key}
-            type="button"
-            title={r.title}
-            aria-label={r.title}
-            onClick={r.go}
-            style={{ appearance: 'none', border: 0, background: 'none', padding: 0, position: 'absolute', left: `${(r.x * 100).toFixed(2)}%`, top: 45, transform: 'translateX(-50%)', fontFamily: 'var(--font-mono)', fontSize: 10.5, lineHeight: '14px', color: r.color, cursor: 'pointer' }}
-          >
-            {r.glyph}
-          </button>
-        ))}
+      <span ref={bandRef} style={{ display: 'block', minWidth: 0 }}>
+        {!narrow && <VersionBand boxes={boxes} width={bandWidth} window={window} selected={selected} onPick={onPick} />}
+        <PushBars pushes={pushes} buckets={buckets} bucketMinutes={bucketMinutes} window={window} />
+        {rail.length > 0 && (
+          <span style={{ position: 'relative', display: 'block', height: 16 }} role="group" aria-label="Changes">
+            {rail.map((r) => (
+              <button
+                key={r.key}
+                type="button"
+                title={r.title}
+                aria-label={r.title}
+                onClick={r.go}
+                style={{ appearance: 'none', border: 0, background: 'none', padding: 0, position: 'absolute', left: `${(r.x * 100).toFixed(2)}%`, top: 1, transform: 'translateX(-50%)', fontFamily: 'var(--font-mono)', fontSize: 10.5, lineHeight: '14px', color: r.color, cursor: 'pointer' }}
+              >
+                {r.glyph}
+              </button>
+            ))}
+          </span>
+        )}
       </span>
       <span />
     </div>
   );
 }
 
-/**
- * The vertical lines across the card, on the sparkline column: solid where a release
- * went live, dashed where one was pushed, dotted for a migration — and the drag brush.
- * Pointer-transparent, so the rows under them stay clickable.
- */
-function Lines({
-  oneApp,
-  pills,
-  pushes,
-  window,
-  migrations,
-  brush,
-}: {
-  oneApp: boolean;
-  pills: ReturnType<typeof deployPills>;
-  pushes: ReleaseMarker[];
-  window: { from: string; to: string };
-  migrations: OverlayMarker[];
-  brush: [number, number] | null;
-}) {
-  const line = (x: number, style: string, color = 'var(--border-strong)', extra: CSSProperties = {}): CSSProperties => ({
+/** The chosen period and the drag brush, marked down the sparkline column. */
+function PeriodMark({ window, period, brush }: { window: { from: string; to: string }; period: { from: string; to: string } | undefined; brush: [number, number] | null }) {
+  const mark = (left: number, right: number): CSSProperties => ({
     position: 'absolute',
     top: 0,
     bottom: 0,
-    left: `${(x * 100).toFixed(2)}%`,
-    borderLeft: `1px ${style} ${color}`,
-    ...extra,
+    left: `${(left * 100).toFixed(2)}%`,
+    width: `${(Math.max(0, right - left) * 100).toFixed(2)}%`,
+    background: 'color-mix(in srgb, var(--brand-400) 14%, transparent)',
+    borderLeft: '1px solid var(--brand-400)',
+    borderRight: '1px solid var(--brand-400)',
   });
+  const start = Date.parse(window.from);
+  const length = Date.parse(window.to) - start;
   return (
-    <div aria-hidden style={{ position: 'absolute', top: oneApp ? 40 : 0, bottom: 28, left: AXIS_LEFT, right: AXIS_RIGHT, pointerEvents: 'none' }}>
-      {pills.map((p) => (
-        <span key={`l:${p.marker.versionId}:${p.marker.at}`} data-deploy-line="went-live" style={line(p.x, 'solid')} />
-      ))}
-      {pushes.map((m) => {
-        const x = xOf(m.at, window);
-        return x === null ? null : <span key={`d:${m.versionId}:${m.at}`} data-deploy-line="pushed" style={line(x, 'dashed')} />;
-      })}
-      {migrations.map((m, i) => {
-        const x = xOf(m.at, window);
-        return x === null ? null : <span key={`m:${i}`} style={line(x, 'dotted', 'var(--text-tertiary)', { opacity: 0.6 })} />;
-      })}
-      {brush && (
-        <span
-          data-pulse-brush
-          style={{ position: 'absolute', top: 0, bottom: 0, left: `${(brush[0] * 100).toFixed(2)}%`, width: `${((brush[1] - brush[0]) * 100).toFixed(2)}%`, background: 'color-mix(in srgb, var(--brand-400) 14%, transparent)', borderLeft: '1px solid var(--brand-400)', borderRight: '1px solid var(--brand-400)' }}
-        />
-      )}
+    <div aria-hidden style={{ position: 'absolute', top: 0, bottom: 28, left: AXIS_LEFT, right: AXIS_RIGHT, pointerEvents: 'none' }}>
+      {period && <span data-period-mark style={mark((Date.parse(period.from) - start) / length, (Date.parse(period.to) - start) / length)} />}
+      {brush && <span data-pulse-brush style={mark(brush[0], brush[1])} />}
     </div>
   );
 }

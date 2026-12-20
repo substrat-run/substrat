@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { PLATFORM_SECRET_HEADER, platformActorId, tenantId, scopeId, z } from '@substrat-run/contracts';
+import { PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PLATFORM_SECRET_HEADER, platformActorId, principalId, tenantId, scopeId, z } from '@substrat-run/contracts';
 import { releaseRoleSetRefusal, runPlatformSweep, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { VerticalClient, ControlPlaneError } from '../src/index.js';
 import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
@@ -14,6 +14,19 @@ import { PAGE_CALL_DEADLINE_MS } from '../src/vertical-client.js';
 
 const t = tenantId.parse(ulid());
 const s = scopeId.parse(ulid());
+
+it('requires explicit issuer confirmation for an installer save', async () => {
+  const deliver = (ack: object) => new VerticalClient({
+    fetch: async () => Response.json(ack),
+    platformSecret: 'secret',
+  }).configureInstance({
+    tenantId: t, scopeId: s, entries: [{ key: 'ADMIN_EMAIL', value: 'admin@acme.test' }],
+    installerSetup: { scopeId: s, principal: principalId.parse(ulid()), expiresAt: Date.now() + 60_000 },
+  });
+  await expect(deliver({ applied: 1 })).rejects.toThrow('did not confirm');
+  await expect(deliver({ administratorReady: false })).rejects.toThrow('did not confirm');
+  await expect(deliver({ administratorReady: true })).resolves.toBeUndefined();
+});
 
 /**
  * #2010: the answers a deployment that HAS a route can give and then lose part of — a 200
@@ -2033,4 +2046,30 @@ describe('VerticalClient — a child provision needs its link answered back (#29
     await expect(provisionChild({})).rejects.toMatchObject({ status: 502, message: expect.stringMatching(/predates child scopes/) });
     await expect(provisionChild({ childOf: parent })).resolves.toMatchObject({ scopeId: s });
   });
+});
+
+it('verticalInvoke says the call is queued, tells the run a door names, and refuses a run it cannot read (K-77 step 3)', async () => {
+  const headers: Headers[] = [];
+  const answering = (reply: unknown) =>
+    new VerticalClient({
+      fetch: (async (_url: string, init: RequestInit) => {
+        headers.push(new Headers(init.headers));
+        return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+      }) as unknown as typeof fetch,
+      platformSecret: 'secret',
+    });
+  const call = { caller: { vertical: 'acme/board-room', scope: s }, tenantId: t, scopeId: s, operation: 'doc/rename' };
+  const run = { id: ulid(), job: 'proc/rename', status: 'running', startedAt: '2026-12-12T10:00:00.000Z', endedAt: null };
+
+  const told: unknown[] = [];
+  expect(await answering({ result: { renamed: true }, process: run }).verticalInvoke({ ...call, onProcess: (r) => told.push(r) })).toEqual({ renamed: true });
+  expect(told).toEqual([run]);
+  expect(headers[0]!.get(PEER_CALL_QUEUED_HEADER)).toBe(PEER_CALL_QUEUED);
+
+  // A door from before answers the result alone: no process, nothing told.
+  expect(await answering({ result: 1 }).verticalInvoke({ ...call, onProcess: (r) => told.push(r) })).toBe(1);
+  expect(told).toHaveLength(1);
+
+  // A run that does not parse is never read as "no process".
+  await expect(answering({ result: 1, process: { id: run.id } }).verticalInvoke(call)).rejects.toThrow(/shape/);
 });

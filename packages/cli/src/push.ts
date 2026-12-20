@@ -5,10 +5,13 @@ import { createRequire } from 'node:module';
 import { join, basename, delimiter, dirname, extname, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash, webcrypto } from 'node:crypto';
+import { scanOutboundHosts } from './outbound-scan.js';
 import { build } from 'esbuild';
 import { containerPassesModule, formatBundledPasses } from './container-passes.js';
 import {
+  bareSlug, declarableEntitlementKey,
   migrationDigestOf,
+  permissionDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -40,6 +43,10 @@ import {
   PLATFORM_FEATURES_HEADER,
   PLATFORM_FEATURE_SCOPE_SWEEPER,
   PLATFORM_FEATURE_SCOPE_FACET,
+  PLATFORM_FEATURE_BROKER_FACET,
+  PLATFORM_FEATURE_ROUTES_FACET,
+  PLATFORM_ROUTES_FACET_MODULE,
+  PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_SCOPE_FACET_MODULE,
   SUPERVISED_SCOPE_CLASS,
   PNPM_LOCKFILE_REQUIRED,
@@ -63,12 +70,16 @@ import {
   storeNamesOfBindings,
   manifestStoresOf,
   pushedConnectorProblems,
+  REACHES_TYPED_HOST_NOTE,
+  typedHostFieldOf,
   pushedScopeTypeProblems,
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
   issuerScopes as issuerScopesSchema,
   peopleDeclaration,
   foldDependencies,
+  foldProtocolContracts,
+  PLATFORM_PROTOCOL_CONTRACTS,
   type AppDependencies,
   type PeopleDeclaration,
   RESPOND_ASYNC,
@@ -95,6 +106,7 @@ import {
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
+import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
@@ -526,7 +538,39 @@ export async function importBundledAsData<T>(dir: string, stem: string, contents
   }
 }
 
-export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurface> {
+// A source upload must not execute the project's code. Follow local imports from the
+// permissions entry for literal manifest keys. During --check the loaded registrations
+// decide which keys count, including computed ones, with the entry as a fallback location.
+export function warnEntitlementKeys(dir: string, slug: string, registrations?: PermissionsInput['modules']): void {
+  const { permissions, provisions } = readVerticalMeta(dir);
+  if (!slug || typeof permissions !== 'string') return;
+  const locations = new Map<string, string>();
+  scanOutboundHosts(dir, permissions, (node, file) => {
+    if (node.type !== 'ObjectExpression' || file.startsWith('../')) return;
+    const fields = new Map<string, { type: string; value?: string }>();
+    for (const prop of node.properties as { type: string; key?: { name?: string; value?: string }; value: { type: string } }[]) {
+      if (prop.type === 'ObjectProperty') fields.set(prop.key?.name ?? prop.key?.value ?? '', prop.value);
+    }
+    const key = fields.get('entitlementKey');
+    if (fields.has('id') && (fields.has('permissions') || fields.has('kernelContract')) && key?.type === 'StringLiteral' && key.value) {
+      locations.set(key.value, file);
+    }
+  });
+  // Only the server knows which other app slugs a provisioner's plan SKUs collide with.
+  const others = provisions?.length ? [] : undefined;
+  const keys = registrations?.map(({ manifest }) => manifest.entitlementKey) ?? locations.keys();
+  for (const key of new Set(keys)) {
+    if (key && !declarableEntitlementKey(slug, key, others)) {
+      const expected = bareSlug(slug);
+      const remedy = declarableEntitlementKey(slug, expected)
+        ? `expected '${expected}'`
+        : `'${expected}' is reserved by the platform. Choose an unreserved app slug and matching key`;
+      console.warn(`⚠ ${locations.get(key) ?? permissions}: entitlementKey '${key}' — ${remedy}. An install may refuse every operation gated by '${key}'.`);
+    }
+  }
+}
+
+export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): Promise<DeclaredSurface> {
   const pkgPath = join(dir, 'package.json');
   // Named rather than left as an ENOENT trace: `substrat push --check` (#1205) is run from
   // wherever a CI job happens to stand, and "wrong directory" is the likeliest reason there
@@ -602,6 +646,7 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
         `\`const permissions = definePermissions({ modules, roles, entityGrants })\`.`,
     );
   }
+  if (warnForSlug) warnEntitlementKeys(dir, warnForSlug, mod.permissions.modules);
   let spec: EnvVarSpec[] | undefined;
   if (mod.envSpec !== undefined) {
     if (!Array.isArray(mod.envSpec)) {
@@ -651,7 +696,8 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
     // function of content. Absent when there are none: a digest must not move for a vertical
     // without connectors.
     registry.connectors = connectors
-      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort() }))
+      // D-98: a connector reaching the address its customer types moves the digest too, for the same reason.
+      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort(), ...(typedHostFieldOf(c) ? { reachesTypedHost: true as const } : {}) }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
     // D-81: a secret field's hosts are judged against the outbound the push sends, `[]` when undeclared.
     const outbound = (pkg.substrat as { outbound?: unknown } | undefined)?.outbound;
@@ -671,9 +717,19 @@ export async function deriveDeclaredSurface(dir: string): Promise<DeclaredSurfac
       connections: (manifest.connections ?? []).map(({ provider, bind }) => ({ provider, ...(bind === 'on-request' ? { bind } : {}) })),
       // #3161: the delegations, so the control plane can hold registry.delegations to them and tell
       // "delegates to nobody" from an older CLI. Sent on every module, empty when it delegates nothing.
-      delegations: (manifest.delegations ?? []).map(({ actor, permissions, channels }) => ({
+      delegations: (manifest.delegations ?? []).map(({ actor, contract, permissions, channels }) => ({
+        // D-89 (row 14): a delegation names one app (`actor`) or one contract the vertical offers
+        // (`contract`); the control plane refuses a row carrying neither, so both are sent as written.
+        ...(actor !== undefined ? { actor } : {}),
+        ...(contract !== undefined ? { contract } : {}),
         // #3360: the person's own keys are a form, sent as it is: spread, `'own'` would be three letters.
-        actor, permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
+        permissions: permissions === OWN_KEYS ? OWN_KEYS : [...permissions], ...(channels ? { channels: [...channels] } : {}),
+      })),
+      // D-89 (row 14 step 3-2): the offers, so the control plane can hold registry.offers to them and
+      // read the keys each opens. Sent on every module, empty when it offers nothing.
+      offers: (manifest.offers ?? []).map(({ contract, operations, permissions, copied, events }) => ({
+        contract, operations: [...operations], permissions: [...permissions],
+        ...(copied ? { copied: [...copied] } : {}), ...(events ? { events: [...events] } : {}),
       })),
     })),
     envSpec: spec,
@@ -859,10 +915,10 @@ export function resolveDeclaredEnvSpec(
  * The permission digest (D-39): a content hash of the vertical's declared permission surface —
  * what the promotion checkpoint compares to fire "permissions changed". A pure function of the
  * registry CONTENT (formatting-independent), so it moves iff a key, description, role, or grant
- * shape moves.
+ * shape moves. `permissionDigestOf`, the one function the control plane also stores by.
  */
 export async function permissionDigest(registry: PermissionRegistry): Promise<string> {
-  return sha256(Buffer.from(stableStringify(registry)));
+  return permissionDigestOf(registry);
 }
 
 /** The declared permission surface as `substrat push --check` reports it: the registry the
@@ -904,7 +960,7 @@ export async function checkPermissionSurface(
   /** The registry the scope stores are judged against; the built-in one when absent (#2813). */
   drivers?: readonly StoreDriverRegistration[],
 ): Promise<PermissionSurface> {
-  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir);
+  const { registry, modules, envSpec: derived, schedules, replay, declaresAttachments } = await deriveDeclaredSurface(dir, vertical);
   // The data-loss replay (#2321) a push makes, so `--check` is still the whole local gate. Its
   // narration goes where the caller's other notes go (stderr under `--json`).
   await checkMigrationDataLoss(replay, { require: dataLoss.require, log: dataLoss.log });
@@ -980,7 +1036,7 @@ export function formatPermissionSurface(surface: PermissionSurface, label?: stri
   if (registry.connectors?.length) {
     lines.push('', 'connector standing grants:');
     for (const c of registry.connectors) {
-      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}`);
+      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}${c.reachesTypedHost ? `; ${REACHES_TYPED_HOST_NOTE}` : ''}`);
     }
   }
   if (surface.envSpec) {
@@ -1652,20 +1708,76 @@ export function declaresSupervisedScopes(dir: string): boolean {
 }
 
 /**
- * #3466: refuse an entry that serves its broker through the supervisor (`substrat.entry.broker`), on
- * every push path and before anything is built or uploaded. It is a local run's opt-in: no plane
- * uploads the broker's facet or binds its supervisor yet. Read here rather than through entry.ts,
- * which imports this module.
+ * #3466: whether the project at `dir` serves its broker through the supervisor
+ * (`substrat.entry.broker: "supervised"`), so its release carries the broker's facet. Read here rather
+ * than through entry.ts, which imports this module. Whether the declaration holds together (only beside
+ * supervised scopes) is `substrat entry`'s to refuse, and the entry check runs before any push.
  */
-export function assertNoSupervisedBroker(dir: string): void {
+export function declaresSupervisedBroker(dir: string): boolean {
   const pkgPath = join(resolve(dir), 'package.json');
-  if (!existsSync(pkgPath)) return;
+  if (!existsSync(pkgPath)) return false;
   const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { broker?: unknown } } }).substrat;
-  if (s?.entry?.broker === undefined) return;
+  return s?.entry?.broker !== undefined;
+}
+
+/**
+ * 25d A: whether the project at `dir` runs its routes in their facet (`substrat.entry.routesFacet`), so
+ * its release carries the routes facet. Read here rather than through entry.ts, which imports this
+ * module; whether the declaration holds together is `substrat entry`'s to refuse.
+ */
+export function declaresRoutesFacet(dir: string): boolean {
+  const pkgPath = join(resolve(dir), 'package.json');
+  if (!existsSync(pkgPath)) return false;
+  const s = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { substrat?: { entry?: { routesFacet?: unknown } } }).substrat;
+  return s?.entry?.routesFacet !== undefined;
+}
+
+/**
+ * Does the target control plane put its routes module in front of an app's routes facet (25d A,
+ * scope-facets.md §9)? A release whose entry declares `substrat.entry.routesFacet` no longer imports
+ * its routes: a plane that does not load the facet would deploy a script whose own routes answer
+ * nothing. A plane says so with `PLATFORM_FEATURE_ROUTES_FACET`, behind a switch of its own. Silence is
+ * a refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsRoutesFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_ROUTES_FACET)) return;
   throw new Error(
-    'substrat push refused: substrat.entry.broker is "supervised": a local run serves the broker through the supervisor, ' +
-      "and no platform uploads the broker's facet yet (scope-facets.md §8).\n" +
-      '  Remove substrat.entry.broker, run `substrat entry`, commit the result, then push again.',
+    `substrat.entry.routesFacet runs the app's routes in their facet, and the control plane at ${opts.controlPlaneUrl} does not say it ` +
+      `ships one (no '${PLATFORM_FEATURE_ROUTES_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      "Without it the release would deploy and the app's own routes would answer nothing (scope-facets.md §9).\n\n" +
+      '  Remove substrat.entry.routesFacet, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
+  );
+}
+
+/**
+ * Does the target control plane upload a supervised broker's facet (#3466, scope-facets.md §8)? A
+ * release whose entry declares `substrat.entry.broker: "supervised"` carries the packaged broker as a
+ * Text module, and its entry hands the platform's broker class the supervisor to forward to: a plane
+ * that does not publish the text would deploy a script whose every broker call fails. A plane says so
+ * with `PLATFORM_FEATURE_BROKER_FACET`, listed behind the same switch as the scope facet. Silence is a
+ * refusal, before anything is uploaded.
+ */
+export async function assertPlaneShipsBrokerFacet(
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string },
+): Promise<void> {
+  const res = await planeFor(opts.controlPlaneUrl, opts.authHeader).request(
+    `/verticals/${encodeURIComponent(opts.slug)}/versions?limit=1`,
+    { method: 'GET' },
+  );
+  await res.body?.cancel();
+  if (planeSupplies(res.headers, PLATFORM_FEATURE_BROKER_FACET)) return;
+  throw new Error(
+    `substrat.entry.broker asks for a supervised broker, and the control plane at ${opts.controlPlaneUrl} does not say it ships a ` +
+      `supervised broker's facet (no '${PLATFORM_FEATURE_BROKER_FACET}' in its ${PLATFORM_FEATURES_HEADER} header). ` +
+      'Without it the release would deploy and every message after commit would fail to reach its broker (scope-facets.md §8).\n\n' +
+      '  Remove substrat.entry.broker, run `substrat entry`, commit the result and push again, or push to a platform that ships it.',
   );
 }
 
@@ -1747,6 +1859,7 @@ export function readStoreDriversFile(path: string): StoreDriverRegistration[] {
 }
 
 export interface PushOptions {
+  log?: (line: string) => void;
   dir: string;
   slug: string;
   version: string;
@@ -1770,6 +1883,10 @@ export interface PushOptions {
   entitlements?: readonly unknown[];
   provides?: readonly unknown[];
   requires?: readonly unknown[];
+  /** The platform protocol contracts the app offers and uses (D-89, row 14 step 4), from package.json
+   *  `substrat.offers`/`substrat.uses`: folded into `provides`/`requires` ({@link checkedProtocolContracts}). */
+  offers?: unknown;
+  uses?: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`: the target
    *  verticals this manager provisions tenants of. A request the console reviews — the
    *  tenant-provisioner capability itself stays a staff-flipped registry flag. */
@@ -1846,6 +1963,8 @@ export interface PushOptions {
    * --require-data-loss-check. A refusal by the fence itself refuses every push regardless.
    */
   requireDataLossCheck?: boolean;
+  /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
+  measureStartup?: boolean;
   /**
    * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
    * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
@@ -2222,6 +2341,34 @@ export function oldDependencySpellings(
   );
 }
 
+/**
+ * The app's platform protocol contracts (D-89, row 14 step 4), `substrat.offers`/`substrat.uses`,
+ * folded into the capabilities that run today, `provides` and `requires`, by contracts'
+ * `foldProtocolContracts`. Refused before anything is uploaded; a capability still written the old
+ * way is warned about, naming the contract that replaces it. Both push paths run it.
+ */
+export function checkedProtocolContracts(
+  opts: Pick<PushOptions, 'offers' | 'uses' | 'provides' | 'requires'>,
+  warn: (message: string) => void = console.warn,
+): { provides: readonly unknown[] | undefined; requires: readonly unknown[] | undefined } {
+  const folded = foldProtocolContracts(opts);
+  if (folded.problems.length > 0) {
+    throw new Error(`package.json \`substrat.offers\`/\`substrat.uses\` cannot be carried:\n${folded.problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
+  const contractOf = (capability: string) =>
+    Object.entries(PLATFORM_PROTOCOL_CONTRACTS).find(([, p]) => p.capability === capability)?.[0] ?? capability;
+  for (const [field, old] of [['offers', 'provides'], ['uses', 'requires']] as const) {
+    const replaceable = folded.replaceable[field];
+    if (replaceable.length === 0) continue;
+    warn(
+      `package.json \`substrat.${old}\` names ${replaceable.map((c) => `'${c}'`).join(', ')}, which a platform contract replaces (D-89). ` +
+        `It keeps working; a release announced at least 90 days ahead will refuse it.\n` +
+        `  Write instead: "${field}": ${JSON.stringify(replaceable.map(contractOf))}, and drop ${replaceable.map((c) => `'${c}'`).join(', ')} from \`substrat.${old}\`.`,
+    );
+  }
+  return { provides: folded.provides as readonly unknown[] | undefined, requires: folded.requires as readonly unknown[] | undefined };
+}
+
 export async function push(opts: PushOptions): Promise<PushedRelease> {
   // The build runs on the platform, which judges the manifest by its own registry (#2813). Judge
   // the declared scope stores by that registry first, here, so a refusal costs no upload; a tree
@@ -2234,10 +2381,14 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // K-63 and target §3: the platform builds the release, so the dependencies and the people
   // declaration they fold into are judged here, before upload.
   checkedDependencies(opts);
-  // #3466: a supervised broker is a local run's only; a supervised entry ships only to a plane that
-  // says it uploads the facet with its loader.
-  assertNoSupervisedBroker(opts.dir);
+  checkedProtocolContracts(opts);
+  // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
+  // a supervised broker only to one that says it uploads the broker's facet too.
   if (declaresSupervisedScopes(opts.dir)) await assertPlaneShipsScopeFacets(opts);
+  if (declaresSupervisedBroker(opts.dir)) await assertPlaneShipsBrokerFacet(opts);
+  // 25d A: and routes run in their facet only on a plane that says it loads them.
+  if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
+  warnEntitlementKeys(opts.dir, opts.slug);
   const snapshot = collectSourceSnapshot(opts.dir);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
@@ -2251,10 +2402,8 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
 
 export async function buildRelease(
   opts: PushOptions,
-): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
+): Promise<{ form: FormData; dataLoss: DataLossCheck; startupHeapMB?: number }> {
   const concept = readPublishedConcept(opts.dir);
-  // #3466: a supervised broker is a local run's only, refused before anything is built.
-  assertNoSupervisedBroker(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
   // after a wrangler build whose output was never going to be admissible. Skipped only for
@@ -2296,6 +2445,11 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  // In a process of its own while the surface and the migrations are read, so it adds no time of its
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on.
+  const startup = opts.measureStartup
+    ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
+    : undefined;
 
   const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
@@ -2317,6 +2471,24 @@ export async function buildRelease(
     const facet = new TextEncoder().encode(await bundleScopeFacet(opts.dir));
     modules.push({ name: PLATFORM_SCOPE_FACET_MODULE, content: facet, type: 'text/plain' });
     console.log(`packaged the scope facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's supervisor`);
+  }
+  // #3466 (scope-facets.md §8): a supervised broker's facet, the platform's broker bundled from the
+  // adapter-cloudflare and kernel the vertical pins, as a second Text module. The platform entry publishes
+  // it where the broker's supervisor reads it. Part of the bundle, so part of its digest.
+  if (declaresSupervisedBroker(opts.dir)) {
+    const { bundleBrokerFacet } = await import('./broker-facet.js');
+    const facet = new TextEncoder().encode(await bundleBrokerFacet(opts.dir));
+    modules.push({ name: PLATFORM_BROKER_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the broker facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the broker's supervisor`);
+  }
+  // 25d A (scope-facets.md §9): the app's routes, bundled from the versions the vertical pins, as a Text
+  // module the script never imports. The platform's routes module loads it per (release, tenant, app).
+  // Part of the bundle, so part of its digest.
+  if (declaresRoutesFacet(opts.dir)) {
+    const { bundleRoutesFacet } = await import('./scope-facet.js');
+    const facet = new TextEncoder().encode(await bundleRoutesFacet(opts.dir));
+    modules.push({ name: PLATFORM_ROUTES_FACET_MODULE, content: facet, type: 'text/plain' });
+    console.log(`packaged the routes facet (${(facet.byteLength / 1_048_576).toFixed(1)} MB), loaded by the platform's routes module`);
   }
   const concat = Buffer.concat(modules.map((m) => m.content));
 
@@ -2420,6 +2592,7 @@ export async function buildRelease(
   }
   const declared = checkedDependencies(opts);
   const declaredPeople = declared.people;
+  const capabilities = checkedProtocolContracts(opts);
   const parseManifest = (input: unknown) => {
     try {
       return deployManifest.parse(input);
@@ -2477,8 +2650,8 @@ export async function buildRelease(
     // installs without a hardcoded catalog entry. Metadata, not code; not in any digest.
     ...(opts.ownerGrants ? { ownerGrants: opts.ownerGrants } : {}),
     ...(opts.entitlements ? { entitlements: opts.entitlements } : {}),
-    ...(opts.provides ? { provides: opts.provides } : {}),
-    ...(opts.requires ? { requires: opts.requires } : {}),
+    ...(capabilities.provides ? { provides: capabilities.provides } : {}),
+    ...(capabilities.requires ? { requires: capabilities.requires } : {}),
     ...(opts.provisions ? { provisions: opts.provisions } : {}),
     ...(opts.sendsEmail ? { sendsEmail: true } : {}),
     ...(opts.lifecycle !== undefined ? { lifecycle: opts.lifecycle } : {}),
@@ -2575,7 +2748,8 @@ export async function buildRelease(
     form.set(part, new Blob([a.content], { type: a.entry.contentType }), part);
   }
 
-  return { form, dataLoss };
+  const startupHeapMB = await startup;
+  return { form, dataLoss, ...(startupHeapMB !== undefined ? { startupHeapMB } : {}) };
 }
 
 /**
@@ -2650,7 +2824,7 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
  */
 export async function uploadSource(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
@@ -2659,7 +2833,7 @@ export async function uploadSource(
   const named = whole && held ? nameHeldFiles(whole, held) : undefined;
   if (!named || named.inline === named.before) return sendSource(plane, opts, input);
   const mb = (bytes: number) => (bytes / 1_000_000).toFixed(1);
-  console.log(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
+  (opts.log ?? console.log)(`sending ${mb(named.inline)} MB of source: the platform builder holds the other ${mb(named.before - named.inline)} MB of ${mb(named.before)} MB`);
   try {
     return await sendSource(plane, opts, { ...input, snapshot: named.snapshot });
   } catch (e) {
@@ -2671,12 +2845,12 @@ export async function uploadSource(
 
 async function sendSource(
   plane: ReturnType<typeof planeFor>,
-  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean },
+  opts: { controlPlaneUrl: string; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const path = `/verticals/${encodeURIComponent(opts.slug)}/deploy`;
   const url = plane.urlFor(path);
-  console.log(`submitting source → ${url}`);
+  (opts.log ?? console.log)(`submitting source → ${url}`);
   // Serialised once: the snapshot can be tens of MB, and a retry sends the same bytes. The snapshot
   // is written last and the header says so, so the control plane can decide the push by the fields
   // before it and stream the snapshot on to the builder rather than hold it; one that reads the
@@ -2708,9 +2882,9 @@ async function sendSource(
       const accepted = sourceDeployAccepted.safeParse(parseJsonBody(body, url));
       if (!accepted.success) throw new Error(`the platform accepted the build but answered in a shape this CLI does not know (${url})`);
       const { buildId, status } = accepted.data;
-      console.log(`build ${buildId} accepted; following it until it is published`);
-      console.log(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
-      return followAcceptedBuild(plane, buildId, status);
+      (opts.log ?? console.log)(`build ${buildId} accepted; following it until it is published`);
+      (opts.log ?? console.log)(`  if this push stops before then, the build goes on: \`substrat push --follow ${resumeReference(status)}\` picks it up again`);
+      return followAcceptedBuild(plane, buildId, status, opts.log);
     }
     return parseJsonBody(body, url);
   }
@@ -2754,12 +2928,12 @@ export function followTarget(ref: string, slug: string): { buildId: string; stat
  * gone, loses nothing the platform keeps.
  */
 export async function followSourceBuild(
-  opts: { controlPlaneUrl: string; authHeader: Record<string, string> },
+  opts: { controlPlaneUrl: string; authHeader: Record<string, string>; log?: (line: string) => void },
   target: { buildId: string; status: string },
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
-  console.log(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
-  return followAcceptedBuild(plane, target.buildId, target.status);
+  (opts.log ?? console.log)(`following build ${target.buildId} → ${plane.urlFor(target.status)}`);
+  return followAcceptedBuild(plane, target.buildId, target.status, opts.log);
 }
 
 /**
@@ -2783,7 +2957,7 @@ const UNREPORTED_DATA_LOSS: DataLossCheck = { status: 'skipped', why: 'the platf
  * route, and answer what the deploy route would have answered had the push waited. A failed build
  * throws with the sentence a waited-for deploy would have refused with.
  */
-async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string): Promise<PushedRelease> {
+async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: string, status: string, log: (line: string) => void = console.log): Promise<PushedRelease> {
   // Said whenever the push stops following with the build's outcome still to come: the build goes on.
   const resume = `; the build goes on, and \`substrat push --follow ${resumeReference(status)}\` picks it up again`;
   const started = Date.now();
@@ -2821,13 +2995,14 @@ async function followAcceptedBuild(plane: ReturnType<typeof planeFor>, buildId: 
       const { release } = now;
       return { ...release, dataLoss: release.dataLoss ?? UNREPORTED_DATA_LOSS } as PushedRelease;
     }
-    if (now.state === 'publishing' && seen !== 'publishing') console.log(`build ${buildId} built; publishing its release`);
+    if (now.state === 'publishing' && seen !== 'publishing') log(`build ${buildId} built; publishing its release`);
     seen = now.state;
   }
 }
 
 /** Push defaults read from a vertical's package.json, so `substrat push` needs no flags. */
 export interface VerticalMeta {
+  permissions?: string;
   /** Registry slug: an explicit `substrat.slug`, else the package name with scope + a leading `demo-` stripped. */
   slug: string;
   /**
@@ -2856,6 +3031,9 @@ export interface VerticalMeta {
   entitlements: readonly unknown[] | undefined;
   provides: readonly unknown[] | undefined;
   requires: readonly unknown[] | undefined;
+  /** package.json `substrat.offers`/`substrat.uses` (D-89): platform protocol contracts, as written. */
+  offers: unknown;
+  uses: unknown;
   /** Declared provisioner intent (#455), from package.json `substrat.provisions`. */
   provisions: readonly unknown[] | undefined;
   /** Declared email-sender intent (#303), from package.json `substrat.sendsEmail`. */
@@ -2896,7 +3074,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   let pkg: {
     name?: string;
     version?: string;
-    substrat?: { slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
+    substrat?: { permissions?: string; slug?: string; name?: string; tenant?: string; envSpec?: unknown[]; ownerGrants?: unknown[]; entitlements?: unknown[]; provides?: unknown[]; requires?: unknown[]; offers?: unknown; uses?: unknown; provisions?: unknown[]; sendsEmail?: boolean; lifecycle?: unknown; usesModels?: boolean; surfaces?: unknown[]; outbound?: unknown[]; publicRead?: unknown; calls?: unknown[]; people?: unknown; dependencies?: unknown; issuerScopes?: unknown[] };
   } = {};
   try {
     pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as typeof pkg;
@@ -2909,6 +3087,7 @@ export function readVerticalMeta(dir: string): VerticalMeta {
   const s = pkg.substrat;
   return {
     slug,
+    ...(s?.permissions ? { permissions: s.permissions } : {}),
     slugExplicit: s?.slug !== undefined,
     name: s?.name ?? title,
     tenant: s?.tenant,
@@ -2918,6 +3097,8 @@ export function readVerticalMeta(dir: string): VerticalMeta {
     entitlements: s?.entitlements,
     provides: s?.provides,
     requires: s?.requires,
+    offers: s?.offers,
+    uses: s?.uses,
     provisions: s?.provisions,
     sendsEmail: s?.sendsEmail,
     lifecycle: s?.lifecycle,

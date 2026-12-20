@@ -1,4 +1,6 @@
+import { projectClone } from './project-clone.js';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
+import { selectableModel } from '@substrat-run/model-providers';
 import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
@@ -27,8 +29,8 @@ import { createReviewApi, REVIEW_ENTITLEMENT } from './reviews.js';
 import { ReviewJobDO, REVIEW_SENTINEL_SCOPE, reviewConfig, spendDeps, spendReadsFor } from './review-job.js';
 import { reviewSpend } from './review-spend.js';
 import { ObservabilityCacheDO, durableCubeStore } from './obs-cache-do.js';
-import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayScopeLookup } from './relay-caller.js';
-import { writeUpCallLine } from './up-call-line.js';
+import { checkRelayCaller, platformCallAdmissionFor, relayCallerOf, scopeNamedBy, type DeploymentValues, type RelayCallerEnv, type RelayCallerVerdict, type RelayScopeLookup } from './relay-caller.js';
+import { writeRelayRefusedLine, writeUpCallLine } from './up-call-line.js';
 import { environmentRelayMail } from './environment-relay-mail.js';
 import { connectRequestResponse } from './connect-request-page.js';
 import {
@@ -83,6 +85,7 @@ import {
   CONNECT_CREDENTIAL_PATH_PREFIX,
   connectorDispatchKind,
   CONNECTOR_DISPATCH_KIND_PREFIX,
+  outsideConnectorProvider,
   isVerticalConnectorProvider,
   type ConnectionReach,
   STORE_DRIVERS,
@@ -98,6 +101,7 @@ import {
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
 import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
+import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
   deliveryEnvironmentOf,
   runPlatformSweep,
@@ -129,6 +133,7 @@ import {
   type CrossVerticalOptions,
   type PlatformSweepReport,
   type ReconcileOutcome,
+  type ConnectionBinder,
   type ScopeHost,
   type SecretBox,
   type SweepRunInput,
@@ -145,11 +150,11 @@ import {
   type FailingRun,
   parseDirectoryLakeCapture,
   type DirectoryLakeDataset,
+  type DirectoryLakeWindows,
   type DirectoryLakeSweepReport,
   CADENCE_DUE_BY_ALARM,
   PURGE_DUE_BY_EVENT,
   PASS_RECORDS_ON,
-  PROCESS_RESUME_ON,
   retryOwedDependentErasures,
 } from '@substrat-run/kernel';
 import {
@@ -164,9 +169,6 @@ import {
   defineTenantDueWorkDO,
   reconcileOwnedByTenant,
   scopeCopyOwnedByTenant,
-  scopeCopyOwnerTenants,
-  scopeCopyProbeOf,
-  scopeCopySelectorSeen,
   tenantDueWorkName,
   type TenantDueCheck,
   type TenantDueItem,
@@ -202,10 +204,9 @@ import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
   gateAllowanceCache,
+  wireCountsCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
-  type ScopeCopyObserver,
-  type ScopeCopyOutcome,
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
@@ -235,6 +236,7 @@ import {
   storeCallPersonApps,
   intentCapsBrokerApps,
   readSignalsApps,
+  scopeFacetMoveApps,
   snapshotStoreJobStarts,
   brokerDeliveryLakeReadiness,
   type BrokerDeliveryLakeReadiness,
@@ -249,6 +251,7 @@ import {
   type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
+  parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
   createR2SqlEngine,
@@ -299,6 +302,15 @@ import {
   verticalConnectorReadsOf,
   openCredentialCandidate,
   resolveInjectedCredential,
+  admitOutsideConnectorRelease,
+  createOutsideConnectorScriptUploader,
+  outsideConnectorBinder,
+  outsideConnectorBindings,
+  outsideConnectorDispatchHandler,
+  outsideConnectorSweeper,
+  type OutsideConnectorRunDeps,
+  outsideConnectorWorkerTransport,
+  type PlatformRequestHandler,
   type VerticalConnectorDeclarationOf,
   relayConnectionUpsert,
   relayConnectionBind,
@@ -367,6 +379,10 @@ import {
   type PlatformScopeStores,
   type PreviewAuthDeps,
   type OutsideConnectorReleaseBytes,
+  type OutsideConnectorNamespace,
+  type OutsideConnectorScriptUploader,
+  type OutsideConnectorReleaseOf,
+  outsideConnectorReleaseOf,
   StreamedUploadMismatch,
 } from '@substrat-run/control-plane-api';
 import {
@@ -403,6 +419,7 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
+import { assistantFor } from './assistant.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -431,6 +448,9 @@ import {
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
+import { regionalConfig } from './region-configure.js';
+import { publishRegionDirectories } from './region-directory.js';
+import { fleetRegionRoutes } from './fleet-regions.js';
 import { d1StaffRoster, grantStaff, listStaff, revokeStaff } from './staff-roster.js';
 import { mountCliAuthRoutes } from './cli-auth.js';
 import { mountModelAccessRoutes } from './model-access.js';
@@ -454,6 +474,7 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
+import { typedHostDoorFor } from './typed-hosts.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -478,7 +499,6 @@ import {
   intentCheckTally,
   scopeWakeAnswerOf,
   scopeWakeCheckLogOf,
-  scopeWakePhasesOf,
   SCOPE_WAKE_KICK,
   SCOPE_WOKE_AT_KEY,
 } from './scope-wake.js';
@@ -692,8 +712,8 @@ export class PlatformDrainKickDO extends PlatformDrainKickBase {
   }
 
   /**
-   * #4189: the scheduled pass's claim, kept by the one instance named `SCHEDULED_PASS_OBJECT`, which
-   * drains nothing. No other call is delivered between the read and the write.
+   * #4189: the scheduled pass and each regional deploy use separately named instances
+   * that drain nothing. No other call is delivered between the read and the write.
    */
   async claimScheduledPass(holder: string, slot: number | null): Promise<ScheduledPassClaim> {
     const held = await this.ctx.storage.get<ScheduledPassState>(SCHEDULED_PASS_OBJECT);
@@ -786,7 +806,7 @@ export const ConnectionSweepDO = defineConnectionSweepDO<Env>({
   },
   onError: (err) => console.error('connection sweep: the run failed; the next is armed at the interval', err),
   // #3376: notes into the tenant due index only while the pass reads it (`CONNECTOR_SWEEP_CHECK`).
-  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : boundTenantDueIndex(env)),
+  index: (env) => (connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK) === 'walk' ? undefined : tenantDueIndexFor(env)),
 });
 
 /**
@@ -812,21 +832,19 @@ function connectorSweepOwnerFor(env: Env) {
 }
 
 /**
- * K-69: what a scope's kick is answered — which phases the scope's own wake owns here
- * (`SCOPE_WAKE_PHASES`), given what this deployment can run from the drain object.
+ * K-69: what a scope's kick is answered — which phases the scope's own wake owns here: the intent
+ * drain wherever this deployment can run it from the drain object, and never the lake, which is the
+ * pass's in code (`LAKE_DRAIN_OWNER`) and read from no setting.
  */
 function scopeWakeAnswerFor(env: Env) {
-  return scopeWakeAnswerOf(scopeWakePhasesOf(env.SCOPE_WAKE_PHASES), {
-    kick: Boolean(env.PLATFORM_DRAIN_KICK),
-    // `eventDrainDelegationFor`'s own gate, without building the delegation on every kick.
-    ship: Boolean(env.SUBSTRAT_OUTBOX_STREAM && env.DISPATCH && env.PLATFORM_SECRET),
-  });
+  return scopeWakeAnswerOf({ kick: Boolean(env.PLATFORM_DRAIN_KICK) });
 }
 
 /**
- * K-69: ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, when the
- * scopes own the lake drain (`SCOPE_WAKE_PHASES` names `events`). Answers whether more waits; false
- * where the phase is the pass's, so a kick never ships beside a pass that is shipping too.
+ * Ship one batch of a scope's events to the lake, the pass's own read→ship→stamp, from the scope's
+ * drain object, for a scope the pass does not ship itself. Answers whether more waits; false for
+ * any other scope, so a kick never ships beside a pass that is shipping too. The lake is the pass's
+ * (`LAKE_DRAIN_OWNER`), so a scope's own wake asking for it ships nothing here.
  *
  * A6 (#3472): a scope whose lake its broker owns (`DELIVERY_BROKER_LAKE`, and for a named
  * environment's scope `DELIVERY_BROKER_LAKE_ENVIRONMENTS` too) is shipped here whoever
@@ -840,14 +858,12 @@ function scopeWakeAnswerFor(env: Env) {
  * events it left and those the backstop would have shipped (`overdueEvents`).
  */
 /**
- * Target architecture §11: the columns the bound events stream was provisioned with. `trace_id` is
- * written only with `LAKE_EVENTS_TRACE_ID=on`, set in the deploy that binds a stream recreated from
- * the current `outbox-stream-schema.generated.json`: a stream created before the column refuses a
- * row that carries it, and the drain would stall on every scope.
+ * Target architecture §11: the columns the bound events stream was provisioned with. Every stream a
+ * control plane binds was recreated from the `outbox-stream-schema.generated.json` that carries
+ * `trace_id` (D-92), so the drain writes it into every row. A stream created before the column refuses
+ * a row that carries it: binding one would stall the drain on every scope.
  */
-function eventRowShapeOf(env: Pick<Env, 'LAKE_EVENTS_TRACE_ID'>): EventRowShape {
-  return { traceId: env.LAKE_EVENTS_TRACE_ID === 'on' };
-}
+const EVENT_ROW_SHAPE: EventRowShape = { traceId: true };
 
 /**
  * What a kick ships a scope's lake with where its broker owns it, else undefined (the drain's own
@@ -868,10 +884,10 @@ export async function lakeDrainOf(
 async function drainScopeLake(env: Env, t: TenantId, s: ScopeId, opts: { byBroker: boolean; backlog: boolean }): Promise<boolean> {
   const owner = await brokerLakeOwnerFor(env, t, s, opts.byBroker);
   const handedOver = opts.backlog && env.SUBSTRAT_OUTBOX_STREAM !== undefined;
-  if (!owner && !handedOver && scopeWakeAnswerFor(env).events !== 'scope') return false;
+  if (!owner && !handedOver) return false;
   const retired = owner?.retired === true;
   const hold = owner?.hold ?? {};
-  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, eventRowShapeOf(env)), {
+  const { shipped, stamped, held, overdue, left } = await drainScopeEvents(hostFor(env), { actor: SWEEP_ACTOR, sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }, createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM!, EVENT_ROW_SHAPE), {
     tenantId: t,
     scopeId: s,
     budget: SCOPE_WAKE_EVENT_BATCH,
@@ -1084,6 +1100,7 @@ export { RelayGateway } from './relay-gateway.js';
 
 interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   SOURCE_BUILDER?: Fetcher;
+  STUDIO_ACCESS?: { allowed(team: string, subject: string): Promise<boolean> };
   GITHUB_APP_ID?: string;
   GITHUB_APP_SLUG?: string;
   GITHUB_APP_PRIVATE_KEY?: string;
@@ -1101,6 +1118,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * or anything else, refuses such a push. Set in no environment.
    */
   SCOPE_FACETS?: string;
+  /**
+   * 25d A (scope-facets.md §9): `on` serves an app's routes facet: a push whose bundle carries one, and
+   * whose scopes are supervised, is uploaded with the platform's routes module in front of its entry, and
+   * the plane lists `routes-facet`. Unset, or anything else, refuses such a push. Its own switch, set in
+   * no environment.
+   */
+  ROUTES_FACETS?: string;
   /**
    * K-74, H (#3473): `on` refuses a push whose version would still need the drain (`brokerHandOffRequired`):
    * no platform broker, or scopes that do not hand a sweeper's report to it. Unset, or anything else,
@@ -1149,6 +1173,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * release either way: no connection selects one.
    */
   OUTSIDE_CONNECTOR_RELEASES?: string;
+  /**
+   * #2614 (RFC Q1): the dispatch namespace an approved release is put up in, as its own script per
+   * digest, and nothing else is. Unset (production), an approval deploys nothing and the
+   * deploy route answers 501. Its outbound worker is the relay (`vertical-egress`'s
+   * `outside-connector-egress` entry), named on the `OUTSIDE_CONNECTORS` binding with the
+   * `OUTSIDE_CONNECTOR` parameter.
+   */
+  OUTSIDE_CONNECTOR_NAMESPACE?: string;
+  /** #2614: the binding to that namespace, through which the control plane alone calls a release. Bound in TEST only. */
+  OUTSIDE_CONNECTORS?: OutsideConnectorNamespace;
   /** Staff branch review intake; absent means the feature answers 501. */
   REVIEW_SOURCES?: R2Bucket;
   /**
@@ -1158,6 +1192,16 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * answer 501, which is the loud version of "this deployment keeps no platform copy".
    */
   DIRECTORY_BACKUPS?: R2Bucket;
+  /**
+   * D-78 (owner decision 2026-12-08): the buckets an `eu` or a `us` tenant's directory object exports
+   * to in the account, each created in its jurisdiction. Read by the directory objects
+   * (`DIRECTORY_EXPORT_BUCKET_BINDING` in adapter-cloudflare). Bound in no environment: unbound, a tenant
+   * in that jurisdiction is not exported. Its copy outside the account is
+   * `DIRECTORY_OBJECT_EXPORT_OUTSIDE_EU_*` / `_US_*`, never `global`'s
+   * (docs/architecture/directory-object-export.md).
+   */
+  DIRECTORY_BACKUPS_EU?: R2Bucket;
+  DIRECTORY_BACKUPS_US?: R2Bucket;
   /**
    * #3325: how the daily directory copy carries the tables it can read by reference instead of
    * copying them into a snapshot inside the directory first. `off` (unset: the copy is taken as
@@ -1183,13 +1227,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * kicked drain.
    */
   LAKE_PAYLOAD_SEAL?: string;
-  /**
-   * Target architecture §11: `on` once the bound events stream was recreated from the schema that
-   * carries `trace_id`, so the drain writes the call's trace id into the lake, and a trace read finds
-   * a trace's events there by it (`traceEvents`). Unset, the drain writes the shape every earlier
-   * stream has (`eventRowShapeOf`) and the trace read finds the lake's events through its lines alone.
-   */
-  LAKE_EVENTS_TRACE_ID?: string;
   /**
    * #3464: `fresh-only` or `adopt-oldest` makes every seal first open a canary the directory keeps, so
    * a SecretBox holding another key than the directory's refuses to write (as no key does) instead of
@@ -1230,6 +1267,26 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * the access log out: it is pruned only when named.
    */
   DIRECTORY_LAKE_PRUNE?: string;
+  /**
+   * K-70: `on` ships each admin row with its whole copy sealed under its owner's archive key, beside
+   * the projection (`sealAdminArchive` in the kernel), so the lake holds a whole archive an erasure
+   * reaches. Off by default, and any value but `on` is off: the projection alone ships, as before. On,
+   * a batch the host cannot seal (no key in its box) ships nothing and stays queued. The pass also
+   * records where the archive began, and the admin log's prune is refused until the archive's own
+   * backfill has walked the rows before it (`scripts/directory-lake-backfill.mjs --archive`, runbook in
+   * docs/architecture/directory-lake-archive.md). Turned off, that record is dropped.
+   */
+  DIRECTORY_LAKE_ADMIN_ARCHIVE?: string;
+  /**
+   * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
+   * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
+   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
+   * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`), which today refuses it always. Runbook:
+   * docs/architecture/directory-lake-archive.md.
+   */
+  DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
@@ -1272,19 +1329,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
-   * K-74, A5 (#3471): the tenants whose scopes hand off to their app's delivery broker, which
-   * delivers to its recorder alone (`delivery-broker-switch.ts`). Unset or `off` (the default):
-   * none. `all`, or a comma list of tenant ids. The drain stays the real path.
+   * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
+   * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.
    */
-  DELIVERY_BROKER_SHADOW?: string;
-  /** Additional tenant IDs for production installs whose running version has the platform broker. */
-  DELIVERY_BROKER_LIVE_TENANTS?: string;
-  /**
-   * A5: intents use the broker for listed tenants or exact `<tenant id>:<registry app slug>`
-   * pairs; live implies shadow. Unset or `off` (the default): none.
-   */
-  DELIVERY_BROKER_LIVE?: string;
-  /** One exact registered issuer app. Its scheduled fallback uses the same serialized drain. */
   AUTH_SERVER_MAIL_BROKER_APP?: string;
   /** This environment's control-plane Worker service name. Unset keeps issuer mail on drain. */
   AUTH_SERVER_MAIL_BROKER_SERVICE?: string;
@@ -1323,8 +1370,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   EGRESS_GATE_SERVICE?: string;
   /**
    * A6 (#3472): the lake is one more subscriber of the broker for listed tenants or exact
-   * `<tenant id>:<registry app slug>` pairs that are live (`DELIVERY_BROKER_LIVE`); lake without live
-   * is off. Production installs only, and only where the scope's drain object can ship the lake.
+   * `<tenant id>:<registry app slug>` pairs whose scope is live (`delivery-broker-switch.ts`); lake
+   * without live is off. Production installs only, and only where the scope's drain object can ship the lake.
    * Unset or `off` (the default): none, and the drain ships every event as before.
    */
   DELIVERY_BROKER_LAKE?: string;
@@ -1398,19 +1445,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * platform's one consent callback, which stores the tenant's connection.
    */
   ENVIRONMENT_OWN_CONNECT_CREDENTIAL?: string;
-  /**
-   * #3374 (b): `on` makes the drain mint and mail a connect link a vertical asked for by writing
-   * (`connect-link-send`). Anything else, unset included, refuses each such request with an event and
-   * mints and mails nothing. The relay route a vertical calls up to is unchanged either way.
-   */
-  CONNECT_LINK_SEND?: string;
-  /**
-   * #3374 (b), #3476 (the write-only door): `on` makes the platform's credential form take a pasted
-   * connection credential a vertical asked for by writing (`connect-credential`). Anything else, unset
-   * included, renders no form and stores nothing, and the drain refuses each such request with an
-   * event. The upsert relay a vertical calls up to is unchanged either way.
-   */
-  CONNECT_CREDENTIAL_FORM?: string;
   /**
    * Reads the Tier-2 lake with R2 SQL (#1334), pushed by `scripts/secrets.mjs`. Minted by
    * `scripts/env-provision.mjs` with read groups only, scoped to the lake bucket; that they are
@@ -1555,12 +1589,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CONNECTOR_SWEEP_PAUSED?: string;
   /**
-   * K-69, step 4: the phases each scope's own wake owns — `platform-requests`, `events`, or both,
-   * comma-separated (`scope-wake.ts`). Unset, the default: the pass drains both as before. A named
-   * phase is drained by the scope's drain object when the scope asks, and the pass only checks it.
-   */
-  SCOPE_WAKE_PHASES?: string;
-  /**
    * K-69, step 4.2 (#3376): who sweeps the connections (`connection-sweep.ts`). `connection` hands
    * each connection's sweep to its own object (`CONNECTION_SWEEP`), and the pass only checks that
    * each is armed. Unset, the default, or `pass`: the pass sweeps them as before.
@@ -1628,28 +1656,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** K-69: one Durable Object per vertical, where a promote's warm-up steps (`ReconcileWarmupDO`). */
   RECONCILE_WARMUP?: DurableObjectNamespace;
   TENANT_DUE_WORK?: DurableObjectNamespace;
-  /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Read only under `TENANT_DUE_INDEX_NOTES`. */
+  /** K-69's safety net (#3540): the one tenant due index (`TenantDueIndexDO`). Bound, it is noted into and read. */
   TENANT_DUE_INDEX?: DurableObjectNamespace;
   /**
-   * K-69 (#3540): 'on' gives the tenants' due-work objects the index to note into (after the arm, the
-   * adapter's default order), and has the pass's handoff check read the index before it hands over and
-   * log what it rescued that the index did and did not cover (`tenantDueIndex: 'coverage'`). It also
-   * runs K-69's nudge at the head of each pass, before those checks (`tenantDueIndex: 'nudge'`): the
-   * tenants the index selects as overdue past the hour, at most 500 a pass, are each asked to re-check
-   * themselves. Both lines are also recorded in the index as evidence, kept 90 days and read by staff at
-   * `GET /tenant-due/evidence`. Unset, nothing notes into, records into or reads the index, no nudge
-   * runs, and the objects and the pass run as before. The handoff check stays as the reserve either way: it still rescues whatever
-   * the nudge did not reach, and its coverage line names those.
-   */
-  TENANT_DUE_INDEX_NOTES?: string;
-  /**
-   * K-69's order, the index note before the arm (#3540), with index notes enabled: one exact tenant ID
+   * K-69's order, the index note before the arm (#3540), where the index is bound: one exact tenant ID
    * for the pilot, or `all` for every tenant. Unset is arm-first. Clearing it rolls back to arm-first
    * and keeps each object's stamp floor, as it does for the one tenant.
    */
   TENANT_DUE_INDEX_NOTE_FIRST_TENANT?: string;
-  /** K-69 (#3650): use tenant alarms for the respective phase when set to 'tenant'. */
-  REAP_OWNER?: string;
   /**
    * K-69 (rfc/tenant-scale.md §7.5): 'tenant' runs the provision reconciles no scope asks for from the
    * tenant's alarm: an install with no receipt, one whose receipt left something open, and one the
@@ -1659,26 +1673,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * restore (a row still held is dropped unrun, and the next pass takes the install back).
    */
   RECONCILE_OWNER?: string;
-  /**
-   * K-69 (#3540): 'tenant' runs every tenant's copy cleanup from its tenant's alarm, and the pass
-   * only hands it over (`checkTenantCopyAlarms`) instead of sweeping the ledger itself.
-   */
-  SCOPE_COPY_OWNER?: string;
-  /**
-   * K-69 (#3540), the copy alarm's probe: tenant ids, separated by commas or whitespace, whose copy
-   * cleanup runs from their own alarm while `SCOPE_COPY_OWNER` is unset (`scopeCopyOwnedByTenant`).
-   * The directory hands only these tenants' copies to their objects, and those objects run only
-   * their copies. The pass hands them a copy already due too (`handOverSelectedCopies`), and its own
-   * sweep still runs over every tenant, these included, as their fallback: it skips only a copy whose
-   * handoff it just started. For these tenants alone, each handoff the object acknowledged or the pass
-   * made, and each copy the alarm or the pass looked at, leaves a receipt: a `scopeCopyReceipt` log
-   * line, and where `TENANT_DUE_INDEX` is bound an evidence record (`copy-handoff`,
-   * `copy-pass-handoff`, `copy-alarm`, `copy-pass`) kept 90 days and read by staff at
-   * `GET /tenant-due/evidence`. Unset or empty, nothing changes.
-   */
-  SCOPE_COPY_OWNER_TENANTS?: string;
-  /** One `tenantId:scopeId` pair for a copy probe. The scheduled pass is still its fallback. */
-  SCOPE_COPY_OWNER_PROBE?: string;
   /**
    * K-69 (#3540): 'tenant' moves a custom domain's issuance steps (the `verifying` poll, the create
    * retried), and the unbind of a hostname whose scope was archived, from the scheduled pass to the
@@ -1691,22 +1685,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * CF-for-SaaS zone the reconcile runs under, so the heal still releases a relic's Cloudflare object.
    */
   HOSTNAME_HEAL_OWNER?: string;
-  /**
-   * K-69 (#3540): 'tenant' moves every delivery the scheduled pass's lifecycle heal makes to the
-   * tenant's alarm: the retry of a failed delivery (#1713, #3119), a scope's first delivery after a
-   * directory restore, a hold not acknowledged yet or acknowledged where the scope is no longer
-   * served, the tenant-record asks (#2016) and a live delivery that never ran. The heal then delivers
-   * nothing: it finds those scopes and hands them over. Needs the delivery's own reach (DISPATCH,
-   * PLATFORM_SECRET).
-   */
-  LIFECYCLE_OWNER?: string;
-  /**
-   * K-69 (#3540): 'tenant' moves the storage gauge's readings (#1524) from the scheduled pass to the
-   * tenant's alarm. The pass still selects the scopes due (those its drain just woke, and the resting
-   * ones) and hands each over due now; the alarm reads and records it. The prune stays in the pass.
-   * Needs the deployment's reach (DISPATCH, PLATFORM_SECRET), as the reading does.
-   */
-  STORAGE_GAUGE_OWNER?: string;
   /**
    * K-69 (#3540): 'tenant' moves the orphan-attachment sweep's visits (#2314) from the scheduled pass
    * to the tenant's alarm. The pass still draws its window of scopes and hands each over due now; the
@@ -1770,6 +1748,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   /** #3420: `on` opens `substrat dev`'s model access (model-access.ts); anything else answers 501. */
   DEV_MODEL_ACCESS?: string;
+  /** `on` gives the console its assistant (assistant.ts), over the gateway pair above; anything else answers 501. */
+  AI_ASSISTANT?: string;
+  /** The assistant's model, as `provider:modelId`. Unset: `ASSISTANT_MODEL`. */
+  AI_ASSISTANT_MODEL?: string;
+  /** The assistant's questions over 24 hours, all staff together. Unset: `ASSISTANT_DAILY_LIMIT`. */
+  AI_ASSISTANT_DAILY_LIMIT?: string;
   /** Overrides for the reader half's caps (defaults 256 KiB of changed text, 120k input and 8k output tokens). */
   REVIEW_MAX_DIFF_BYTES?: string;
   REVIEW_MAX_INPUT_TOKENS?: string;
@@ -1940,6 +1924,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   CHILD_SCOPES_FOLLOW?: string;
   /**
+   * K-63: `enforce` answers an install's peer call to its people master only through the install the tenant
+   * bound as its master (`peer_bindings.people`), in the directory and the routing read model. Unset, a call
+   * resolves as before. Switch it on only once `PEOPLE_BINDING_BACKFILL` has recorded the bindings made before.
+   */
+  PEOPLE_MASTER_BINDING?: string;
+  /** K-63: `on` lets `POST /people-bindings/backfill` write (`peopleBindingBackfill`). Unset, it runs dry only. */
+  PEOPLE_BINDING_BACKFILL?: string;
+  /**
    * D-88 (#3186): `on` answers a team's month against its free allowance, at the platform's price
    * (`billingAllowance` in control-plane-api). Unset, that route answers 501 and Billing shows none.
    */
@@ -2016,19 +2008,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   VERTICAL_PASS_RECORDS?: string;
   /**
-   * Process v1: `on` makes every pushed vertical's scopes check a process's entity on resume and bound
-   * a process that holds nothing by a deadline (`SUBSTRAT_PROCESS_RESUME`, bound at upload). Unset ⇒
-   * processes behave as v0. Takes effect for a script at its next upload or serve.
-   */
-  VERTICAL_PROCESS_RESUME?: string;
-  /**
-   * K-69 (#3540): `alarm` makes every pushed vertical's scopes run their ordinary schedules from their
-   * own alarm, a cadence after the last run (`SUBSTRAT_CADENCE_DUE`, bound at upload), with the app's
-   * sweeper only re-arming them. Unset ⇒ the sweeper's pass runs them. Takes effect for a script at its
-   * next upload or serve, and unset again, the pass takes them back at the next one.
-   */
-  VERTICAL_CADENCE_DUE?: string;
-  /**
    * K-67 (#3567): exact registry app IDs, comma-separated, whose pushed generated entries make a
    * route's store call as the signed-in person rather than the app (`SUBSTRAT_STORE_CALL_PERSON`,
    * bound at upload). Unset ⇒ none; there is no fleet-wide value. List an app only once every store
@@ -2054,6 +2033,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * serve. Only TEST's wrangler config sets it.
    */
   VERTICAL_READ_SIGNALS?: string;
+  /** Track B (scope-facets.md §6): the apps whose scopes may move into a facet, `all` or registry app IDs. Unset: none. */
+  SCOPE_FACET_MOVE_APPS?: string;
   /**
    * Cloudflare-for-SaaS custom-hostname issuance (#305, §4.7). The zone whose fallback
    * origin fronts tenant apps (the `substrat.run` zone), the CNAME value tenants point a
@@ -2093,6 +2074,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
+  /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
+  SUBSTRAT_PLATFORM_DOMAINS?: string;
+  CONNECTION_TYPED_HOSTS?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -2308,18 +2292,20 @@ export function wfpUploaderOptionsFor(env: Env): Parameters<typeof createWfpUplo
     // alarm. The `VERTICAL_PURGE_DUE` switch that held this was retired after its prod soak; the
     // sweeper's cadence path stays for scripts uploaded before it and for a self-hosted adapter.
     purgeDue: PURGE_DUE_BY_EVENT,
-    // K-69: the schedules with a fixed cadence beside them, off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_CADENCE_DUE?.trim() === CADENCE_DUE_BY_ALARM ? { cadenceDue: CADENCE_DUE_BY_ALARM } : {}),
+    // K-69: and the schedules with a fixed cadence beside them, a cadence after their last run. The
+    // `VERTICAL_CADENCE_DUE` switch that held this was retired after its prod soak (on since 2026-12-12);
+    // a script uploaded before it keeps what it was bound with, and the sweeper's pass runs its cadences.
+    cadenceDue: CADENCE_DUE_BY_ALARM,
     // D-85: off unless set; no wrangler config sets it.
     ...(env.VERTICAL_PASS_RECORDS?.trim() === PASS_RECORDS_ON ? { passRecords: PASS_RECORDS_ON } : {}),
-    // Process v1: off unless set; no wrangler config sets it.
-    ...(env.VERTICAL_PROCESS_RESUME?.trim() === PROCESS_RESUME_ON ? { processResume: PROCESS_RESUME_ON } : {}),
     // K-67: no app unless named; no wrangler config sets it.
     ...storeCallPersonUploadOptions(env),
     // B18: no app unless named; no wrangler config sets it.
     ...intentCapsUploadOptions(env),
     // #4361 row 6: no app unless named; only TEST's wrangler config sets it.
     ...readSignalsUploadOptions(env),
+    // Track B (scope-facets.md §6): no app unless named; no wrangler config sets it.
+    ...scopeFacetMoveUploadOptions(env),
     issuerMailBroker: issuerMailBrokerFor(env),
     // #3491: off unless set; no wrangler config sets it.
     ...supervisorRelayUploadOptions(env),
@@ -2462,6 +2448,18 @@ function readSignalsUploadOptions(env: Env): { readSignalsApps?: ReadonlySet<str
   return selection.state === 'selected' ? { readSignalsApps: selection.apps } : {};
 }
 
+let scopeFacetMoveRefusalLogged = false;
+
+/** Track B: the apps whose scripts get `SUBSTRAT_SCOPE_FACET_MOVE`; a refused setting names none, once logged. */
+function scopeFacetMoveUploadOptions(env: Env): { scopeFacetMoveApps?: ReadonlySet<string> | 'all' } {
+  const selection = scopeFacetMoveApps(env.SCOPE_FACET_MOVE_APPS);
+  if (selection.state === 'refused' && !scopeFacetMoveRefusalLogged) {
+    scopeFacetMoveRefusalLogged = true;
+    console.warn(`No pushed app moves a scope into a facet. SCOPE_FACET_MOVE_APPS: ${selection.reason}`);
+  }
+  return selection.state === 'selected' ? { scopeFacetMoveApps: selection.apps } : {};
+}
+
 let brokerDeliveryLakeRefusalLogged = false;
 
 function brokerDeliveryLakeUploadOptions(
@@ -2580,10 +2578,20 @@ function storeReleasesFor(env: Env) {
  * the store-release bucket, whose keys a release's never meet (`outsideConnectorReleaseKey`). Off, or
  * no bucket, none, and the routes answer 501.
  */
-function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorReleaseBytes } | undefined {
+function outsideConnectorReleasesFor(
+  env: Env,
+): { bytes: OutsideConnectorReleaseBytes; deploy?: OutsideConnectorScriptUploader; namespace?: OutsideConnectorNamespace } | undefined {
   const bucket = env.STORE_RELEASES;
   if (env.OUTSIDE_CONNECTOR_RELEASES !== 'on' || !bucket) return undefined;
+  // RFC Q1: a release's script goes up only to a namespace named for outside connectors, never the verticals'.
+  const namespace = env.OUTSIDE_CONNECTOR_NAMESPACE;
+  const deploy =
+    namespace && env.CF_API_TOKEN && env.CF_ACCOUNT_ID && namespace !== dispatchNamespaceOf(env)
+      ? createOutsideConnectorScriptUploader({ accountId: env.CF_ACCOUNT_ID, namespace, apiToken: env.CF_API_TOKEN })
+      : undefined;
   return {
+    // The binding is used only beside the namespace scripts are put up in, so a call reaches what was deployed.
+    ...(deploy ? { deploy, ...(env.OUTSIDE_CONNECTORS ? { namespace: env.OUTSIDE_CONNECTORS } : {}) } : {}),
     bytes: {
       get: async (key: string) => {
         const object = await bucket.get(key);
@@ -2593,6 +2601,78 @@ function outsideConnectorReleasesFor(env: Env): { bytes: OutsideConnectorRelease
         await bucket.put(key, bytes);
       },
     },
+  };
+}
+
+/**
+ * #2614 (outside-connectors.md §3): the drain's handler for a routed event of an outside connector, a
+ * provider no registration compiles in: delivered through the release its connection selects, stamped on
+ * the delivery. None without releases deployed to their namespace, so such an intent settles as before,
+ * an unknown kind; none for a compiled provider, whose kind a registration answers or leaves undrainable.
+ */
+function outsideDispatchFor(env: Env, host: ScopeHost, kind: string): PlatformRequestHandler | undefined {
+  if (!kind.startsWith(CONNECTOR_DISPATCH_KIND_PREFIX)) return undefined;
+  const provider = kind.slice(CONNECTOR_DISPATCH_KIND_PREFIX.length);
+  if (isVerticalConnectorProvider(provider) || !outsideConnectorProvider.safeParse(provider).success) return undefined;
+  if (CONNECTORS.some((c) => c.provider === provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return outsideConnectorDispatchHandler(provider, {
+    host,
+    actor: SWEEP_ACTOR,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+  });
+}
+
+/**
+ * #2614 (outside-connectors.md §3, §5): what binding and polling an outside connection reads, or none
+ * when the connection runs no release, its provider is compiled in, or releases are not deployed to
+ * their namespace. Such a connection is then bound and swept by nothing, as before.
+ */
+function outsideRunDepsFor(env: Env, host: ScopeHost, actor: PlatformActorId, connection: Connection): OutsideConnectorRunDeps | undefined {
+  if (!connection.releaseDigest || isVerticalConnectorProvider(connection.provider)) return undefined;
+  if (CONNECTORS.some((c) => c.provider === connection.provider)) return undefined;
+  const releases = outsideConnectorReleasesFor(env);
+  const namespace = releases?.namespace;
+  if (!releases || !namespace) return undefined;
+  return {
+    host,
+    actor,
+    bytes: releases.bytes,
+    transport: (target) => outsideConnectorWorkerTransport(namespace, target),
+    now: () => new Date().toISOString(),
+  };
+}
+
+/**
+ * The `binderFor` every connection-landings read takes: a vertical-defined provider's binder
+ * (`verticalConnectorBinderFor`), else an outside connection's, through the release it runs. One
+ * function, so the sweep and the relay doors cannot disagree on which connections are found bound.
+ */
+function connectionBinderFor(env: Env, host: CloudflareScopeHost, actor: PlatformActorId): (connection: Connection) => ConnectionBinder | undefined {
+  const vertical = verticalConnectorBinderFor(env, host, actor);
+  return (connection) => {
+    const own = vertical(connection);
+    if (own) return own;
+    const deps = outsideRunDepsFor(env, host, actor, connection);
+    return deps ? outsideConnectorBinder(deps) : undefined;
+  };
+}
+
+/** #2614: the upsert relay's `outsideRelease` on a vertical's doors, when this control plane keeps releases. */
+function outsideReleaseOptionFor(env: Env): { outsideRelease?: OutsideConnectorReleaseOf } {
+  const releases = outsideConnectorReleasesFor(env);
+  if (!releases) return {};
+  const host = hostFor(env);
+  return {
+    outsideRelease: outsideConnectorReleaseOf({
+      admin: host.admin,
+      actor: CONNECTION_RELAY_ACTOR,
+      bytes: releases.bytes,
+      compiled: (provider) => !!connectionInspectorsFor(env)[provider],
+    }),
   };
 }
 
@@ -3093,7 +3173,7 @@ function relayWriteIntentDepsFor(env: Env, host: CloudflareScopeHost): RelayWrit
   const landings = {
     read: (slug: string, versionId: string) => host.versionConnectionLandings(slug, versionId),
     binders: connectionBindersFor(env),
-    binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+    binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
   };
   return {
     bind: (input) => relayConnectionBind(host, CONNECTION_RELAY_ACTOR, input, { proven: true, landings }),
@@ -3140,6 +3220,9 @@ function connectionUpsertOptionsFor(
     accountFromProbe: (provider) => connectionInspectorsFor(env)[provider]?.accountFromProbe === true,
     // A vertical-defined provider's standing grants come from its serving declaration.
     declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
+    // #2614 (RFC §3): an outside provider's fields and standing grants are its approved release's, on
+    // this door as on the tenant's: the same reading, so no door holds a connection to the caller's.
+    ...outsideReleaseOptionFor(env),
     // #2732: what a scope's own connection is held to. #3530 step 6: and which providers an
     // environment given connections of its own may hold its own of with no landing (Scrive).
     scopeOwned: {
@@ -3193,7 +3276,6 @@ function connectLinkSendDepsFor(env: Env, host: CloudflareScopeHost): ConnectLin
     senders: mailSendersFor(env),
   });
   return {
-    enabled: env.CONNECT_LINK_SEND === 'on',
     mint: (input) => mintConnectLinkUrl(host, CONNECTION_RELAY_ACTOR, input, options),
     resign: (key) => connectLinkUrlOf(host, CONNECTION_RELAY_ACTOR, key, options),
     revoke: (key) => relayConnectLinkRevoke(host, CONNECTION_RELAY_ACTOR, key),
@@ -3614,19 +3696,42 @@ function directoryLakeCaptureOf(env: Env): DirectoryLakeDataset[] {
   }
 }
 
-/** K-70: the prune switch, narrowed to the data sets whose history is read from the lake. Off on any doubt. */
-function directoryLakePruneOf(env: Env): DirectoryLakeDataset[] {
+/**
+ * K-70: the prune switch, narrowed to the data sets whose history is read from the lake, and the admin
+ * log's own window when its prune is allowed. Off on any doubt. `log` says why each listed data set is
+ * not pruned: the pass logs; a request reading the same decision does not.
+ */
+function directoryLakePruneOf(env: Env, log = true): { prune: DirectoryLakeDataset[]; windows?: DirectoryLakeWindows } {
   let wanted: DirectoryLakeDataset[];
   try {
     wanted = parseDirectoryLakeCapture(env.DIRECTORY_LAKE_PRUNE);
   } catch (err) {
-    console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
-    return [];
+    if (log) console.error('directory-lake: DIRECTORY_LAKE_PRUNE refused, nothing is pruned:', (err as Error).message);
+    return { prune: [] };
   }
   const spelledAll = env.DIRECTORY_LAKE_PRUNE?.trim() === 'all';
-  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll);
-  for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
-  return allowed;
+  let windowDays: number | null = null;
+  try {
+    windowDays = parseDirectoryLakeAdminWindow(env.DIRECTORY_LAKE_ADMIN_WINDOW_DAYS);
+  } catch (err) {
+    if (log) console.error('directory-lake: DIRECTORY_LAKE_ADMIN_WINDOW_DAYS refused, the admin log is not pruned:', (err as Error).message);
+  }
+  const { allowed, refused } = prunableDirectoryDatasets(wanted, directoryLakeReadsOf(env), spelledAll, {
+    archive: directoryLakeAdminArchiveOf(env, false),
+    windowDays,
+  });
+  if (log) for (const r of refused) console.warn(`directory-lake: not pruning ${r.dataset}: ${r.reason}`);
+  return allowed.includes('admin_log') && windowDays !== null ? { prune: allowed, windows: { admin_log: windowDays } } : { prune: allowed };
+}
+
+/** K-70: the admin archive switch. `on` alone seals; anything else is off, and a value other than `off` is logged. */
+function directoryLakeAdminArchiveOf(env: Env, log = true): boolean {
+  const value = env.DIRECTORY_LAKE_ADMIN_ARCHIVE?.trim();
+  if (value === 'on') return true;
+  if (log && value !== undefined && value !== '' && value !== 'off') {
+    console.warn(`directory-lake: DIRECTORY_LAKE_ADMIN_ARCHIVE '${value}' is not on or off; read as off, so admin rows ship as their projection`);
+  }
+  return false;
 }
 
 /** K-70: the history-read switch, as the capture switch: a value it refuses is logged and read as off. */
@@ -3657,6 +3762,7 @@ function directoryLakeLogOf(dl: DirectoryLakeSweepReport | null | undefined): Re
     ...(dl.refused ? { refused: dl.refused } : {}),
     ...(dl.ref ? { ref: dl.ref } : {}),
     ...(pruned ? { pruned } : {}),
+    ...(dl.archive ? { archive: dl.archive } : {}),
   };
 }
 
@@ -3834,6 +3940,13 @@ const VERSION_IMPORTS = new Map<string, ManifestImports>();
 const BILLING_GATE_CACHE = gateAllowanceCache();
 
 /**
+ * The wire walk's and the readiness report's window counts, kept by this isolate for
+ * `WIRE_COUNTS_TTL_MS` so a flip's passes do not each read the window from the log store. Settled counts
+ * only, never a read in flight and no I/O object, so it is safe across requests; a failed read is not kept.
+ */
+const WIRE_COUNTS_CACHE = wireCountsCache();
+
+/**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
  * router kick (`/internal/drain-scope` with `exports`). Every edge's two scopes live in vertical
  * deployments, so the reach goes over their `/internal` surface, resolved by the same ladder
@@ -3983,6 +4096,23 @@ async function upCallRefusal(
     // Served with no execution context (a test calling the handler directly): the line settles alone.
   }
   return undefined;
+}
+
+/**
+ * The caller check every relay makes (`checkRelayCaller`), and the refusal line for a call it refuses,
+ * written after the answer (`up-call-line.ts`): which app the refusal reached, so a refusal the switch
+ * should not have made is named rather than only counted.
+ */
+async function relayCallerFor(c: Context<{ Bindings: Env }>, named: { tenantId: string; scopeId: string }): Promise<RelayCallerVerdict> {
+  const verdict = await checkRelayCaller(c.req.raw, c.env, named, relayScopeLookup(c.env));
+  if (verdict.ok) return verdict;
+  const line = writeRelayRefusedLine(c.req.raw, named, deploymentValuesFor(c.env));
+  try {
+    c.executionCtx.waitUntil(line);
+  } catch {
+    // Served with no execution context (a test calling the handler directly): the line settles alone.
+  }
+  return verdict;
 }
 
 /** The coordinator is stateless — rebuilt per request; durable state is in the DOs. */
@@ -4300,16 +4430,21 @@ function retainedReapDepsFor(
   };
 }
 
+/**
+ * K-69 (#3540, #3650): whether the tenant's alarm runs a kind of due work here. Copy cleanup, lifecycle
+ * deliveries, storage gauge readings and reaps have no switch any more: they are the alarm's wherever the
+ * due-work object is bound and the deployment can reach what the work calls. The pass only hands them
+ * over. The kinds still switched are the ones not yet on for every tenant.
+ */
 function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (!env.TENANT_DUE_WORK) return false;
-  if (kind === 'copies') return env.SCOPE_COPY_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  const reach = !!env.DISPATCH && !!env.PLATFORM_SECRET;
+  if (kind === 'copies' || kind === 'lifecycle' || kind === 'gauge') return reach;
   if (kind === 'hostname') return env.HOSTNAME_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
-  if (kind === 'lifecycle') return env.LIFECYCLE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
-  if (kind === 'gauge') return env.STORAGE_GAUGE_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && !!env.DISPATCH && !!env.PLATFORM_SECRET;
-  return env.REAP_OWNER === 'tenant';
+  if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
+  return true;
 }
 
 /**
@@ -4458,18 +4593,18 @@ function tenantDueEvidenceOf(ns: DurableObjectNamespace, q: TenantDueEvidenceQue
 }
 
 /**
- * The tenant due index wherever it is bound, whatever `TENANT_DUE_INDEX_NOTES` says: where a probe's
- * receipts are kept (the copy probe's, the connector sweep's). Nothing notes into it through this.
+ * K-69's safety net (#3540): the tenant due index wherever it is bound. The tenants' due-work objects
+ * note into it after each arm (the adapter's default order), the pass's handoff checks read it before
+ * they hand over and log what it covered (`tenantDueIndex: 'coverage'`), the nudge runs from it at the
+ * head of each pass (`tenantDueIndex: 'nudge'`), and both readings are kept in it 90 days as evidence,
+ * read by staff at `GET /tenant-due/evidence`; a probe's receipts are kept there too. It ran behind
+ * `TENANT_DUE_INDEX_NOTES=on` in production from 2026-12-09, and the switch was removed after the
+ * wait. Unbound (a local run, a test), nothing notes, no nudge runs and the handoff checks do as
+ * before. Those checks stay as the reserve either way.
  */
-function boundTenantDueIndex(env: Env): TenantDueIndexDo | undefined {
+function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
   const ns = env.TENANT_DUE_INDEX;
   return ns ? (ns.get(ns.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo) : undefined;
-}
-
-/** K-69's safety net (#3540): the tenant due index, when `TENANT_DUE_INDEX_NOTES` is on. */
-function tenantDueIndexFor(env: Env): TenantDueIndexDo | undefined {
-  if (env.TENANT_DUE_INDEX_NOTES !== 'on' || !env.TENANT_DUE_INDEX) return undefined;
-  return env.TENANT_DUE_INDEX.get(env.TENANT_DUE_INDEX.idFromName(TENANT_DUE_INDEX_NAME)) as unknown as TenantDueIndexDo;
 }
 
 /**
@@ -4486,7 +4621,7 @@ async function recordTenantDueEvidence(index: TenantDueIndexDo, entry: TenantDue
 }
 
 /**
- * K-69's nudge (#3540, `tenant-due-nudge.ts`), under `TENANT_DUE_INDEX_NOTES`: ask each tenant the
+ * K-69's nudge (#3540, `tenant-due-nudge.ts`), wherever the index is bound: ask each tenant the
  * index selects as overdue past the hour (its default bound), oldest first and at most 500 a pass, to
  * re-check itself. Run at the head of the pass, so the handoff checks after it, the reserve, rescue only
  * what the nudge did not reach, and their coverage line names those. A re-check that fails is counted
@@ -4518,7 +4653,7 @@ async function nudgeTenantDueWork(env: Env): Promise<void> {
  * The pass's handoff check for one site: `ensure` each tenant's items, a failure reported and the
  * rest handed over all the same. Returns how many tenants failed.
  *
- * With `TENANT_DUE_INDEX_NOTES` on it is also K-69's coverage reading (#3540,
+ * Where the index is bound it is also K-69's coverage reading (#3540,
  * `tenant-due-coverage.ts`): the index is read for these tenants BEFORE the handoff (each `ensure`
  * notes its object as it leaves), and one line says, of the tenants this check rescued (a lost alarm,
  * an overdue row), how many the index held and would have had the nudge find, and names those it did
@@ -4566,85 +4701,6 @@ async function checkTenantReapAlarms(env: Env, due: readonly OwnedReap[]): Promi
   if (failures) throw new Error(`Could not arm reap alarms for ${failures} tenants`);
 }
 
-/**
- * #3540's copy probe: where each receipt for a tenant `SCOPE_COPY_OWNER_TENANTS` names is kept. The
- * three sources are apart from the coverage reading's sites (`copies` among them), and their count
- * keys (the outcomes) are none of the coverage verdicts, so the evidence read's `reserve` sum never
- * includes them.
- */
-const COPY_RECEIPT_SOURCE = {
-  handoff: 'copy-handoff', passHandoff: 'copy-pass-handoff', alarm: 'copy-alarm', pass: 'copy-pass',
-} as const;
-type CopyReceiptPath = keyof typeof COPY_RECEIPT_SOURCE;
-
-/**
- * One receipt of the copy probe: a log line with the detail, and, where the index is bound, an evidence
- * record (one count, and the tenant named with the verdict, its first and latest time that day).
- * Written for a tenant `SCOPE_COPY_OWNER_TENANTS` names only, whatever `SCOPE_COPY_OWNER` says, so
- * the receipts stay bounded to the probe. A record that fails is logged and never fails the run.
- */
-async function recordCopyReceipt(
-  env: Env,
-  path: CopyReceiptPath,
-  tenantId: string,
-  verdict: string,
-  dueAt: number | null,
-  detail: Record<string, unknown>,
-): Promise<void> {
-  const at = Date.now();
-  console.log(JSON.stringify({ scopeCopyReceipt: path, tenantId, verdict, at: new Date(at).toISOString(), ...detail }));
-  const index = boundTenantDueIndex(env);
-  if (!index) return;
-  await recordTenantDueEvidence(index, {
-    at,
-    source: COPY_RECEIPT_SOURCE[path],
-    counts: { [verdict]: 1 },
-    named: [{ tenantId, verdict, dueAt, indexedAt: null }],
-  });
-}
-
-/** The receipt for a handoff the tenant's object acknowledged: whether it started the row, held it, or found it overdue. */
-async function recordCopyHandoffReceipt(env: Env, tenantId: string, items: readonly TenantDueItem[], check: TenantDueCheck): Promise<void> {
-  const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS).has(tenantId);
-  const probe = scopeCopyProbeOf(env);
-  const copies = items.filter((item) => item.kind === 'copies' && (named || (probe?.tenantId === tenantId && probe.unit === item.unit)));
-  if (copies.length === 0) {
-    // #3540: the directory hands copies over only where its selector matched, so copies this object's
-    // selector names the tenant for yet does not match mean the two saw different settings. Written
-    // only while a selector names the tenant, so a fleet with none writes nothing.
-    const given = items.filter((item) => item.kind === 'copies');
-    const scoped = given.find((item) => item.unit.startsWith('scope:'))?.unit.slice('scope:'.length);
-    const seen = scopeCopySelectorSeen(env, tenantId, scoped);
-    if (given.length > 0 && seen.names && !scopeCopyOwnedByTenant(env, tenantId)) {
-      console.log(JSON.stringify({ scopeCopyReceipt: 'unmatched', tenantId, units: given.map((item) => item.unit), probe: seen.probe, named: seen.named }));
-    }
-    return;
-  }
-  const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
-  const dueAt = Math.min(...copies.map((item) => item.dueAt));
-  const probedScope = probe && copies.some((item) => item.unit === probe.unit) ? probe.scopeId : undefined;
-  await recordCopyReceipt(env, 'handoff', tenantId, verdict, dueAt, {
-    ...(probedScope ? { scopeId: probedScope } : {}),
-    dueAt: new Date(dueAt).toISOString(), started: check.started, held: check.held, overdue: check.overdue,
-  });
-}
-
-/**
- * The receipt observer for one runner's copy sweep, or undefined when no tenant is named, so a sweep
- * with the probe unset runs exactly as before. It writes receipts for named tenants' copies only.
- */
-function copyReceiptObserver(env: Env, path: 'alarm' | 'pass'): ScopeCopyObserver | undefined {
-  const named = scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS);
-  const probe = scopeCopyProbeOf(env);
-  if (named.size === 0 && !probe) return undefined;
-  return async (copy, outcome: ScopeCopyOutcome) => {
-    if (!named.has(copy.tenantId) && !(probe?.tenantId === copy.tenantId && probe.scopeId === copy.scopeId)) return;
-    await recordCopyReceipt(env, path, copy.tenantId, outcome, null, {
-      scopeId: copy.scopeId, scriptRef: copy.scriptRef, moveId: copy.moveId, role: copy.role, ledgerState: copy.state,
-    });
-  };
-}
-
 const copyDueDirectory = (env: Env) =>
   env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as unknown as
     Pick<ControlPlaneDO, 'listDueScopeCopyTenants' | 'nextScopeCopyDue'>;
@@ -4669,43 +4725,6 @@ async function checkTenantCopyAlarms(env: Env): Promise<void> {
 }
 
 /**
- * #3540, under a copy selector only: hand each selected tenant's due copies (the probe's, its one
- * scope's) to the tenant's alarm, so a copy already due when the selector landed reaches the alarm
- * too, where the directory's handoff fires only on a ledger write. Answers what this pass leaves to the
- * alarm: the units whose handoff started a new row. A row the object already held has had its chance,
- * so the pass's sweep takes that copy as the fallback. A failed handoff is logged and left to the sweep.
- */
-async function handOverSelectedCopies(env: Env): Promise<ReadonlySet<string>> {
-  const left = new Set<string>();
-  const probe = scopeCopyProbeOf(env);
-  const units: { tenant: string; scope?: string; unit: string }[] = [...scopeCopyOwnerTenants(env.SCOPE_COPY_OWNER_TENANTS)]
-    .filter((tenant) => scopeCopyOwnedByTenant(env, tenant))
-    .map((tenant) => ({ tenant, unit: tenant }));
-  if (probe && !units.some((u) => u.tenant === probe.tenantId)) units.push({ tenant: probe.tenantId, scope: probe.scopeId, unit: probe.unit });
-  if (units.length === 0) return left;
-  const directory = copyDueDirectory(env);
-  const nowMs = Date.now();
-  for (const { tenant, scope, unit } of units) {
-    let next: string | null;
-    let check: TenantDueCheck;
-    try {
-      next = await directory.nextScopeCopyDue(tenant, new Date(nowMs).toISOString(), scope);
-      if (next === null || Date.parse(next) > nowMs + OWNED_REAP_HORIZON_MS) continue;
-      check = await ensureTenantDueWork(env, tenant, [{ kind: 'copies', unit, dueAt: Date.parse(next) }]);
-    } catch (err) {
-      console.error('copy pass handoff failed', { tenantId: tenant, err });
-      continue;
-    }
-    if (check.started > 0) left.add(scope ? `${tenant}:${scope}` : tenant);
-    const verdict = check.started > 0 ? 'started' : check.overdue > 0 ? 'overdue' : 'held';
-    await recordCopyReceipt(env, 'passHandoff', tenant, verdict, Date.parse(next), {
-      ...(scope ? { scopeId: scope } : {}), dueAt: next, started: check.started, held: check.held, overdue: check.overdue,
-    });
-  }
-  return left;
-}
-
-/**
  * K-69's order (#3540): whether `TENANT_DUE_INDEX_NOTE_FIRST_TENANT` selects this tenant, the one ID
  * it names or every tenant under `all`. The per-tenant path, never the adapter's deployment-wide
  * `indexOrder`, so each arm still needs a fresh note and clearing the setting keeps the stamp floor.
@@ -4715,16 +4734,11 @@ export function noteFirstSelected(setting: string | undefined, tenant: string): 
   return !!selected && (selected === 'all' || selected === tenant);
 }
 
-/** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row, under `TENANT_DUE_INDEX_NOTES`. */
+/** K-69's safety net (#3540): where the tenants' due-work objects note their earliest row. */
 export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
-  // The run checks the exact unit before a copy claim, including after a setting change.
-  owned: (env, kind, tenant) => kind === 'copies'
-    ? scopeCopyOwnedByTenant(env, tenant) || scopeCopyProbeOf(env)?.tenantId === tenant
-    : tenantOwnsDueWork(env, kind),
-  // #3540's copy probe: a named tenant's object acknowledges each copy handoff with a receipt.
-  onEnsured: recordCopyHandoffReceipt,
+  owned: (env, kind, tenant) => kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind),
   index: tenantDueIndexFor,
   noteFirstFor: (env, tenant) => noteFirstSelected(env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT, tenant),
   async run(env, tenant, row) {
@@ -4805,14 +4819,12 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     if (row.kind === 'copies') {
       const resolveRef = resolveVerticalRefFor(env);
       if (!resolveRef) return 'done';
-      const probe = scopeCopyProbeOf(env);
-      const scoped = probe?.tenantId === tenant && probe.unit === row.unit ? probe.scopeId : undefined;
-      if (!scoped && (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant))) return 'done';
-      const onCopy = copyReceiptObserver(env, 'alarm');
-      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t, scopeId: scoped, onCopy });
+      // A unit other than the tenant (a scoped probe's, from before #3540's probe was retired) is dropped unrun.
+      if (row.unit !== tenant || !scopeCopyOwnedByTenant(env, tenant)) return 'done';
+      const result = await sweepScopeScriptCopies({ admin, actor: SWEEP_ACTOR, resolveRef }, { tenantId: t });
       if (result.failed) return 'retry';
       const checkedAt = Date.now();
-      const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString(), scoped);
+      const next = await copyDueDirectory(env).nextScopeCopyDue(t, new Date(checkedAt).toISOString());
       if (next === null) return 'done';
       const nextAt = Date.parse(next);
       // An eligible copy can still be live or unrouted. Poll such rows at the old sweep cadence.
@@ -5074,7 +5086,7 @@ export async function reconcileReachedScope(
     ),
   );
   // #2185: with whether it finished the version's retirements, for the receipt the sweep writes.
-  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome);
+  return outcome === 'unsupported' ? 'unsupported' : reconcileOutcomeOf(payload.entityGrants, outcome, payload.entitlements);
 }
 
 /**
@@ -5192,7 +5204,7 @@ export function drainKickOf(body: {
  * which therefore never hands off (#2005). `deliveryOfScope` is the same rule with a named
  * environment's scope in it.
  */
-export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | 'DELIVERY_BROKER_LIVE' | 'DELIVERY_BROKER_LIVE_TENANTS'>, rec: Scope | null | undefined): DeliveryBrokerMode {
+export function deliveryModeForScope(env: Pick<Env, 'AUTH_SERVER_MAIL_BROKER_APP'>, rec: Scope | null | undefined): DeliveryBrokerMode {
   return deliveryOfScope(env, rec).mode;
 }
 
@@ -5208,9 +5220,6 @@ export function deliveryModeForScope(env: Pick<Env, 'DELIVERY_BROKER_SHADOW' | '
 export function deliveryOfScope(
   env: Pick<
     Env,
-    | 'DELIVERY_BROKER_SHADOW'
-    | 'DELIVERY_BROKER_LIVE_TENANTS'
-    | 'DELIVERY_BROKER_LIVE'
     | 'DELIVERY_BROKER_LAKE'
     | 'DELIVERY_BROKER_LAKE_ENVIRONMENTS'
     | 'DELIVERY_DRAIN_RETIRED'
@@ -5236,10 +5245,12 @@ export function deliveryOfScope(
   const named = environment === PRODUCTION_ENVIRONMENT ? {} : { environment };
   // G (#3473): only where the scope is live, which `drainRetiredFor` already requires of the tenant.
   const retired = switches.drainRetiredFor(rec.tenantId, rec.vertical) ? { drainRetired: true as const } : {};
+  // K-74: the issuer whose mail the broker carries is live in production where the control plane routes
+  // its mail to its broker; any other issuer scope hands nothing off.
   if (isIssuerMailBrokerApp(env, rec.vertical)) {
-    return switches.hasLiveApp(rec.tenantId, rec.vertical) && environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
+    return environment === PRODUCTION_ENVIRONMENT && issuerMailBrokerFor(env)?.app === rec.vertical
       ? { mode, issuerMail: true, ...retired }
-      : { mode: 'shadow', ...named };
+      : { mode: 'off' };
   }
   // A6 (#3472): the lake is the broker's for a scope whose tenant and app are switched on, where this
   // deployment ships the lake from the scope's drain object. A named environment's scope needs its
@@ -5300,7 +5311,6 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
   // K-69: who owns each phase, which a scope's own wake reads to decide whether to keep asking.
   // The router ignores it.
   const owners = scopeWakeAnswerFor(env);
-  const shipsLake = kick.events && owners.events === 'scope';
   // A5 (#3471): the routed scope's delivery mode, which its wake learns from this answer, from the
   // record the intent drain reads anyway (read here alone for a kick that drains no intents).
   const intentScopes = !kick.intents
@@ -5361,7 +5371,7 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       const answer: ScopeDrainReport & { drain?: string; namedDrain?: string; brokerKept?: true } = {
         ...report,
         drain: await queue(routed!, [
-          ...(shipsLake ? (['intents', 'events'] as const) : (['intents'] as const)),
+          'intents',
           ...(kick.broker ? ([BROKER_KICK] as const) : []),
           // #3461: the scope's own wake asking for its intents, which its drain object remembers.
           ...(body.source === 'scope' ? ([SCOPE_WAKE_KICK] as const) : []),
@@ -5375,17 +5385,6 @@ export async function drainScopeAnswer(env: Env, raw: unknown, known?: Scope): P
       report = await drain(routed!);
       if (named) report.named = await drain(named);
     }
-  }
-  // K-69: a scope asking for its lake shipment alone (`events`, no intents) is handed to the same
-  // drain object for its lake only, which ships it from its alarm and runs none of its intents,
-  // once the directory has it on record with a vertical (the #1737 rule: a secret-holder naming
-  // fresh ids mints nothing).
-  if (shipsLake && !kick.intents) {
-    const rec = routedRec ?? (await hostFor(env).admin.getScopeRecord(SWEEP_ACTOR, ids.data, sids.data).catch(() => undefined));
-    routedRec = rec ?? null;
-    const queued =
-      rec?.vertical && rec.status === 'active' ? await kickPlatformDrain(env, { tenantId: ids.data, scopeId: sids.data }, ['events']) : 'not-on-record';
-    report = { ...report, lake: queued } as typeof report;
   }
   // The scope's response committed an exported type: ask for THIS producer's outgoing edges.
   // Through its coalescer, never inline: the flag is a header tenant code sets, and a pass
@@ -5507,6 +5506,7 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
     }
     const host = hostFor(this.env);
     const box = secretBoxFor(this.env);
+    const outsideReleases = outsideConnectorReleasesFor(this.env);
     return resolveInjectedCredential(
       {
         reads: verticalConnectorReadsOf(host, CREDENTIAL_RESOLVER_ACTOR),
@@ -5514,6 +5514,13 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
         // #3476: the one connection a connection-level call was dispatched for (revoked ones are not listed).
         connection: async (tenantId, vertical, provider, id) =>
           (await host.admin.listConnections(CREDENTIAL_RESOLVER_ACTOR, { tenantId, vertical, provider })).find((c) => c.id === id),
+        // #2614: a call from an outside connector's release, admitted again on this use, nothing cached.
+        ...(outsideReleases
+          ? {
+              outsideRelease: async (provider: string, digest: string) =>
+                (await admitOutsideConnectorRelease({ admin: host.admin, actor: CREDENTIAL_RESOLVER_ACTOR, bytes: outsideReleases.bytes, provider, digest })).release.manifest,
+            }
+          : {}),
         ...(box ? { candidate: (token: string) => openCredentialCandidate(box, token, new Date().toISOString()) } : {}),
         now: () => new Date().toISOString(),
       },
@@ -5527,8 +5534,9 @@ export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements Cr
  * Use the same capability decision before telling a scope live, holding intents or handing off its lake.
  * G (#3473): a retired drain holds every intent for the broker, whatever its age, so it is kept only for
  * a scope proven to hand its intents to one: a live production install whose running version carries the
- * platform's broker. Any other scope (a named environment, an issuer, a version without the broker, an
- * adapter never told `live`, a failed read) keeps the time-based hold, which is its only way to delivery.
+ * platform's broker. A named environment and an issuer stay live and keep the time-based hold, which is
+ * their only way to delivery. A production install whose version is not proven, or whose read failed, is
+ * not live at all: its mode is `off`, so the drain runs its intents with no hold.
  */
 export async function effectiveDeliveryOfScope(
   env: Env,
@@ -5538,28 +5546,25 @@ export async function effectiveDeliveryOfScope(
   const switches = deliveryBrokerSwitchesOf(env);
   const selected = deliveryOfScope(env, rec, reach, switches);
   if (!rec || selected.mode === 'off') return selected;
-  // `all` judges a production install alone. A named environment and an issuer are as they were under it:
-  // the one's script is no version the registry can place, the other's mail is named by its own pair.
-  const install = selected.mode === 'live' && isPrimaryScope(rec);
+  // K-74: a production install is judged by its running version. A named environment and an issuer are
+  // asked nothing: the one's script is no version the registry can place, the other's mail is configured.
+  const install = selected.mode === 'live' && isPrimaryScope(rec) && !selected.issuerMail;
   const proof = switches.liveProofFor(rec.tenantId, rec.vertical, install);
   if (!proof && !selected.drainRetired) return selected;
 
-  // Only regular production installs qualify. Keep the prior selection for an issuer, named
-  // environment or an unknown or failed capability read. An issuer can also arrive here already
-  // downgraded to shadow by deliveryOfScope; that still needs to fall back to its prior setting.
+  // Only regular production installs are read. An issuer or a named environment keeps its selection
+  // without the drain's retirement; an install with no version read, or a failed one, is drain only.
   const eligible = install && Boolean(env.DISPATCH && env.PLATFORM_SECRET);
   // One read decides both: the predicates `scopeSupportsTenantBrokerRollout` and `scopeLeavesDrain` are views of it.
   const verdict: BrokerRetirementVerdict | null = eligible
     ? await hostFor(env).brokerRetirementVerdict(rec).catch((): BrokerRetirementVerdict => 'unreadable')
     : null;
-  // H (#3473): a production scope the switch retires that keeps the hold is counted on the pass's
+  // H (#3473): a production scope the switch names whose retirement is withheld is counted on the pass's
   // line (`heldUnproven`), so the versions still owed a push are visible from the tail. An issuer is not.
   const held = selected.drainRetired && isPrimaryScope(rec) && verdict !== null && verdict !== 'exempt' ? { retirementHeld: true as const } : {};
-  const proven = verdict === 'leaves' || (verdict === 'withoutSweepHandOff' && proof !== 'leaves');
-  if (!proven) return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
-  // G (#3473): the drain leaves a scope only where its version was recorded at push as one whose
-  // scopes hand a sweeper's report to the broker (#4281). Else the report would reach nobody.
-  if (selected.drainRetired && verdict !== 'leaves') return { ...withoutDrainRetired(selected), ...held };
+  // The drain leaves a scope only where its version was recorded at push as one whose scopes hand a
+  // sweeper's report to the broker (#4281), the `leaves` verdict. Any other install is drain only.
+  if (verdict !== 'leaves') return { ...withoutDrainRetired(proof ? deliveryOfScope(env, rec, reach, deliveryBrokerSwitchesOf(env, false)) : selected), ...held };
   return selected;
 }
 
@@ -5911,6 +5916,8 @@ async function drainOneScope(
         resolveVerticalForScope,
         // #3530 step 5: a named environment's queued call, through the router, only while switched on.
         ...(environmentPeerCalls ? { placeEnvironmentCall: environmentPeerCalls.place } : {}),
+        // K-63: a queued call to an unbound people master is refused as the router refuses one.
+        ...(env.PEOPLE_MASTER_BINDING === 'enforce' ? { peopleMasterBinding: 'enforce' as const } : {}),
       }),
       [PROVISION_TENANT_KIND]: provisionTenantHandler(managedTenantDeps),
       [SET_ENTITLEMENTS_KIND]: setEntitlementsHandler(managedTenantDeps),
@@ -5956,12 +5963,11 @@ async function drainOneScope(
       // expired one, so an abandoned request does not hold its pending-intent slot.
       [CONNECT_PROVIDER_KIND]: connectRequestDrainHandler(),
       // #3374 (b): a mailed connect link a vertical asked for by writing. The platform mints it and
-      // mails it through its own sender, so the URL is never in the scope. Off unless CONNECT_LINK_SEND is on.
+      // mails it through its own sender, so the URL is never in the scope.
       [CONNECT_LINK_SEND_KIND]: oncePerIntent(claimIntentFor(env), connectLinkSendHandler(connectLinkSendDepsFor(env, host))),
       // #3374 (b), #3476: a pasted credential a vertical asked for by writing. Taken by the platform's
-      // form below, never here: the drain leaves a fresh one alone and settles an expired one. Off
-      // unless CONNECT_CREDENTIAL_FORM is on, when each is refused with its event.
-      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR, enabled: env.CONNECT_CREDENTIAL_FORM === 'on' }),
+      // form below, never here: the drain leaves a fresh one alone and settles an expired one.
+      [CONNECT_CREDENTIAL_KIND]: connectCredentialDrainHandler({ host, actor: SWEEP_ACTOR }),
       // #3374 (d)(1): the relay writes a vertical asks for by writing (bind, unbind, a connect link's
       // revoke, the mail-in address), run through each relay's own core for the scope this drain read
       // the row from. The routes stay accepted until step 7.
@@ -5999,7 +6005,7 @@ async function drainOneScope(
       // A vertical-defined provider's routed event (vertical-connectors.md §6.4), which no
       // registration above names: dispatched into the drained scope's own deployment.
       handlerFor: (kind) =>
-        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : undefined,
+        ownConnectionKind(kind) ? verticalConnectorDispatchHandler(verticalConnectorDepsFor(env, host, SWEEP_ACTOR)) : outsideDispatchFor(env, host, kind),
       ownConnectionKind: drainOwnConnectionKind(env),
       ...(environmentPeerCalls ? { environmentKind: environmentPeerCalls.kind } : {}),
       ...(opts?.skip?.length ? { skip: new Set(opts.skip) } : {}),
@@ -6139,7 +6145,7 @@ export function pausedConnectionsOf(value: string | undefined): ReadonlySet<stri
 function connectorSweepOptionsFor(
   env: Env, host: CloudflareScopeHost, writes: ReturnType<typeof pendingWrites>, owner: ConnectorSweepOwner, path: 'alarm' | 'pass',
 ): ConnectorSweepOptions {
-  const index = boundTenantDueIndex(env);
+  const index = tenantDueIndexFor(env);
   const recordSweepRun = (e: SweepRunInput) => writes.track(host.admin.recordSweepRun(e).then(async () => {
     if (typeof owner === 'object' && e.kind === 'connector' && owner.connectionId === e.connectionId) {
       console.log('connector-sweep-pilot', { connectionId: e.connectionId, path, outcome: e.outcome });
@@ -6169,10 +6175,12 @@ function connectorSweepOptionsFor(
     // A vertical-defined provider (vertical-connectors.md §6.4) is swept, and bound below, by
     // calling into its vertical: one call per bound scope, to that scope's own deployment, or, for a
     // connector that declares it, one for the whole connection, landed here in each scope (#3376).
-    sweeperFor: (c) =>
-      isVerticalConnectorProvider(c.provider)
-        ? verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c)
-        : undefined,
+    // An outside connection (#2614) is swept, and bound below, by the release it runs, in its own script.
+    sweeperFor: (c) => {
+      if (isVerticalConnectorProvider(c.provider)) return verticalConnectorSweeper(verticalConnectorDepsFor(env, host, SWEEP_ACTOR), c);
+      const outside = outsideRunDepsFor(env, host, SWEEP_ACTOR, c);
+      return outside ? outsideConnectorSweeper(outside, c) : undefined;
+    },
     sweepEveryMinutes: connectorSweepEveryMinutesFor(),
     // #2316: each live connection is granted and bound from the landings its vertical's running
     // version declares, before it is swept — so a company approved through a connect link lands
@@ -6180,7 +6188,7 @@ function connectorSweepOptionsFor(
     connectionLandings: {
       read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
       binders: connectionBindersFor(env),
-      binderFor: verticalConnectorBinderFor(env, host, SWEEP_ACTOR),
+      binderFor: connectionBinderFor(env, host, SWEEP_ACTOR),
     },
     recordSweepRun,
     recordFailure,
@@ -6237,7 +6245,24 @@ export default {
    * is wiped — correct for a single-deployment environment, and the directory row
    * never outlives the bytes either way.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(_controller: ScheduledController, env: Env, ctx?: ExecutionContext): Promise<void> {
+    // Independent of the quarter-hour sweep and its slot claim. Leave delivery
+    // headroom inside D-77's five-minute target, even on a sweep boundary.
+    if (_controller.cron === '*/3 * * * *') {
+      if (!env.AUTH_DB) return;
+      const { admin } = hostFor(env);
+      const directory = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName('control-plane')) as DurableObjectStub<ControlPlaneDO>;
+      await admin.summarizeAccess?.(SWEEP_ACTOR);
+      try {
+        await publishRegionDirectories(env.AUTH_DB, {
+          listHostnames: (actor, filter) => admin.listHostnames(actor, filter),
+          readRegionRoute: (hostname, tenantId) => directory.readRegionRoute(hostname, tenantId),
+        }, SWEEP_ACTOR, env);
+      } finally {
+        await admin.flushAccessSummary?.(SWEEP_ACTOR);
+      }
+      return;
+    }
     // #4189: a slot can be delivered again beside a later one, and two passes do the same work twice.
     const pass = await claimScheduledPass(scheduledPassClaimsFor(env), _controller.scheduledTime);
     if (!pass) return;
@@ -6252,7 +6277,7 @@ export default {
     } catch (err) {
       console.error('route read model: reconcile failed', err);
     }
-    // K-69's nudge (#3540), under TENANT_DUE_INDEX_NOTES only: before the handoff checks below, which
+    // K-69's nudge (#3540), wherever the index is bound: before the handoff checks below, which
     // stay as the reserve and catch whatever it did not reach.
     await nudgeTenantDueWork(env);
     const host = hostFor(env);
@@ -6265,20 +6290,9 @@ export default {
       const resolveRef = resolveVerticalRefFor(env);
       const retainedReapDeps = retainedReapDepsFor(env, host, resolveRef, resolveVersion);
       // #1722: settle crashed moves before reaps, which refuse an outstanding copy claim.
-      if (resolveRef) {
-        if (tenantOwnsDueWork(env, 'copies')) {
-          await checkTenantCopyAlarms(env).catch((err) => console.error('scope-copy alarm check failed', err));
-        } else {
-          // Every tenant, those SCOPE_COPY_OWNER_TENANTS names included: the pass is their fallback,
-          // and its receipt says when it settled one of their copies instead of their alarm (#3540).
-          const onCopy = copyReceiptObserver(env, 'pass');
-          const left = await handOverSelectedCopies(env);
-          const copies = await sweepScopeScriptCopies({ admin: host.admin, actor: SWEEP_ACTOR, resolveRef }, {
-            ...(onCopy ? { onCopy } : {}),
-            ...(left.size > 0 ? { skip: (copy: { tenantId: string; scopeId: string }) => left.has(copy.tenantId) || left.has(`${copy.tenantId}:${copy.scopeId}`) } : {}),
-          });
-          if (copies.failed) console.error(`scope-copy cleanup: ${copies.failed} of ${copies.expired + copies.retried} copies need retry`);
-        }
+      // K-69 (#3540): every tenant's copy cleanup runs from its own alarm; the pass only checks each is armed.
+      if (resolveRef && tenantOwnsDueWork(env, 'copies')) {
+        await checkTenantCopyAlarms(env).catch((err) => console.error('scope-copy alarm check failed', err));
       }
       // K-63 (#3624): erasures still owed to a master's dependents, asked again. A bounded batch of
       // what is owed, not a pass over scopes; a failure is the next pass's, and is logged.
@@ -6325,7 +6339,7 @@ export default {
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
       // when the phase reached no scope at all.
       const passStartedAt = new Date();
-      // K-69, step 4: the phases the scopes' own wakes own (`SCOPE_WAKE_PHASES`); the pass checks them.
+      // K-69, step 4: the phase the scopes' own wakes own (the intents, never the lake); the pass checks it.
       const wakePhases = scopeWakeAnswerFor(env);
       const holdFrom = new Date(passStartedAt.getTime() - SCOPE_WAKE_CHECK_GRACE_MS).toISOString();
       const intentCheck = wakePhases.platformRequests === 'scope' ? intentCheckTally() : null;
@@ -6407,7 +6421,7 @@ export default {
         drainPlatformRequestsFn: platformDrain.drain,
         // #1524: the stored storage gauge. The kernel reads only scopes the drain above just
         // reached, so a reading lands on a DO that is already awake and never wakes an idle one.
-        // K-69 (#3540): with STORAGE_GAUGE_OWNER=tenant it hands them to their tenant's alarm instead.
+        // K-69 (#3540): where the tenants' due-work objects can run it, it hands them to their tenant's alarm.
         storageGauge: {
           ...gaugeReaders,
           ...(tenantOwnsDueWork(env, 'gauge') ? { owner: storageGaugeOwnerFor(env) } : {}),
@@ -6444,15 +6458,14 @@ export default {
         // skipped: the host's own scope namespace is the placeholder, and a drain over it
         // would read nothing and report a fleet with no events as drained.
         ...(env.SUBSTRAT_OUTBOX_STREAM && eventDrainDelegationFor(env)
-          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, eventRowShapeOf(env)), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
+          ? { eventSink: createPipelinesEventSink(env.SUBSTRAT_OUTBOX_STREAM, EVENT_ROW_SHAPE), sealEventPayloads: lakePayloadSealOf(env.LAKE_PAYLOAD_SEAL) }
           : {}),
         // A6 (#3472): a scope whose lake its broker owns is shipped by its drain object alone, so the
         // pass hands it there (the hold leaves young events to the broker) and ships nothing itself.
         ...(env.DELIVERY_BROKER_LAKE ? { eventDrainDelegate: (scope: Scope) => delegateLakeToDrainObject(env, scope) } : {}),
         // #4364: a scope with more than one batch waiting is finished by its drain object, not next pass.
         ...(lakeBacklog ? { eventDrainBacklog: lakeBacklog } : {}),
-        // K-69, step 4: the scopes ship their own events; the phase checks and ships only what they left.
-        ...(wakePhases.events === 'scope' ? { eventDrainCheck: { graceMs: SCOPE_WAKE_CHECK_GRACE_MS } } : {}),
+        // K-69: no `eventDrainCheck`. The lake is the pass's (`LAKE_DRAIN_OWNER`), so it ships every scope.
         // K-70: the directory's own logs and meters, shipped through its outbox. Bound ⇒ the phase
         // reconciles capture to DIRECTORY_LAKE_CAPTURE_DEFAULT (or the DIRECTORY_LAKE_CAPTURE override)
         // every pass, so a data set taken off the list loses its triggers, and drains what is queued.
@@ -6462,7 +6475,8 @@ export default {
               directoryLake: {
                 sink: createPipelinesDirectoryLakeSink(env.DIRECTORY_LAKE_STREAM),
                 capture: directoryLakeCaptureOf(env),
-                prune: directoryLakePruneOf(env),
+                ...directoryLakePruneOf(env),
+                archiveAdminLog: directoryLakeAdminArchiveOf(env),
               },
             }
           : {}),
@@ -6493,13 +6507,13 @@ export default {
       const stale = staleScopesLogOf(report.staleScopes);
       if (stale) console.log('stale-scopes', stale);
       // K-69: what the check of each phase the scopes own found — on every such pass, zeros included.
-      const wakeCheck = scopeWakeCheckLogOf(intentCheck, report.eventDrain?.check);
+      const wakeCheck = scopeWakeCheckLogOf(intentCheck);
       if (wakeCheck) console.log('scope-wake-check', wakeCheck);
       if (retiredCheck) console.log('delivery-drain-retired', retiredCheck.log());
       // #1713 — the lifecycle heal: re-deliver to every hosted scope whose deployment did not
       // acknowledge the directory's lifecycle, and to every scope held now. Each failed delivery is
       // already an ops-failure row (so it reaches the digest below); the tail says a pass had any.
-      // K-69 (#3540): with LIFECYCLE_OWNER=tenant a scope owed a retry, its first delivery after a
+      // K-69 (#3540): where the tenants' due-work objects can deliver, a scope owed a retry, its first delivery after a
       // restore, or a hold its deployment acknowledged before the scope moved, is handed to its
       // tenant's alarm instead of delivered, and the tail says so too. A hold acknowledged where the
       // scope is still served is not delivered again.
@@ -6841,7 +6855,7 @@ export default {
         // others, and falls back for a selected connection whose object it could not reach.
         let only: Connection[] | undefined;
         if (connectorOwner !== 'pass' && env.CONNECTION_SWEEP) {
-          const index = boundTenantDueIndex(env);
+          const index = tenantDueIndexFor(env);
           // #3376: the index's overdue connections first, then the walk: on every pass under `compare`,
           // once an hour under `index` (the fallback). Without an index, the walk is the only check.
           const checkMode = connectorSweepCheckOf(env.CONNECTOR_SWEEP_CHECK);
@@ -7035,6 +7049,13 @@ export default {
       spend: (tenantId, at) => reviewSpend(spendDeps(spendReadsFor(env), reviewConfig(env)), tenantId, at),
     }));
 
+    app.route('/api/regions', fleetRegionRoutes({
+      bindings: env,
+      db: env.AUTH_DB,
+      staff: humanStaffActorFor(env),
+      scope: (actor, tenant, id) => hostFor(env).admin.getScopeRecord(actor, tenant, id),
+    }));
+
     // The members surface (console → Members): the staff roster (staff_actor) —
     // listed, granted, revoked. Lives here rather than in `control-plane-api`
     // because the store is THIS deployment's D1, not the directory: the published
@@ -7085,6 +7106,9 @@ export default {
       }
       return c.json(await members(gate.db));
     });
+
+    app.post('/internal/project-clone', (c) =>
+      projectClone(c.req.raw, SERVICE_ACTOR, hostFor(c.env).admin, c.env.SERVICE_TOKEN, c.env.SOURCE_BUILDER));
 
     // The builder studio's membership lookup (builder-plane.md §4). The studio worker
     // verifies its OWN OIDC session (its session secret is not this worker's, so it
@@ -7251,7 +7275,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: true }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = socialRelaySelfRequest.safeParse(body);
       if (!parsed.success) return refuse('validation_failed', 'tenantId, scopeId (ULIDs) and hasClient are required');
@@ -7288,7 +7312,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       const parsed = emailRelayRequest.safeParse(body);
       if (!parsed.success) {
@@ -7397,7 +7421,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectionUpsert(
@@ -7431,7 +7455,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(c.env, hostFor(c.env), body, caller.proven));
@@ -7447,7 +7471,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
         });
     // #2672: poll the scope's bindings of one provider now, through the provider's own scope poll.
@@ -7462,7 +7486,7 @@ export default {
             // A vertical-defined provider's bindings are its own (vertical-connectors.md §6.1), as
             // the bind and unbind routes above read them: without this its connection is never
             // found bound, and the poll below would answer that nothing is.
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           // A first-party connector's own scope poll, or a vertical-defined provider's: the call its
           // pass makes for the one binding. Only a provider that is neither answers 501.
@@ -7487,7 +7511,7 @@ export default {
           landings: {
             read: (slug, versionId) => host.versionConnectionLandings(slug, versionId),
             binders: connectionBindersFor(env),
-            binderFor: verticalConnectorBinderFor(env, host, CONNECTION_RELAY_ACTOR),
+            binderFor: connectionBinderFor(env, host, CONNECTION_RELAY_ACTOR),
           },
           checkout: (provider) => paymentCheckoutsFor(env)[provider],
         }),
@@ -7511,7 +7535,10 @@ export default {
                     scopeId: null,
                   })
                 : undefined)
-            )?.bindings?.(h, conn),
+            )?.bindings?.(h, conn) ??
+            // #2614: an outside connection's, on the condition its bind and unbind doors use, so a
+            // binding the vertical made through them reads back.
+            (outsideRunDepsFor(env, host, CONNECTION_RELAY_ACTOR, conn) ? outsideConnectorBindings(h, conn) : undefined),
         }),
         { read: true },
       ),
@@ -7536,7 +7563,7 @@ export default {
       const body: unknown = await c.req.json().catch(() => ({}));
       const unauthorized = await upCallRefusal(c, { proofSuffices: false }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       try {
         const result = await relayConnectUrl(
@@ -7598,15 +7625,14 @@ export default {
     // a `connect-credential` intent and its harness sent the browser here. The GET renders the form
     // and spends nothing; the POST, paired with the form by a cookie and from this origin only, hands
     // what was typed to the upsert relay's own core (probe, then seal) and settles the intent with its
-    // event. The value is never logged, echoed, or written anywhere but the connection store. Off
-    // unless CONNECT_CREDENTIAL_FORM is on. The upsert relay above stays accepted until step 7.
+    // event. The value is never logged, echoed, or written anywhere but the connection store. The
+    // upsert relay above stays accepted until step 7.
     const connectCredentialDeps = (env: Env, waitUntil: (p: Promise<unknown>) => void): ConnectCredentialDeps => {
       const host = hostFor(env);
       const flows = connectFlowsFor();
       return {
         host,
         actor: CONNECTION_RELAY_ACTOR,
-        enabled: env.CONNECT_CREDENTIAL_FORM === 'on',
         // The drain's switch, read by the form too, so a named environment's request is refused at the
         // page whether or not the drain has reached it yet.
         ownReach: env.ENVIRONMENT_OWN_CONNECT_CREDENTIAL === 'on',
@@ -7615,7 +7641,12 @@ export default {
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
         declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
         // Proven: the request was read out of the scope's own journal.
-        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, connectionUpsertOptionsFor(env, waitUntil, true)),
+        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
+          ...connectionUpsertOptionsFor(env, waitUntil, true),
+          // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
+          // server calls, is given none, so it is refused for a connector that declares such an address.
+          typedHosts: typedHostDoorFor(env),
+        }),
       };
     };
     const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
@@ -7671,7 +7702,7 @@ export default {
         const body: unknown = await c.req.json().catch(() => ({}));
         const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
         if (unauthorized) return unauthorized;
-        const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+        const caller = await relayCallerFor(c, scopeNamedBy(body));
         if (!caller.ok) return refuse('forbidden', caller.error);
         try {
           return c.json(await run(hostFor(c.env), body, c.env));
@@ -7716,7 +7747,7 @@ export default {
       const read = body !== null && typeof body === 'object' && (body as { action?: unknown }).action === 'get';
       const unauthorized = await upCallRefusal(c, { proofSuffices: read }, scopeNamedBy(body));
       if (unauthorized) return unauthorized;
-      const caller = await checkRelayCaller(c.req.raw, c.env, scopeNamedBy(body), relayScopeLookup(c.env));
+      const caller = await relayCallerFor(c, scopeNamedBy(body));
       if (!caller.ok) return refuse('forbidden', caller.error);
       if (!caller.proven) {
         return refuse('forbidden', "a mail-in address needs a proven caller — call the relay from the app's worker, not from inside a Durable Object");
@@ -7850,6 +7881,31 @@ export default {
       const { owedApps: _named, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
+    });
+
+    // K-74: what deleting `DELIVERY_BROKER_LIVE` changes, for the value in the body
+    // (`delivery-live-rule-check.ts`): the production scopes live under it and not under the rule
+    // replacing it, and the other way round. Staff only, never the service token: the answer names
+    // tenants and their apps. The tail line carries counts only. Read-only, the census's reads.
+    app.post('/api/delivery-broker/live-rule-check', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body = (await c.req.json().catch(() => null)) as { live?: unknown } | null;
+      if (typeof body?.live !== 'string') return refuse('validation_failed', 'live (the value of DELIVERY_BROKER_LIVE) is required');
+      const host = hostFor(c.env);
+      let check: Awaited<ReturnType<typeof liveRuleCheck>>;
+      try {
+        check = await liveRuleCheck(body.live, await host.admin.listScopes(actor, { status: 'active' }), {
+          verdictOf: (scope) => host.brokerRetirementVerdict(scope),
+          isIssuer: (app) => isIssuerMailBrokerApp(c.env, app),
+          routedIssuer: issuerMailBrokerFor(c.env)?.app,
+        });
+      } catch (e) {
+        return refuse('validation_failed', e instanceof Error ? e.message : String(e));
+      }
+      console.log('delivery-live-rule-check', JSON.stringify({ scopes: check.scopes, wasLive: check.wasLive, isLive: check.isLive, stops: check.stops.length, starts: check.starts.length }));
+      return c.json(check);
     });
 
     // #4374, step D: the platform's mail over the last 24 hours against its daily quota, the line where an
@@ -8047,6 +8103,8 @@ export default {
       createControlPlaneApi({
         host: apiHost,
         authenticate: authFor(env),
+        // The console's assistant: absent while its switch is off, and its routes say so.
+        assistant: assistantFor(env),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
         crossVertical: crossVerticalFor(env, apiHost),
@@ -8093,6 +8151,10 @@ export default {
           ? { authenticateTenantService: tenantTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR) }
           : {}),
         tenantTokenSecret: env.TENANT_TOKEN_SECRET,
+        appManagement: env.STUDIO_ACCESS,
+        // #4599: a model setting on an install from the CLI is judged against the platform's list.
+        selectableModel,
+        resolveRegionalConfig: (scope) => regionalConfig(env.AUTH_DB, scope, env),
         requireIssuerConfigClaim: env.CONFIGURE_REQUIRE_ISSUER_CLAIM === 'true',
         pushTokenSecret: env.PUSH_TOKEN_SECRET,
         maskSalt: env.MASK_SALT,
@@ -8116,6 +8178,8 @@ export default {
         sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
         serviceActor: SERVICE_ACTOR,
         ...(env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+        ...(env.ROUTES_FACETS === 'on' ? { routesFacets: true } : {}),
+        ...scopeFacetMoveUploadOptions(env),
         ...(env.BROKER_HANDOFF_REQUIRED === 'on' ? { brokerHandOffRequired: true } : {}),
         ...(env.ENVIRONMENT_PAIRED_PEER_CALLS === 'on' ? { environmentPeerPairs: true } : {}),
         ...(env.ENVIRONMENT_RECORDED_CONNECTIONS === 'on' ? { environmentRecordedConnections: true } : {}),
@@ -8165,6 +8229,7 @@ export default {
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,
         managedTenantList: 'on' as const,
+        ...(env.PEOPLE_BINDING_BACKFILL === 'on' ? { peopleBindingBackfill: 'on' as const } : {}),
         ...(env.BILLING_ALLOWANCE === 'on' ? { billingAllowance: 'on' as const } : {}),
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
@@ -8183,6 +8248,7 @@ export default {
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
         observability: observabilityFor(env),
+        wireCountsCache: WIRE_COUNTS_CACHE,
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
@@ -8192,9 +8258,14 @@ export default {
         // D-85: the container pass ledger, off unless the environment turns it on.
         ...(env.CONTAINER_PASS_LEDGER?.trim() === 'on' ? { containerPassLedger: 'on' as const } : {}),
         // Target §11: the trace read finds a trace's events in the lake by their trace id, which the
-        // drain writes only into a stream provisioned with the column: the same setting gates both.
-        traceEvents: eventRowShapeOf(env).traceId ? 'lake' : undefined,
+        // drain writes into every row (`EVENT_ROW_SHAPE`).
+        traceEvents: 'lake',
         directoryLakeReads: directoryLakeReadsOf(env),
+        // K-70: the windows the pass prunes to, so a history read and the census cut where it does.
+        ...(() => {
+          const { windows } = directoryLakePruneOf(env, false);
+          return windows ? { directoryLakeWindows: windows } : {};
+        })(),
         // #605: the same connector closure the dispatch and the sweep already use, in its
         // third role — answering FOR a connection instead of acting through one. The
         // control plane is the only place that can: it holds the directory, the secret
@@ -8206,7 +8277,7 @@ export default {
         connectionLandings: {
           read: (slug, versionId) => apiHost.versionConnectionLandings(slug, versionId),
           binders: connectionBindersFor(env),
-          binderFor: verticalConnectorBinderFor(env, apiHost, SERVICE_ACTOR),
+          binderFor: connectionBinderFor(env, apiHost, SERVICE_ACTOR),
         },
         // #3410: verifies a scope's own consent round, which this plane signed at connect-url.
         connectState: connectStateKeysOf(env),
@@ -8218,6 +8289,8 @@ export default {
         verticalConnectorInspector: (provider, context) =>
           verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR), provider, context),
         verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+        // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
+        typedHosts: typedHostDoorFor(env),
         // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.
@@ -8238,6 +8311,11 @@ export default {
         // no credential — and absent when the account is not configured, which is the
         // self-host shape (the console then renders plain identifiers).
         platformRuntime: platformRuntimeFor(env),
+        // The windows the sweep below reaps and prunes by, so the console can say until when a delete is undone.
+        platformRetention: {
+          archivedScopeDays: parseRetentionDays(env.SCOPE_RETENTION_DAYS) ?? null,
+          scopeBackupDays: parseRetentionDays(env.SCOPE_BACKUP_RETENTION_DAYS) ?? null,
+        },
         doNamespaces: doNamespacesFor(env),
         // #493 — the recoverable copy a reap leaves behind. Undefined when the bucket
         // is not bound, which is what makes an asked-for backup refuse rather than
@@ -8256,6 +8334,8 @@ export default {
         // platform mint under one of these base domains rides the wildcard.
         provisionHostname: provisionHostnameFor(env),
         platformBaseDomains: platformBaseDomains(env),
+        // A clean-room preview's hostname: only where PLATFORM_HOSTNAME_DOMAIN is set (TEST); unset, as before.
+        ...(env.PLATFORM_HOSTNAME_DOMAIN?.trim() ? { platformHostnameDomain: env.PLATFORM_HOSTNAME_DOMAIN.trim().toLowerCase() } : {}),
         // K-69 (#3540): a bind or a verify that leaves a custom domain owed a step makes it due on
         // the tenant's alarm, a minute on. Off, the scheduled pass takes the step.
         ...(tenantOwnsDueWork(env, 'hostname')

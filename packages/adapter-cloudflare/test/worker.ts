@@ -52,6 +52,7 @@ import {
   relaySenderMod,
   type RelayTestNetwork,
   STORE_PROOF_TEST_KEYS,
+  READ_SIGNALS_SUITE_LIMITS,
 } from '@substrat-run/contract-tests';
 import { defineScopeDO, type ScopeDoEnv } from '../src/scope-do.js';
 import { CloudflareScopeHost } from './test-host.js';
@@ -62,7 +63,7 @@ import { definePlatformDeliveryBrokerDO, type PlatformBrokerEnv } from '../src/d
 import type { SupervisorRelayBinding } from '../src/supervisor-relay-router.js';
 import { SubstratDeliveryBrokerDO } from '../src/supplied-delivery-broker.js';
 import type { DriveHandler, LakeShipAsk } from '@substrat-run/contract-tests';
-import { READ_SIGNAL_LIMITS } from '@substrat-run/kernel';
+import type { ReadSignalLimits } from '@substrat-run/kernel';
 import { brokerIdsOf, brokerName, DeliveryFailure, relayScopeEnds, type LakeShipAnswer, type BrokerErasure, type BrokerErasureTarget, type BrokerMessage, type DeliveryPass, type HandOffAnswer } from '@substrat-run/kernel';
 import { defineKickCoalescerDO } from '../src/kick-coalescer-do.js';
 import { defineConnectionSweepDO } from '../src/connection-sweep-do.js';
@@ -315,18 +316,32 @@ export const LiveScopeDO = defineScopeDO([liveMod], {});
 
 /**
  * #4361 row 6: the contract-test scope with signals for reads switched on, a pass that waits 20 ms
- * rather than 250 and two sockets a person rather than eight, so a suite sees each without paying
- * for the platform constant.
+ * rather than 250 and two sockets a person rather than eight (`READ_SIGNALS_SUITE_LIMITS`), so a suite
+ * sees each without paying for the platform constant.
  */
 function withSignals(Base: ScopeDOClass): ScopeDOClass {
   return class extends Base {
     constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
       super(ctx, { ...env, SUBSTRAT_READ_SIGNALS: 'on' });
-      (this as unknown as { readSignalLimits: typeof READ_SIGNAL_LIMITS }).readSignalLimits = { ...READ_SIGNAL_LIMITS, passEveryMs: 20, socketsPerPerson: 2 };
+      (this as unknown as { readSignalLimits: ReadSignalLimits }).readSignalLimits = READ_SIGNALS_SUITE_LIMITS;
     }
   };
 }
 export const SignalsScopeDO = withSignals(ScopeDO);
+
+/**
+ * K-82: the contract-test scope with its roles declared its own, read from env as a deployed host's
+ * switch is (`ownRoles` as a function of env), so `scopeMembershipContractSuite` drives that path.
+ */
+const OwnRolesBase = defineScopeDO<ScopeDoEnv & { OWN_ROLES?: string }>(contractTestModules, contractTestBareOps, {
+  permissions: { modules: contractTestModules, stores: STORE_PROOF_TEST_KEYS },
+  ownRoles: (env) => env.OWN_ROLES === 'on',
+});
+export class OwnRolesScopeDO extends OwnRolesBase {
+  constructor(ctx: DurableObjectState, env: ScopeDoEnv) {
+    super(ctx, { ...env, OWN_ROLES: 'on' } as ScopeDoEnv);
+  }
+}
 
 /**
  * #3466: the live-read scope class behind its listed RPC surface (`rpc: 'listed'`), so the
@@ -946,8 +961,8 @@ export class DeliveryLakePipelineBrokerDO extends DeliveryLakePipelineBrokerBase
 /** …and scopes with no broker bound: the switch off. */
 export const UnbrokeredScopeDO = defineScopeDO([], contractTestBareOps);
 /**
- * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the recorder, the
- * live receiver reading the scope's state, the witness — and its scopes, which hand off by mode.
+ * #3471 (A5): the platform's broker wiring (`definePlatformDeliveryBrokerDO`) — the live receiver
+ * reading the scope's state, and the lake receiver — and its scopes, which hand off by mode.
  * The live receiver's ask of the control plane is recorded (`brokerShadowTest().asks`) and answered
  * by the suite after the pass: workerd refuses I/O made inside one object on another's behalf, and
  * the suite's drain reaches the scopes. The real ask and its answer are the supplied class's test.

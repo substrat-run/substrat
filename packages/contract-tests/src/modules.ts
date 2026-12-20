@@ -2867,7 +2867,13 @@ export const peerModManifest = moduleManifest.parse({
   ],
   // App contracts step 5: what an install bound here for the contract may call, holding `peer:read`.
   // No caller holds a bound marker until a binding is delivered, so every peer suite is unchanged.
-  offers: [{ contract: PEER_OFFERED_CONTRACT, operations: ['peer/list'], permissions: ['peer:read'] }],
+  // D-89 (row 14 step 3-3): `reached` is a person's data, withheld from a use that takes none.
+  offers: [{
+    contract: PEER_OFFERED_CONTRACT,
+    operations: ['peer/list', 'peer/off-list'],
+    permissions: ['peer:read'],
+    personal: [{ operation: 'peer/off-list', fields: ['reached'] }],
+  }],
 });
 
 const PEER_READ = permissionKey.parse('peer:read');

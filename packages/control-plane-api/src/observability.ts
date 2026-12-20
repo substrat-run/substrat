@@ -718,6 +718,11 @@ export interface ObservabilityReader {
    */
   wireCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./wire-down-channel.js').WireCounts>;
   /**
+   * RFC wire-signing §8: the `wire` lines whose outcome is a fault, by script and kind, per time bucket,
+   * in one query (`wire-faults.ts`). Optional: without it the faults read as unread, never as none.
+   */
+  wireFaults?: import('./wire-faults.js').WireFaultReader;
+  /**
    * K-58, #3373: for the scripts named, over a window, the requests the router dispatched to each
    * (its `request` lines naming the `deploymentRef`) and the `wire` lines each one's entry wrote, so
    * the readiness report can name a version whose entry wrote nothing where the router routed
@@ -739,6 +744,12 @@ export interface ObservabilityReader {
     readonly until: string;
     readonly deploymentRefs: readonly string[];
   }): Promise<import('./wire-readiness.js').WireUpCallCounts>;
+  /**
+   * D-90: over a window, the synchronous calls one app made into another as itself, by target,
+   * operation and calling app, with how many the target declares a query and how many wrote — what
+   * `peer-call-read.ts` judges. Optional: without it the read answers 501, never an empty fleet.
+   */
+  peerCallCounts?(window: { readonly since: string; readonly until: string }): Promise<import('./peer-call-read.js').PeerCallCounts>;
   /** Sampled, vertical-asserted output-field counts, joined to router-owned dispatches. */
   fieldCoverage?(input: {
     tenantId: string;

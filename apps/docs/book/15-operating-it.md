@@ -161,8 +161,10 @@ Symptoms whose cause is rarely where you first look:
 the version was promoted, and whether the scope is bound to it.
 
 **"One tenant is broken, everyone else is fine."** Very likely a failed migration on that
-scope. It fails closed and serves nothing by design. The migration-reconciliation phase records
-why; the scope's `migrationFailure` carries the version and the error.
+scope. It fails closed and serves nothing by design. The error names the step
+(`migration failed for <module>@<version>`); look for it in the app's logs. The scope's
+`migrationFailure` is written only where the host that owns the directory also runs the app's
+modules, so for a hosted app an empty one says nothing.
 
 **"The event fired but nothing happened."** Open the event's *What did it do?* tree, which is
 the delivery journal. If the consumer is

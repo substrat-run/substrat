@@ -13,7 +13,7 @@
  * holds, and the script's own bundle can serve it, so this report shows a person what that gate will
  * say, script by script, with the cutover counts it judged. The other gates stay **advisory**: nothing
  * in the tooling enforces a key drop or the credential's withdrawal yet. It is **read-only** by
- * construction: it reads the registry, the capability records, the fleet walk's admin rows, the
+ * construction: it reads the registry, the capability records, the fleet walk's passes, the
  * counts it is handed and the per-deployment counts its reader answers for the page, and calls
  * nothing else. It never reads a script, never walks, and writes
  * nothing; the record reads it makes leave their own access-log rows.
@@ -21,8 +21,10 @@
  * **Unknown is never read as fact.** A script with no record, a record the walk holds (`walkHold`),
  * and a record the walk could not verify (`withheld: 'unverified'`) are listed as unknown, and every
  * gate treats unknown as blocking. A record is trusted as current only when it was written after the
- * last confirming walk began (`wireConfirmation`); when that walk cannot be found whole in the admin
- * log, confirmation is unknown, and every gate that needs it is blocked.
+ * last confirming walk began (`wireConfirmation`); when that walk cannot be found whole among the
+ * walk's passes, confirmation is unknown, and every gate that needs it is blocked. The passes are read
+ * from their own record (`HostAdmin.wireWalkPasses`, K-70), never from the admin log, which may keep
+ * only a window; a host without that record reads confirmation as unknown.
  *
  * **Traffic the entry never saw (#3373).** The cutover counts are fleet-wide, so a version whose
  * entry writes nothing is invisible in them: one whose default export has no `fetch`, which the
@@ -36,7 +38,8 @@
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
-import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
@@ -47,7 +50,10 @@ import { carriesAlready, wireAuthRecordsOf, wireInventory, wireInventoryPass, ty
 export const WIRE_READINESS_LIMIT_DEFAULT = 25;
 /** A report page covers at most this many scripts. */
 export const WIRE_READINESS_LIMIT_MAX = 50;
-/** The most walk rows the report reads to find the last confirming walk; a walk longer than that is unknown. */
+/**
+ * The most walk passes the report reads to find the last confirming walk; a walk longer than that is
+ * unknown. Dry runs are not among them (K-70: the record keeps none).
+ */
 export const WIRE_CONFIRM_ROWS_MAX = 200;
 
 /** What every report says first. */
@@ -256,7 +262,7 @@ export interface WireReadinessReport {
 /** The fixed sentences, in one place, so every copy reads the same. */
 export const WIRE_READINESS_REASONS = {
   noNonceStore:
-    'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+    'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in dual if it registers no scope host, as an auth server does not',
   notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
   stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
@@ -310,7 +316,7 @@ const walkRow = z.object({
 });
 
 /**
- * What the last confirming walk proves, from the walk's admin rows, newest first (at most
+ * What the last confirming walk proves, from the walk's passes, newest first (at most
  * `WIRE_CONFIRM_ROWS_MAX`, plus one more to tell a full read from a cut one). Fails closed: confirmed
  * only when the newest APPLIED pass is a confirming one that reached the end of the fleet, and the
  * applied passes before it, one after another with no other applied pass between, are confirming ones
@@ -393,8 +399,9 @@ export async function wireReadinessReport(
   input: { readonly cursor: WireWalkCursor | null; readonly from: string | null; readonly limit: number; readonly keyDrop?: WireKeyDrop },
 ): Promise<WireReadinessReport> {
   const { admin, actor, settings } = deps;
-  const rows = await admin.auditLog(actor, { action: 'walkWireAuth', order: 'desc', limit: WIRE_CONFIRM_ROWS_MAX + 1 });
-  const confirmation = wireConfirmation(rows);
+  const confirmation: WireConfirmation = admin.wireWalkPasses
+    ? wireConfirmation(await admin.wireWalkPasses(actor, WIRE_CONFIRM_ROWS_MAX + 1))
+    : { status: 'unknown', reason: 'this control plane keeps no record of the fleet walk' };
   const refused = await wireSettingsRefusal(settings);
   const rollout = wireKeysRolloutOf(settings?.rollout);
   const kids = await listedKids(settings);
@@ -461,7 +468,7 @@ export async function wireReadinessReport(
     return records.held.get(script.deploymentRef);
   };
 
-  const windowOf = wireScriptWindow(admin, actor, new Date(), cutover.hours);
+  const windowOf = wireScriptWindow(admin, actor, counts, cutover.hours);
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });
@@ -494,6 +501,9 @@ export async function wireReadinessReport(
     if (record.envelope !== null && record.streamMarker === undefined) signedOnly.push(named(R.noStreamMarker));
     // Follow-on 7: what the flip gives a script on its own bundle (`wireSignedOnlyHolds`), named here.
     if (record.envelope !== null && record.nonceStore === undefined) signedOnly.push(named(R.noNonceStore));
+    // K-66: the signers send version 2, which an entry that verifies version 1 only refuses as malformed;
+    // the shared credential is all that serves it, so the flip holds it (`wireSignedOnlyHolds`) and so does this.
+    if (record.envelope === 1) signedOnly.push(named(R.versionOneOnly));
     // The cutover criterion over its own lines, as a walk judges it. Counts that judge nothing are named
     // once for the fleet until a walk admitted the flip, and after that on each script they still hold.
     const usable = wireCountsUnusable(counts).length === 0;

@@ -301,7 +301,8 @@ export async function relayConnectionBindings(
       const health = withHealth && binding.health !== undefined ? connectionBindingHealth.safeParse(binding.health) : undefined;
       // A built-in's stored options, cut to the provider's. One that no longer reads is answered as
       // none rather than failing the whole list, which since #3241 can hold the tenant's bindings too.
-      const cut = isVerticalConnectorProvider(connection.provider) ? null : connectionBindingOptions(connection.provider).strip().safeParse(stored);
+      // An outside connection's options are what its release's own bind answered (#2614).
+      const cut = isVerticalConnectorProvider(connection.provider) || connection.releaseDigest ? null : connectionBindingOptions(connection.provider).strip().safeParse(stored);
       return [{
         connectionId: connection.id,
         provider: connection.provider,

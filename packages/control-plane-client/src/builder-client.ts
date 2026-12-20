@@ -1,4 +1,4 @@
-import type { EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
+import type { AppInstallAnswer, AppInstallRequest, AppUpdateAnswer, AppUpdateRequest, EntitlementGrant, EntitlementGrantInput, OpsFailureEntry, Page, VerticalChanges } from '@substrat-run/contracts';
 
 import type {
   ConnectionScopeBindingInput,
@@ -23,6 +23,7 @@ import type {
   RebindReview,
   RestoreBody,
   ScopeHealthRecord,
+  ScopeMigrationStatus,
   ScopeRecord,
   ScopeRow,
   StoreDriverReleaseView,
@@ -170,9 +171,9 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   getVersionMigrations<M>(
     slug: string,
     versionId: string,
-    base: string,
+    base: string | null,
   ): Promise<{ migrations: M | null; review?: PromoteReviewBinding }> {
-    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations?base=${seg(base)}`);
+    return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${base === null ? '' : `?base=${seg(base)}`}`);
   }
 
   /**
@@ -299,6 +300,11 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
     return this.read(`${this.scopePath(tenantId, scopeId)}/health`);
   }
 
+  /** Asks the app too, within a short deadline; an app that cannot say is `known: false`. */
+  getScopeMigrationStatus(tenantId: string, scopeId: string): Promise<ScopeMigrationStatus> {
+    return this.read(`${this.scopePath(tenantId, scopeId)}/migration-status`);
+  }
+
   exportScope(tenantId: string, scopeId: string, full: boolean): Promise<PulledDump> {
     return this.read(`${this.scopePath(tenantId, scopeId)}/export${full ? '?full=true' : ''}`);
   }
@@ -322,6 +328,16 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
   bindScopeVersion(tenantId: string, scopeId: string, body: BindScopeVersionBody): Promise<BoundScopeVersion> {
     const path = `${this.scopePath(tenantId, scopeId)}/version`;
     return this.read(path, this.write('POST', body));
+  }
+
+  /** #4599: install an app the workspace owns, as the signed-in person. Refused, before anything is made, for a choice it was not given. */
+  installApp(tenantId: string, body: AppInstallRequest): Promise<AppInstallAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs`, this.write('POST', body));
+  }
+
+  /** #4599: move an install to its app's current prod version. Refused with the export-break listing when it needs an acknowledgement. */
+  updateInstall(tenantId: string, scopeId: string, body: AppUpdateRequest): Promise<AppUpdateAnswer> {
+    return this.read(`/tenants/${encodeURIComponent(tenantId)}/installs/${encodeURIComponent(scopeId)}/update`, this.write('POST', body));
   }
 
   rebindScopeVertical(tenantId: string, scopeId: string, body: RebindScopeBody): Promise<RebindVerticalResult> {
