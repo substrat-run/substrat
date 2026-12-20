@@ -19,10 +19,15 @@ export class Egress extends WorkerEntrypoint<HopEnv, { OUTBOUND_POLICY: Outbound
   }
 }
 
-/** The app: makes every request the connection's `tries` field lists, and reports what came back. */
+/**
+ * The app: makes every request the connection's `tries` field lists, and reports what came back. A sweep
+ * (typed-host-sweep.workerd.test.ts) answers as a connector does, with the report in the state it keeps.
+ */
 const APP = `export default {
   async fetch(request) {
-    const { connection } = await request.json();
+    const { role, connection, bindings } = await request.json();
+    const answer = (result, state = []) => Response.json({ ok: true, result, state, uses: [] });
+    if (role === 'probe-candidate') return answer({ ok: true, accountRef: null, accountLabel: null, error: null });
     const out = {};
     for (const url of JSON.parse(connection.secret.tries)) {
       try {
@@ -33,6 +38,9 @@ const APP = `export default {
         out[url] = String(e);
       }
     }
+    const seen = [{ key: 'seen', value: out }];
+    if (role === 'sweep') return answer({ landed: 0, more: false }, seen);
+    if (role === 'sweep-connection') return answer({ scopes: bindings.map((b) => ({ scopeId: b.scopeId, land: [] })), more: false }, seen);
     return Response.json(out);
   },
 };`;
