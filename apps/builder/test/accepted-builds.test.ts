@@ -8,8 +8,8 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
-import type { BuildRecord } from '../src/build-log.js';
+import { abandonedRecord, alreadyAccepted, ACCEPTED_EXPIRY_MS, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
 import { BUILD_WAIT_MS } from '../src/build-queue.js';
 
 const revision = 'a'.repeat(40);
@@ -50,6 +50,21 @@ describe('a build accepted without a waiting client', () => {
 		const isolate = () => new AcceptedBuilds(storage, { run: runs.run, deliver, abandon, heartbeatMs: 30, now: () => now, ...opts });
 		return { storage, runs, deliver, abandon, isolate, advance: (ms: number) => { now += ms; } };
 	}
+
+	it('knows an id it accepted while the build waits, and after it ended by its record, so the id again starts nothing (D-66)', async () => {
+		const { storage, isolate } = setup();
+		expect(await alreadyAccepted(storage, 'b1')).toBe(false);
+		await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+		expect([await alreadyAccepted(storage, 'b1'), await alreadyAccepted(storage, 'b2')]).toEqual([true, false]);
+		await storage.delete(`${ACCEPTED_PREFIX}b1`);
+		expect(await alreadyAccepted(storage, 'b1')).toBe(false);
+		await storage.put(`${RECORD_PREFIX}b1`, { buildId: 'b1', slug: 'acme/crm', outcome: 'built', steps: [] } satisfies BuildRecord);
+		expect(await alreadyAccepted(storage, 'b1')).toBe(true);
+		// The agent asks before it accepts, under the id the worker passed on from the control plane.
+		const source = (file: string) => readFileSync(fileURLToPath(new URL(`../src/${file}`, import.meta.url)), 'utf8');
+		expect(source('agent.ts')).toMatch(/if \(await alreadyAccepted\(this\.ctx\.storage, buildId\)\) return json\(202, \{ buildId \}\);[\s\S]*?await this\.#accepted\.accept\(\{ buildId,/);
+		expect(source('worker.ts')).toContain('const acceptId = buildIdFrom(c.req.header(BUILD_ID_HEADER) ?? null);');
+	});
 
 	it('is stored and alarmed before anything runs, then runs once and is forgotten when it finishes', async () => {
 		const { storage, runs, isolate } = setup();

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
+import { BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { PAYMENT_REQUIRED_REASON } from '../src/billing-allowance.js';
 import { submittedSourceBytes } from '../src/source-builds.js';
@@ -322,7 +322,7 @@ describe('platform source releases', () => {
     const post = (path: string, body: unknown, headers: Record<string, string>) =>
       app.request(path, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
     const asStaff = { [DEV_ACTOR_HEADER]: staff };
-    const ask = { tenantId: tenant, vertical: 'demo', revision };
+    const ask = { tenantId: tenant, vertical: 'demo', revision, version: '1.0.0' };
 
     const minted = await post('/build-tokens', ask, asStaff);
     expect(minted.status, await minted.clone().text()).toBe(201);
@@ -336,6 +336,7 @@ describe('platform source releases', () => {
     const start = (body: object, slug = 'demo') => post(`/verticals/${slug}/builds`, { version: '1.0.0', revision, tenant, ...body }, credential);
     const refused: [string, Response][] = [
       ['another commit', await start({ revision: 'b'.repeat(40) })],
+      ['another version', await start({ version: '1.0.1' })],
       ['submitted source', await start({ revision: undefined, snapshot: { files: [{ path: 'package.json', base64: 'e30=' }], directory: '.' } })],
       ['another app', await start({}, 'second')],
       ['another tenant', await start({ tenant: other })],
@@ -350,14 +351,26 @@ describe('platform source releases', () => {
 
     const started = await start({});
     expect(started.status, await started.clone().text()).toBe(202);
-    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.objectContaining({ revision }), { actor: await pushActorFor(tenant) });
+    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.objectContaining({ revision, version: '1.0.0' }), { actor: await pushActorFor(tenant), buildId: expect.stringMatching(/^[0-9A-Z]{26}$/) });
+
+    // Used again within its minutes it names the same build, which the builder accepts once, and the
+    // same version. Another credential, a redelivered push's, names a build of its own.
+    expect((await start({})).status).toBe(202);
+    const again = { 'x-service-token': ((await (await post('/build-tokens', ask, asStaff)).json()) as { token: string }).token };
+    expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, again)).status).toBe(202);
+    const ids = accept.mock.calls.map(([, , , push]) => push.buildId);
+    expect([ids[1] === ids[0], ids[2] === ids[0]]).toEqual([true, false]);
+    accept.mockClear();
 
     // A team past its allowance with no card is refused here as on a deploy.
     const over = { month: '2026-12', allowanceUsd: '5', usedUsd: '6', overUsd: '1' } as TeamBillingAllowance;
     app = plane({ billingGate: 'on', billingGateCache: { read: async () => over } });
     const paused = await start({});
     expect([paused.status, ((await paused.json()) as { reason?: string }).reason]).toEqual([403, PAYMENT_REQUIRED_REASON]);
-    expect(accept).toHaveBeenCalledOnce();
+    expect(accept).not.toHaveBeenCalled();
+    // Staff are not paused by it, and name no build: the builder does, as before.
+    expect((await post('/verticals/demo/builds', { version: '1.0.0', revision, tenant }, asStaff)).status).toBe(202);
+    expect(accept).toHaveBeenCalledExactlyOnceWith(tenant, 'acme/demo', expect.anything(), { actor: staff });
 
     at = Date.now() + BUILD_TOKEN_TTL_MS;
     expect((await start({})).status).toBe(401);
@@ -552,6 +565,12 @@ describe('platform source releases', () => {
     const input = { version: '1.0.0', revision, allowFork: false, allowUnservedUi: false, allowUnsweptSchedules: false, requireDataLossCheck: false };
     await expect(answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, pusher)).resolves.toEqual({ buildId: 'b1' });
     expect(sent).toEqual([{ url: 'https://builder/internal/builds', tenant, pushedBy: staff, body: { slug: 'acme/demo', request: input } }]);
+    // The id a build credential carries goes along (D-66); without one the builder names the build.
+    const named: (string | null)[] = [];
+    const naming = sourceBuildService({ async fetch(request) { named.push(request.headers.get(BUILD_ID_HEADER)); return Response.json({ buildId: 'b1' }, { status: 202 }); } }, 'token');
+    await naming.accept!(tenant, 'acme/demo', input, pusher);
+    await naming.accept!(tenant, 'acme/demo', input, { ...pusher, buildId: '01M6R10KTYPSD5MNDWBTFKEBK0' });
+    expect(named).toEqual([null, '01M6R10KTYPSD5MNDWBTFKEBK0']);
     // One for a scope (D-94) goes to a path a builder that would lose the scope does not have.
     sent.length = 0;
     await answering(() => Response.json({ buildId: 'b1' }, { status: 202 })).accept!(tenant, 'acme/demo', input, { ...pusher, builtForScope: 'scope-1' });

@@ -1,8 +1,8 @@
 /**
  * Starts the build a push or a pressed rerun passed every rule for (#2955, #2957), with the
  * build-only credential D-66 decides. The dashboard's tenant credential is kept off the deploy and
- * build routes, so each accept asks the control plane for a credential naming this team, this app
- * and this commit, spends it on that one request and keeps it nowhere; it expires within minutes
+ * build routes, so each accept asks the control plane for a credential naming this team, this app,
+ * this commit and its version, spends it on that one request and keeps it nowhere; it expires within minutes
  * (`build-token.ts` in control-plane-api). A refusal throws, which releases the ledger's claim and
  * answers GitHub with a 5xx it can redeliver.
  *
@@ -32,7 +32,7 @@ export async function acceptPushBuild(
 ): Promise<{ buildId: string }> {
   const minted = await plane(serviceToken, '/build-tokens', {
     method: 'POST',
-    body: JSON.stringify({ tenantId, vertical: slug, revision: request.revision }),
+    body: JSON.stringify({ tenantId, vertical: slug, revision: request.revision, version: request.version }),
   });
   const { token } = await posted<{ token: string }>('a build credential', minted);
   const started = await plane(token, `/verticals/${encodeURIComponent(slug)}/builds`, {

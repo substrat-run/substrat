@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -21151,13 +21151,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/build-tokens', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.tenantTokenSecret) return refuseStatus(c, 501, 'build credentials are not configured on this control plane');
-    const ask = z.object({ tenantId: tenantIdSchema, vertical: verticalSlug, revision: buildRevision }).strict().parse(await c.req.json());
+    const ask = z.object({ tenantId: tenantIdSchema, vertical: verticalSlug, revision: buildRevision, version: sourceBuildScalars.shape.version }).strict().parse(await c.req.json());
     const tenant = await c.var.admin.getTenant(c.get('actor'), ask.tenantId);
     if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${ask.tenantId}`);
     const vertical = await buildSlugOf(c, tenant, ask.vertical);
     const owner = await ownerOf(c.var.admin, c.get('actor'), vertical);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const token = await mintBuildToken(options.tenantTokenSecret, { tenantId: tenant.id, tenantSlug: tenant.slug, vertical, revision: ask.revision }, Date.now());
+    const token = await mintBuildToken(options.tenantTokenSecret, { tenantId: tenant.id, tenantSlug: tenant.slug, vertical, revision: ask.revision, version: ask.version, buildId: ulid() }, Date.now());
     return c.json({ token }, 201);
   });
 
@@ -21166,7 +21166,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // read by. The builder keeps a snapshot before it answers, so the caller is not needed again, a
   // restart after a reset included. Once built, the builder hands its release to the route below,
   // which publishes and meters it as the deploy route does. For staff, and for a build credential
-  // (D-66, `build-token.ts`), which starts the one build it was minted for: what else a tenant drives
+  // (D-66, `build-token.ts`), which starts the one build it was minted for, once however often it is used: what else a tenant drives
   // reaches the same acceptance through the deploy route, when its client asks for an answer at once.
   app.post('/verticals/:slug/builds', async (c) => {
     const p = c.get('principal');
@@ -21184,7 +21184,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!pin) return refuse(c, 'validation_failed', 'tenant is required');
     // D-66: the commit itself, with none of the waivers a person may push with. Said before the
     // workspace is looked up, so a credential asking for another learns nothing of it.
-    if (bound && p.kind === 'builder' && (pin !== p.tenantId || input.revision !== bound.revision
+    if (bound && p.kind === 'builder' && (pin !== p.tenantId || input.revision !== bound.revision || input.version !== bound.version
       || input.allowFork || input.allowUnservedUi || input.allowUnsweptSchedules)) {
       return refuse(c, 'forbidden', 'this credential starts the one build it was minted for');
     }
@@ -21196,7 +21196,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
     const paused = await paymentRefusal(c, confinedTenant(p));
     if (paused) return paused;
-    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor') });
+    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor'), ...(bound ? { buildId: bound.buildId } : {}) });
     input = undefined;
     const { buildId } = await interruptedFiled(c, accepting, { operation: 'build.accept', stage: 'interrupted', vertical: slug, tenantId: tenant.id });
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);

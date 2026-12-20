@@ -1,4 +1,4 @@
-import { projectRepositoryStatus, z, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
+import { projectRepositoryStatus, z, BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, heldSourceIndex, hostedChanges, inlineSourceBytes, repositoryAssociationResult, SOURCE_STREAM_END, SOURCE_STREAM_TYPE, sourceBuildAccepted, sourceBuilderToolchain, sourceBuildRecord, sourceBuildRequest, sourceBuildResult, type BuiltSource, type SourceBuildRequest, type SourceBuildService, type SourcePush } from '@substrat-run/contracts';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 
 /**
@@ -209,7 +209,7 @@ export function sourceBuildService(service: { fetch(request: Request): Promise<R
     },
     accept(tenantId, slug, input, push) {
       return acceptedBy(tenantId, request(tenantId, acceptPath(push), {
-        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor }, body: JSON.stringify({ slug, request: input }),
+        method: 'POST', headers: { 'content-type': 'application/json', [PUSHED_BY_HEADER]: push.actor, ...(push.buildId ? { [BUILD_ID_HEADER]: push.buildId } : {}) }, body: JSON.stringify({ slug, request: input }),
       }, push.builtForScope));
     },
     // The snapshot streams through between a line naming the build and the byte that says it came

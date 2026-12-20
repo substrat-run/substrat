@@ -95,7 +95,7 @@ describe('the webhook routes push and check_run deliveries to the build boundari
     calls.length = 0;
     expect(await receivePushDelivery({ eventName: 'push', signature: sign(body), rawBody: body }, deps)).toMatchObject({ outcome: 'accepted', buildId: 'build-1' });
     expect(calls).toEqual([
-      { token: 'own', path: '/build-tokens', body: { tenantId: 'tenant-a', vertical: 'hr-portal', revision: SHA } },
+      { token: 'own', path: '/build-tokens', body: { tenantId: 'tenant-a', vertical: 'hr-portal', revision: SHA, version: `0.0.0-git-${SHA}` } },
       { token: 'one-build', path: '/verticals/hr-portal/builds', body: expect.objectContaining({ tenant: 'tenant-a', revision: SHA }) },
     ]);
 
