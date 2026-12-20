@@ -12,6 +12,8 @@ let sent: unknown[];
 /** What the repo-link read answers; a successful change writes into it, as the server does. */
 let link: { linked: boolean; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: string | null } };
 let refuse: string | null;
+/** Set, the repo-link read takes what is stored at once and answers when this settles. */
+let slowRead: Promise<void> | null;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,10 +22,15 @@ beforeEach(() => {
   root = createRoot(container);
   sent = [];
   refuse = null;
+  slowRead = null;
   link = { linked: true, pushBuilds: null, pushBuildsOn: true, canSetPushBuilds: true, pushBuildsFrom: { branch: 'main', reason: null } };
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split('?')[0];
-    if (path === '/api/teams/team-a/github/repo-link') return Response.json({ slug: 'helpdesk', previews: 'on-request', ...link });
+    if (path === '/api/teams/team-a/github/repo-link') {
+      const read = { slug: 'helpdesk', previews: 'on-request', ...link };
+      await slowRead;
+      return Response.json(read);
+    }
     if (path === '/api/teams/team-a/github/branches') return Response.json({ branches: [{ name: 'main' }, { name: 'release' }] });
     if (path === '/api/teams/team-a/github/push-builds') {
       const body = JSON.parse(String(init?.body)) as { on: boolean; branch?: string };
@@ -146,4 +153,20 @@ it('a repository not set up yet has no setting until setup links it', async () =
   await act(async () => button('Set up deployment', container)!.click());
   expect(container.textContent).toContain('Deployment set up');
   expect(box()).toBeDefined();
+});
+
+it.each([true, false])('a read begun before a withdrawal does not bring the consent back (pushes start builds: %s)', async (pushBuildsOn) => {
+  link.pushBuilds = given;
+  link.pushBuildsOn = pushBuildsOn;
+  await open();
+  let answer!: () => void;
+  slowRead = new Promise((done) => { answer = done; });
+  await act(async () => button('Update deployment', container)!.click());
+  await act(async () => check(box()!, false));
+  expect(box()!.checked).toBe(false);
+
+  // The read setup started lands now, with the consent from before.
+  await act(async () => answer());
+  expect(box()!.checked).toBe(false);
+  expect(sent).toEqual([{ repo: 'acme/helpdesk', on: false }]);
 });

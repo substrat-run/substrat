@@ -1150,6 +1150,8 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
   const [linked, setLinked] = useState(false);
   // Building on push (D-66), a setting on the repo's link, so there is none until setup made one.
   const [pushBuilds, setPushBuilds] = useState<PushBuildsState | null>(null);
+  // Consent changes made here. A link read begun before one may land after it, with the consent from before.
+  const consentChanges = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -1169,13 +1171,17 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
 
   useEffect(() => {
     let live = true;
+    const changesBefore = consentChanges.current;
     teamApi(teamId)
       .githubRepoLink({ repo: repo.fullName })
       .then((l) => {
         if (!live) return;
         setLinked(l.linked);
         if (!previewsTouchedRef.current) setPreviews(l.previews);
-        setPushBuilds(l.linked ? { consent: l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds, from: l.pushBuildsFrom } : null);
+        const changedSince = consentChanges.current !== changesBefore;
+        setPushBuilds((s) => l.linked
+          ? { consent: changedSince && s ? s.consent : l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds, from: l.pushBuildsFrom }
+          : null);
       })
       // Unread, the server decides (stored mode, else what a first setup picks).
       .catch(() => {});
@@ -1204,7 +1210,10 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
       teamId={teamId}
       repo={repo.fullName}
       state={pushBuilds}
-      onChange={(consent) => setPushBuilds((s) => s && { ...s, consent })}
+      onChange={(consent) => {
+        consentChanges.current += 1;
+        setPushBuilds((s) => s && { ...s, consent });
+      }}
     />
   );
 
