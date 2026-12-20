@@ -466,6 +466,72 @@ export async function boundUseBreaksOf(
 }
 
 /**
+ * D-89 Q2, the push check from the using side: the bound uses a new version of `slug` would name under
+ * another app than the one they are bound to. `usedWith` is the version's `dependencies` read by contract
+ * (`StoredAppContracts.usedWith`). A use is bound when a live, primary install of `slug` holds a peer binding
+ * that carries the contract, not invalidated; it breaks when the install that row names is not an install
+ * of the app the new version's entry names it under, in any of the spellings that name reaches in its
+ * tenant (`peerVerticalSpellings`). Every tenant is judged, as `boundUseBreaksOf` judges the offering side.
+ * A use no entry names says nothing, so a version that drops a contract from its entries is never refused here.
+ */
+export async function boundUseMovesOf(
+  deps: Pick<InstallPreflightDeps, 'admin' | 'actor'> & { readonly admin: Pick<HostAdmin, 'peerBindings'> },
+  slug: string,
+  usedWith: Readonly<Record<string, string>> | undefined,
+): Promise<BoundUseBreak[]> {
+  if (!usedWith || Object.keys(usedWith).length === 0) return [];
+  const tenantSlugs = new Map<TenantId, Promise<string | null>>();
+  const tenantSlugOf = (t: TenantId) => {
+    if (!tenantSlugs.has(t)) tenantSlugs.set(t, deps.admin.getTenant(deps.actor, t).then((r) => r?.slug ?? null));
+    return tenantSlugs.get(t)!;
+  };
+  const breaks: BoundUseBreak[] = [];
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await deps.admin.listScopes(deps.actor, {
+      vertical: slug,
+      status: [...LIVE_INSTALL_STATUSES],
+      limit: LIST_PAGE_MAX,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const scope of page.filter((s) => !s.forkedFrom && s.kind !== 'preview')) {
+      const rows = (await heldBindingsOf(deps.admin, deps.actor, { tenantId: scope.tenantId, scopeId: scope.id })).filter(
+        (b) => !b.invalidated && b.app !== null && (b.contracts ?? []).some((c) => Object.hasOwn(usedWith, c)),
+      );
+      if (rows.length === 0) continue;
+      const tenantSlug = await tenantSlugOf(scope.tenantId);
+      for (const row of rows) {
+        for (const contract of (row.contracts ?? []).filter((c) => Object.hasOwn(usedWith, c)).sort()) {
+          const named = usedWith[contract]!;
+          if (peerVerticalSpellings(named, tenantSlug).includes(row.app!)) continue;
+          breaks.push({
+            tenantId: scope.tenantId,
+            scopeId: scope.id,
+            targetScopeId: row.targetScopeId,
+            contract,
+            misfits: [`the new version names it under '${named}', and it is bound to an install of '${row.app}'`],
+          });
+        }
+      }
+    }
+    if (page.length < LIST_PAGE_MAX) break;
+    cursor = page.at(-1)!.id;
+  }
+  return breaks.sort((a, b) => a.tenantId.localeCompare(b.tenantId) || a.scopeId.localeCompare(b.scopeId) || a.contract.localeCompare(b.contract));
+}
+
+/** {@link boundUseMovesOf}'s refusal in words, narrowed to the caller as {@link boundUseBreakRefusal} is. */
+export function boundUseMoveRefusal(slug: string, visible: readonly BoundUseBreak[], otherTenants: number): string {
+  const listed = visible.map((b) => `${b.scopeId} uses ${b.contract}, bound to ${b.targetScopeId} (${b.misfits.join('; ')})`);
+  if (otherTenants > 0) listed.push(`bound uses in ${otherTenants} other workspace${otherTenants === 1 ? '' : 's'}`);
+  return (
+    `this version of '${slug}' names contract uses under another app than the install each is bound to: ${listed.join('; ')}. ` +
+    'Name each under the app it is bound to. To move a use to another app, push a version whose dependencies do not name it, ' +
+    'bind it on the install\'s peers panel, then name it'
+  );
+}
+
+/**
  * The push check's refusal in words: each bound use the caller may see, by install, contract and
  * field, and the rest as a count of other workspaces, as the export-break listing narrows its rows.
  */

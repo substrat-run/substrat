@@ -35,15 +35,20 @@
  * (`built_for_another_scope`). `auditedPeerBinding` in `api.ts` holds the same at the write.
  *
  * When more than one candidate fits, the tenant's admin picks (guard 2); the plan lists them all.
+ *
+ * **A use a dependency entry names binds to that app alone** (D-89 Q2, `StoredAppContracts.usedWith`):
+ * an install of any other app is listed as a candidate that does not fit, with the reason under the
+ * path `dependencies`, so every judgement that reads a plan (the install, the peers panel's pick, the
+ * backfill, a host's optional use) holds it. A use no entry names binds as before.
  */
 import {
   contractUseMisfits,
   type ContractMisfit,
-  type EmittedAppContracts,
   type EmittedContractOffer,
   type PeerBinding,
   type PlatformActorId,
   type ScopeId,
+  type StoredAppContracts,
   type TenantId,
 } from '@substrat-run/contracts';
 import type { HostAdmin } from '@substrat-run/kernel';
@@ -105,7 +110,7 @@ export const useMisfits = contractUseMisfits;
  * required, so a caller cannot plan such an app's install into another scope by leaving it out.
  */
 export function contractBindingPlan(
-  declared: EmittedAppContracts,
+  declared: StoredAppContracts,
   installs: readonly OfferingInstall[],
   builtForScope: string | null,
 ): ContractBindingPlan {
@@ -115,7 +120,25 @@ export function contractBindingPlan(
   return { ...own, refusals: [{ code: 'built_for_another_scope', scopeId: builtForScope }] };
 }
 
-function planAmong(declared: EmittedAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
+/**
+ * Whether an install registered as `registered` is one of `named`, the app a dependency entry names: the
+ * slug itself, or the tenant's own pinned copy of it (`<tenantSlug>/<slug>`, as `peerVerticalSpellings`
+ * spells it). A plan reads one tenant's installs, and a pinned copy is installed only in its own tenant.
+ */
+export function isInstallOf(registered: string, named: string): boolean {
+  if (registered === named || named.includes('/')) return registered === named;
+  const parts = registered.split('/');
+  return parts.length === 2 && parts[0] !== '' && parts[1] === named;
+}
+
+/** Where `install` is not the app `declared` names `contract` under (empty: it is, or no entry names it). */
+export function dependencyMisfits(declared: StoredAppContracts, contract: string, install: { readonly app: string }): ContractMisfit[] {
+  const named = declared.usedWith?.[contract];
+  if (named === undefined || isInstallOf(install.app, named)) return [];
+  return [{ path: 'dependencies', reason: `this app uses ${contract} with '${named}', and this install runs '${install.app}'` }];
+}
+
+function planAmong(declared: StoredAppContracts, installs: readonly OfferingInstall[]): ContractBindingPlan {
   const plugin = declared.plugin === true;
   const sorted = installs.filter((i) => plugin || !i.child).sort((a, b) => a.scopeId.localeCompare(b.scopeId));
   const uses: PlannedUse[] = Object.keys(declared.uses ?? {})
@@ -124,7 +147,7 @@ function planAmong(declared: EmittedAppContracts, installs: readonly OfferingIns
       const use = declared.uses![contract]!;
       const candidates = sorted
         .filter((i) => i.offers[contract])
-        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: useMisfits(use, i.offers[contract]!) }));
+        .map((i) => ({ scopeId: i.scopeId, app: i.app, plugin: i.plugin, ...(i.child ? { child: true as const } : {}), misfits: [...dependencyMisfits(declared, contract, i), ...useMisfits(use, i.offers[contract]!)] }));
       return { contract, ...(use.optional === true && !plugin ? { optional: true as const } : {}), candidates };
     });
   const fitting = (u: PlannedUse) => u.candidates.filter((c) => c.misfits.length === 0);
@@ -197,7 +220,7 @@ export interface HostUse extends HostUseRef {
 export interface UsingInstall {
   readonly scopeId: string;
   readonly app: string;
-  readonly declared: EmittedAppContracts;
+  readonly declared: StoredAppContracts;
   readonly builtForScope: string | null;
   readonly rows: readonly HeldBinding[];
 }
@@ -229,9 +252,13 @@ export function hostUsesBoundBy(
     for (const [contract, use] of Object.entries(host.declared.uses ?? {}).sort(([a], [b]) => a.localeCompare(b))) {
       const offer = offering.offers[contract];
       if (use.optional !== true || !offer || useMisfits(use, offer).length > 0) continue;
+      // A use the host's dependency names under another app is not this install's to be bound for.
+      if (dependencyMisfits(host.declared, contract, offering).length > 0) continue;
       if (live.some((b) => b.contracts?.includes(contract))) continue;
       const alsoFits = others.some(
-        (i) => i.scopeId !== host.scopeId && i.scopeId !== offering.scopeId && !i.child && i.offers[contract] && useMisfits(use, i.offers[contract]!).length === 0,
+        (i) =>
+          i.scopeId !== host.scopeId && i.scopeId !== offering.scopeId && !i.child && i.offers[contract] &&
+          dependencyMisfits(host.declared, contract, i).length === 0 && useMisfits(use, i.offers[contract]!).length === 0,
       );
       if (alsoFits) continue;
       found.push({
@@ -295,7 +322,7 @@ export interface ContractBindingAnswer {
  * an install and no contract. A plugin's bindings are its host's alone, so an install that is not a
  * possible host carries none (§4).
  */
-export function boundContractsWith(declared: EmittedAppContracts, target: OfferingInstall, builtForScope: string | null): string[] {
+export function boundContractsWith(declared: StoredAppContracts, target: OfferingInstall, builtForScope: string | null): string[] {
   const plan = contractBindingPlan(declared, [target], builtForScope);
   if (plan.plugin && plan.hosts.length === 0) return [];
   return plan.uses.filter((u) => u.candidates.some((c) => c.misfits.length === 0)).map((u) => u.contract);

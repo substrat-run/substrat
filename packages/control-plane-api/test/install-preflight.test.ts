@@ -402,6 +402,55 @@ describe('the install preflight (#3611)', () => {
     expect([(await archive(cabinet)).status, (await archive(bookcase)).status]).toEqual([409, 200]);
   });
 
+  it('binds a use its dependency names to that app alone, and refuses a push that names it under another (D-89 Q2)', async () => {
+    const lists = '@acme/lists@1';
+    const shape = { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] };
+    const read = { input: shape, output: shape };
+    const offering = async (slug: string) =>
+      install(installer, slug, await served(slug, '1.0.0', { calls: [], model: { entities: {}, offers: { [lists]: { operations: { read: { operation: `${slug}/read`, ...read } } } } } }));
+    const [drawer, chest] = [await offering('drawer'), await offering('chest')];
+    const model = { entities: {}, uses: { [lists]: { operations: { read } } } };
+    const desk = await install(installer, 'desk', await served('desk', '1.0.0', {
+      calls: ['chest', 'drawer'], dependencies: [{ app: 'drawer', uses: [lists] }, { app: 'chest' }], model,
+    }));
+
+    // Both installs offer the contract with a fitting shape, but the entry names drawer: chest does not fit.
+    const { contracts } = (await (await preflight('desk')).json()) as { contracts: { uses: { candidates: { scopeId: string; misfits: { path: string }[] }[] }[] } };
+    expect(contracts.uses[0]!.candidates.map((c) => [c.scopeId, c.misfits.map((m) => m.path)]).sort()).toEqual(
+      [[chest, ['dependencies']], [drawer, []]].sort(),
+    );
+    const bind = (body: Record<string, unknown>) =>
+      app.request(`/tenants/${installer}/scopes/${desk}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const chosen = await bind({ uses: { [lists]: chest } });
+    expect([chosen.status, JSON.stringify(await chosen.json())]).toEqual([409, expect.stringContaining('choice_invalid')]);
+    expect(await (await bind({})).json()).toMatchObject({ outcome: 'bound', bindings: [{ app: 'drawer', targetScopeId: drawer, contracts: [lists] }] });
+
+    // A version that names the bound use under chest takes it off the install it is bound to: refused before upload.
+    const push = (dependencies: unknown[]) => {
+      const id = ulid();
+      const version = `1.0.${id.toLowerCase()}`;
+      return app.request('/verticals/desk/versions', {
+        method: 'POST',
+        headers: { ...asStaff, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          id, verticalSlug: 'desk', version, manifestDigest: 'm-desk', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: `desk-${id.toLowerCase()}`,
+          manifestJson: JSON.stringify({
+            version, entry: 'worker.js', compatibilityDate: '2025-01-01', doClasses: ['ScopeDO'], bindings: [],
+            digests: { manifest: 'm-desk', permission: 'p', migration: 'g' }, calls: ['chest', 'drawer'], dependencies, model,
+          }),
+        }),
+      });
+    };
+    const moved = await push([{ app: 'drawer' }, { app: 'chest', uses: [lists] }]);
+    expect([moved.status, await moved.json()]).toEqual([409, expect.objectContaining({
+      detail: expect.stringContaining(`${desk} uses ${lists}, bound to ${drawer} (the new version names it under 'chest', and it is bound to an install of 'drawer')`),
+      contractBreaks: { affected: [expect.objectContaining({ tenantId: installer, scopeId: desk, targetScopeId: drawer, contract: lists })] },
+    })]);
+    // Named under the app it is bound to, or not named at all, the version is published.
+    expect((await push([{ app: 'drawer', uses: [lists] }, { app: 'chest' }])).status).toBe(201);
+    expect((await push([{ app: 'drawer' }, { app: 'chest' }])).status).toBe(201);
+  });
+
   it("names another workspace's bound uses to a confined pusher only as a count", () => {
     const own = { tenantId: publisher, scopeId: 'S1', targetScopeId: 'T1', contract: '@x/c@1', misfits: ['op.out: gone'] };
     expect(boundUseBreakRefusal('shelf', [own], 2)).toBe(

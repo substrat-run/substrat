@@ -335,6 +335,8 @@ import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
   boundUseBreaksOf,
+  boundUseMoveRefusal,
+  boundUseMovesOf,
   builtForScopeOf,
   contractInstallsOf,
   hostUsesOf,
@@ -1962,7 +1964,9 @@ function narrowToCaller<T extends { tenantId: string }>(
  * bound to an install of it, in any tenant, refused before anything is uploaded or published, with
  * the breaks narrowed to the caller as the export-break listing is. `pushedFor` is the workspace a
  * staff call pushes for: the studio's release and an accepted build's are the platform's own calls,
- * and that workspace reads their refusal. Null when nothing breaks.
+ * and that workspace reads their refusal. Also refused, the same way: a version whose `dependencies`
+ * name a bound use under another app than the install it is bound to (`boundUseMovesOf`, D-89 Q2).
+ * Null when nothing breaks.
  */
 async function boundUseRefusal(
   c: Context<{ Variables: Vars }>,
@@ -1970,10 +1974,21 @@ async function boundUseRefusal(
   manifestJson: string,
   pushedFor: TenantId | null = null,
 ): Promise<Response | null> {
-  const breaks = await boundUseBreaksOf({ admin: c.var.admin, actor: c.get('actor') }, slug, appContractsOfManifestJson(manifestJson)?.offers);
-  if (breaks.length === 0) return null;
-  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')) ?? pushedFor);
-  return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+  const declared = appContractsOfManifestJson(manifestJson);
+  const deps = { admin: c.var.admin, actor: c.get('actor') };
+  const pin = confinedTenant(c.get('principal')) ?? pushedFor;
+  const breaks = await boundUseBreaksOf(deps, slug, declared?.offers);
+  if (breaks.length > 0) {
+    const { visible, otherTenants } = narrowToCaller(breaks, pin);
+    return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+      contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
+    });
+  }
+  // D-89 Q2: a use the version's dependencies name stays with the app its installs are bound to.
+  const moves = await boundUseMovesOf(deps, slug, declared?.usedWith);
+  if (moves.length === 0) return null;
+  const { visible, otherTenants } = narrowToCaller(moves, pin);
+  return refuse(c, 'conflict', boundUseMoveRefusal(slug, visible, otherTenants), {
     contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
   });
 }
