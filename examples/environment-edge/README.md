@@ -12,7 +12,9 @@ workspace gate reads them.
   queued and a synchronous call reads (D-90). It imports `answer.given`. `GET /api/state` shows its own scope id, what
   became of each queued question, and each event received with the scope that answered.
 - [`answer`](answer) (`edge-answer`) answers, naming **its own scope id**, and exports `answer.given`.
-  `answer/peek` names it too, and writes nothing.
+  `answer/peek` names it too, and writes nothing. It is a declared query only on a release that reads `query: true`
+  (#4508), which is why both apps depend on one: an edge-answer pushed before that answers the same call
+  but the door cannot say it reads.
 - [`recordings/edge-answer.json`](recordings/edge-answer.json) is a recording for an environment with
   no pair. It answers the text `recorded` and nothing else.
 
