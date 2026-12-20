@@ -112,7 +112,7 @@ whether it is current. Do not write a `fetch` to your own `/api`: nothing holds 
 A page that shows data names the declared reads it shows (`reads.listCustomers({})` from the same
 file) and stays current through `@substrat-run/app-client` (`useLive` / `act`): it asks for them
 together and again after a write, so a screen carries no polling or cache of its own.
-[`.substrat/playbook.md`](.substrat/playbook.md) has the few lines that start it.
+`.substrat/playbook.md` has the few lines that start it.
 
 Among the hooks `door.platform` passes, **`onConfigure` is the one you must not drop.** It is
 how per-instance settings reach the running app: the dashboard's Settings → Env
