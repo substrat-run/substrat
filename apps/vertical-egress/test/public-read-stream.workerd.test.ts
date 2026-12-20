@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { gzipSync } from 'node:zlib';
 import { Miniflare } from 'miniflare';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { publicReadLine, PUBLIC_READ_MAX_BYTES_CEILING } from '@substrat-run/contracts';
+import { publicReadLine, PUBLIC_READ_LINE_URL, PUBLIC_READ_MAX_BYTES_CEILING } from '@substrat-run/contracts';
 import type { OutboundPolicy } from '../src/worker.js';
 
 /**
@@ -25,7 +25,7 @@ const read = async ({ line, stopAfterMs }) => {
   try {
     for (;;) {
       const next = await reader.read();
-      if (next.done) return { status: res.status, length, bytes };
+      if (next.done) return { status: res.status, length, bytes, url: res.url };
       bytes += next.value.byteLength;
       if (stopAfterMs) {
         await new Promise((r) => setTimeout(r, stopAfterMs));
@@ -53,6 +53,8 @@ beforeAll(async () => {
     res.on('close', () => ((gone = true), wake())).on('drain', () => wake());
     const kind = req.url!.split('?')[0];
     if (kind === '/gzip') return void res.writeHead(200, { 'content-encoding': 'gzip' }).end(gzipSync(Buffer.alloc(FILE)));
+    if (kind === '/moved') return void res.writeHead(302, { location: '/file?sig=c%2Fd' }).end();
+    if (kind === '/empty') return void res.writeHead(200, { 'content-length': 0 }).end();
     const huge = kind === '/huge' || kind === '/unannounced';
     const size = huge ? GIB2 : FILE;
     res.writeHead(200, kind === '/unannounced' ? {} : { 'content-length': size });
@@ -118,9 +120,16 @@ const settles = async (run: () => Promise<void>, most: number) => {
 describe("a public read's body, on workerd", () => {
   it('keeps the length its host announced, and settles at the bytes it carried', async () => {
     await settles(async () => {
-      expect(await ask('/file?sig=a%2Fb')).toEqual({ status: 200, length: String(FILE), bytes: FILE });
+      expect(await ask('/moved?sig=a%2Fb')).toEqual({ status: 200, length: String(FILE), bytes: FILE, url: PUBLIC_READ_LINE_URL });
     }, FILE);
-    expect(asked).toEqual(['/file?sig=a%2Fb']);
+    // The redirect is the exit's to follow, its address the host's alone: the app sees the line's.
+    expect(asked).toEqual(['/moved?sig=a%2Fb', '/file?sig=c%2Fd']);
+  });
+
+  it('an empty file is an answer of no bytes', async () => {
+    await settles(async () => {
+      expect(await ask('/empty')).toMatchObject({ status: 200, length: '0', bytes: 0 });
+    }, 0);
   });
 
   it.each([
@@ -146,6 +155,6 @@ describe("a public read's body, on workerd", () => {
   });
 
   it('an encoded body is decoded, and announces no length', async () => {
-    expect(await ask('/gzip')).toEqual({ status: 200, length: null, bytes: FILE });
+    expect(await ask('/gzip')).toMatchObject({ status: 200, length: null, bytes: FILE });
   });
 });

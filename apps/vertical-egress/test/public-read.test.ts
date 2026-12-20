@@ -363,6 +363,19 @@ describe('a public read enabled for named apps (#4880)', () => {
 });
 
 describe('the public-read line (#4880)', () => {
+  it('is the only way a declared host is read as one: a plain request to it stays the app\'s own, and is not counted', async () => {
+    const b = budgets();
+    const sent: Request[] = [];
+    vi.stubGlobal('fetch', async (r: Request) => (sent.push(r), new Response(null, { status: 302, headers: { location: 'http://elsewhere.example/' } })));
+    const res = await worker.fetch(
+      new Request('http://api.declared.example/x', { headers: { authorization: 'Bearer t' } }),
+      envWith({ ...named, PUBLIC_READ_BUDGET: b.ns }),
+    );
+    expect([res.status, res.headers.get('location')]).toEqual([302, 'http://elsewhere.example/']);
+    expect(sent.map((r) => [r.url, r.headers.get('authorization')])).toEqual([['http://api.declared.example/x', 'Bearer t']]);
+    expect(b.day('tenant-a/feeds')).toBeUndefined();
+  });
+
   const line = (url: string, headers: Record<string, string> = {}) => new Request(...publicReadLine(url, { headers }));
 
   it('reads a host the version declares as a public read: the address exact on the wire, nothing of the platform or the app on it', async () => {
