@@ -166,6 +166,7 @@ export * from './peer-call-outcome.js';
 export * from './entity-state.js';
 export * from './job-run.js';
 export * from './public-read.js';
+export * from './public-read-line.js';
 export * from './pass-public-reads.js';
 export * from './scope-prompts.js';
 export * from './entity-stamps.js';

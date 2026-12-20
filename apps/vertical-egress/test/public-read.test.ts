@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import worker, { type Env, type OutboundPolicy } from '../src/worker.js';
+import { publicReadLine, PUBLIC_READ_LINE_URL, PUBLIC_READ_TIMEOUT_MS, PUBLIC_READ_URL_HEADER } from '@substrat-run/contracts';
+import worker, { publicReadTimeoutMs, type Env, type OutboundPolicy } from '../src/worker.js';
 import { admitRead, PublicReadBudget, recordBytes, reservationOf, type BudgetDay } from '../src/public-read-budget.js';
 
 /**
@@ -323,5 +324,110 @@ describe('a public read (D-86)', () => {
     expect(recordBytes(first.used, '2026-12-07', 90, 60)?.bytes).toBe(60);
     // A version declaring more than the day's bytes reserves (and is cut off at) the day's bytes.
     expect(reservationOf(500, limits)).toBe(100);
+  });
+});
+
+/** A signed address: whatever follows the host must never be repeated. */
+const SIGNED = 'https://files.declared.example/d/a%2Fb?X-Sig=SECRETSIG%2B1&e=2&e=1';
+const named = { PUBLIC_READ: 'apps', PUBLIC_READ_APPS: 'other, feeds' } as const;
+
+describe('a public read enabled for named apps (#4880)', () => {
+  it.each([
+    ['names the app', named, {}, 200],
+    ['names another app', { ...named, PUBLIC_READ_APPS: 'feeds-two,my-feeds' }, {}, 403],
+    ['names none', { PUBLIC_READ: 'apps' }, {}, 403],
+    ['is a list with no switch', { PUBLIC_READ: undefined, PUBLIC_READ_APPS: 'feeds' }, {}, 403],
+    ['names an app whose version declares none', named, { publicRead: null }, 403],
+    ['faces a dispatch that names no app', { ...named, PUBLIC_READ_APPS: ',' }, { slug: '' }, 403],
+  ])('the setting %s', async (_what, setting, over, status) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn(async () => new Response('ok'));
+    vi.stubGlobal('fetch', internet);
+    const env = envWith({ ...setting, OUTBOUND_POLICY: policy(over) });
+    expect((await worker.fetch(new Request('https://feeds.publisher.example/rss'), env)).status).toBe(status);
+    expect(internet).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
+  it.each([
+    ['the first address', 'http://feeds.publisher.example/rss', 0],
+    ['a redirect', 'https://feeds.publisher.example/rss', 1],
+  ])('is https only: %s over http is refused before it is sent', async (_what, url, sent) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn(async () => new Response(null, { status: 302, headers: { location: 'http://cdn.publisher.example/rss' } }));
+    vi.stubGlobal('fetch', internet);
+    const res = await worker.fetch(new Request(url), envWith(named));
+    expect(res.status).toBe(403);
+    expect(await res.text()).toMatch(/https on every hop/);
+    expect(internet).toHaveBeenCalledTimes(sent);
+  });
+});
+
+describe('the public-read line (#4880)', () => {
+  const line = (url: string, headers: Record<string, string> = {}) => new Request(...publicReadLine(url, { headers }));
+
+  it('reads a host the version declares as a public read: the address exact on the wire, nothing of the platform or the app on it', async () => {
+    const b = budgets();
+    const sent: Request[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo, init?: RequestInit) => (sent.push(new Request(input, init)), new Response('file')));
+    const points: { blobs: string[] }[] = [];
+    const waits: Promise<unknown>[] = [];
+    const res = await worker.fetch(
+      line(SIGNED, { authorization: 'Bearer t', cookie: 'a=b', 'x-substrat-router-key': 'k', range: 'bytes=0-3' }),
+      envWith({ ...named, PUBLIC_READ_BUDGET: b.ns, ANALYTICS: meterInto(points), OUTBOUND_POLICY: policy({ hosts: ['files.declared.example'] }) }),
+      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as unknown as ExecutionContext,
+    );
+    expect(await res.text()).toBe('file');
+    await Promise.all(waits);
+    expect(sent.map((r) => [r.url, r.redirect])).toEqual([[SIGNED, 'manual']]);
+    expect(Object.fromEntries(sent[0]!.headers)).toEqual({ 'accept-encoding': 'identity', range: 'bytes=0-3' });
+    expect(points.map((p) => p.blobs.slice(0, 2))).toEqual([['files.declared.example', 'public-read']]);
+    expect(b.day('tenant-a/feeds')).toMatchObject({ requests: 1, bytes: 4 });
+  });
+
+  const asked = (init: RequestInit = {}, target: string | null = SIGNED) =>
+    new Request(PUBLIC_READ_LINE_URL, { ...init, headers: { ...(target === null ? {} : { [PUBLIC_READ_URL_HEADER]: target }), ...(init.headers as Record<string, string>) } });
+  it.each<[string, Request, Partial<Env>]>([
+    ['names no address', asked({}, null), {}],
+    ['names no address that parses', asked({}, 'not an address SECRETSIG'), {}],
+    ['names one over http', asked({}, SIGNED.replace('https:', 'http:')), {}],
+    ['names the platform', asked({}, 'https://app.substrat.net/?SECRETSIG'), { SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net' }],
+    ['is a POST', asked({ method: 'POST', body: 'x' }), {}],
+    ['asks for a credential', asked({ headers: { 'x-substrat-credential': 'acme.token' } }), { CREDENTIAL_INJECTION: 'on' }],
+    ['comes from an app not enabled', asked(), { PUBLIC_READ_APPS: 'other' }],
+    ['comes from a version that declares none', asked(), { OUTBOUND_POLICY: policy({ publicRead: null, hosts: ['files.declared.example'] }) }],
+    ['comes from a preview', asked(), { OUTBOUND_POLICY: policy({ primary: false }) }],
+    ['comes with no policy', asked(), { OUTBOUND_POLICY: undefined }],
+  ])('refuses a request that %s, sending nothing and repeating no address', async (_what, request, over) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const internet = vi.fn();
+    vi.stubGlobal('fetch', internet);
+    const points: unknown[] = [];
+    const res = await worker.fetch(request, envWith({ ...named, ANALYTICS: meterInto(points), ...over }));
+    expect(res.status).toBe(403);
+    expect(res.headers.get('x-substrat-egress')).toBe('refused');
+    expect(internet).not.toHaveBeenCalled();
+    expect((await res.text()) + JSON.stringify([warn.mock.calls, points])).not.toContain('SECRETSIG');
+  });
+
+  it.each([
+    ['the request fails', async () => { throw new TypeError(`cannot load ${SIGNED}`); }, {}, 502],
+    ['the time limit passes', (_url: string, init: RequestInit) => new Promise((_ok, no) => init.signal!.addEventListener('abort', () => no(new Error(SIGNED)))), { PUBLIC_READ_TIMEOUT_MS: '20' }, 504],
+    ['a redirect names no address', async () => new Response(null, { status: 302, headers: { location: 'http://[SECRETSIG' } }), {}, 403],
+  ])('when %s, it answers a problem that repeats no address, and the budget holds nothing', async (_what, internet, over, status) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const b = budgets();
+    vi.stubGlobal('fetch', internet);
+    const points: unknown[] = [];
+    const res = await worker.fetch(line(SIGNED), envWith({ ...named, PUBLIC_READ_BUDGET: b.ns, ANALYTICS: meterInto(points), ...over }));
+    expect(res.status).toBe(status);
+    expect(res.headers.get('content-type')).toBe('application/problem+json');
+    expect((await res.text()) + JSON.stringify([warn.mock.calls, points])).not.toContain('SECRETSIG');
+    expect(b.day('tenant-a/feeds')).toMatchObject({ requests: 1, bytes: 0 });
+  });
+
+  it("takes the platform's time limit, or a shorter one, never a longer", () => {
+    expect([undefined, '', 'x', '-1', '5000', '99999999'].map((v) => publicReadTimeoutMs({ PUBLIC_READ_TIMEOUT_MS: v }))).toEqual([
+      ...Array(4).fill(PUBLIC_READ_TIMEOUT_MS), 5000, PUBLIC_READ_TIMEOUT_MS,
+    ]);
   });
 });
