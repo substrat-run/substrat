@@ -160,12 +160,15 @@ describe('contractBindingPlan — what an install would bind, and what it would 
     expect(contractBindingTargets(named, { uses: { [LISTS]: 's-todo-a' } })).toMatchObject({ refused: { code: 'choice_invalid' } });
     // Only the other app offers it: refused, as a use nothing fits is.
     expect(plan({ uses, usedWith: { [LISTS]: 'crm' } }, [todoA]).refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
-    // The tenant's pinned copy of the named app is that app; a longer path through the same slug is not.
-    const pinned = install('s-pinned', 'acme/crm', crm.offers);
-    const other = install('s-other', 'acme/crm/x', crm.offers);
-    expect(plan({ uses, usedWith: { [LISTS]: 'crm' } }, [pinned, other]).uses[0]!.candidates.map((c) => [c.scopeId, c.misfits.length])).toEqual([
-      ['s-other', 1],
+    // The tenant's own pinned copy of the named app is that app, as the push check reads it; another
+    // tenant's (a listed app may be registered so), or a copy whose tenant is unknown, is not.
+    const pinned = { ...install('s-pinned', 'acme/crm', crm.offers), tenantSlug: 'acme' };
+    const foreign = { ...install('s-foreign', 'other/crm', crm.offers), tenantSlug: 'acme' };
+    const unknown = install('s-unknown', 'acme/crm', crm.offers);
+    expect(plan({ uses, usedWith: { [LISTS]: 'crm' } }, [pinned, foreign, unknown]).uses[0]!.candidates.map((c) => [c.scopeId, c.misfits.length])).toEqual([
+      ['s-foreign', 1],
       ['s-pinned', 0],
+      ['s-unknown', 1],
     ]);
   });
 });

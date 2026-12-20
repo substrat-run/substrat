@@ -12976,7 +12976,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const binding = usesContracts(review.contracts)
       ? contractBindingPlan(review.contracts, offeringInstallsIn(installs), await builtForScopeOf(c.var.admin, actor, vertical))
       : null;
-    const hostUses = await hostUsesOf({ admin: c.var.admin, actor }, tenantId, { scopeId: '', app: vertical, plugin: review.contracts?.plugin === true, child: false, offers }, installs);
+    const tenantSlug = (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null;
+    const hostUses = await hostUsesOf({ admin: c.var.admin, actor }, tenantId, { scopeId: '', app: vertical, plugin: review.contracts?.plugin === true, child: false, offers, tenantSlug }, installs);
     return c.json({ ...review, binding, hostUses });
   });
 
@@ -20492,7 +20493,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const own = await runningContractsOf(deps, scope);
     if (!usesContracts(own)) return undefined;
     const declared = await runningContractsOf(deps, target);
-    const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
+    const tenantSlug = (await deps.admin.getTenant(deps.actor, target.tenantId))?.slug ?? null;
+    const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared, tenantSlug }]) : [];
     return { carried: offering ? boundContractsWith(own, offering, await builtForScopeOf(deps.admin, deps.actor, scope.vertical!)) : [], used: Object.keys(own.uses ?? {}) };
   };
 

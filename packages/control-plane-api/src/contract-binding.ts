@@ -51,7 +51,7 @@ import {
   type StoredAppContracts,
   type TenantId,
 } from '@substrat-run/contracts';
-import type { HostAdmin } from '@substrat-run/kernel';
+import { peerVerticalSpellings, type HostAdmin } from '@substrat-run/kernel';
 import type { ContractTargetSeat } from './contract-binding-reconcile.js';
 
 /** An active install of the tenant, as far as contracts go: what its running version offers. */
@@ -62,6 +62,11 @@ export interface OfferingInstall {
   /** The install is a child scope of another (K-64): a candidate for a plugin only. */
   readonly child: boolean;
   readonly offers: Readonly<Record<string, EmittedContractOffer>>;
+  /**
+   * The slug of the install's tenant, so a dependency naming `crm` reaches that tenant's pinned copy
+   * `<tenantSlug>/crm` and no other tenant's. Absent or null: only the exact name matches.
+   */
+  readonly tenantSlug?: string | null;
 }
 
 /** An install that offers a used contract, and where its offer does not fit the use (empty: it fits). */
@@ -121,20 +126,23 @@ export function contractBindingPlan(
 }
 
 /**
- * Whether an install registered as `registered` is one of `named`, the app a dependency entry names: the
- * slug itself, or the tenant's own pinned copy of it (`<tenantSlug>/<slug>`, as `peerVerticalSpellings`
- * spells it). A plan reads one tenant's installs, and a pinned copy is installed only in its own tenant.
+ * Whether an install registered as `registered`, in the tenant `tenantSlug`, is one of `named`, the app a
+ * dependency entry names: the slug itself, or that tenant's own pinned copy of it, by the kernel's
+ * `peerVerticalSpellings`, as the push check (`boundUseMovesOf`) and the peer call read it. Another
+ * tenant's `<other>/<slug>`, which a listed app may be registered as, is not it.
  */
-export function isInstallOf(registered: string, named: string): boolean {
-  if (registered === named || named.includes('/')) return registered === named;
-  const parts = registered.split('/');
-  return parts.length === 2 && parts[0] !== '' && parts[1] === named;
+export function isInstallOf(registered: string, named: string, tenantSlug: string | null): boolean {
+  return peerVerticalSpellings(named, tenantSlug).includes(registered);
 }
 
 /** Where `install` is not the app `declared` names `contract` under (empty: it is, or no entry names it). */
-export function dependencyMisfits(declared: StoredAppContracts, contract: string, install: { readonly app: string }): ContractMisfit[] {
+export function dependencyMisfits(
+  declared: StoredAppContracts,
+  contract: string,
+  install: Pick<OfferingInstall, 'app' | 'tenantSlug'>,
+): ContractMisfit[] {
   const named = declared.usedWith?.[contract];
-  if (named === undefined || isInstallOf(install.app, named)) return [];
+  if (named === undefined || isInstallOf(install.app, named, install.tenantSlug ?? null)) return [];
   return [{ path: 'dependencies', reason: `this app uses ${contract} with '${named}', and this install runs '${install.app}'` }];
 }
 

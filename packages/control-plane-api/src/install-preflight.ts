@@ -207,7 +207,7 @@ export async function installPreflightOf(
     missing: resolved.filter((n) => n.installs.length === 0).map((n) => n.app),
     contracts: uses ? contractBindingPlan(contracts, offeringInstallsIn(installs), await builtForScopeOf(deps.admin, deps.actor, vertical)) : null,
     // A new install has no scope yet, and is never a child scope: an install of an app makes a home scope.
-    hostUses: await hostUsesOf(deps, tenantId, { scopeId: '', app: vertical, plugin: contracts?.plugin === true, child: false, offers }, installs),
+    hostUses: await hostUsesOf(deps, tenantId, { scopeId: '', app: vertical, plugin: contracts?.plugin === true, child: false, offers, tenantSlug: tenant.slug }, installs),
   };
 }
 
@@ -262,6 +262,8 @@ export interface ContractInstall {
   readonly scope: Scope;
   readonly app: string;
   readonly declared: EmittedAppContracts;
+  /** The slug of the install's tenant (`OfferingInstall.tenantSlug`). Absent or null: unknown. */
+  readonly tenantSlug?: string | null;
 }
 
 /**
@@ -290,6 +292,7 @@ export async function contractInstallsOf(
   }
   const declaredBy = new Map<string, Promise<EmittedAppContracts | null>>();
   const out: ContractInstall[] = [];
+  const tenantSlug = scopes.length > 0 ? ((await deps.admin.getTenant(deps.actor, tenantId))?.slug ?? null) : null;
   for (const scope of scopes) {
     const app = scope.vertical!;
     const { versionId } = await runningVersionOf(deps.admin, deps.actor, scope);
@@ -299,7 +302,7 @@ export async function contractInstallsOf(
       declaredBy.set(key, deps.admin.versionManifest(deps.actor, app, versionId).then(appContractsOfManifestJson));
     }
     const declared = await declaredBy.get(key)!;
-    if (declared && Object.keys(declared).length > 0) out.push({ scope, app, declared });
+    if (declared && Object.keys(declared).length > 0) out.push({ scope, app, declared, tenantSlug });
   }
   return out;
 }
@@ -308,7 +311,14 @@ export async function contractInstallsOf(
 export function offeringInstallsIn(installs: readonly ContractInstall[]): OfferingInstall[] {
   return installs
     .filter((i) => Object.keys(i.declared.offers ?? {}).length > 0)
-    .map((i) => ({ scopeId: i.scope.id, app: i.app, plugin: i.declared.plugin === true, child: i.scope.parentScopeId != null, offers: i.declared.offers! }));
+    .map((i) => ({
+      scopeId: i.scope.id,
+      app: i.app,
+      plugin: i.declared.plugin === true,
+      child: i.scope.parentScopeId != null,
+      offers: i.declared.offers!,
+      tenantSlug: i.tenantSlug ?? null,
+    }));
 }
 
 /**
@@ -526,8 +536,8 @@ export function boundUseMoveRefusal(slug: string, visible: readonly BoundUseBrea
   if (otherTenants > 0) listed.push(`bound uses in ${otherTenants} other workspace${otherTenants === 1 ? '' : 's'}`);
   return (
     `this version of '${slug}' names contract uses under another app than the install each is bound to: ${listed.join('; ')}. ` +
-    'Name each under the app it is bound to. To move a use to another app, push a version whose dependencies do not name it, ' +
-    'bind it on the install\'s peers panel, then name it'
+    'Name each under the app it is bound to. To move a use to another app: push a version whose dependencies do not name it, ' +
+    'have each install above run that version, bind the use on its peers panel, then push a version that names it'
   );
 }
 
