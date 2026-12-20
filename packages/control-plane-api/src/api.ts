@@ -317,7 +317,7 @@ import {
 import { DEV_ACTOR_HEADER, TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
-import { mintBuildToken } from './build-token.js';
+import { buildIdSchema, mintBuildToken } from './build-token.js';
 import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
@@ -21159,17 +21159,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   // D-66: mint the credential that starts one build of one commit, for a push a connected repository
   // sent. Staff only, as the two mints above it in this file are: it is on no allowlist, so neither a
-  // tenant's credential nor a build's own can mint one. The caller has already judged the push.
+  // tenant's credential nor a build's own can mint one. The caller has already judged the
+  // push, and names the build, so it can ask again for the same one when an answer was lost.
   app.post('/build-tokens', async (c) => {
     if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
     if (!options.tenantTokenSecret) return refuseStatus(c, 501, 'build credentials are not configured on this control plane');
-    const ask = z.object({ tenantId: tenantIdSchema, vertical: verticalSlug, revision: buildRevision, version: sourceBuildScalars.shape.version }).strict().parse(await c.req.json());
+    const ask = z.object({ tenantId: tenantIdSchema, vertical: verticalSlug, revision: buildRevision, version: sourceBuildScalars.shape.version, buildId: buildIdSchema }).strict().parse(await c.req.json());
     const tenant = await c.var.admin.getTenant(c.get('actor'), ask.tenantId);
     if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${ask.tenantId}`);
     const vertical = await buildSlugOf(c, tenant, ask.vertical);
     const owner = await ownerOf(c.var.admin, c.get('actor'), vertical);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const token = await mintBuildToken(options.tenantTokenSecret, { tenantId: tenant.id, tenantSlug: tenant.slug, vertical, revision: ask.revision, version: ask.version, buildId: ulid() }, Date.now());
+    const token = await mintBuildToken(options.tenantTokenSecret, { tenantId: tenant.id, tenantSlug: tenant.slug, vertical, revision: ask.revision, version: ask.version, buildId: ask.buildId }, Date.now());
     return c.json({ token }, 201);
   });
 

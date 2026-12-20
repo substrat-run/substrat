@@ -82,7 +82,7 @@ describe('the webhook routes push and check_run deliveries to the build boundari
       platformActors: platformActorsOf('substrat-platform'),
       target: () => deliveryTarget(consented, async () => github, async () => 'acme'),
       ledger: new PushLedger(storage),
-      accept: (tenant: string, slug: string, request: Parameters<typeof acceptPushBuild>[4]) => acceptPushBuild(plane, 'own', tenant, slug, request),
+      accept: (tenant: string, slug: string, request: Parameters<typeof acceptPushBuild>[4], buildId: string) => acceptPushBuild(plane, 'own', tenant, slug, request, buildId),
     };
     const body = pushBody();
     const outcome = await receivePushDelivery({ eventName: 'push', signature: sign(body), rawBody: body }, deps);
@@ -95,7 +95,7 @@ describe('the webhook routes push and check_run deliveries to the build boundari
     calls.length = 0;
     expect(await receivePushDelivery({ eventName: 'push', signature: sign(body), rawBody: body }, deps)).toMatchObject({ outcome: 'accepted', buildId: 'build-1' });
     expect(calls).toEqual([
-      { token: 'own', path: '/build-tokens', body: { tenantId: 'tenant-a', vertical: 'hr-portal', revision: SHA, version: `0.0.0-git-${SHA}` } },
+      { token: 'own', path: '/build-tokens', body: { tenantId: 'tenant-a', vertical: 'hr-portal', revision: SHA, version: `0.0.0-git-${SHA}`, buildId: expect.stringMatching(/^[0-9A-Z]{26}$/) } },
       { token: 'one-build', path: '/verticals/hr-portal/builds', body: expect.objectContaining({ tenant: 'tenant-a', revision: SHA }) },
     ]);
 

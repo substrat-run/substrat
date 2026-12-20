@@ -628,14 +628,14 @@ export class GithubRepoLinkDO extends DurableObject<Env> {
         return deliveryTarget(link, (vertical) => cp.projectRepository(vertical), async () => (await cp.getTenant())?.slug ?? null);
       },
       ledger: (this.#ledger ??= new PushLedger(this.ctx.storage)),
-      accept: (tenant: string, slug: string, request: SourceBuildRequest) => {
+      accept: (tenant: string, slug: string, request: SourceBuildRequest, buildId: string) => {
         const svc = env.CONTROL_PLANE_SVC;
         const own = env.CP_SERVICE_TOKEN;
         if (!svc || !own) throw new Error('the dashboard is not connected to the control plane');
         const fetchImpl = svc.fetch.bind(svc);
         return acceptPushBuild(
           (serviceToken, path, init) => new ControlPlaneTransport({ baseUrl: 'https://control-plane/api', actor: null, serviceToken, fetch: fetchImpl }).request(path, init),
-          own, tenant, slug, request,
+          own, tenant, slug, request, buildId,
         );
       },
     };

@@ -30,6 +30,9 @@ import { hasTokenPrefix, openToken, signToken } from './token-codec.js';
  */
 const PREFIX = 'sbt1';
 
+/** A build's id: a ULID. */
+export const buildIdSchema = z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+
 /** How long a build token is accepted: room for the one request it is minted for. */
 export const BUILD_TOKEN_TTL_MS = 10 * 60_000;
 
@@ -73,7 +76,7 @@ export async function verifyBuildToken(secret: string, token: string, now: numbe
       vertical: verticalSlug.parse(claim.vertical),
       revision: buildRevision.parse(claim.revision),
       version: z.string().min(1).parse(claim.version),
-      buildId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/).parse(claim.buildId),
+      buildId: buildIdSchema.parse(claim.buildId),
     };
   } catch {
     return null;

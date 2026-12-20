@@ -28,7 +28,8 @@
  * 8. **Once per project and commit, while the ledger remembers it.** Deliveries repeat, a
  *    redelivery from the App's settings among them, and GitHub states no ordering. The commit is claimed in a ledger keyed by project and
  *    commit before the build is accepted; a claim that is held, or settled with a build, answers
- *    `duplicate`. A failed accept releases its claim, so a redelivery can try again. A claim carries
+ *    `duplicate`. A failed accept releases its claim, so a redelivery can try again, under the same
+ *    build id (`buildIdFor`): if the failed one was accepted after all, that build answers. A claim carries
  *    a token, and only its holder settles or releases it: a holder whose stale claim was taken over
  *    changes nothing. The memory is bounded: a claim left `PUSH_CLAIM_STALE_MS` is taken over, and
  *    a build settled `PUSH_LEDGER_RETAIN_MS` ago is forgotten, after which the commit can be
@@ -51,12 +52,14 @@
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */
 import {
+  BUILD_ID_REUSE_MS,
   fileMatchesWorkflowPaths,
   sourceBuildRequest,
   z,
   type ProjectRepositoryStatus,
   type SourceBuildRequest,
 } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
 import { verifyGithubSignature } from './github-webhook.js';
 
 const commitSha = z.string().regex(/^[0-9a-f]{40}$/);
@@ -271,6 +274,11 @@ export type PushClaim = { claimed: string } | { held: PushLedgerEntry };
 /** The ledger's key: the project and the commit, which is what a build is once per. */
 export const pushLedgerKey = (projectId: string, revision: string): string => `push-build:${projectId}:${revision}`;
 
+/** The id a key's next build starts under, the app it is for (`tenant/slug`), and when it was made. */
+interface PushBuildName { buildId: string; app: string; at: number }
+const NAME_PREFIX = 'push-build-id:';
+const nameKey = (key: string): string => `${NAME_PREFIX}${key}`;
+
 /** A claim older than this is taken to have lost its accept to a reset, and may be claimed again. */
 export const PUSH_CLAIM_STALE_MS = 15 * 60_000;
 /** How long a settled build is remembered: past GitHub's three days of redeliverable deliveries. */
@@ -333,7 +341,30 @@ export class PushLedger {
       for (const [k, entry] of await this.storage.list<PushLedgerEntry>({ prefix: 'push-build:' })) {
         if (entry.state === 'accepted' && now - entry.at > retain) await this.storage.delete(k);
       }
+      for (const [k, name] of await this.storage.list<PushBuildName>({ prefix: NAME_PREFIX })) {
+        if (now - name.at > BUILD_ID_REUSE_MS) await this.storage.delete(k);
+      }
       return true;
+    });
+  }
+
+  /**
+   * The id the build `token` claimed at `key` starts under, the same until one is settled: a start
+   * whose answer was lost may have been accepted, so a redelivery, a stale claim's taker and a rerun
+   * pressed again ask for that build, which the builder accepts once, and not for another. Another
+   * app's, or one past the time an id may be sent again, is replaced. So is the id of the build a
+   * rerun repeats.
+   */
+  buildIdFor(key: string, token: string, app: string, now: number): Promise<string> {
+    return this.#serial(async () => {
+      const entry = await this.storage.get<PushLedgerEntry>(key);
+      if (entry?.state !== 'claimed' || entry.token !== token) throw new Error('another delivery of this commit took the build over');
+      const repeated = entry.replaced?.buildId;
+      const named = await this.storage.get<PushBuildName>(nameKey(key));
+      if (named && named.app === app && named.buildId !== repeated && now - named.at <= BUILD_ID_REUSE_MS) return named.buildId;
+      const buildId = ulid();
+      await this.storage.put(nameKey(key), { buildId, app, at: now } satisfies PushBuildName);
+      return buildId;
     });
   }
 
@@ -393,8 +424,8 @@ export interface PushBuildDeps {
   /** The repository's link, opt-in and project, or `null` when no link names the repository. */
   target(repo: string): Promise<PushBuildTarget | null>;
   ledger: PushLedger;
-  /** Accepts a pinned revision build (#2951) for the tenant's vertical; answers its id. */
-  accept(tenantId: string, slug: string, request: SourceBuildRequest): Promise<{ buildId: string }>;
+  /** Accepts a pinned revision build (#2951) for the tenant's vertical under `buildId`; answers its id. */
+  accept(tenantId: string, slug: string, request: SourceBuildRequest, buildId: string): Promise<{ buildId: string }>;
   now?: () => number;
 }
 
@@ -433,7 +464,8 @@ export async function receivePushDelivery(delivery: PushDelivery, deps: PushBuil
   const request = pushBuildRequest(build);
   let buildId: string;
   try {
-    ({ buildId } = await deps.accept(build.tenantId, build.slug, request));
+    const named = await deps.ledger.buildIdFor(key, claim.claimed, `${build.tenantId}/${build.slug}`, now());
+    ({ buildId } = await deps.accept(build.tenantId, build.slug, request, named));
   } catch (e) {
     await deps.ledger.release(key, claim.claimed);
     return { outcome: 'failed', stage: 'accept', detail: e instanceof Error ? e.message : String(e) };
