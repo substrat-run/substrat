@@ -1,5 +1,5 @@
 {
-  "about": "Shared vectors for the wire envelope (RFC wire-signing, packages/contracts/src/wire-signing.ts). The keys are RFC 8032 §7.1 TEST 1 (router) and TEST 2 (platform): published test keys, never used anywhere but here. A verifier in another language rebuilds each canonical text from its input, checks the signature under the signer's public key, and checks that the kid is base64url of the first 8 bytes of SHA-256 over the raw public key. Each entry of invalid must be refused, for the reason given, when verified at its now against these keys and its expected values (a call with replay none); each entry of invalidKeyLists must be refused when the key lists are loaded. Both versions are here: an entry whose input has v 2 is substrat-wire/2 (K-66), eighteen lines with the caller app, caller scope and actor after the vertical line; every other entry is version 1. A verifier accepts both. A person actor is person: and the SHA-256 hex of the onBehalf token's UTF-8, which the receiver recomputes from the token it is handed. The version 2 row a router call carries (a caller, or the platform actor) is judged against the expected target, and refused as caller when it is the other row.",
+  "about": "Shared vectors for the wire envelope (RFC wire-signing, packages/contracts/src/wire-signing.ts). The keys are RFC 8032 §7.1 TEST 1 (router) and TEST 2 (platform): published test keys, never used anywhere but here. A verifier in another language rebuilds each canonical text from its input, checks the signature under the signer's public key, and checks that the kid is base64url of the first 8 bytes of SHA-256 over the raw public key. Each entry of invalid must be refused, for the reason given, when verified at its now against these keys and its expected values (a call with replay none); each entry of invalidKeyLists must be refused when the key lists are loaded. Every entry is substrat-wire/2 (K-66): eighteen lines, with the caller app, caller scope and actor after the vertical line. Version 1, which had none of the three, is refused as malformed. A person actor is person: and the SHA-256 hex of the onBehalf token's UTF-8, which the receiver recomputes from the token it is handed. The row a router call carries (a caller, or the platform actor) is judged against the expected target, and refused as caller when it is the other row.",
   "clockSkewSeconds": 30,
   "maxLifetimeSeconds": 120,
   "keys": {
@@ -32,9 +32,9 @@
         "exp": 1700000060,
         "nonce": "AAAAAAAAAAAAAAAAAAAAAA"
       },
-      "canonical": "substrat-wire/1\nrouter\nroute\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\napp\ntodo\nGET\na77825dd42b2e045848b2c50aeecdb9d812e0cc3d9d4c76ad216eb6893a8a749\n\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg"
+      "canonical": "substrat-wire/2\nrouter\nroute\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\napp\ntodo\n\n\n\nGET\na77825dd42b2e045848b2c50aeecdb9d812e0cc3d9d4c76ad216eb6893a8a749\n\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw"
     },
     {
       "name": "a platform call for a scope",
@@ -45,6 +45,7 @@
         "aud": "todo",
         "tenantId": "01JCV4Z2ZQ8S2Y9V6F0M3K7T5A",
         "scopeId": "01JCV4Z30B5N8RXHMW6D2E9G4P",
+        "actor": "platform",
         "method": "POST",
         "target": "/internal/example",
         "iat": 1700000000,
@@ -52,9 +53,9 @@
         "nonce": "AQIDBAUGBwgJCgsMDQ4PEA",
         "body": "{\"hello\":\"world\"}"
       },
-      "canonical": "substrat-wire/1\nplatform\ncall\nOfcT0KZEJT8\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\n\nPOST\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\n93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588\n1700000000\n1700000060\nAQIDBAUGBwgJCgsMDQ4PEA",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKClBPU1QKOGFjZjAyNjVmMWU3ZjViODU3NTY2Y2RlODBjOGYzNjZlZGRkMmFmYmRjMTdjMzhiYTRmNmJiZGY4YzdjNTFiOQo5M2EyMzk3MWE5MTRlNWVhY2JmMGE4ZDI1MTU0Y2RhMzA5YzNjMWM3MmZiYjk5MTRkNDdjNjBmM2NiNjgxNTg4CjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBUUlEQkFVR0J3Z0pDZ3NNRFE0UEVB",
-      "signature": "eQHMEIbWVIo3NyUakgc9Yem5CJkioHSvkXiKD6IO-Hbv8Fc2Wap3xjGgr8bvTJtAhDE_gYgRZFDUhKXJ9oxCAw"
+      "canonical": "substrat-wire/2\nplatform\ncall\nOfcT0KZEJT8\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\n\n\n\nplatform\nPOST\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\n93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588\n1700000000\n1700000060\nAQIDBAUGBwgJCgsMDQ4PEA",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKCgoKcGxhdGZvcm0KUE9TVAo4YWNmMDI2NWYxZTdmNWI4NTc1NjZjZGU4MGM4ZjM2NmVkZGQyYWZiZGMxN2MzOGJhNGY2YmJkZjhjN2M1MWI5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFRSURCQVVHQndnSkNnc01EUTRQRUE",
+      "signature": "-30lqCa6pCU20vcshiCGsum-Gf9bIPCECJI4TT1kirvSows4cFoZs0FP5a94a3zHH0lEKz8hjyV6tOXKjfPpAg"
     },
     {
       "name": "a platform call that names no scope, with an empty body",
@@ -63,6 +64,7 @@
         "iss": "platform",
         "kind": "call",
         "aud": "todo",
+        "actor": "platform",
         "method": "GET",
         "target": "/internal/example",
         "iat": 1700000000,
@@ -70,9 +72,9 @@
         "nonce": "_____________________w",
         "body": ""
       },
-      "canonical": "substrat-wire/1\nplatform\ncall\nOfcT0KZEJT8\ntodo\n\n\n\n\nGET\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1700000000\n1700000030\n_____________________w",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwoKCgoKR0VUCjhhY2YwMjY1ZjFlN2Y1Yjg1NzU2NmNkZTgwYzhmMzY2ZWRkZDJhZmJkYzE3YzM4YmE0ZjZiYmRmOGM3YzUxYjkKZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NQoxNzAwMDAwMDAwCjE3MDAwMDAwMzAKX19fX19fX19fX19fX19fX19fX19fdw",
-      "signature": "IK0JKVDKHz2cvWbOiZN7Xp3uouXQ9_PfOZdrbI19bWGfTJbYLJdzMpLxcJDnn9xH0tRhx5mQt0VHpJ8t98GOBg"
+      "canonical": "substrat-wire/2\nplatform\ncall\nOfcT0KZEJT8\ntodo\n\n\n\n\n\n\nplatform\nGET\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1700000000\n1700000030\n_____________________w",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwoKCgoKCgpwbGF0Zm9ybQpHRVQKOGFjZjAyNjVmMWU3ZjViODU3NTY2Y2RlODBjOGYzNjZlZGRkMmFmYmRjMTdjMzhiYTRmNmJiZGY4YzdjNTFiOQplM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1CjE3MDAwMDAwMDAKMTcwMDAwMDAzMApfX19fX19fX19fX19fX19fX19fX193",
+      "signature": "I7U46E77AiNbmpHG5b_TYinpoX0-cxc57XSSBXvsfY93hQ_4ZRd0fO6kagYeAJCRZAyXq5XlOKrWb540Qo4BCg"
     },
     {
       "name": "a call the router makes itself",
@@ -84,6 +86,7 @@
         "tenantId": "01JCV4Z2ZQ8S2Y9V6F0M3K7T5A",
         "scopeId": "01JCV4Z30B5N8RXHMW6D2E9G4P",
         "vertical": "todo",
+        "actor": "platform",
         "method": "POST",
         "target": "/internal/example",
         "iat": 1700000000,
@@ -91,37 +94,14 @@
         "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
         "body": "{}"
       },
-      "canonical": "substrat-wire/1\nrouter\ncall\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\ntodo\nPOST\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCnRvZG8KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUEKMDFKQ1Y0WjMwQjVOOFJYSE1XNkQyRTlHNFAKCnRvZG8KUE9TVAo4YWNmMDI2NWYxZTdmNWI4NTc1NjZjZGU4MGM4ZjM2NmVkZGQyYWZiZGMxN2MzOGJhNGY2YmJkZjhjN2M1MWI5CjQ0MTM2ZmEzNTViMzY3OGExMTQ2YWQxNmY3ZTg2NDllOTRmYjRmYzIxZmU3N2U4MzEwYzA2MGY2MWNhYWZmOGEKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
-      "signature": "_Iggp6kTo3YtYj-ayZ8auXkZQVC8J4zez7xO_1H2fcszwojn8Fayg2Tg-F_qfNR8NQ2SciQXj5jZFDHnYeyzBQ"
+      "canonical": "substrat-wire/2\nrouter\ncall\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\ntodo\n\n\nplatform\nPOST\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCnRvZG8KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUEKMDFKQ1Y0WjMwQjVOOFJYSE1XNkQyRTlHNFAKCnRvZG8KCgpwbGF0Zm9ybQpQT1NUCjhhY2YwMjY1ZjFlN2Y1Yjg1NzU2NmNkZTgwYzhmMzY2ZWRkZDJhZmJkYzE3YzM4YmE0ZjZiYmRmOGM3YzUxYjkKNDQxMzZmYTM1NWIzNjc4YTExNDZhZDE2ZjdlODY0OWU5NGZiNGZjMjFmZTc3ZTgzMTBjMDYwZjYxY2FhZmY4YQoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "WwcZ2L2X8yoz3Wm0J8SKAYy4X9ZPHm4shSzFMTXIv96LFia1EI822lAqNs5yZYB_agzBoBzWXg1_PBYzoWiaDg"
     },
     {
-      "name": "version 2: a routed request, which names no caller",
+      "name": "a peer invocation, the calling app acting as itself",
       "signer": "router",
       "input": {
-        "v": 2,
-        "iat": 1700000000,
-        "exp": 1700000060,
-        "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
-        "iss": "router",
-        "kind": "route",
-        "aud": "todo",
-        "tenantId": "01JCV4Z2ZQ8S2Y9V6F0M3K7T5A",
-        "scopeId": "01JCV4Z30B5N8RXHMW6D2E9G4P",
-        "surface": "app",
-        "vertical": "todo",
-        "method": "GET",
-        "target": "/api/lists?page=2"
-      },
-      "canonical": "substrat-wire/2\nrouter\nroute\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\napp\ntodo\n\n\n\nGET\na77825dd42b2e045848b2c50aeecdb9d812e0cc3d9d4c76ad216eb6893a8a749\n\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
-      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw"
-    },
-    {
-      "name": "version 2: a peer invocation, the calling app acting as itself",
-      "signer": "router",
-      "input": {
-        "v": 2,
         "iat": 1700000000,
         "exp": 1700000060,
         "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
@@ -143,10 +123,9 @@
       "signature": "89nT_6_SUELBsfowwyXHYRc3d0hFxtrdfx9BlI3-jOv7fjD53_lIp_G6eTBldZB6tf4NX9TqS2IK3m6pmxZ-BQ"
     },
     {
-      "name": "version 2: a peer invocation for a person, bound by the SHA-256 of the onBehalf token \"a-delegated-token-for-the-target\"",
+      "name": "a peer invocation for a person, bound by the SHA-256 of the onBehalf token \"a-delegated-token-for-the-target\"",
       "signer": "router",
       "input": {
-        "v": 2,
         "iat": 1700000000,
         "exp": 1700000060,
         "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
@@ -166,58 +145,13 @@
       "canonical": "substrat-wire/2\nrouter\ncall\nIf4x36FUomE\nnotes\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\nnotes\ntodo\n01JCV4Z3A7QWERTYX5N9M2K8HB\nperson:773e643b45dd3f685f0fd74767970670b9b295d36e15d9b4cadeca4069ee3b8a\nPOST\nc5e0fa55e90ac8ce9c96620769f9089cb27d359101a66b3c9e7177ccee9c6810\nd056fdb051ed10b15a37f6ee7be176a0a66f2148b341e9869dac72ee807513c6\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCnBlcnNvbjo3NzNlNjQzYjQ1ZGQzZjY4NWYwZmQ3NDc2Nzk3MDY3MGI5YjI5NWQzNmUxNWQ5YjRjYWRlY2E0MDY5ZWUzYjhhClBPU1QKYzVlMGZhNTVlOTBhYzhjZTljOTY2MjA3NjlmOTA4OWNiMjdkMzU5MTAxYTY2YjNjOWU3MTc3Y2NlZTljNjgxMApkMDU2ZmRiMDUxZWQxMGIxNWEzN2Y2ZWU3YmUxNzZhMGE2NmYyMTQ4YjM0MWU5ODY5ZGFjNzJlZTgwNzUxM2M2CjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
       "signature": "w4jeldlfUzDvi7uq0nshT0HRnY1truFMhmX1lcrZCSYzJNXbN7b3NxbXcNTa0e1_Jl08fLOjjvfAwcdTc48DBg"
-    },
-    {
-      "name": "version 2: a connector call the router makes for the platform",
-      "signer": "router",
-      "input": {
-        "v": 2,
-        "iat": 1700000000,
-        "exp": 1700000060,
-        "nonce": "AAAAAAAAAAAAAAAAAAAAAA",
-        "iss": "router",
-        "kind": "call",
-        "aud": "todo",
-        "tenantId": "01JCV4Z2ZQ8S2Y9V6F0M3K7T5A",
-        "scopeId": "01JCV4Z30B5N8RXHMW6D2E9G4P",
-        "vertical": "todo",
-        "actor": "platform",
-        "method": "POST",
-        "target": "/internal/connector-call",
-        "body": "{}"
-      },
-      "canonical": "substrat-wire/2\nrouter\ncall\nIf4x36FUomE\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\ntodo\n\n\nplatform\nPOST\n13aaa5b5f1347975e59891474996ac2ba407a255f1c21c7c8a686832e8041b28\n44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\n1700000000\n1700000060\nAAAAAAAAAAAAAAAAAAAAAA",
-      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCnRvZG8KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUEKMDFKQ1Y0WjMwQjVOOFJYSE1XNkQyRTlHNFAKCnRvZG8KCgpwbGF0Zm9ybQpQT1NUCjEzYWFhNWI1ZjEzNDc5NzVlNTk4OTE0NzQ5OTZhYzJiYTQwN2EyNTVmMWMyMWM3YzhhNjg2ODMyZTgwNDFiMjgKNDQxMzZmYTM1NWIzNjc4YTExNDZhZDE2ZjdlODY0OWU5NGZiNGZjMjFmZTc3ZTgzMTBjMDYwZjYxY2FhZmY4YQoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "vz1ztV2IwncRnSu73A1fUuqb0pHIyvqpVZnGDm6aPuUEzQr7KScl67MwNu6pG8gYSXyGSSbLn9qD2OROn_FMCQ"
-    },
-    {
-      "name": "version 2: a platform call",
-      "signer": "platform",
-      "input": {
-        "v": 2,
-        "iat": 1700000000,
-        "exp": 1700000060,
-        "nonce": "AQIDBAUGBwgJCgsMDQ4PEA",
-        "iss": "platform",
-        "kind": "call",
-        "aud": "todo",
-        "tenantId": "01JCV4Z2ZQ8S2Y9V6F0M3K7T5A",
-        "scopeId": "01JCV4Z30B5N8RXHMW6D2E9G4P",
-        "actor": "platform",
-        "method": "POST",
-        "target": "/internal/example",
-        "body": "{\"hello\":\"world\"}"
-      },
-      "canonical": "substrat-wire/2\nplatform\ncall\nOfcT0KZEJT8\ntodo\n01JCV4Z2ZQ8S2Y9V6F0M3K7T5A\n01JCV4Z30B5N8RXHMW6D2E9G4P\n\n\n\n\nplatform\nPOST\n8acf0265f1e7f5b857566cde80c8f366eddd2afbdc17c38ba4f6bbdf8c7c51b9\n93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588\n1700000000\n1700000060\nAQIDBAUGBwgJCgsMDQ4PEA",
-      "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKCgoKcGxhdGZvcm0KUE9TVAo4YWNmMDI2NWYxZTdmNWI4NTc1NjZjZGU4MGM4ZjM2NmVkZGQyYWZiZGMxN2MzOGJhNGY2YmJkZjhjN2M1MWI5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFRSURCQVVHQndnSkNnc01EUTRQRUE",
-      "signature": "-30lqCa6pCU20vcshiCGsum-Gf9bIPCECJI4TT1kirvSows4cFoZs0FP5a94a3zHH0lEKz8hjyV6tOXKjfPpAg"
     }
   ],
   "invalid": [
     {
       "name": "a line changed under the original signature (the tenant)",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -230,8 +164,8 @@
     },
     {
       "name": "S + L: the signature scalar raised by the group order",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupAPRESEnEu2ssHGnwhP8xkG5yguw2zf2gytIihEORSEg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt304mM4iN81kJfT5Rf59cUuhDXknysIDgp9LYBZXu0RGw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -244,8 +178,8 @@
     },
     {
       "name": "validly signed for another deployment",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -258,8 +192,8 @@
     },
     {
       "name": "expired: one second past exp plus the skew",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -272,8 +206,8 @@
     },
     {
       "name": "not yet valid: one second before iat minus the skew",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "4hhSJkfLGIj6-Rkncl7L9pJQtiEiwfhKfFAiYIeEIt0HD27bbXwjOME27nQa_OYZhDXknysIDgp9LYBZXu0RCw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -286,8 +220,8 @@
     },
     {
       "name": "signed by the platform's key while claiming to be the router: no router key has its kid",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpPZmNUMEtaRUpUOAp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "ClSG_wmDkV-OEKElWb6yq0pQpsbonSBaN-B-BKI2PzOtPUTBGcK09F_I9vNzJNtN7L4wpeOrsNrGHVYgGyCDCg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpPZmNUMEtaRUpUOAp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "Yr1NJIdvqlyqp4f-R4grUpJBsZiwNoIS-DtPXbcXyj7MXQP5O8OhmoNE5ISt6TaUb00kPuG59wKBK3rH75sPDw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -300,8 +234,8 @@
     },
     {
       "name": "exp - iat = maximum + 1, validly signed",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAxMjEKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "lPGPoqNj3K3lq91LdxDjK1_DMD19MCOf2TSYdKJrRKRp_xV4KIRY8q3sR_nARwG7QsZRRZzpYlqRGkZ8MolRDQ",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAxMjEKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "hHt0k2rjJ6Z4p05-EcLPplFevnUwrtOR7eTDwFN5OJDPrI335Mu_dL9XnkB79IY050_XOVmoQjJLS2NacZxyCQ",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -314,8 +248,8 @@
     },
     {
       "name": "an aliased kid (unused trailing bits set)",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRgp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "9-Qy1TMsTs_DoB3b_WMyXqbbAAuhY_ygKf7G6z5UQYHo3dfo6gKrzUzJRT1X7xoDxehpjVhL5pLOrSQ1PsaSCA",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRgp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "6oeK05xH9SNOlZVvq5FfJe4fsVQPr8TLA9hRViXFopCe_CBEReub5CkQihonaS0BNzBl7wQoL8Xsk7Cw4uZyAQ",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -328,8 +262,8 @@
     },
     {
       "name": "an aliased nonce (unused trailing bits set)",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQg",
-      "signature": "0taCOkH-pIgOYH2e0HWPSZ3baW6c9IH4qPGpNirYIgrh6AmNukc4CP4-nrFVlcbCO0aRgTF73iFfx-Dw6X35Cw",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQg",
+      "signature": "b6qz4yWz5IxrvnPyvP4pokJWCiiKK7eRABPoQGJM-28HjZtGGjjLJUp4N8pYCa4Gjx7RU8NcTOwLM3yfieHWDA",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -342,8 +276,8 @@
     },
     {
       "name": "a byte-order mark before the tag",
-      "header": "77u_c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "ijC4KngRfgXUqF7Vf8u-OgSgU5qlb4maSlZ17UNd3qCnBRSVSvZDE5arTFV8c7M8PbbVxESH7CZiUYjuMz2bBw",
+      "header": "77u_c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "GBibi62FcU17cR7WmCgZXeubk5oVLT5Kzn_gxzoK_4qzDRXI2HMtqdH65vRx9ZuNslwLi5RtJ0oFCmqwlVwFCw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -356,8 +290,8 @@
     },
     {
       "name": "CRLF line endings",
-      "header": "c3Vic3RyYXQtd2lyZS8xDQpyb3V0ZXINCnJvdXRlDQpJZjR4MzZGVW9tRQ0KdG9kbw0KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUENCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQDQphcHANCnRvZG8NCkdFVA0KYTc3ODI1ZGQ0MmIyZTA0NTg0OGIyYzUwYWVlY2RiOWQ4MTJlMGNjM2Q5ZDRjNzZhZDIxNmViNjg5M2E4YTc0OQ0KDQoxNzAwMDAwMDAwDQoxNzAwMDAwMDYwDQpBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
-      "signature": "Oa5sVpwYpDmskr64Xs2lhdewjrgTtFgM9hSBQS8vTs9pyCRT__406LKInNb3uQPO9zsH1Jfc3xujUv1DTRGNDA",
+      "header": "c3Vic3RyYXQtd2lyZS8yDQpyb3V0ZXINCnJvdXRlDQpJZjR4MzZGVW9tRQ0KdG9kbw0KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUENCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQDQphcHANCnRvZG8NCg0KDQoNCkdFVA0KYTc3ODI1ZGQ0MmIyZTA0NTg0OGIyYzUwYWVlY2RiOWQ4MTJlMGNjM2Q5ZDRjNzZhZDIxNmViNjg5M2E4YTc0OQ0KDQoxNzAwMDAwMDAwDQoxNzAwMDAwMDYwDQpBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+      "signature": "LpHzwqyJ0UAYi3-SDDn5HF2a-F_cPFWN51fhn9jbA--9owIzw8jNl5YXNqJdCu2hneoEMMJfz2pVmTtd7xFQDw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -370,8 +304,8 @@
     },
     {
       "name": "a trailing line feed",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQo",
-      "signature": "aWE1n6A-FGwIFecjJTfaPvDJvfxLpA6OVprbzVEF4_yOxxQSrAh20Qx6n5a1LE846N3PSJ2rCLkbZtuxJQjVCg",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQo",
+      "signature": "3yFJiTJEOULHNqDo3ZVXvI-BJl19k8iMSxLoLBOLyXyuaEuY5gk0UXtuLSgLOLZ_WEMuFnVkBtDZk17P5mzYAA",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -384,8 +318,8 @@
     },
     {
       "name": "a lone surrogate in a text field, as CESU-8 bytes",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCu2ggAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
-      "signature": "hVYoxy9Xlz3L6CCqmAj3nzOVXvTkCK0GqVPSsUy6549Zg187S5kA-EaD1KTa2sHFpmeOYD71MMVy12tYSw-IAQ",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCu2ggAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "HpK0WXArkaSsMHMvwQSLNgZEZoYMW7UGr8xn9cqsY1yya1hgGUF4NE52gNufz2p1TBE46lSLRj2OBGfqlJJRBw",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -412,8 +346,8 @@
     },
     {
       "name": "(platform, route): a pair the closed table does not admit, validly signed",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnBsYXRmb3JtCnJvdXRlCk9mY1QwS1pFSlQ4CnRvZG8KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUEKMDFKQ1Y0WjMwQjVOOFJYSE1XNkQyRTlHNFAKYXBwCnRvZG8KR0VUCmE3NzgyNWRkNDJiMmUwNDU4NDhiMmM1MGFlZWNkYjlkODEyZTBjYzNkOWQ0Yzc2YWQyMTZlYjY4OTNhOGE3NDkKCjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
-      "signature": "rnJfHob9E_Ip6TSIY03-mESYyPbKYnr06IdfDT_OzFH9ze8uFzGI622UaUbKHEm4nDuPvqmVllXumwfdizM8CA",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCnJvdXRlCk9mY1QwS1pFSlQ4CnRvZG8KMDFKQ1Y0WjJaUThTMlk5VjZGME0zSzdUNUEKMDFKQ1Y0WjMwQjVOOFJYSE1XNkQyRTlHNFAKYXBwCnRvZG8KCgoKR0VUCmE3NzgyNWRkNDJiMmUwNDU4NDhiMmM1MGFlZWNkYjlkODEyZTBjYzNkOWQ0Yzc2YWQyMTZlYjY4OTNhOGE3NDkKCjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
+      "signature": "kJdmISCe-3ODj3LvM8eX9s0Bqed--dOH4pNeuCrT8Y33_sUgtshfDpL8hVfs84P-zNMTqepOjwQWYrQs5ElMDg",
       "expected": {
         "iss": "platform",
         "kind": "route",
@@ -426,8 +360,8 @@
     },
     {
       "name": "a route carrying a body digest",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
-      "signature": "VnLycS1-hxhmXZpIF8SwoDuJhN4NwAcLrwjR0S_Nb73VxtNd1bXx3D6QApDNpJ5DmyHKVoX_wQ9pc7-KeSKzBw",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
+      "signature": "yoxorLQfo_H8kAKtpZDbHueaXFutGGwTlrCGiM-uTZEJHUwc4sGl7qiguP3OKemoT4DcFEP2NbzM1orhgnk1DA",
       "expected": {
         "iss": "router",
         "kind": "route",
@@ -440,8 +374,8 @@
     },
     {
       "name": "a call whose body is not the signed one",
-      "header": "c3Vic3RyYXQtd2lyZS8xCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKClBPU1QKOGFjZjAyNjVmMWU3ZjViODU3NTY2Y2RlODBjOGYzNjZlZGRkMmFmYmRjMTdjMzhiYTRmNmJiZGY4YzdjNTFiOQo5M2EyMzk3MWE5MTRlNWVhY2JmMGE4ZDI1MTU0Y2RhMzA5YzNjMWM3MmZiYjk5MTRkNDdjNjBmM2NiNjgxNTg4CjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBUUlEQkFVR0J3Z0pDZ3NNRFE0UEVB",
-      "signature": "eQHMEIbWVIo3NyUakgc9Yem5CJkioHSvkXiKD6IO-Hbv8Fc2Wap3xjGgr8bvTJtAhDE_gYgRZFDUhKXJ9oxCAw",
+      "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKCgoKcGxhdGZvcm0KUE9TVAo4YWNmMDI2NWYxZTdmNWI4NTc1NjZjZGU4MGM4ZjM2NmVkZGQyYWZiZGMxN2MzOGJhNGY2YmJkZjhjN2M1MWI5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFRSURCQVVHQndnSkNnc01EUTRQRUE",
+      "signature": "-30lqCa6pCU20vcshiCGsum-Gf9bIPCECJI4TT1kirvSows4cFoZs0FP5a94a3zHH0lEKz8hjyV6tOXKjfPpAg",
       "expected": {
         "iss": "platform",
         "kind": "call",
@@ -455,7 +389,7 @@
       "reason": "body"
     },
     {
-      "name": "version 2: the caller app changed under the original signature",
+      "name": "the caller app changed under the original signature",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3RlcwptYW55Zm9sZAowMUpDVjRaM0E3UVdFUlRZWDVOOU0ySzhIQgphcHAKUE9TVApjNWUwZmE1NWU5MGFjOGNlOWM5NjYyMDc2OWY5MDg5Y2IyN2QzNTkxMDFhNjZiM2M5ZTcxNzdjY2VlOWM2ODEwCjYzOTM5NjU5MmNmOTRmZWY5MGExNDMyNTAxY2JjZGMzZGUzNDc4YTliOGM3MzhkMzYzYjAxNjU2MzE4NjI1OWYKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
       "signature": "89nT_6_SUELBsfowwyXHYRc3d0hFxtrdfx9BlI3-jOv7fjD53_lIp_G6eTBldZB6tf4NX9TqS2IK3m6pmxZ-BQ",
       "expected": {
@@ -471,7 +405,7 @@
       "reason": "signature"
     },
     {
-      "name": "version 2: the actor changed from app to a person under the original signature",
+      "name": "the actor changed from app to a person under the original signature",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCnBlcnNvbjo3NzNlNjQzYjQ1ZGQzZjY4NWYwZmQ3NDc2Nzk3MDY3MGI5YjI5NWQzNmUxNWQ5YjRjYWRlY2E0MDY5ZWUzYjhhClBPU1QKYzVlMGZhNTVlOTBhYzhjZTljOTY2MjA3NjlmOTA4OWNiMjdkMzU5MTAxYTY2YjNjOWU3MTc3Y2NlZTljNjgxMAo2MzkzOTY1OTJjZjk0ZmVmOTBhMTQzMjUwMWNiY2RjM2RlMzQ3OGE5YjhjNzM4ZDM2M2IwMTY1NjMxODYyNTlmCjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
       "signature": "89nT_6_SUELBsfowwyXHYRc3d0hFxtrdfx9BlI3-jOv7fjD53_lIp_G6eTBldZB6tf4NX9TqS2IK3m6pmxZ-BQ",
       "expected": {
@@ -487,7 +421,7 @@
       "reason": "signature"
     },
     {
-      "name": "version 2: the caller scope changed under the original signature",
+      "name": "the caller scope changed under the original signature",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcApQT1NUCmM1ZTBmYTU1ZTkwYWM4Y2U5Yzk2NjIwNzY5ZjkwODljYjI3ZDM1OTEwMWE2NmIzYzllNzE3N2NjZWU5YzY4MTAKNjM5Mzk2NTkyY2Y5NGZlZjkwYTE0MzI1MDFjYmNkYzNkZTM0NzhhOWI4YzczOGQzNjNiMDE2NTYzMTg2MjU5ZgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "89nT_6_SUELBsfowwyXHYRc3d0hFxtrdfx9BlI3-jOv7fjD53_lIp_G6eTBldZB6tf4NX9TqS2IK3m6pmxZ-BQ",
       "expected": {
@@ -503,7 +437,7 @@
       "reason": "signature"
     },
     {
-      "name": "version 2: eighteen lines under the version 1 tag, validly signed",
+      "name": "eighteen lines under the version 1 tag, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCmFwcApQT1NUCmM1ZTBmYTU1ZTkwYWM4Y2U5Yzk2NjIwNzY5ZjkwODljYjI3ZDM1OTEwMWE2NmIzYzllNzE3N2NjZWU5YzY4MTAKNjM5Mzk2NTkyY2Y5NGZlZjkwYTE0MzI1MDFjYmNkYzNkZTM0NzhhOWI4YzczOGQzNjNiMDE2NTYzMTg2MjU5ZgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "lEtGAIGIjEBN7tizxBxk8O79E3KgIDwPb4GJ8YMyqWiizcunFdlTCO-9XcaouXxxucdqMBZWjM0XYPBwnhc-Ag",
       "expected": {
@@ -519,7 +453,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: a route that names an actor, validly signed",
+      "name": "a route that names an actor, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCgoKYXBwCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "07bVZqoaqBhYFKw43i_JnPrZBaZ4agErTvYNoep_HV4nfQduGoebzbF75zaL92fJCmKrbGok-lOTXKRfjF3GAA",
       "expected": {
@@ -533,7 +467,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: a caller beside the platform actor, validly signed",
+      "name": "a caller beside the platform actor, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCnBsYXRmb3JtClBPU1QKYzVlMGZhNTVlOTBhYzhjZTljOTY2MjA3NjlmOTA4OWNiMjdkMzU5MTAxYTY2YjNjOWU3MTc3Y2NlZTljNjgxMAo2MzkzOTY1OTJjZjk0ZmVmOTBhMTQzMjUwMWNiY2RjM2RlMzQ3OGE5YjhjNzM4ZDM2M2IwMTY1NjMxODYyNTlmCjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
       "signature": "rQsgySViFYrrMtOF09m-tGbo4S1Ps9SUPgDw0lf90RqXESlIPnM5m4p-p13czx0UpGgkwMkV6aEjia1eyGGEBA",
       "expected": {
@@ -549,7 +483,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: a platform call that names a caller, validly signed",
+      "name": "a platform call that names a caller, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnBsYXRmb3JtCmNhbGwKT2ZjVDBLWkVKVDgKdG9kbwowMUpDVjRaMlpROFMyWTlWNkYwTTNLN1Q1QQowMUpDVjRaMzBCNU44UlhITVc2RDJFOUc0UAoKCnRvZG8KMDFKQ1Y0WjNBN1FXRVJUWVg1TjlNMks4SEIKcGxhdGZvcm0KUE9TVAo4YWNmMDI2NWYxZTdmNWI4NTc1NjZjZGU4MGM4ZjM2NmVkZGQyYWZiZGMxN2MzOGJhNGY2YmJkZjhjN2M1MWI5CjkzYTIzOTcxYTkxNGU1ZWFjYmYwYThkMjUxNTRjZGEzMDljM2MxYzcyZmJiOTkxNGQ0N2M2MGYzY2I2ODE1ODgKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFRSURCQVVHQndnSkNnc01EUTRQRUE",
       "signature": "YFIRA8QiaM9oNLIGWUL0rpEFQElpOP3aRNke5EDM97rU6tQZ5BtiaB4_HL5Db2nG-YvUWpCV6Vk3T_DB1NN2BQ",
       "expected": {
@@ -565,7 +499,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: a person actor in upper-case hex, validly signed",
+      "name": "a person actor in upper-case hex, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCnBlcnNvbjo3NzNFNjQzQjQ1REQzRjY4NUYwRkQ3NDc2Nzk3MDY3MEI5QjI5NUQzNkUxNUQ5QjRDQURFQ0E0MDY5RUUzQjhBClBPU1QKYzVlMGZhNTVlOTBhYzhjZTljOTY2MjA3NjlmOTA4OWNiMjdkMzU5MTAxYTY2YjNjOWU3MTc3Y2NlZTljNjgxMApkMDU2ZmRiMDUxZWQxMGIxNWEzN2Y2ZWU3YmUxNzZhMGE2NmYyMTQ4YjM0MWU5ODY5ZGFjNzJlZTgwNzUxM2M2CjE3MDAwMDAwMDAKMTcwMDAwMDA2MApBQUFBQUFBQUFBQUFBQUFBQUFBQUFB",
       "signature": "Ej6u0vXDL0W1K01cegegmvo0wgWzfImiMyLWFxWar5K-TfNNN95i8DK0ZThvXLx8gVB6NcSrgbqx0gjdfQ_ZCg",
       "expected": {
@@ -581,7 +515,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: a peer invocation with no actor, validly signed",
+      "name": "a peer invocation with no actor, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCgpQT1NUCmM1ZTBmYTU1ZTkwYWM4Y2U5Yzk2NjIwNzY5ZjkwODljYjI3ZDM1OTEwMWE2NmIzYzllNzE3N2NjZWU5YzY4MTAKNjM5Mzk2NTkyY2Y5NGZlZjkwYTE0MzI1MDFjYmNkYzNkZTM0NzhhOWI4YzczOGQzNjNiMDE2NTYzMTg2MjU5ZgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "xHynYKkQ_MmnIMTg4K_2FHDaB5TgWZe9bTDH8QrOMu5Fw5VwWbRs2uTU_VDqa6cmG4ZDxNCOw1jc-om9Nmv6DA",
       "expected": {
@@ -597,7 +531,7 @@
       "reason": "malformed"
     },
     {
-      "name": "version 2: the peer row at a connector call, validly signed",
+      "name": "the peer row at a connector call, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCmFwcApQT1NUCjEzYWFhNWI1ZjEzNDc5NzVlNTk4OTE0NzQ5OTZhYzJiYTQwN2EyNTVmMWMyMWM3YzhhNjg2ODMyZTgwNDFiMjgKNjM5Mzk2NTkyY2Y5NGZlZjkwYTE0MzI1MDFjYmNkYzNkZTM0NzhhOWI4YzczOGQzNjNiMDE2NTYzMTg2MjU5ZgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "Yp4CACrHF_rSuomH5yd62wU7cMdo2yTlSkFLw7A3Au4j-yPff2wi2304aJE3nxXlcPH5v5pD_ynUDSdvgWzQAA",
       "expected": {
@@ -613,7 +547,7 @@
       "reason": "caller"
     },
     {
-      "name": "version 2: the platform row at the peer invocation, validly signed",
+      "name": "the platform row at the peer invocation, validly signed",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCklmNHgzNkZVb21FCm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgp0b2RvCgoKcGxhdGZvcm0KUE9TVApjNWUwZmE1NWU5MGFjOGNlOWM5NjYyMDc2OWY5MDg5Y2IyN2QzNTkxMDFhNjZiM2M5ZTcxNzdjY2VlOWM2ODEwCjYzOTM5NjU5MmNmOTRmZWY5MGExNDMyNTAxY2JjZGMzZGUzNDc4YTliOGM3MzhkMzYzYjAxNjU2MzE4NjI1OWYKMTcwMDAwMDAwMAoxNzAwMDAwMDYwCkFBQUFBQUFBQUFBQUFBQUFBQUFBQUE",
       "signature": "lFcYPxRBnpk7-L5ec-rGq6PBZtCU3W1ew2Q0erFtOAF9NqSywyUGCklLT2d8mpFQuYqiTtS-x7MZlTehGv6OCA",
       "expected": {
@@ -629,7 +563,7 @@
       "reason": "caller"
     },
     {
-      "name": "version 2: signed by the platform's key while claiming to be the router",
+      "name": "signed by the platform's key while claiming to be the router",
       "header": "c3Vic3RyYXQtd2lyZS8yCnJvdXRlcgpjYWxsCk9mY1QwS1pFSlQ4Cm5vdGVzCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCgpub3Rlcwp0b2RvCjAxSkNWNFozQTdRV0VSVFlYNU45TTJLOEhCCmFwcApQT1NUCmM1ZTBmYTU1ZTkwYWM4Y2U5Yzk2NjIwNzY5ZjkwODljYjI3ZDM1OTEwMWE2NmIzYzllNzE3N2NjZWU5YzY4MTAKNjM5Mzk2NTkyY2Y5NGZlZjkwYTE0MzI1MDFjYmNkYzNkZTM0NzhhOWI4YzczOGQzNjNiMDE2NTYzMTg2MjU5ZgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
       "signature": "Dign2PFiBM07mNyawfnaY0ZTSHG1Ml3Yo8C2dyF5kBRCKMcdcml5o8BwCx-3RMiZIAB6if6btij1IhAaaLsnCg",
       "expected": {
@@ -643,6 +577,20 @@
       },
       "now": 1700000000,
       "reason": "kid"
+    },
+    {
+      "name": "a version 1 envelope, fifteen lines, validly signed",
+      "header": "c3Vic3RyYXQtd2lyZS8xCnJvdXRlcgpyb3V0ZQpJZjR4MzZGVW9tRQp0b2RvCjAxSkNWNFoyWlE4UzJZOVY2RjBNM0s3VDVBCjAxSkNWNFozMEI1TjhSWEhNVzZEMkU5RzRQCmFwcAp0b2RvCkdFVAphNzc4MjVkZDQyYjJlMDQ1ODQ4YjJjNTBhZWVjZGI5ZDgxMmUwY2MzZDlkNGM3NmFkMjE2ZWI2ODkzYThhNzQ5CgoxNzAwMDAwMDAwCjE3MDAwMDAwNjAKQUFBQUFBQUFBQUFBQUFBQUFBQUFBQQ",
+      "signature": "CecWCj8qPz_NpzJEazkEz5dwWOhYUoRoJlQwkCKQVupTaRu19w0cgvVqItlCRe1PG5yguw2zf2gytIihEORSAg",
+      "expected": {
+        "iss": "router",
+        "kind": "route",
+        "aud": "todo",
+        "method": "GET",
+        "target": "/api/lists?page=2"
+      },
+      "now": 1700000000,
+      "reason": "malformed"
     }
   ],
   "invalidKeyLists": [
