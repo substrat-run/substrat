@@ -184,6 +184,20 @@ const sameRepo = (a: string, b: string): boolean => a.toLowerCase() === b.toLowe
 export type GithubProject = Extract<ProjectRepositoryStatus, { state: 'github' }>;
 
 /**
+ * The `github` project pushes to `repo` can build, or why there is none. Its `branch` is the one
+ * branch whose pushes build: the project's, whatever branch the workflow or a consent names. The
+ * setup card reads this too, so what it promises is what the boundary does.
+ */
+export function buildableProject(
+  repo: string,
+  project: ProjectRepositoryStatus,
+): { project: GithubProject } | { skip: 'other-repository' | 'not-a-github-project' } {
+  if (project.state !== 'github') return { skip: 'not-a-github-project' };
+  if (!sameRepo(`${project.owner}/${project.repo}`, repo)) return { skip: 'other-repository' };
+  return { project };
+}
+
+/**
  * What any build started from a delivery for `repo` asks of the vertical, whichever event started
  * it: its consent, for the branch its project builds; the repo's link naming that repository; and
  * a `github` project for the same repository. Answers the project, or why not.
@@ -195,10 +209,9 @@ export function consentedProject(
   const { link, optIn, project } = target;
   if (!optIn || optIn.slug !== link.slug) return { skip: 'not-opted-in' };
   if (!sameRepo(repo, link.repo)) return { skip: 'other-repository' };
-  if (project.state !== 'github') return { skip: 'not-a-github-project' };
-  if (!sameRepo(`${project.owner}/${project.repo}`, repo)) return { skip: 'other-repository' };
-  if (optIn.branch !== project.branch) return { skip: 'other-branch' };
-  return { project };
+  const buildable = buildableProject(repo, project);
+  if ('project' in buildable && optIn.branch !== buildable.project.branch) return { skip: 'other-branch' };
+  return buildable;
 }
 
 /** The whole policy, pure: build this push, or why not. */
