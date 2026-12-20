@@ -108,7 +108,7 @@ import { transportFor, senderFor, teamInviteEmail } from './email.js';
 import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { acceptUnavailable, buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
-import { PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
+import { buildableProject, PushLedger, receivePushDelivery, type PushBuildOutcome, type PushDelivery } from './github-push-build.js';
 import { receiveCheckRerunDelivery, type CheckRerunOutcome } from './github-check-rerun.js';
 import { parsePullRequestWebhook, verifyGithubSignature, previewActionFor, prReachesWorkflow, resolvePreviewMode, previewCommentBody, previewReapedBody, previewRequestBody, previewRequestUrl, previewTag, buildPreviewTagPrefix, PREVIEW_COMMENT_MARKER, PREVIEW_LABEL, type PreviewMode } from './github-webhook.js';
 import { sealForGithub } from './github-seal.js';
@@ -7771,6 +7771,20 @@ async function githubInstallationForRepo(host: ReturnType<typeof hostFor>, tenan
 /** Where one-click setup commits the deploy workflow. */
 const DEPLOY_WORKFLOW_PATH = '.github/workflows/substrat-deploy.yml';
 
+/** What pushes to a linked repository can build: the app's project's branch, or why there is none. */
+type PushBuildsFrom = { branch: string; reason: null } | { branch: null; reason: 'no-project' | 'elsewhere' };
+
+/** Asks the plane which repository the linked app's project builds from, and judges it as a push is judged. */
+async function pushBuildsFrom(ctx: TeamContext, link: RepoLink): Promise<PushBuildsFrom> {
+  const plane = teamPlane(ctx);
+  const tenant = await plane.getTenant();
+  if (!tenant) throw new Error(`team ${link.tenantId} has no slug in the directory yet`);
+  const project = await plane.projectRepository(`${tenant.slug}/${link.slug}`);
+  const buildable = buildableProject(link.repo, project);
+  if ('project' in buildable) return { branch: buildable.project.branch, reason: null };
+  return { branch: null, reason: project.state === 'none' ? 'no-project' : 'elsewhere' };
+}
+
 /**
  * Whether this team linked a repo, and the preview mode Set up deployment would commit if the
  * person changes nothing — the setup card's toggle shows it: `resolvePreviewMode` over the
@@ -7782,17 +7796,26 @@ async function githubRepoLinkIn(ctx: TeamContext, { repo }: { repo: string }) {
   const previews = resolvePreviewMode({ stored: link?.previews });
   const pushBuilds = pushBuildsOn(ctx.c.env);
   // A repo this team has not linked has no setting to change yet, so nobody is asked who may.
-  if (!link) return { linked: false, slug: null, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false };
-  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  if (!link) return { linked: false, slug: null, previews, pushBuilds: null, pushBuildsOn: pushBuilds, canSetPushBuilds: false, pushBuildsFrom: { branch: null, reason: 'no-project' as const } };
+  const [role, from] = await Promise.all([
+    teamScope(ctx).then((scope) => scope.invoke<string | null>('dashboard/my-role', {})),
+    // The rest of the card does not need the plane, so one that cannot answer leaves only this unknown.
+    pushBuildsFrom(ctx, link).catch((e: unknown) => {
+      console.error(JSON.stringify({ event: 'dashboard.github-repo-link.project-unread', tenantId: ctx.node.tenantId, slug: link.slug, detail: e instanceof Error ? e.message : String(e) }));
+      return { branch: null, reason: 'unread' as const };
+    }),
+  ]);
   return {
     linked: true, slug: link.slug, previews, pushBuilds: link.pushBuilds ?? null,
-    pushBuildsOn: pushBuilds, canSetPushBuilds: mayChangeConsent(role),
+    pushBuildsOn: pushBuilds, canSetPushBuilds: mayChangeConsent(role), pushBuildsFrom: from,
   };
 }
 
 /**
  * Turn building on push on or off for a repo this team linked (D-66): the team owner's consent,
  * stored with the link. Judged by `changedConsent`; a refusal answers its status and sentence.
+ * A consent is taken only for the branch the app's project builds from, read at the change: any
+ * other would be stored and never build. Withdrawing one asks nothing of the project.
  */
 async function setGithubPushBuildsIn(
   ctx: TeamContext,
@@ -7809,6 +7832,16 @@ async function setGithubPushBuildsIn(
   } catch (e) {
     if (e instanceof ConsentRefused) throw new HTTPException(e.status, { message: e.message });
     throw e;
+  }
+  if (link && consent) {
+    const from = await pushBuildsFrom(ctx, link);
+    if (from.branch !== consent.branch) {
+      throw new HTTPException(409, {
+        message: from.branch === null
+          ? `Substrat does not build this app from ${link.repo}, so a push there would not start a build.`
+          : `Substrat builds this app from ${from.branch}, so a push to ${consent.branch} would not start a build.`,
+      });
+    }
   }
   // A link removed or handed to another team between the read and the write is not written.
   const stored = await repoLinkStub(ctx.c.env, body.repo).setPushBuilds(ctx.node.tenantId, consent);

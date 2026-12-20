@@ -1175,7 +1175,7 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
         if (!live) return;
         setLinked(l.linked);
         if (!previewsTouchedRef.current) setPreviews(l.previews);
-        setPushBuilds(l.linked ? { consent: l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds } : null);
+        setPushBuilds(l.linked ? { consent: l.pushBuilds, available: l.pushBuildsOn, canChange: l.canSetPushBuilds, from: l.pushBuildsFrom } : null);
       })
       // Unread, the server decides (stored mode, else what a first setup picks).
       .catch(() => {});
@@ -1203,7 +1203,6 @@ function RepoDeploy({ teamId, repo, onBack, onDone }: { teamId: string; repo: { 
     <PushBuildsSetting
       teamId={teamId}
       repo={repo.fullName}
-      branch={branch}
       state={pushBuilds}
       onChange={(consent) => setPushBuilds((s) => s && { ...s, consent })}
     />
