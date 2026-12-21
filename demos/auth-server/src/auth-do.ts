@@ -146,7 +146,9 @@ import { log, noteVersion } from './log.js';
 import { PAGE_PATH_HEADER, pageTemplateFor } from './page-template-data.js';
 import { indexHtml } from './assets.js';
 import { findClaim, nextClaimExpiry, pruneExpiredClaims, putClaim, releaseClaim, type ClaimAnswer, type ClaimedBucket, type ClaimOwner } from './partition-claims.js';
-import type { PartitionRpc } from './partition-rpc.js';
+import { durablePartitions, durablePeople, partitionName, type PartitionNamespace, type PartitionRpc } from './partition-rpc.js';
+import { partitionedAdapter } from './partitioned-adapter.js';
+import { PARTITIONS_ENTRY, partitionCount, PartitionSwitchRefused, switchOnPartitions } from './partition-switch.js';
 import { runPersonOp, type PersonOpName } from './person-ops.js';
 import type { Claim, QueryMethod } from './partition-route.js';
 import { PARTITION_STATEMENTS } from './partition-schema.js';
@@ -202,6 +204,9 @@ export interface AuthServerDoEnv {
   /** K-74 (#3695): the app's delivery broker, which the uploader supplies to a hosted issuer whose
    *  bundle registers one (`worker.ts`). Absent standalone, and the journal hands off nothing. */
   SUBSTRAT_DELIVERY_BROKER?: { idFromName(name: string): unknown; get(id: unknown): unknown };
+  /** K-71: a shared issuer's partitions (`AuthPartitionDO`), addressed only by an issuer whose
+   *  partition switch is on (`src/partition-switch.ts`). Absent on an entry that binds none. */
+  AUTH_PARTITION?: PartitionNamespace;
   [ISSUER_MAIL_BROKER_BINDING]?: IssuerMailBrokerCallsBinding;
   /** The app's name in its broker's (`brokerName`), as a kernel scope reads it. */
   SUBSTRAT_VERTICAL?: string;
@@ -268,6 +273,14 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         ...(pending ? { pending } : {}),
       });
       const created = await auth.api.signUpEmail({ body: { email, password, name: 'Administrator' } });
+      if (this.partitions()) {
+        // The person is in their partition, so their seat is set there, and the marker after it.
+        if (!(await this.people().ofUser(created.user.id, 'makeAdministrator', created.user.id))) {
+          throw new Error('Choose an unused administrator address.');
+        }
+        this.ctx.storage.sql.exec("INSERT OR IGNORE INTO config (key, value) VALUES ('admin_initialized', '1')");
+        return;
+      }
       this.ctx.storage.transactionSync(() => {
         const sql = this.ctx.storage.sql;
         const updated = sql.exec("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ? RETURNING id", created.user.id);
@@ -291,7 +304,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return buildAuth({
       // The worker routes the grant here (`routes.ts` → `/__token-exchange`), so discovery says so.
       servesTokenExchange: true,
-      database: drizzleAdapter(db, { provider: 'sqlite', schema }),
+      database: this.database(drizzleAdapter(db, { provider: 'sqlite', schema })),
       secret: this.authSecret,
       baseURL,
       // Both the canonical origin and the actual request origin are trusted, so local
@@ -375,8 +388,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // here because a DO's writes commit one by one outside `transactionSync`.
       ...(cfg.requireEmail ?? true ? {
         requireEmail: {
+          // Joining two accounts is not built across partitions: refused there, as an app in use is.
           merge: (placeholderId: string, otherId: string) =>
-            this.ctx.storage.transactionSync(() => mergeAccounts(this.ctx.storage.sql, placeholderId, otherId, Date.now())),
+            this.partitions()
+              ? { refused: 'Ask an administrator to join these accounts.' }
+              : this.ctx.storage.transactionSync(() => mergeAccounts(this.ctx.storage.sql, placeholderId, otherId, Date.now())),
         },
       } : {}),
     };
@@ -389,12 +405,33 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * connection test alike.
    */
   /**
-   * Where this issuer's people are (K-71): its own SQLite. A shared issuer switched onto its
-   * partitions reaches them in its partition objects instead; until that switch, every issuer
-   * is one object.
+   * Where this issuer's people are (K-71): its own SQLite, or, once its partition switch is on
+   * (`src/partition-switch.ts`), its partition objects. The switch is off for every issuer until
+   * the platform turns it on for a new one.
    */
   private people(): People {
+    const on = this.partitions();
+    if (on) return durablePeople(on.ns, this.ctx.id.toString(), on.count);
     return localPeople(this.ctx.storage.sql, (fn) => this.ctx.storage.transactionSync(fn), this.#personLocks);
+  }
+
+  /**
+   * Where this issuer's people are, when its partition switch is on (K-71, `src/partition-switch.ts`):
+   * the namespace and the count. Its partitions are named by this object's own id, so no two issuers
+   * share one. A switch on with no binding to reach them is an error, never a quiet fall back to
+   * this object's SQLite, where none of its people are.
+   */
+  private partitions(): { ns: PartitionNamespace; count: number } | undefined {
+    const count = partitionCount(this.ctx.storage.sql);
+    if (count === undefined) return undefined;
+    if (!this.env.AUTH_PARTITION) throw new Error('this issuer\u2019s people are in partitions, and this entry binds none');
+    return { ns: this.env.AUTH_PARTITION, count };
+  }
+
+  /** Better Auth's database: this object's own, or, with the switch on, its partitions in front of it. */
+  private database(own: ReturnType<typeof drizzleAdapter>): ReturnType<typeof drizzleAdapter> {
+    const on = this.partitions();
+    return on ? partitionedAdapter(durablePartitions(on.ns, this.ctx.id.toString(), on.count, own)) : own;
   }
 
   /** Its people's locks, while they are in this object (`src/person-locks.ts`). */
@@ -897,6 +934,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         return 'Installer confirmation required.';
       }
       if (!this.needsSetup()) return 'Administrator setup is already complete.';
+      // Before the administrator is created, since a person in this object would refuse it.
+      const switched = this.switchPartitions(entries);
+      if (typeof switched === 'string') return switched;
       try {
         const values = Object.fromEntries(entries.map(({ key, value }) => [key, value]));
         await this.seedAdmin(values.ADMIN_EMAIL, values.ADMIN_PASSWORD, values);
@@ -909,7 +949,28 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return result;
   }
 
+  /**
+   * Turn this issuer's partition switch on, when the delivery carries `substrat:partitions` (K-71,
+   * `src/partition-switch.ts`): its refusal, or `undefined`. Again on a switch already on at that
+   * count, it does nothing.
+   */
+  private switchPartitions(entries: ConfigEntry[]): string | undefined {
+    const entry = entries.findLast((e) => e.key === PARTITIONS_ENTRY);
+    if (entry === undefined) return undefined;
+    if (!this.env.AUTH_PARTITION) return 'This entry binds no partitions.';
+    try {
+      if (switchOnPartitions(this.ctx.storage.sql, entry.value)) log.info('partition switch on', { count: Number(entry.value) });
+      return undefined;
+    } catch (error) {
+      if (error instanceof PartitionSwitchRefused) return error.message;
+      throw error;
+    }
+  }
+
   private async applyConfig(entries: ConfigEntry[]): Promise<{ socialRelayRefused: SocialRelayRefusal | null }> {
+    // First, and on its own: the rest of the delivery is applied to people wherever this leaves them.
+    const switchRefused = this.switchPartitions(entries);
+    if (switchRefused !== undefined) throw new Error(switchRefused);
     // `substrat:resources:<scope>` is not config but the platform's registration of a
     // vertical's MCP endpoint (#1619, `resources.ts`). It becomes rows in `oauth_resource`,
     // which is the registry the plugin reads, and is NOT also kept as a `cfg:` row: one
@@ -941,7 +1002,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         !isPlacesEntry(e.key) &&
         !isDelegationsEntry(e.key) &&
         !isSocialRelayEntry(e.key) &&
-        !isClientRedirectsEntry(e.key),
+        !isClientRedirectsEntry(e.key) &&
+        e.key !== PARTITIONS_ENTRY,
     );
     // ONE transaction for the whole delivery. DO SQLite commits each `exec` on its own
     // unless it is wrapped, so a statement that fails halfway through a multi-host
@@ -1128,6 +1190,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * route in front is the gate, the auditor, and the default masker.
    */
   async exportDump(): Promise<ScopeDumpTable[]> {
+    // This object's SQLite holds none of a partitioned issuer's people: a dump of it alone would
+    // read as complete and rebuild an issuer with nobody in it. Exporting the partitions is not built.
+    if (this.partitions()) throw new Error('export is not built for an issuer whose people are in partitions');
     return exportDump(this.ctx.storage.sql);
   }
 
@@ -1140,6 +1205,17 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * mints a fresh signing secret for a schema no directory row points at.
    */
   async destroyStorage(): Promise<void> {
+    // A partitioned issuer's people go first, in every partition: if one fails, this object still
+    // knows where they are, and the reap is run again.
+    const on = this.partitions();
+    if (on) {
+      const issuer = this.ctx.id.toString();
+      await Promise.all(
+        Array.from({ length: on.count }, (_, index) =>
+          (on.ns.get(on.ns.idFromName(partitionName(issuer, on.count, index))) as PartitionRpc).destroyStorage(),
+        ),
+      );
+    }
     await this.ctx.storage.deleteAll();
   }
 
@@ -1422,8 +1498,8 @@ export type { AuthServerStub, SessionSubject, InstanceMeta } from './do-contract
  * when nothing here will expire. Unlike the issuer object's, this prune has no switch: a
  * partitioned issuer is itself the switch, and K-71 asks every partition to prune.
  *
- * Nothing addresses a partition yet: the issuer still keeps everyone in its own object. Running
- * an issuer on its partitions is a later step, behind a switch.
+ * Only an issuer whose partition switch is on addresses its partitions (`src/partition-switch.ts`);
+ * every other issuer keeps everyone in its own object.
  */
 
 /** The queries that can leave a row that expires, and so arm the prune. */
@@ -1552,6 +1628,11 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
 
   async lockAcquire(personId: string): Promise<string> {
     return this.#locks.acquire(personId);
+  }
+
+  /** Wipe this partition, with its issuer's (`AuthServerDO.destroyStorage`). */
+  async destroyStorage(): Promise<void> {
+    await this.ctx.storage.deleteAll();
   }
 
   async lockRelease(personId: string, token: string): Promise<void> {
