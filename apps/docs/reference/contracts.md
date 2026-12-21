@@ -321,6 +321,9 @@ contracts it was made for, and `peerSwitch` cuts a peer off. See
 - `appDependencies` (`dependencies.ts`) — package.json `substrat.dependencies`, one entry per other
   app. A push folds each entry into `calls`, and into `people` when the entry says so
   (`foldDependencies`). Both spellings stay valid, at most `PEER_CALLS_MAX` apps in all.
+  An entry may also name the contracts it uses with that app, such as `"uses": ["@todo/lists@1"]`.
+  Each must be one the app's model uses, and belongs to one entry, or the push is refused
+  (`dependencyUseProblems`). It admits nothing: the tenant's binding of the contract does.
 - `people.ts` — the person contract (K-63), `@substrat/identity.person@1`: `personResolveInput` →
   `personResolveOutput` (an id, a status and role keys, never a name or an address) and the optional
   `personProfileInput` → `personProfileOutput`. `peopleDeclaration` names the app asked and how long
