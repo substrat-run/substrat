@@ -25,7 +25,7 @@ public repo without them.
 "the SDL adopter — a whole vertical modelled as SDL and re-emitted, 55 tables, arriving
 mid-life" carries every fact that makes the evidence worth citing. Link the issue number
 if the thread has more. For fixtures and test slugs, use a demo name that already exists
-(`todo`, `meridian`, `ticket0`) or an obvious placeholder (`acme`, `tenant-a`).
+(`todo`, `ticket0`, `manyfold`) or an obvious placeholder (`acme`, `tenant-a`).
 
 `docs/briefs/model-package-adoption.md` is the reference for how an adopter-derived
 document reads once the name is out of it.
@@ -103,7 +103,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0 |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
-| `demos/*` | Nine directories: the eight demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
+| `demos/*` | The demo verticals — `todo`, `ticket0`, `manyfold`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
 | `apps/router` | The environment-wide router — hostname → (tenant, scope, surface), then dispatch | private |
 | `apps/control-plane` | The control plane, and the worker that serves the console | private |
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
@@ -378,7 +378,7 @@ package changes nothing: leave a demo's version to the hand bump. A new demo is 
   dashboard, builder, vertical-egress, docs — chosen over `deploy` so `pnpm cf:deploy` never
   collides with pnpm's built-in `deploy` command. A **vertical** does not: it reaches
   production through `substrat push`, which is the whole point of the dispatch namespace.
-  Meridian, manyfold and ticket0 are pushed.
+  Manyfold and ticket0 are pushed.
 
 ## Writing tests: lean and fast
 
@@ -809,14 +809,14 @@ every export of an entry as an entrypoint, so one exported constant stops `wrang
 accepts the bundle and no suite runs a module as an entry. It imports each bundled entry inside workerd and
 reads what every export is. Declare a value another module needs outside the entry
 (`apps/control-plane/src/constants.ts`), #3495),
-`lint:worker-startup` (`tools/worker-startup.mjs`: the dashboard's, the control plane's, the router's and meridian's bundles, as
+`lint:worker-startup` (`tools/worker-startup.mjs`: the dashboard's, the control plane's and the router's bundles, as
 `wrangler deploy` and `substrat push` build them, imported in Node, and the heap each module scope
 leaves allocated held to a budget. Cloudflare refuses a Worker whose startup takes too much CPU
 (validation 10021), nothing else runs a bundle that way, and CPU time is not steady enough in CI to
 gate on, so the heap stands in for it: building schemas is most of a startup, and the collector's
-share grows with what they allocate. Release 0.262's uploads of the dashboard and meridian were refused
-at 84 and 77 MB, and the control plane's TEST deploy after it at 96 MB; zod 4.6 brought them to 36, 47
-and 44 MB. A worker grown near the limit joins its `WORKERS` table),
+share grows with what they allocate. Release 0.262's uploads of the dashboard and the (since removed)
+meridian demo were refused at 84 and 77 MB, and the control plane's TEST deploy after it at 96 MB; zod
+4.6 brought them to 36, 47 and 44 MB. A worker grown near the limit joins its `WORKERS` table),
 `lint:publish-manifests` (`tools/publish-manifests.mjs`: the package.json each public package
 SHIPS — read out of the tarball `pnpm pack` writes, not the source file, because `pnpm publish`
 rewrites `workspace:` and `catalog:` at pack time — names no specifier npm cannot resolve, only
@@ -865,8 +865,8 @@ refuses "no sweeper" — only wiring that would still leave schedules unrun: an 
 `@substrat-run/vertical-host` too old to register the host the supplied sweeper runs. It
 shares `sweeperOffence` with `substrat push`'s own check. Loads the same `MODULES` `lint:permissions` does, rather than grepping declared
 text, because a composed ENGINE can contribute a schedule the vertical's own source never
-names — meridian's only schedule is `engine-absence`'s `absence/expire-stale`, reached
-only by being in its `MODULES` array, and a text rule would call it clean. Needs the build,
+names — `engine-absence`'s `absence/expire-stale` reaches a vertical composing it only by
+being in its `MODULES` array, and a text rule would call that vertical clean. Needs the build,
 same reason `lint:permissions` does; the scaffold template is materialized through
 `tools/template-sync.mjs` first, since it is not a workspace member. This gate does not
 prove a schedule actually fires in production — only that the wiring a hosted deploy

@@ -111,8 +111,8 @@ in place before enabling traffic.
 ### Build a regional deployment
 
 A celld fleet has one active worker. Build all required `AppFacet` modules,
-including versions still referenced during rollout. For auth-server and
-Meridian, run `node scripts/build-region-apps.mjs` after the workspace build.
+including versions still referenced during rollout. For auth-server, run
+`node scripts/build-region-apps.mjs` after the workspace build.
 Place a plan like this in `.celld/plan.json` relative to `apps/router`.
 
 ```json
@@ -164,10 +164,13 @@ the database. A switch during a call returns 503 so the caller can retry.
 
 ### Auth-server and Meridian releases
 
+The Meridian demo is removed from the repo, so `scripts/build-region-apps.mjs`
+builds auth-server only and no demo has a region build yet. The router's
+`meridian` handling below stays until any regional install of it is retired.
+
 From `apps/router`, run `node scripts/build-region-apps.mjs` after the workspace
-build. Publish the contents of `.celld/releases/auth-server.txt` and
-`.celld/releases/meridian.txt` as release KV values using the corresponding app
-slugs and a fresh release ID. Only the region issuer build selects Better Auth's
+build. Publish the contents of `.celld/releases/auth-server.txt` as a release KV
+value using the app slug and a fresh release ID. Only the region issuer build selects Better Auth's
 portable scrypt implementation (#4648).
 
 Each installed issuer runs the existing auth-server routes with its own
@@ -194,9 +197,8 @@ remains disabled and neither facet receives the region platform secret.
 For a local check, run `node scripts/build-region-apps.mjs --smoke`, then
 `pnpm exec celld dev .celld/smoke`. In another terminal run
 `curl -fsS -X POST http://127.0.0.1:9876/smoke`. This separate test entry loads
-both bundles into disposable local KV, sets up and signs in to one issuer,
-checks that a second team still needs setup, and checks Meridian's refusal
-when sign-in is unconfigured. Never deploy the smoke entry.
+the issuer bundle into disposable local KV, sets up and signs in to one issuer,
+and checks that a second team still needs setup. Never deploy the smoke entry.
 
 ## Adding a vertical
 

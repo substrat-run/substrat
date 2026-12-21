@@ -316,7 +316,6 @@ export function guideSidebar() {
       items: [
         { text: 'What is an app?', link: '/verticals/' },
         { text: 'Handlebar (bike workshop)', link: '/verticals/handlebar' },
-        { text: 'Meridian (HR)', link: '/verticals/meridian' },
         { text: 'Manyfold (headless CMS)', link: '/verticals/manyfold' },
         { text: 'Todo (shared lists)', link: '/verticals/todo' },
         { text: 'ticket0 (support desk)', link: '/verticals/ticket0' },

@@ -25,11 +25,11 @@
  *
  * A vertical's OWN manifest is not the whole story: an engine composed into it can
  * declare schedules of its own, and the vertical's source never mentions them by name.
- * `demos/meridian` is the worked example — `grep schedules demos/meridian/src` finds
- * nothing, because the one schedule meridian ships (`absence/expire-stale`) is declared
- * on `engines/absence/src/index.ts`'s manifest and reaches meridian only by being in its
- * `MODULES` array (`src/provision.ts`). A text rule that reads only the vertical's own
- * files would call meridian clean. So this loads the SAME `MODULES` the running host
+ * The meridian demo (since removed) was the worked example — `grep schedules` over its
+ * source found nothing, because its one schedule (`absence/expire-stale`) is declared on
+ * `engines/absence/src/index.ts`'s manifest and reached it only by being in its `MODULES`
+ * array (`src/provision.ts`). A text rule that reads only the vertical's own files would
+ * call such a vertical clean. So this loads the SAME `MODULES` the running host
  * registers — the way `tools/permission-diff.mts` already does for the permission
  * checkpoint — and walks every module's `manifest.schedules`, composed or not.
  *
@@ -67,7 +67,7 @@
  *      `tools/invocation-log.mjs`'s import of boundary-lint: run `pnpm build` first.
  *   2. The vertical's DEPLOY CONFIG binds a Durable Object class under one of those
  *      exported names — read from whichever vocabulary the vertical uses: a committed
- *      `wrangler.jsonc`'s `durable_objects.bindings[].class_name` (meridian, manyfold,
+ *      `wrangler.jsonc`'s `durable_objects.bindings[].class_name` (manyfold,
  *      auth-server), or `package.json`'s `substrat.runtimeNeeds.stores[].class` (ticket0,
  *      the template) — `substrat push` derives the deploy config from the latter, so
  *      there is no wrangler.jsonc to read for a `runtimeNeeds` vertical at all. An export
