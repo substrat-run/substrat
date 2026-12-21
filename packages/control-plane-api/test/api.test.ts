@@ -5169,6 +5169,9 @@ describe('control-plane API — vertical registry', () => {
       schedules: [{ operation: 'fsm/sweep', cadence: { everyMinutes: 60 }, permissions: [], moduleId: 'fsm' }],
       outbound: ['api.example.com'],
       calls: ['acme/crm'],
+      // D-89: a version that offers nothing implies no delegation, and uses nothing as the person.
+      offerDelegations: [],
+      personUses: [],
     });
 
     // EMPTY: the modules declare no events. `[]`, never null — the card renders, and its
@@ -5186,6 +5189,9 @@ describe('control-plane API — vertical registry', () => {
       schedules: [],
       outbound: [],
       calls: [],
+      // D-89: a version that offers nothing implies no delegation, and uses nothing as the person.
+      offerDelegations: [],
+      personUses: [],
     });
 
     // TRUNCATED: a surface cut at the cap is a sample, and the flag is what stops the
@@ -5246,6 +5252,35 @@ describe('control-plane API — vertical registry', () => {
     const refused = await json('/verticals/fsm/versions', 'POST', version(ulid(), { manifestJson: manifest(undefined, [declared]) }));
     expect(refused.status).toBe(400);
     expect(await refused.text()).toContain("delegations 'todo': module declaration is absent from registry");
+  });
+
+  // D-89 (row 14 step 3-2): the dashboard grants an offer's keys to a bound install whose running version
+  // uses the contract as the person, so `/flow` serves both halves off the registry.
+  it("serves the delegations a version's offers imply and the contracts it uses as the person (D-89)", async () => {
+    const id = ulid();
+    const manifestJson = JSON.stringify({
+      version: 'flow',
+      entry: 'index.js',
+      compatibilityDate: '2026-07-01',
+      registry: {
+        permissions: [{ key: 'fsm:job-create', description: 'Open a job', declaredBy: ['fsm'] }],
+        roles: [],
+        entityGrants: [],
+        offers: [{ contract: '@acme/jobs@1', operations: [], permissions: ['fsm:job-create'], declaredBy: ['fsm'] }],
+        uses: [
+          { contract: '@acme/people@1', as: 'person', personalData: false },
+          { contract: '@acme/feed@1', as: 'app', personalData: true },
+        ],
+      },
+      modules: [{ id: 'fsm', permissions: [{ key: 'fsm:job-create', description: 'Open a job' }] }],
+      digests: { manifest: 'm', permission: 'p', migration: 'g' },
+    });
+    const res = await json('/verticals/fsm/versions', 'POST', version(id, { manifestJson }));
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    expect(await (await get(`/verticals/fsm/versions/${id}/flow`)).json()).toMatchObject({
+      offerDelegations: [{ contract: '@acme/jobs@1', permissions: ['fsm:job-create'], channels: ['peer'] }],
+      personUses: ['@acme/people@1'],
+    });
   });
 
   it('returns a null registry for a version that retained no manifest (pre-#286)', async () => {
