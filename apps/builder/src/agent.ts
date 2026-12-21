@@ -104,6 +104,7 @@ import { ensureRepository, saveBuildSnapshot, snapshotRepositoryName } from './b
 import { HeldBuilderAnswers, HeldSignIns, reasonOf } from './tenant-sign-in.js';
 import { placeContext, type StudioPlace } from './scope-studio.js';
 import { studioPlaneClient } from './teams.js';
+import { buildsScopeFacets, studioDeclaresSupervisedScopes } from './scope-facets-switch.js';
 import { chatStatus, chatStorageKeys, compareUrl, newChat, openChanges, titleFrom, withChats, withoutChat, type ChatEntry } from './chats.js';
 
 const REPO = '/workspace';
@@ -130,6 +131,12 @@ interface Env extends ProviderSecrets, StudioAccessEnv {
 	 * anyway, and an older one would deploy it with no loader.
 	 */
 	SCOPE_FACETS?: string;
+	/**
+	 * `on`, beside `SCOPE_FACETS`, makes the studio declare a new app's scopes supervised
+	 * (`scope-facets-switch.ts`). Unset, or anything else, leaves a new app's scopes as objects. Its own
+	 * switch so production can build a pilot's supervised release without changing every new app.
+	 */
+	STUDIO_SUPERVISED_SCOPES?: string;
 	/** The studio's own kernel scope (#646) — usage metering lives here. */
 	SCOPE: DurableObjectNamespace;
 }
@@ -669,7 +676,7 @@ export class BuilderAgent extends DurableObject<Env> {
 					slug,
 					request: { ...request, snapshot: undefined, revision },
 					// #3466: the builder's switch, read here, since the build container gets no env of the agent's.
-					...(this.env.SCOPE_FACETS === 'on' ? { scopeFacets: true } : {}),
+					...(buildsScopeFacets(this.env) ? { scopeFacets: true } : {}),
 				};
 				await sb.writeFile('/build/request.json', JSON.stringify(input));
 				// #2956: what the project asked of its own checks, read before any of its code runs.
@@ -1193,8 +1200,8 @@ export class BuilderAgent extends DurableObject<Env> {
 						message: label,
 						gates: standaloneGates(entry.directory),
 						onGateResult: (result) => emit({ type: 'check', result }),
-						// #3466: where this builder may build a supervised release, a new app's scopes start in facets.
-						...(this.env.SCOPE_FACETS === 'on'
+						// #3466: where the studio's default is on (and the builder may build one), a new app's scopes start in facets.
+						...(studioDeclaresSupervisedScopes(this.env)
 							? { entry: { supervisedScopes: true, slug: entry.slug.slice(entry.slug.lastIndexOf('/') + 1) } }
 							: {}),
 					});
