@@ -144,7 +144,14 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
 
     const fresh = freshObject();
     await reading(fresh, bucket);
-    const out = await fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [] });
+    // Samples the object holds would be replaced, so a restore without force refuses them as it does any held row.
+    await runInDurableObject(fresh, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-03', 7, ?)`, scopeId, tenantId, NOW);
+    });
+    await expect(() => fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [] })).rejects.toThrow(
+      /holds rows \(_substrat_scope_storage\)/,
+    );
+    const out = await fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [], force: true });
     expect(out).toMatchObject({ rows: { _substrat_scope_storage: 1 } });
     await runInDurableObject(fresh, (_i, state) => {
       expect(state.storage.sql.exec('SELECT day, bytes FROM _substrat_scope_storage WHERE scope_id = ?', scopeId).toArray()).toEqual([{ day: '2026-01-02', bytes: 42 }]);

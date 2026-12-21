@@ -160,11 +160,12 @@ export function loadTenantExport(
   const count = (table: string): number => Number(sql.exec(`SELECT COUNT(*) AS n FROM "${table}"`).one().n);
   if (count('directory_mirror_owed') > 0) refuse('this object still owes the directory writes it made first');
   const tables = exportedTables(sql).filter((t) => placed.has(t) && !OBJECT_OWN.has(t));
+  // A table an older export still carries is replaced too, so the force guard counts it as well.
+  const formerly = [...FORMERLY_EXPORTED].filter((t) => placed.has(t) && body.tables.some((b) => b.name === t && b.rows.length > 0));
   if (!options.force) {
-    const held = tables.find((t) => count(t) > 0);
+    const held = [...tables, ...formerly].find((t) => count(t) > 0);
     if (held) refuse(`this object holds rows (${held}): force to replace everything in it`);
   }
-  const formerly = [...FORMERLY_EXPORTED].filter((t) => placed.has(t) && body.tables.some((b) => b.name === t && b.rows.length > 0));
   const here = new Set([...tables, ...formerly, CROSSINGS]);
   // Parents may load after children; the references are checked when the transaction commits.
   sql.exec('PRAGMA defer_foreign_keys = ON');
