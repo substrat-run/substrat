@@ -52,6 +52,12 @@ await host.close();
 | `scopeStores` | none | the runners that answer [scope stores](#scope-stores). Omitted, every store call is refused |
 | `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
 | `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
+| `intentCaps` | unset | `'broker'` lets a scope's pending-intent cap give way while its intents are its broker's (a broker given and the scope's mode `live`), as the hosted `SUBSTRAT_INTENT_CAPS=broker` does. Unset, the cap refuses as it always did |
+| `ownRoles` | off | K-82: every door that writes a scope role at a scope whose roles are its own also records a `membership.roles-changed` event and a row in the scope's own admin log, and a removal raises the person's removal fence. Off, nothing is recorded |
+| `secretBoxCanary` | off | whether every seal first proves `secretBox` holds the directory's key, against a canary kept in the directory, and how a directory with none is seeded. Ignored without a `secretBox` |
+| `personProfiles` | none | where `ctx.personProfile` reads the platform's copy of a person, for an app that takes its people from another. Omitted, every read answers null, as it should for an app that owns its people |
+| `readSignals` · `readSignalLimits` | off | signals for reads (`GET /api/reads` as a socket): a commit that changed a watched read's tables tells its page. The notes are this process's, so a host run as several processes leaves it off and its pages poll |
+| `containerPasses` · `passRecords` | none · off | where the passes of a job placed in a container run (`localContainerPasses(...)` runs each in this process), and whether each pass leaves a record, read back with `jobPasses`. Omitted, a container-placed job runs through the handler `registerJob` gave it |
 
 More exist for tests and unusual deployments. Three have defaults of their own; the rest are off
 unless given:
@@ -114,8 +120,10 @@ provisioned as), hostnames, apps and their versions and channels, an app's named
 serves from once it has one of its own), peer bindings, orgs, roles, entitlements, identity pools
 and links, connections and their sealed secrets, subject keys, impersonation sessions
 (`_substrat_impersonations`), the support grants a tenant gives an app's developers to read its
-traces (`_substrat_support_grants`), and the admin, access and ops-failure logs, with the keys the
-admin log's archive is sealed under per owner.
+traces (`_substrat_support_grants`), the admin, access and ops-failure logs, with the keys the
+admin log's archive is sealed under per owner, the daily meter readings (the scheduled pass's
+snapshot and, beside it, each tenant's own reading on its first wake of a day) and the storage
+gauge's samples, which the [directory lake](/reference/kernel) can capture before they are pruned.
 
 ## The host surface
 
@@ -126,11 +134,11 @@ Beyond `getScope`, the host implements the admin-side contract the platform driv
 - **copies** — `snapshotScope`, `importScope`, `restoreScope`, `deleteSnapshot`
   ([snapshots & test copies](/concepts/snapshots))
 - **stores** — `provisionTenantStore`, `openTenantStore`, `provisionBlobStore`
-- **delivery** — `registerExecutor`, `drainDue`, `executorDeadLetters`
+- **delivery** — `registerExecutor`, `drainDue`, `executorOwed`, `executorDeadLetters`
 - **connectors** — `registerConnector`, `dispatchConnector`, `getConnectorScope`,
   `getConnectorAttachments`
 - **schedules** — `registeredSchedules`, `runDueSchedules`, `getSystemScope`
-- **resumable runs** — `registerJob`, `startJobRun`, `runDueJobs`, `jobRuns`
+- **resumable runs** — `registerJob`, `startJobRun`, `runDueJobs`, `jobRuns`, `jobPasses`
 - **platform intents** — `listPlatformRequests`, `listPlatformRequestHistory`,
   `settlePlatformRequest`
 - **attachments** — `attachments`

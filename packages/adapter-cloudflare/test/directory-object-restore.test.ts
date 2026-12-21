@@ -124,6 +124,40 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     expect(await restore(await edited('1004', withColumn(null)))()).toMatchObject({ rows: { tenants: 1 } });
   });
 
+  // K-69 step 6: the storage gauge's samples became lake data sets, which no new export carries (D-78). An
+  // export written before that holds them, and it still restores whole.
+  it('loads the storage samples an export from before they left for the lake still holds', async () => {
+    const { tenantId, scopeId, bucket, source, key } = await aTenantExported();
+    const sample = await runInDurableObject(source, (_i, state) => {
+      const sql = state.storage.sql;
+      sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-02', 42, ?)`, scopeId, tenantId, NOW);
+      const row = sql.exec(`SELECT * FROM _substrat_scope_storage WHERE scope_id = ?`, scopeId).toArray()[0]!;
+      return { columns: Object.keys(row), values: Object.values(row) };
+    });
+    const body = JSON.parse(await new Response((await bucket.get(key))!.pipeThrough(new DecompressionStream('gzip'))).text()) as {
+      tables: { name: string; columns: string[]; rows: unknown[][] }[];
+    };
+    expect(body.tables.map((t) => t.name)).not.toContain('_substrat_scope_storage');
+    body.tables.push({ name: '_substrat_scope_storage', columns: sample.columns, rows: [sample.values] });
+    const older = key.replace(/\d+\.json/, '2001.json');
+    bucket.bodies.set(older, await new Response(new Blob([JSON.stringify(body)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+
+    const fresh = freshObject();
+    await reading(fresh, bucket);
+    // Samples the object holds would be replaced, so a restore without force refuses them as it does any held row.
+    await runInDurableObject(fresh, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-03', 7, ?)`, scopeId, tenantId, NOW);
+    });
+    await expect(() => fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [] })).rejects.toThrow(
+      /holds rows \(_substrat_scope_storage\)/,
+    );
+    const out = await fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [], force: true });
+    expect(out).toMatchObject({ rows: { _substrat_scope_storage: 1 } });
+    await runInDurableObject(fresh, (_i, state) => {
+      expect(state.storage.sql.exec('SELECT day, bytes FROM _substrat_scope_storage WHERE scope_id = ?', scopeId).toArray()).toEqual([{ day: '2026-01-02', bytes: 42 }]);
+    });
+  });
+
   it('the directory audits a restore before it acts, and refuses the registry, an unknown tenant and one cut over, also with force', async () => {
     const { tenantId, bucket, source, key } = await aTenantExported();
     // The test namespace is untyped; the class it is bound to is the directory.

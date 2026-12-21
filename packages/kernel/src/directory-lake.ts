@@ -9,9 +9,9 @@ import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive, verifyAdminArchive, type Adm
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
  * docs/rfc/tenant-scale.md §12), as statements both adapters run against their directory.
  *
- * The directory keeps nine data sets that grow with tenants times time: the admin log, the staff
- * access log, ops failures, sweep runs, model and build usage, and the request, cost and meter
- * days. Each is shipped to the lake the way a scope ships its events: a row is written into an
+ * The directory keeps twelve data sets that grow with tenants times time: the admin log, the staff
+ * access log, ops failures, sweep runs, model and build usage, the request, cost and meter days, and
+ * the storage gauge's three kinds of day sample. Each is shipped to the lake the way a scope ships its events: a row is written into an
  * outbox in the SAME transaction as the row it records, and a drain ships the outbox in batches
  * and deletes what the sink confirmed. Nothing here prunes a source row. What is shipped stays in
  * the directory exactly as long as it did before; pruning to a window is a later, separate switch.
@@ -102,6 +102,22 @@ export const DIRECTORY_LAKE_DATASETS = {
   meter_days: {
     table: '_substrat_meter_days', key: ['day', 'tenant_id'], at: 'day', tenant: 'tenant_id', scope: null,
     kind: 'status', actor: null, updates: true, notShipped: [],
+  },
+  // The storage gauge's day samples (#1524, #2212, #2501), upserted when a day is read again. Shipped
+  // so a tenant's alarm may prune its own past retention only once the lake holds them (owner decision
+  // 2026-12-21, `pruneTenantScopeStorageRows`). No history reader reads them from the lake, so the
+  // window prune refuses them (`DIRECTORY_LAKE_HISTORY_READ`).
+  scope_storage: {
+    table: '_substrat_scope_storage', key: ['scope_id', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: null, actor: null, updates: true, notShipped: [],
+  },
+  scope_store_storage: {
+    table: '_substrat_scope_store_storage', key: ['scope_id', 'binding', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: 'binding', actor: null, updates: true, notShipped: [],
+  },
+  scope_attachment_storage: {
+    table: '_substrat_scope_attachment_storage', key: ['scope_id', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: null, actor: null, updates: true, notShipped: [],
   },
 } as const satisfies Record<string, DirectoryLakeDatasetSpec>;
 
@@ -580,15 +596,27 @@ export function readDirectoryLakeBackfill(
  * the walk the mark vouches for has no gap, and refused for a data set not capturing (a row
  * written after the walk passed it would then reach no outbox). `done` records `backfilledAt`.
  * Returns the state after the call; writes nothing when the page was already recorded.
+ *
+ * `since` names the capture the page was read against (`DirectoryLakeCaptureState.since`), and a page
+ * read against another is refused, as the admin archive's walk is (`advanceDirectoryLakeArchiveBackfill`).
+ * Capture switched off and on again while a page was being shipped resets the mark to rowid 0, so the
+ * old page's `after` matches the new walk and would otherwise finish it, leaving the rows written while
+ * capture was off in no outbox and in no backfill, and a prune that trusts the mark free to delete them.
+ * Omitted, nothing is compared, as before.
  */
 export function advanceDirectoryLakeBackfill(
   sql: RedactionSql,
   dataset: DirectoryLakeDataset,
-  page: { after: number; next: number | null; done: boolean },
+  page: { after: number; next: number | null; done: boolean; since?: string },
   now: string,
 ): { state: DirectoryLakeCaptureState; changed: boolean } {
   const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
   if (!held) throw new Error(`directory lake: ${dataset} is not capturing, so a backfill of it vouches for nothing`);
+  if (page.since !== undefined && page.since !== held.since) {
+    throw new Error(
+      `directory lake: the page was read against the ${dataset} capture begun ${page.since}, and the capture now is the one begun ${held.since}; read the page again`,
+    );
+  }
   const changed = advanceMark(sql, '_substrat_directory_capture', dataset, dataset, held, page, now);
   return { state: changed ? readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)! : held, changed };
 }

@@ -472,9 +472,13 @@ export const INDEX_VALUE_EXPORTS = [
   'STALE_SCOPES_DDL',
   'STALE_SCOPES_LIMIT_DEFAULT',
   'STALE_SCOPES_LIMIT_MAX',
+  // K-69 step 6: the batch a tenant's alarm prunes with, the pass's own.
+  'STORAGE_GAUGE_PRUNE_BATCH',
   'STORAGE_GAUGE_RETENTION_MONTHS',
   // #2915: the most history rows one read returns — a caller at the cap knows its read was clipped.
   'STORAGE_HISTORY_LIMIT_MAX',
+  // K-69 (owner 2026-12-21, step 6): the storage samples a tenant's alarm prunes once the lake holds them.
+  'STORAGE_SAMPLE_DATASETS',
   // K-70: a store driver's attestations and good rollouts, records both adapters' directories carry.
   'STORE_DRIVER_DEPLOY_RECORDS_DDL',
   'STORE_DRIVER_RELEASES_DDL',
@@ -1345,6 +1349,8 @@ export const INDEX_VALUE_EXPORTS = [
   'pruneMeterDayRows',
   'pruneRequestDayRows',
   'pruneScopeStorageRows',
+  // K-69 step 6: one tenant's storage samples past retention, after its meter reading and the lake's copy; both adapters run it.
+  'pruneTenantScopeStorageRows',
   'publishedMigrationDigest',
   // #3540: when a scope's purges are next due, read from its trashed rows; both adapters arm and run by it.
   'purgeDueAt',

@@ -284,6 +284,7 @@ import type {
   MeterDayTakeResult,
   WokenMeterDayResult,
 } from './meter-days.js';
+import type { TenantStoragePruneResult } from './storage-prune-on-wake.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
 import type { EnvironmentSettingWrite } from './app-environments.js';
@@ -5726,6 +5727,13 @@ export interface HostAdmin {
    */
   compareMeterDays?(actor: PlatformActorId, window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
   /**
+   * K-69's storage prune (owner decision 2026-12-21): one tenant's storage samples past retention, at
+   * most `limit`, deleted on its due-work object's wake, only once the day's meter reading is committed
+   * and the lake holds the samples (`pruneTenantScopeStorageRows`). Refused, it deletes nothing and says
+   * why. Not audited, like `pruneScopeStorage`, which stays as the net.
+   */
+  pruneTenantScopeStorage?(actor: PlatformActorId, input: { tenantId: TenantId; at: string; limit: number }): Promise<TenantStoragePruneResult>;
+  /**
    * The daily stale-scopes report (#3313): record one attempt at the report of the UTC day of
    * `input.at`. Without an error it takes the report, in one directory transaction, unless the day
    * already has one: the findings `staleScopeFindingsAt` makes, each kept with when it was first and
@@ -6123,7 +6131,7 @@ export interface HostAdmin {
   advanceDirectoryLakeBackfill?(
     actor: PlatformActorId,
     dataset: DirectoryLakeDataset,
-    page: { after: number; next: number | null; done: boolean },
+    page: { after: number; next: number | null; done: boolean; since?: string },
   ): Promise<DirectoryLakeCaptureState>;
 
   /**

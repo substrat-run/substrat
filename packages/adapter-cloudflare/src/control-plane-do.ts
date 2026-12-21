@@ -77,6 +77,7 @@ import {
   pruneMeterDayRows,
   recordWokenMeterDayRows,
   compareMeterDayRows,
+  pruneTenantScopeStorageRows,
   recordMeterDayRows,
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
@@ -110,6 +111,7 @@ import {
   type MeterDayTakeInput,
   type MeterDayTakeResult,
   type WokenMeterDayResult,
+  type TenantStoragePruneResult,
   type MeterDayComparisonReading,
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
@@ -8700,6 +8702,14 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() => recordWokenMeterDayRows(doRedactionSql(this.sql), input));
   }
 
+  // K-69 (owner decision 2026-12-21): one tenant's storage samples past retention, from its alarm, once
+  // its reading of the day is committed and the lake holds them. A cut-over tenant's are its object's
+  // first, where nothing is captured, so they stay the pass's.
+  pruneTenantScopeStorage(input: { tenantId: TenantId; at: string; limit: number }): TenantStoragePruneResult {
+    if (this.storageCutOver(input.tenantId)) return { pruned: 0, refused: 'cut-over' };
+    return this.ctx.storage.transactionSync(() => pruneTenantScopeStorageRows(doRedactionSql(this.sql), input));
+  }
+
   compareMeterDays(window: { since: string; until: string }): MeterDayComparisonReading {
     return compareMeterDayRows(doRedactionSql(this.sql), window);
   }
@@ -9927,7 +9937,7 @@ export class ControlPlaneDO extends DurableObject {
 
   advanceDirectoryLakeBackfill(
     dataset: DirectoryLakeDataset,
-    page: { after: number; next: number | null; done: boolean },
+    page: { after: number; next: number | null; done: boolean; since?: string },
     audit: AdminEntryInput,
   ): DirectoryLakeCaptureState {
     let result!: ReturnType<typeof advanceDirectoryLakeBackfill>;

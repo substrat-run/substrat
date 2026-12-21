@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { platformActorId, tenantId, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { DIRECTORY_LAKE_DATASET_NAMES, ulid, type DirectoryLakeRow, type ScopeHost } from '@substrat-run/kernel';
 
 /** K-70: what the directory-outbox suite needs of an adapter. */
@@ -184,6 +184,50 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(reads).toContainEqual({ dataset: 'admin_log', until: cut, after: 0, limit: 500 });
         expect(reads).toContainEqual({ dataset: 'admin_log', until: cut, after: found!.seq! - 1, limit: 1, whole: true });
       } finally {
+        await cleanup();
+      }
+    });
+
+    // K-69 step 6 (owner decision 2026-12-21): a tenant's alarm prunes its own storage samples past
+    // retention only after its meter reading of the day is committed and once the lake holds them.
+    it('prunes a tenant\'s storage samples on its wake only after its reading of the day, and once the lake holds them', async () => {
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      const datasets = ['scope_storage', 'scope_store_storage', 'scope_attachment_storage'] as const;
+      try {
+        const [t, other] = [await newTenant(host, staff), await newTenant(host, staff)];
+        const old = new Date();
+        old.setUTCMonth(old.getUTCMonth() - 14);
+        for (const tenant of [t, other]) {
+          const s = scopeId.parse(ulid());
+          await host.provisionScope(staff, { tenantId: tenant, scopeId: s });
+          await host.admin.activateScope(staff, tenant, s);
+          await host.admin.recordScopeStorage!(staff, [{
+            tenantId: tenant, scopeId: s, bytes: 1, readAt: old.toISOString(), stores: [{ binding: 'GRAPH', bytes: 2 }], attachments: 3,
+          }]);
+        }
+        const samples = async (tenant: TenantId) => (await host.admin.listScopeStorage!(staff, { tenantId: tenant, since: '2000-01-01' })).length;
+        const now = new Date().toISOString();
+        const prune = () => host.admin.pruneTenantScopeStorage!(staff, { tenantId: t, at: now, limit: 500 });
+
+        expect(await prune()).toEqual({ pruned: 0, refused: 'not-metered' });
+        await host.admin.recordWokenMeterDay!(staff, { tenantId: t, at: now });
+        expect(await prune()).toEqual({ pruned: 0, refused: 'not-capturing', dataset: 'scope_storage' });
+        await host.admin.setDirectoryLakeCapture!(staff, [...datasets]);
+        expect(await prune()).toEqual({ pruned: 0, refused: 'not-backfilled', dataset: 'scope_storage' });
+        for (const state of await host.admin.directoryLakeCapture!(staff)) {
+          await host.admin.advanceDirectoryLakeBackfill!(staff, state.dataset, { after: 0, next: state.backfillUntil, done: true });
+        }
+        expect(await samples(t)).toBe(1);
+        // Its rows in all three tables, and only its own.
+        const done = await prune();
+        expect(done.refused).toBeNull();
+        expect(done.pruned).toBeGreaterThanOrEqual(3);
+        expect(await prune()).toEqual({ pruned: 0, refused: null });
+        expect(await samples(t)).toBe(0);
+        expect(await samples(other)).toBe(1);
+      } finally {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
         await cleanup();
       }
     });

@@ -800,6 +800,7 @@ import {
   type StaleScopeTakeResult,
   type MeterDayTakeResult,
   type WokenMeterDayResult,
+  type TenantStoragePruneResult,
   type MeterDayComparisonReading,
   verticalOwnerNow,
 } from '@substrat-run/kernel';
@@ -1498,6 +1499,7 @@ export interface ControlPlaneStub {
   /** #2501: the daily meter snapshot — kernel `meter-days.ts`, run inside the directory DO. */
   recordMeterDay(input: MeterDayTakeInput): Promise<MeterDayTakeResult>;
   recordWokenMeterDay(input: { tenantId: TenantId; at: string }): Promise<WokenMeterDayResult>;
+  pruneTenantScopeStorage(input: { tenantId: TenantId; at: string; limit: number }): Promise<TenantStoragePruneResult>;
   compareMeterDays(window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
   listMeterDays(filter?: MeterDayFilter): Promise<MeterDay[]>;
   listMeterDayTakes(filter?: MeterDayTakeFilter): Promise<MeterDayTake[]>;
@@ -1728,7 +1730,7 @@ export interface ControlPlaneStub {
   ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntry): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): Promise<DirectoryLakeBackfillPage>;
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number, options?: DirectoryLakeCensusReadOptions): Promise<DirectoryLakeCensusPage>;
-  advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
+  advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean; since?: string }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   advanceDirectoryLakeArchiveBackfill(page: DirectoryLakeArchivePage, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
   pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[]; cursor?: number }, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
@@ -14109,6 +14111,8 @@ export class CloudflareScopeHost implements ScopeHost {
       pruneMeterDays: async (_actor, limit: number, retentionMonths: number | null) =>
         this.cp.pruneMeterDays(assertRowLimit('limit', limit), retentionMonths),
       recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) => this.cp.recordWokenMeterDay(input),
+      pruneTenantScopeStorage: async (_actor, input: { tenantId: TenantId; at: string; limit: number }) =>
+        this.cp.pruneTenantScopeStorage({ ...input, limit: assertRowLimit('limit', input.limit) }),
       compareMeterDays: async (actor, window: { since: string; until: string }) => {
         const reading = await this.cp.compareMeterDays(window);
         await this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);

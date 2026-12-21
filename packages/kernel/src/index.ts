@@ -1892,6 +1892,7 @@ export {
   ATTACHMENT_BYTES_SQL,
   SCOPE_STORAGE_DDL,
   STORAGE_GAUGE_RETENTION_MONTHS,
+  STORAGE_GAUGE_PRUNE_BATCH,
   forgetScopeStorage,
   listScopeAttachmentStorageRows,
   retireScopeStorage,
@@ -2240,3 +2241,9 @@ export {
 } from './pipelines-sink.js';
 export { deploymentPage, type DeploymentPage, type DeploymentSnapshot } from './deployment-page.js';
 export { versionSummary } from './version-summary.js';
+export {
+  STORAGE_SAMPLE_DATASETS,
+  pruneTenantScopeStorageRows,
+  type TenantStoragePruneRefusal,
+  type TenantStoragePruneResult,
+} from './storage-prune-on-wake.js';
