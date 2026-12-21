@@ -12,7 +12,7 @@
  * Every figure is a decimal string computed with the contracts helpers, never a float.
  */
 import { z } from 'zod';
-import { costAttribution, costQuantity, utcDay, type CostDimension } from './control-plane.js';
+import { costAttribution, costDimension, costQuantity, utcDay, type CostDimension } from './control-plane.js';
 import { instant, tenantId } from './ids.js';
 import { billedDimension, markupPercentFor, priceOf, usageKind, type BilledDimension, type MarkupRow, type UsageKind } from './markup.js';
 import { CONTAINER_INSTANCES } from './job-run.js';
@@ -114,6 +114,9 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   span_bytes: null,
   // A count of scripts, billed per month (`wfpScriptFeeOf`), not a usage quantity.
   dispatch_scripts: null,
+  // The namespace's script count: Cloudflare bills it and no tenant is charged for it yet, so it is
+  // cost the platform carries (`UNBILLED_LIST_RATES`), not a line any price or allowance reads.
+  wfp_script_days: null,
 };
 
 /** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
@@ -128,6 +131,31 @@ export const WFP_SCRIPT_USD_PER_MONTH = '0.02';
  */
 export function wfpScriptFeeOf(scripts: number, day: string): string {
   return mulDivDecimal(String(Math.max(0, scripts - WFP_SCRIPTS_INCLUDED)), WFP_SCRIPT_USD_PER_MONTH, daysInMonth(day));
+}
+
+
+/**
+ * A rollup dimension no tenant is billed on but Cloudflare charges the account for, with its list
+ * rate: how the staff reading shows "cost we do not charge for" (`unbilled`). Dated like the other
+ * list rates. `usd` is per `per` units a MONTH, charged per day over the month's days, as storage is.
+ * The account's first 1,000 scripts are free, an allowance this per-script cost does not subtract.
+ */
+export const UNBILLED_LIST_RATES: readonly { effectiveFrom: string; rates: Readonly<Partial<Record<CostDimension, { usd: string; per: number; unit: string }>>> }[] = [
+  { effectiveFrom: '2000-01-01', rates: { wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
+];
+
+/** A cost dimension's list cost where no tenant is billed on it, USD; null when it has none or no rate is in force. */
+export function unbilledListCostOf(dimension: CostDimension, quantity: string, day: string): string | null {
+  let rate: { usd: string; per: number } | undefined;
+  let from = '';
+  for (const entry of UNBILLED_LIST_RATES) {
+    const r = entry.rates[dimension];
+    if (r && entry.effectiveFrom <= day && entry.effectiveFrom >= from) {
+      rate = r;
+      from = entry.effectiveFrom;
+    }
+  }
+  return rate ? mulDivDecimal(quantity, rate.usd, BigInt(rate.per) * BigInt(daysInMonth(day))) : null;
 }
 
 /** A rollup quantity in its billed unit: CPU µs become ms; every other unit is kept. */
@@ -443,6 +471,18 @@ export const staffPlatformCosts = z.object({
   }),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
+  /**
+   * Cost Cloudflare charges the account that no tenant is billed on (`UNBILLED_LIST_RATES`): the
+   * dispatch namespace's scripts. List price, per dimension and per tenant (null: no tenant), the
+   * reading's answer to "what do we pay and not charge". Absent from a plane from before the line.
+   */
+  unbilled: z
+    .object({
+      costUsd: usd,
+      byDimension: z.array(z.object({ dimension: costDimension, costUsd: usd })),
+      tenants: z.array(z.object({ tenantId: tenantId.nullable(), costUsd: usd })),
+    })
+    .optional(),
 });
 export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
 
