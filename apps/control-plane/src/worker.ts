@@ -286,6 +286,7 @@ import {
   mintTenantToken,
   SERVICE_TOKEN_HEADER,
   scopeBuilderTokenAuth,
+  buildTokenAuth,
   type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
@@ -8141,6 +8142,8 @@ export default {
           ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
             ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
             : []),
+          // D-66: the credential a push to a connected repository starts its one build with.
+          ...(env.TENANT_TOKEN_SECRET ? [buildTokenAuth(env.TENANT_TOKEN_SECRET)] : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves

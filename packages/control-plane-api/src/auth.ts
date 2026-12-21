@@ -171,6 +171,11 @@ export interface BuilderIdentity {
    */
   scope?: ScopeBuilderBound;
   /**
+   * D-66: set for the credential that starts one platform build (`build-token.ts`): it reaches only
+   * the route that accepts one, and only for this app and commit. Absent for everybody else.
+   */
+  build?: BuildBound;
+  /**
    * #4599: the person behind a builder's sign-in session, set only by a reader that has one (a CLI
    * login, a browser session); a push token is no person and carries none. `id` is their account at
    * the platform's issuer, which the identity directory maps to their principal in each tenant;
@@ -184,6 +189,18 @@ export interface BuilderIdentity {
 export interface BuilderPerson {
   id: string;
   verifiedEmail?: string;
+}
+
+/** D-66: the one build a build credential may start. */
+export interface BuildBound {
+  /** The app's registry slug, the tenant's prefix included. */
+  vertical: string;
+  /** The commit, whole. */
+  revision: string;
+  /** The version label it releases as, so the credential publishes one version at most. */
+  version: string;
+  /** The id the build is accepted under, so the credential starts one build however often it is used. */
+  buildId: string;
 }
 
 /** D-94: the scope a scope builder is bound to, and the login the app let build there. */
@@ -265,7 +282,7 @@ export type TenantServiceAuth = (
  */
 export type Principal =
   | { kind: 'staff'; actor: PlatformActorId }
-  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound; person?: BuilderPerson }
+  | { kind: 'builder'; actor: PlatformActorId; tenantId: TenantId; tenantSlug: string; scope?: ScopeBuilderBound; build?: BuildBound; person?: BuilderPerson }
   // No `tenantSlug`: the only thing that reads one is the builder's bare-slug
   // prefixing (#417), and a tenant principal resolves a slug through the
   // `x-substrat-tenant` header instead — which the plane pins to this same tenant.
