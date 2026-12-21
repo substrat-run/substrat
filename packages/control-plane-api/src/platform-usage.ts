@@ -420,14 +420,12 @@ function seriesOf(all: readonly PricedLine[], inputs: PlatformUsageInputs, reads
   };
   // One row per day, dimension and tenant: the rollup keeps one per script and attribution.
   const folded = new Map<string, NonNullable<StaffPlatformCosts['series']>['unbilled'][number]>();
-  for (const t of inputs.costs.totals) {
-    if (!reads.has(t.day) || COST_DIMENSION_BILLED[t.dimension] !== null) continue;
-    const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
-    if (cost === null || compareDecimal(cost, '0') <= 0) continue;
-    const key = JSON.stringify([t.day, t.dimension, t.tenantId]);
+  for (const l of unbilledLinesOf(inputs, reads)) {
+    if (compareDecimal(l.costUsd, '0') <= 0) continue;
+    const key = JSON.stringify([l.day, l.dimension, l.tenantId]);
     const held = folded.get(key);
-    if (held) held.costUsd = addDecimal(held.costUsd, cost);
-    else folded.set(key, { day: t.day, dimension: t.dimension, tenantId: t.tenantId as TenantId | null, costUsd: cost });
+    if (held) held.costUsd = addDecimal(held.costUsd, l.costUsd);
+    else folded.set(key, { day: l.day, dimension: l.dimension, tenantId: l.tenantId as TenantId | null, costUsd: l.costUsd });
   }
   const unbilled = [...folded.values()];
   return {
@@ -449,10 +447,27 @@ function seriesOf(all: readonly PricedLine[], inputs: PlatformUsageInputs, reads
 function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['unbilled']> {
   const byDimension = new Map<CostDimension, string>();
   const byTenant = new Map<string | null, string>();
-  const book = (dimension: CostDimension, tenant: string | null, cost: string) => {
-    byDimension.set(dimension, addDecimal(byDimension.get(dimension) ?? '0', cost));
-    byTenant.set(tenant, addDecimal(byTenant.get(tenant) ?? '0', cost));
+  for (const l of unbilledLinesOf(inputs, reads)) {
+    byDimension.set(l.dimension, addDecimal(byDimension.get(l.dimension) ?? '0', l.costUsd));
+    byTenant.set(l.tenantId, addDecimal(byTenant.get(l.tenantId) ?? '0', l.costUsd));
+  }
+  const byCost = (a: { costUsd: string }, b: { costUsd: string }) => Number(b.costUsd) - Number(a.costUsd);
+  return {
+    costUsd: sum([...byDimension.values()]),
+    byDimension: [...byDimension].map(([dimension, costUsd]) => ({ dimension, costUsd })).sort(byCost),
+    tenants: [...byTenant].map(([tenantId, costUsd]) => ({ tenantId: tenantId as TenantId | null, costUsd })).sort(byCost),
   };
+}
+
+/**
+ * The list cost of every dimension no tenant is billed on, per day and tenant: what both the totals and the
+ * per-day series read, so they always agree. Cloudflare's own script list is priced only on a day read before
+ * the catalog was counted. The script fee is charged beyond the plan's included scripts: the day's fee is
+ * worked out once on the count over the plan and shared over the holders by what they hold, the last holder
+ * taking the rounding, so the shares add up to the day's fee however the holdings are grouped.
+ */
+function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] {
+  const out: { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] = [];
   const catalog = catalogCountByDay(inputs, reads);
   const catalogRows = new Map<string, { tenantId: string | null; quantity: string }[]>();
   for (const t of inputs.costs.totals) {
@@ -461,14 +476,10 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
       catalogRows.set(t.day, [...(catalogRows.get(t.day) ?? []), { tenantId: t.tenantId, quantity: t.quantity }]);
       continue;
     }
-    // Cloudflare's own list is priced only on a day read before the catalog was counted.
     if (t.dimension === 'wfp_script_days' && catalog.has(t.day)) continue;
     const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
-    if (cost !== null) book(t.dimension, t.tenantId, cost);
+    if (cost !== null) out.push({ day: t.day, dimension: t.dimension, tenantId: t.tenantId, costUsd: cost });
   }
-  // The script fee is charged beyond the plan's included scripts: the day's fee is worked out once on the
-  // count over the plan and shared over the holders by what they hold, the last holder taking the
-  // rounding, so the shares always add up to the day's fee however the holdings are grouped.
   for (const [day, rows] of catalogRows) {
     const count = catalog.get(day) ?? 0;
     const total = unbilledListCostOf('wfp_catalog_script_days', String(Math.max(0, count - WFP_SCRIPTS_INCLUDED)), day);
@@ -477,15 +488,10 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
     rows.forEach((r, i) => {
       const share = i === rows.length - 1 ? addDecimal(total, `-${given}`) : mulDivDecimal(total, r.quantity, count);
       given = addDecimal(given, share);
-      book('wfp_catalog_script_days', r.tenantId, share);
+      out.push({ day, dimension: 'wfp_catalog_script_days', tenantId: r.tenantId, costUsd: share });
     });
   }
-  const byCost = (a: { costUsd: string }, b: { costUsd: string }) => Number(b.costUsd) - Number(a.costUsd);
-  return {
-    costUsd: sum([...byDimension.values()]),
-    byDimension: [...byDimension].map(([dimension, costUsd]) => ({ dimension, costUsd })).sort(byCost),
-    tenants: [...byTenant].map(([tenantId, costUsd]) => ({ tenantId: tenantId as TenantId | null, costUsd })).sort(byCost),
-  };
+  return out;
 }
 
 /** Each read day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. */

@@ -194,7 +194,7 @@ describe('/meters/platform-costs (#3316)', () => {
       expect(total(rows, 'costUsd')).toBeCloseTo(11.02, 6);
       expect(total(rows, 'priceUsd')).toBeCloseTo(10, 6);
     }
-    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_script_days', tenantId: null, costUsd: expect.any(String) }]);
+    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_catalog_script_days', tenantId: null, costUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
   });
