@@ -217,6 +217,9 @@ const ULID_SUFFIX = /^(.+)-([0-9a-hjkmnp-tv-z]{26})$/;
 export const CONTAINER_SCRIPT_PREFIX = 'container:';
 /** A container row's `objectClass`; its `objectId` is the container instance. */
 export const CONTAINER_OBJECT_CLASS = 'Container';
+
+/** The pseudo script a day's count of dispatch-namespace scripts is kept under (`wfp_script_days`), by stem and kind. */
+export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -370,6 +373,38 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     add(row, 'container_memory_gib_s', c.allocatedMemory / GIB);
     add(row, 'container_disk_gb_s', c.allocatedDisk / GB);
     add(row, 'container_egress_bytes', c.txBytes);
+  }
+
+  // Dispatch-namespace scripts (`wfp_script_days`): one count per (stem, kind), not one row per
+  // script, since a namespace holds thousands of per-version and preview scripts that differ by a
+  // ULID alone. The stem and the kind sit in the row's script (`script-count:<stem>:<kind>`), which
+  // is also what keeps the two kinds on separate keys; who owns it is the stem's own, as for CPU.
+  const stems = new Map<string, { info: ScriptInfo; stem: string; count: number }>();
+  for (const { script } of usage.scripts ?? []) {
+    const info = scriptInfoOf(script, dir);
+    const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
+    const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
+    const held = stems.get(key);
+    if (held) held.count += 1;
+    else stems.set(key, { info, stem, count: 1 });
+  }
+  for (const { info, stem, count } of stems.values()) {
+    add(
+      {
+        script: `${WFP_SCRIPT_COUNT_PREFIX}${stem}:${info.kind}`,
+        scopeId: null,
+        objectClass: null,
+        objectId: null,
+        attribution: info.attribution,
+        tenantId: info.tenantId as TenantId | null,
+        vertical: info.vertical,
+        kind: info.kind,
+        versionId: null,
+        previewTag: null,
+      },
+      'wfp_script_days',
+      count,
+    );
   }
 
   // Observability volume (#3358): a script's log lines and spans. A line on a vertical's script is

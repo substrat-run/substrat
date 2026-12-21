@@ -2699,6 +2699,11 @@ export const costQuantity = z.string().regex(/^\d+(\.\d{1,6})?$/);
  *   Cloudflare's per-GB observability ingestion is measured in: the uncompressed event with the
  *   attributes Cloudflare adds). From the telemetry query, which keeps 7 days
  *   (`OBSERVABILITY_RETENTION_DAYS`); sampling-weighted, as that API's counts and sums are.
+ * - `wfp_script_days`: scripts held in the Workers for Platforms dispatch namespace on the day, one
+ *   per script (Cloudflare bills $0.02 a script-month over the first 1,000, as the day's average
+ *   count). Not an analytics dataset: the namespace's script list, read when the day is, so a script
+ *   made and removed between two reads is never counted. Measured and attributed, NOT billed to a
+ *   tenant (`COST_DIMENSION_BILLED`): it appears as cost the platform carries (`unbilled`).
  */
 export const costDimension = z.enum([
   'worker_cpu_us',
@@ -2715,6 +2720,7 @@ export const costDimension = z.enum([
   'log_bytes',
   'span_events',
   'span_bytes',
+  'wfp_script_days',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -2859,6 +2865,12 @@ export const cloudflareUsageDay = z.object({
    * container usage (`CONTAINER_USAGE_RETENTION_DAYS`): a day without it says nothing of containers.
    */
   containers: z.array(cloudflareContainerUsage).optional(),
+  /**
+   * The Workers for Platforms dispatch namespace's script names on the day: one entry per script,
+   * from the namespace's own list at read time (`wfp_script_days`). Absent for a day read before the
+   * list was, and for a backfilled day: a day without it says nothing of script count.
+   */
+  scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * #3358: Workers Logs lines (`logs`) and traces' spans (`spans`) per script, from the telemetry
    * query, with the tenant and scope a line named (null for a span, and for a line that named

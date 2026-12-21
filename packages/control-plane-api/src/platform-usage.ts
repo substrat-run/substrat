@@ -28,13 +28,16 @@ import {
   mulDivDecimal,
   platformQuantityOf,
   priceCostRows,
+  unbilledListCostOf,
   type CostAttribution,
+  type CostDimension,
   type MarkupRow,
   type PlatformPrices,
   type PlatformQuantities,
   type PlatformUsageDimension,
   type PlatformUsageState,
   type RequestRollupDay,
+  type TenantId,
   type staffPlatformCosts,
   type tenantPlatformUsage,
   type UsageKind,
@@ -377,5 +380,28 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
       days: [...groupBy(residual, (l) => l.day)].map(([day, of]) => ({ day, costUsd: sum(of.map((l) => l.costUsd)), ...residualSplit(of) })).sort((a, b) => a.day.localeCompare(b.day)),
     },
     truncated: inputs.requests.truncated || inputs.storage.truncated,
+    unbilled: unbilledOf(inputs, reads),
+  };
+}
+
+/**
+ * What Cloudflare charges the account on dimensions no tenant is billed on (`UNBILLED_LIST_RATES`),
+ * per dimension and per tenant on the days the rollup has read. List price, no markup: nothing here is charged.
+ */
+function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['unbilled']> {
+  const byDimension = new Map<CostDimension, string>();
+  const byTenant = new Map<string | null, string>();
+  for (const t of inputs.costs.totals) {
+    if (!reads.has(t.day) || COST_DIMENSION_BILLED[t.dimension] !== null) continue;
+    const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
+    if (cost === null) continue;
+    byDimension.set(t.dimension, addDecimal(byDimension.get(t.dimension) ?? '0', cost));
+    byTenant.set(t.tenantId, addDecimal(byTenant.get(t.tenantId) ?? '0', cost));
+  }
+  const byCost = (a: { costUsd: string }, b: { costUsd: string }) => Number(b.costUsd) - Number(a.costUsd);
+  return {
+    costUsd: sum([...byDimension.values()]),
+    byDimension: [...byDimension].map(([dimension, costUsd]) => ({ dimension, costUsd })).sort(byCost),
+    tenants: [...byTenant].map(([tenantId, costUsd]) => ({ tenantId: tenantId as TenantId | null, costUsd })).sort(byCost),
   };
 }

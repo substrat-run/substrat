@@ -2974,7 +2974,7 @@ export function servingCeilingOptionsFor(
  * `OBSERVABILITY_VOLUME_ROLLUP=on` it reads observability volume too.
  */
 export function cloudflareCostsFor(
-  env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_ID' | 'CLOUDFLARE_COST_ROLLUP' | 'OBSERVABILITY_VOLUME_ROLLUP'>,
+  env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_ID' | 'CLOUDFLARE_COST_ROLLUP' | 'OBSERVABILITY_VOLUME_ROLLUP' | 'DISPATCH_NAMESPACE'>,
 ): CostRollupSweepOptions | undefined {
   if (env.CLOUDFLARE_COST_ROLLUP !== 'on' || !env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return {
@@ -2982,6 +2982,8 @@ export function cloudflareCostsFor(
       accountId: env.CF_ACCOUNT_ID,
       apiToken: env.CF_API_TOKEN,
       observabilityVolume: env.OBSERVABILITY_VOLUME_ROLLUP === 'on',
+      // The platform's own namespace, counted for the scripts Cloudflare bills; none when unset.
+      ...(env.DISPATCH_NAMESPACE?.trim() ? { dispatchNamespace: env.DISPATCH_NAMESPACE.trim() } : {}),
     }),
   };
 }

@@ -69,6 +69,9 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
     },
   });
 
+/** The dispatch namespace's script list, in pages of the size asked, by cursor. */
+const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
+
 function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
@@ -76,6 +79,15 @@ function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => 
       const ask = JSON.parse(String(init?.body)) as TelemetryAsk;
       calls.push(`telemetry:${ask.parameters.datasets[0]}`);
       return opts.telemetry ? opts.telemetry(ask) : telemetryAnswer([]);
+    }
+    if (url.includes('/workers/dispatch/namespaces/')) {
+      const u = new URL(url);
+      const from = Number(u.searchParams.get('cursor') ?? 0);
+      const size = Number(u.searchParams.get('per_page'));
+      calls.push(`scripts@${from}`);
+      const page = SCRIPT_NAMES.slice(from, from + size);
+      const next = from + size < SCRIPT_NAMES.length ? String(from + size) : undefined;
+      return Response.json({ result: page.map((id) => ({ id })), result_info: next ? { cursor: next } : {} });
     }
     if (url.includes('/durable_objects/namespaces')) {
       calls.push('namespaces');
@@ -121,6 +133,18 @@ describe('the cost rollup reader', () => {
       'durableObjectsPeriodicGroups>b',
     ]);
     expect(cf.calls.filter((c) => c === 'namespaces')).toHaveLength(1);
+  });
+
+  it('counts the dispatch namespace\'s scripts on a day still current, and asks nowhere else (wfp_script_days)', async () => {
+    const cf = cloudflare();
+    const read = createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW, dispatchNamespace: 'ns-d' });
+    expect((await read('2026-11-20')).scripts?.map((s) => s.script)).toEqual(SCRIPT_NAMES);
+    // A day older than the count is current for: no scripts, since today's list says nothing of it.
+    expect((await read('2026-11-10')).scripts).toBeUndefined();
+    const without = cloudflare();
+    const none = await createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: without.fetch, now: NOW })('2026-11-20');
+    expect(none.scripts).toBeUndefined();
+    expect(without.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
   it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {
