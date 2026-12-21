@@ -3,15 +3,13 @@
   "scrubbed": false,
   "calls": [
     {
-      "operation": "answer/give",
+      "operation": "answer/peek",
       "input": {
         "text": "recorded"
       },
       "result": {
-        "id": "recorded",
         "text": "recorded",
-        "scope_id": "a recording, no scope",
-        "created_at": "2026-01-01T00:00:00.000Z"
+        "scope_id": "a recording, no scope"
       }
     }
   ]
