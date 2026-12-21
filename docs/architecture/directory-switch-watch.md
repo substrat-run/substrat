@@ -43,15 +43,28 @@ that fires it). A new component that talks SQL belongs in the scenario in the PR
 
 ### What the first run found
 
-The pages the backfill and the comparison read of a tenant's rows, per table (`tenant-pages-sorted`,
-`tenant-pages-filtered`, `tenant-pages-by-connection`). 14 tables are read by `tenant_id` and sorted by the
-key for every page, so a tenant's backfill of one table costs pages × that tenant's rows in it. 9 are walked in
-key order while a filter on `tenant_id` rejects other tenants' rows on the way, so a tenant late in key order
-reads the table up to its rows. 3 look up the tenant's connections once per page with no index on them.
-The fix is an index on `(tenant_id, key)` for each, in the directory, which is a migration and so a
-human checkpoint of its own; until then the one-time cost of step A3 is *not* the 1.6 million rows read once
-that the plan assumed, but that times a factor that grows with how many rows one tenant has in the biggest of
-these tables. Watch the backfill (below) as the leak it is until they are indexed.
+The pages the backfill and the comparison read of a tenant's rows, per table: 26 reads in three findings.
+14 tables were read by `tenant_id` and sorted by the key for every page, so a tenant's backfill of one table
+cost pages × that tenant's rows in it. 9 were walked in key order while a filter on `tenant_id` rejected other
+tenants' rows on the way, so a tenant late in key order read the table up to its rows. 3 looked up the
+tenant's connections once per page with no index on them.
+
+Step A2 fixed all 26 and removed the findings, so a page of any of them is again an index range that ends at
+its `LIMIT`. Two changes:
+
+- **The directory's page indexes** (`MIRROR_PAGE_INDEXES` in `directory-mirror.ts`): one on
+  `(tenant_id, key)` for each of 21 tables, `_substrat_connections` included, which is what the three
+  connection tables' pages find their tenant's connections through. The directory builds them after its
+  schema; a directory object holds one tenant and builds none.
+  `directory-page-indexes.test.ts` measures what building them costs a directory that is already full.
+  The first construction after the deploy reads each table once, plus once more for the sort that feeds
+  the index (2 × rows read). It writes one index entry per row and rewrites no table. Every construction
+  after that builds nothing.
+- **One `IN` in place of an `OR`** for the two tables whose owner is one of two things: `lifecycle_revisions`
+  (the tenant's subject or its scopes') and `peer_bindings` (the tenant's own bindings, or a binding into one
+  of its scopes). SQLite reads an OR of two lookups in no key order and sorted it on every page. It walks an
+  `IN` list in key order. `peer_bindings`' list is the tenant and every tenant that binds into it, so the
+  page reads those tenants' other bindings too and leaves them out.
 
 Also kept as findings, smaller: `directory_mirror_outbox` has no index on its target and the comparison reads
 it once per page (empty at rest, O(burst) while it drains), and an object's status counts its whole version

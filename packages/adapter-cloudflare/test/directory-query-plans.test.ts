@@ -32,22 +32,8 @@ interface Allowed {
   /** Which statements: the component that ran it and a test of its normalized text. */
   component?: string;
   query: RegExp;
-  /** The tables a page read of `query` may be of (a new table has to be named here, on purpose). */
-  tables?: readonly string[];
   reason: string;
 }
-
-/** The mirrored tables a tenant's backfill/comparison page reads by `tenant_id` (or a join to it) and sorts for every page. */
-const SORTED_TENANT_PAGES = [
-  '_substrat_markup_schedule', 'scope_studio_admissions', 'orgs', '_substrat_model_usage', '_substrat_build_usage',
-  'lifecycle_revisions', 'peer_bindings', '_substrat_connect_links', '_substrat_findings', '_substrat_finding_rules',
-  '_substrat_support_grants', '_substrat_scope_storage', '_substrat_scope_attachment_storage', '_substrat_scope_store_storage',
-] as const;
-/** …and the ones it walks in index order of the key while the filter on `tenant_id` rejects other tenants' rows on the way. */
-const FILTERED_TENANT_PAGES = [
-  'scope_reconcile_marks', 'pass_receipt_priors', 'hostnames', '_substrat_connections', '_substrat_connection_grants',
-  '_substrat_subject_keys', '_substrat_scope_storage_attempts', '_substrat_scope_objects', '_substrat_meter_days_woken',
-] as const;
 
 const ALLOWED: readonly Allowed[] = [
   { id: 'mirror-tables', kind: 'bounded', query: /FROM directory_mirror_tables\b/, reason: 'one row per mirrored table (about sixty): when each was switched on' },
@@ -74,26 +60,11 @@ const ALLOWED: readonly Allowed[] = [
     id: 'outbox-reads', kind: 'finding', component: 'directory', query: /FROM directory_mirror_outbox\b/,
     reason: 'the dual-write queue has no index on its target. Empty at rest, so each read is cheap; during a burst the comparison reads it once per page (`queued`), so a burst of N queued rows costs N rows per page.',
   },
-  {
-    id: 'tenant-pages-sorted', kind: 'finding', component: 'directory', tables: SORTED_TENANT_PAGES, query: /^SELECT t\.\*, json_array/,
-    reason: 'a tenant’s page of a table is read by `tenant_id` and sorted by the key, so every page sorts all of that tenant’s rows in the table: pages × rows, quadratic in a tenant’s rows. Needs an index on (tenant_id, key).',
-  },
-  {
-    id: 'tenant-pages-filtered', kind: 'finding', component: 'directory', tables: FILTERED_TENANT_PAGES, query: /^SELECT t\.\*, json_array/,
-    reason: 'a tenant’s page is read in the key’s index order while a filter on `tenant_id` rejects other tenants’ rows on the way, so a tenant late in key order reads the table up to its rows. Needs an index on (tenant_id, key).',
-  },
-  {
-    id: 'tenant-pages-by-connection', kind: 'finding', component: 'directory', query: /^SELECT t\.\*, json_array\(.*WHERE \(\(t\."connection_id" IN \(SELECT c\.id FROM _substrat_connections c WHERE c\.tenant_id = \?\)\)\)/,
-    tables: ['_substrat_connection_secrets', '_substrat_connection_keys', '_substrat_connector_state'],
-    reason: 'a tenant’s page of a connection’s rows scans `_substrat_connections` to find the tenant’s connections, once per page, with no index on its tenant.',
-  },
 ];
 
-const tableOf = (query: string) => /FROM "(\w+)" t\b/.exec(query)?.[1];
 const allows = (a: Allowed, p: { component: string; query: string }) =>
   (a.component === undefined || a.component === p.component) &&
-  a.query.test(p.query) &&
-  (a.tables === undefined || a.tables.includes(tableOf(p.query) ?? ''));
+  a.query.test(p.query);
 
 const tenantObject = (id: string) => tenantDirectoryStub(env.TENANT_DIRECTORY, id, 'global');
 
