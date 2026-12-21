@@ -114,6 +114,12 @@
  *   status and serving hold, and which install each app calls. A tenant is created in the directory, whose claims
  *   its id and slug are, and handed back to it before it is reaped. Routing and the peer call's target join the
  *   registry's rows, so they read the copy, which is left behind like a scope's write and levelled when judged on.
+ * - K-82's rollback copy positions and the tenant's support grants (`_substrat_membership_copies`,
+ *   `_substrat_support_grants`), the nineteenth family. `copyScopeMembership` sets the person's tenant-node
+ *   roles and records the copy's position in one unit in the object, beside the tuples it sets; a tenant flipped
+ *   on before this family is refused the copy, since its positions are still here and its tuples are not.
+ *   A support grant is given, revoked, listed and read under in the object (`directory-tenant-support-grants.ts`);
+ *   which team develops the app is the registry's (`verticals`), read here and handed in.
  * Everything else the tenant owns is still read and decided in the directory and copied to the object
  * by 3b's dual-write. A family moves by adding its tables here, its reads and writes to the object, and
  * its dispatch in `ControlPlaneDO`; the triggers and the drop below then hold it without more code.
@@ -216,7 +222,7 @@ import { DIRECTORY_OBJECT_REWIND_REFUSED, type DirectoryObjectRewindInput, type 
  * moved: role definitions (the first family), then the tenant's tuples and the removal fences beside
  * them (memberships and tenant-level grants), then its organizations, then its entitlements, then its
  * identity links, then its connect links, then a connection's record, sealed credential, sealing keys and
- * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions, then its switch records and owed work, then its script copies, then its environments, then its ledgers of failures, runs, usage, markup and findings, then what its scopes take up, then its own row and its apps' bindings. A flip on freezes the list as it stands into the
+ * connector state, then a connection's grants, then its scopes, then its hostname bindings, then its lifecycle rows, then its stores, erasure keys and support sessions, then its switch records and owed work, then its script copies, then its environments, then its ledgers of failures, runs, usage, markup and findings, then what its scopes take up, then its own row and its apps' bindings, then K-82's rollback copy positions and its support grants. A flip on freezes the list as it stands into the
  * tenant's flag (`tables`), so a deploy that adds a family never widens a tenant already on: it gets
  * the new family at its next flip on, after a flip off has drained it back.
  */
@@ -265,6 +271,8 @@ export const CUTOVER_TABLES: readonly string[] = [
   '_substrat_scope_object_reads',
   'tenants',
   'peer_bindings',
+  '_substrat_membership_copies',
+  '_substrat_support_grants',
 ];
 export const CUTOVER_TABLE_SET: ReadonlySet<string> = new Set(CUTOVER_TABLES);
 
