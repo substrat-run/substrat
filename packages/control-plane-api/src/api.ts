@@ -2768,6 +2768,32 @@ export async function platformUsageInputsOf(
 }
 
 /**
+ * #3316: the cost anomaly reading over `window`: each closed day's rollup rows, one read a day so a
+ * day that hits the row cap is the one marked truncated, never the newest, folded by
+ * `foldCostAnomalies`. Null when this plane keeps no cost rollup. The scheduled pass reads it too.
+ */
+export async function costAnomaliesOf(
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads' | 'directoryLakeWindows'>,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  window: { since: string; until: string },
+) {
+  if (!admin.listCostDays || !admin.listCostRollupDays) return null;
+  const ledger = await admin.listCostRollupDays(actor, window);
+  const readDays = new Map(ledger.map((d) => [d.day, d]));
+  const reads = rollupReads(directoryHistoryDepsOf(options, admin, actor));
+  const days = await Promise.all(
+    utcDaysBetween(window.since, window.until).map(async (day) => {
+      const record = readDays.get(day);
+      const read = record?.readAt != null;
+      const rows = read ? await reads.listCostDays!(actor, { since: day, until: day, limit: COST_ROLLUP_LIMIT_MAX + 1 }) : [];
+      return { day, read, truncated: rows.length > COST_ROLLUP_LIMIT_MAX, error: record?.error ?? null, rows: rows.slice(0, COST_ROLLUP_LIMIT_MAX) };
+    }),
+  );
+  return foldCostAnomalies({ ...window, readAt: new Date().toISOString(), days });
+}
+
+/**
  * What `readTeamAllowanceOf` takes from the API's options: the model margin, the review scope, and where
  * rows older than the directory's window are read (K-70). The last two matter for a closed month
  * alone; a caller that only reads the current one need not name them.
@@ -5103,8 +5129,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   });
 
   // Cost anomalies (#3316), staff only: the rollup's Durable Object rows read and written per class and
-  // closed UTC day, each against the day before and against a ceiling (`COST_ANOMALY_THRESHOLDS`). Quantities
-  // only. `?days=` (2-31, default 8: a week and the day it is compared with) ending `?until=` (default
+  // closed UTC day, and what each class, script and the whole day cost, each against the day before and
+  // against a ceiling (`COST_ANOMALY_THRESHOLDS`), with the dispatch namespace's script count. `?days=` (2-31, default 8: a week and the day it is compared with) ending `?until=` (default
   // yesterday). One read per day, so a day that hits the row cap is the one marked truncated, never the newest.
   app.get('/meters/cost-anomalies', async (c) => {
     const admin = c.var.admin;
@@ -5117,21 +5143,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       .parse({ days: c.req.query('days') || undefined, until: c.req.query('until') || undefined });
     if (q.until > yesterday) return refuse(c, 'validation_failed', `${q.until} has not ended`);
     const since = new Date(Date.parse(`${q.until}T00:00:00Z`) - (q.days - 1) * 86_400_000).toISOString().slice(0, 10);
-    const actor = c.get('actor');
-    const ledger = await admin.listCostRollupDays(actor, { since, until: q.until });
-    const readDays = new Map(ledger.map((d) => [d.day, d]));
-    const reads = rollupReads(directoryHistoryDepsOf(options, admin, actor));
-    const days = await Promise.all(
-      utcDaysBetween(since, q.until).map(async (day) => {
-        const record = readDays.get(day);
-        const read = record?.readAt != null;
-        const rows = read
-          ? await reads.listCostDays!(actor, { since: day, until: day, dimensions: ['do_rows_read', 'do_rows_written'], limit: COST_ROLLUP_LIMIT_MAX + 1 })
-          : [];
-        return { day, read, truncated: rows.length > COST_ROLLUP_LIMIT_MAX, error: record?.error ?? null, rows: rows.slice(0, COST_ROLLUP_LIMIT_MAX) };
-      }),
-    );
-    return c.json(costAnomalies.parse(foldCostAnomalies({ since, until: q.until, readAt: new Date().toISOString(), days })));
+    const reading = await costAnomaliesOf(options, admin, c.get('actor'), { since, until: q.until });
+    if (!reading) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup');
+    return c.json(costAnomalies.parse(reading));
   });
 
   /** D-88 (#3186): a team's month against its free allowance (`readTeamAllowanceOf`). */

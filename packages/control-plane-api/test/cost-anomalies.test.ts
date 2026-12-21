@@ -14,12 +14,12 @@ import { foldCostAnomalies, type CostAnomalyDay } from '../src/cost-anomalies.js
  * going from nothing to billions of rows read, with every other class steady.
  */
 
-const day = (d: string, rows: [string | null, 'do_rows_read' | 'do_rows_written', number][], extra: Partial<CostAnomalyDay> = {}): CostAnomalyDay => ({
+const day = (d: string, rows: [string | null, 'do_rows_read' | 'do_rows_written' | 'dispatch_scripts', number][], extra: Partial<CostAnomalyDay> = {}): CostAnomalyDay => ({
   day: d,
   read: true,
   truncated: false,
   error: null,
-  rows: rows.map(([objectClass, dimension, q]) => ({ objectClass, dimension, quantity: String(q) })),
+  rows: rows.map(([objectClass, dimension, q]) => ({ script: objectClass === null ? 'dispatch-namespace' : `script-${objectClass}`, objectClass, dimension, quantity: String(q) })),
   ...extra,
 });
 const fold = (days: CostAnomalyDay[]) => foldCostAnomalies({ since: days[0]!.day, until: days.at(-1)!.day, readAt: '2026-12-21T00:00:00.000Z', days });
@@ -34,8 +34,7 @@ describe('foldCostAnomalies', () => {
     ]);
     expect(flagsOf(r)).toEqual([
       '2026-12-19 TenantDirectoryDO do_rows_read ratio+absolute',
-      // 4.2x the day before is under the ratio, and the ceiling still holds it.
-      '2026-12-20 TenantDirectoryDO do_rows_read absolute',
+      '2026-12-20 TenantDirectoryDO do_rows_read ratio+absolute',
     ]);
     expect(r.rows.find((x) => x.day === '2026-12-19' && x.objectClass === 'TenantDirectoryDO')).toMatchObject({ previous: 40_000, ratio: 350_000 });
   });
@@ -53,6 +52,24 @@ describe('foldCostAnomalies', () => {
       '2026-12-02 B do_rows_written absolute',
       '2026-12-02 C do_rows_written new',
     ]);
+  });
+
+  it('prices a class, a script and the day, flags a jump in dollars, and counts the dispatch scripts into a fee', () => {
+    // 20 G rows read is $20 at $0.001 a million: a class and a script over the $20 ceiling, and the day
+    // at 3x its $4 before. A quiet class and its script stay out.
+    const r = fold([
+      day('2026-12-18', [['Quiet', 'do_rows_read', 1_000_000_000], ['Loud', 'do_rows_read', 3_000_000_000], [null, 'dispatch_scripts', 1_200]]),
+      day('2026-12-19', [['Quiet', 'do_rows_read', 1_000_000_000], ['Loud', 'do_rows_read', 20_000_000_000], [null, 'dispatch_scripts', 1_500]]),
+    ]);
+    expect(r.totals).toEqual([{ day: '2026-12-18', costUsd: '4' }, { day: '2026-12-19', costUsd: '21' }]);
+    expect(r.jumps.map((j) => `${j.day} ${j.subject} ${j.name ?? '-'} ${j.costUsd} ${j.flags.join('+')}`)).toEqual([
+      // Dearest first. The day in total went from $4 to $21: over 3x, under its $60 ceiling.
+      '2026-12-19 total - 21 ratio',
+      '2026-12-19 script script-Loud 20 ratio+absolute',
+      '2026-12-19 class Loud 20 ratio+absolute',
+    ]);
+    // 200 and 500 scripts over the 1 000 included, $0.02 each a month, over December's 31 days.
+    expect(r.scripts.map((x) => `${x.day} ${x.count} ${Number(x.feeUsd).toFixed(4)}`)).toEqual(['2026-12-18 1200 0.1290', '2026-12-19 1500 0.3226']);
   });
 
   it('has no ratio against an unread day, ignores an unread day\'s rows, and marks a truncated read', () => {
@@ -99,7 +116,7 @@ describe('/meters/cost-anomalies (#3316)', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { since: string; days: { day: string; read: boolean }[]; rows: Record<string, unknown>[]; thresholds: { ratio: number } };
     expect(body.since).toBe('2026-08-23');
-    expect(body.thresholds.ratio).toBe(5);
+    expect(body.thresholds.ratio).toBe(3);
     expect(body.days.map((d) => `${d.day} ${d.read}`)).toEqual(['2026-08-23 false', '2026-08-24 true', '2026-08-25 true']);
     expect(body.rows.filter((r) => (r.flags as string[]).length)).toEqual([
       { day: '2026-08-25', objectClass: 'TenantDirectoryDO', dimension: 'do_rows_read', quantity: 58_000_000_000, previous: 40_000, ratio: 1_450_000, flags: ['ratio', 'absolute'] },

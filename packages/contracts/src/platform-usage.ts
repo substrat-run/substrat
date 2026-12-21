@@ -112,7 +112,23 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   log_bytes: null,
   span_events: null,
   span_bytes: null,
+  // A count of scripts, billed per month (`wfpScriptFeeOf`), not a usage quantity.
+  dispatch_scripts: null,
 };
+
+/** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
+export const WFP_SCRIPTS_INCLUDED = 1_000;
+export const WFP_SCRIPT_USD_PER_MONTH = '0.02';
+
+/**
+ * One day's share of Workers for Platforms' script fee: each script beyond the {@link WFP_SCRIPTS_INCLUDED}
+ * the plan includes costs {@link WFP_SCRIPT_USD_PER_MONTH} a month, charged here a day at a time over the
+ * month's days. The plan's flat fee is not in it. Cloudflare's invoice is the judge of how it counts
+ * scripts over a month; this is the list price at the count the rollup read.
+ */
+export function wfpScriptFeeOf(scripts: number, day: string): string {
+  return mulDivDecimal(String(Math.max(0, scripts - WFP_SCRIPTS_INCLUDED)), WFP_SCRIPT_USD_PER_MONTH, daysInMonth(day));
+}
 
 /** A rollup quantity in its billed unit: CPU µs become ms; every other unit is kept. */
 export function platformQuantityOf(dimension: CostDimension, quantity: string): string {
@@ -422,11 +438,15 @@ export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
  * What flags a Durable Object class's day on `GET /meters/cost-anomalies` (#3316): the day's rows
  * read or written against the day before, or against an absolute ceiling. The ratio flag needs a
  * floor under the day's own figure, so a class going from nothing to a few thousand rows is not one.
- * The first two numbers are the owner's decision of 2026-12-21 (5x the day before, or a ceiling);
- * the floors and ceilings are read off Cloudflare's own list rates and the 2026-12-19 incident.
+ * The ratio is the owner's decision of 2026-12-21 (3x the day before, or a ceiling); the floors and
+ * ceilings are read off Cloudflare's own list rates, the 2026-12-19 incident and a month near $600.
  */
 export const COST_ANOMALY_THRESHOLDS = {
-  ratio: 5,
+  ratio: 3,
+  /** A class, script or day whose cost is under this many USD never trips the ratio flag. */
+  minUsd: '2.00',
+  /** A class, a script or the whole day over this many USD is flagged whatever the day before did. */
+  absUsd: { class: '20.00', script: '20.00', total: '60.00' },
   /** A day under this many rows read never trips the ratio flag. */
   minRowsRead: 100_000_000,
   /** A day under this many rows written never trips the ratio flag. */
@@ -453,6 +473,8 @@ export const costAnomalies = z.object({
   readAt: instant,
   thresholds: z.object({
     ratio: z.number().positive(),
+    minUsd: usd,
+    absUsd: z.object({ class: usd, script: usd, total: usd }),
     minRowsRead: z.number().int().nonnegative(),
     minRowsWritten: z.number().int().nonnegative(),
     absRowsRead: z.number().int().positive(),
@@ -476,6 +498,30 @@ export const costAnomalies = z.object({
       flags: z.array(z.enum(['ratio', 'absolute', 'new'])),
     }),
   ),
+  /**
+   * What a class, a script or the whole day cost at list price, flagged against the day before and a
+   * ceiling in USD (`thresholds`). Only flagged ones are listed, newest day first.
+   */
+  jumps: z.array(
+    z.object({
+      day: utcDay,
+      subject: z.enum(['class', 'script', 'total']),
+      /** The class or script; null for the day's total, and for objects with no class. */
+      name: z.string().nullable(),
+      costUsd: usd,
+      previousUsd: usd.nullable(),
+      ratio: z.number().nonnegative().nullable(),
+      flags: z.array(z.enum(['ratio', 'absolute'])).min(1),
+    }),
+  ),
+  /** The day's whole cost at list price, per read day, oldest first: the line the jumps are read against. */
+  totals: z.array(z.object({ day: utcDay, costUsd: usd })),
+  /**
+   * Workers for Platforms: the scripts in the dispatch namespace when each day was read, and that
+   * day's share of the script fee beyond the plan's included scripts (`wfpScriptFeeOf`). Null count:
+   * the day was not read, or the reader named no namespace.
+   */
+  scripts: z.array(z.object({ day: utcDay, count: z.number().int().nonnegative().nullable(), feeUsd: usd.nullable() })),
   /** A day's rows hit the read cap: its figures are a lower bound. */
   truncated: z.boolean(),
 });

@@ -2700,6 +2700,11 @@ export const costQuantity = z.string().regex(/^\d+(\.\d{1,6})?$/);
  *   attributes Cloudflare adds). From the telemetry query, which keeps 7 days
  *   (`OBSERVABILITY_RETENTION_DAYS`); sampling-weighted, as that API's counts and sums are.
  */
+/**
+ * `dispatch_scripts`: how many Workers for Platforms scripts the dispatch namespace held when the day was
+ * read, one row a day with no tenant. Cloudflare lists scripts as they are now, so a closed day carries the
+ * count at the pass that read it, a few hours into the day after. Not a usage figure: it is billed per month.
+ */
 export const costDimension = z.enum([
   'worker_cpu_us',
   'do_requests',
@@ -2715,6 +2720,7 @@ export const costDimension = z.enum([
   'log_bytes',
   'span_events',
   'span_bytes',
+  'dispatch_scripts',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -2879,6 +2885,11 @@ export const cloudflareUsageDay = z.object({
       }),
     )
     .optional(),
+  /**
+   * The scripts in the dispatch namespace when the day was read (`dispatch_scripts`). Absent when
+   * the reader names no namespace or the list failed: a day without it says nothing of the count.
+   */
+  dispatchScripts: z.number().int().nonnegative().optional(),
 });
 export type CloudflareUsageDay = z.infer<typeof cloudflareUsageDay>;
 

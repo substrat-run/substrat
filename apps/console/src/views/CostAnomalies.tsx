@@ -14,6 +14,8 @@ import { ApiError } from '../lib/api';
  */
 
 type Row = CostAnomaliesReading['rows'][number];
+type Jump = CostAnomaliesReading['jumps'][number];
+type Scripts = CostAnomaliesReading['scripts'][number];
 type Period = '8' | '15' | '31';
 const PERIODS: { value: Period; label: string }[] = [
   { value: '8', label: '7 days' },
@@ -37,6 +39,7 @@ export function compactCount(n: number): string {
   const v = n / limit;
   return `${v >= 100 || limit === 1 ? Math.round(v) : v.toFixed(2).replace(/\.?0+$/, '')}${suffix ? ` ${suffix}` : ''}`;
 }
+const usd = (s: string | null) => (s === null ? '—' : new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(Number(s)));
 const ratioOf = (r: number | null) => (r === null ? '—' : r >= 100 ? `${Math.round(r)}×` : `${r.toFixed(1)}×`);
 
 export function CostAnomalies({ api }: { api: Api }) {
@@ -82,12 +85,26 @@ export function CostAnomalies({ api }: { api: Api }) {
     },
   ];
 
+  const jumpColumns: TableColumn<Jump>[] = [
+    { header: 'Day', key: 'day', mono: true },
+    { header: 'What', render: (r) => (r.subject === 'total' ? 'The day in total' : `${r.subject === 'class' ? 'Class' : 'Script'} ${r.name ?? 'unknown class'}`) },
+    { header: 'Cost', align: 'right', render: (r) => <span style={{ ...mono, fontWeight: 600 }}>{usd(r.costUsd)}</span> },
+    { header: 'Day before', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.previousUsd)}</span> },
+    { header: 'Change', align: 'right', render: (r) => <span style={mono}>{ratioOf(r.ratio)}</span> },
+    { header: 'Flag', render: (r) => <span style={{ display: 'inline-flex', gap: 4 }}>{r.flags.map((f) => <Badge key={f} status="danger">{f === 'ratio' ? 'over ratio' : 'over ceiling'}</Badge>)}</span> },
+  ];
+  const scriptColumns: TableColumn<Scripts>[] = [
+    { header: 'Day', key: 'day', mono: true },
+    { header: 'Scripts in the dispatch namespace', align: 'right', render: (r) => <span style={mono}>{r.count === null ? '—' : r.count.toLocaleString('en-US')}</span> },
+    { header: 'Script fee that day', align: 'right', render: (r) => <span style={mono}>{usd(r.feeUsd)}</span> },
+  ];
+
   return (
     <Card
       title="Cost anomalies (Durable Objects)"
       description={
         reading && t
-          ? `Rows read and written per class and day, against the day before. Flagged at ${t.ratio}× the day before (from ${compactCount(t.minRowsRead)} read or ${compactCount(t.minRowsWritten)} written) or over ${compactCount(t.absRowsRead)} read or ${compactCount(t.absRowsWritten)} written in a day. ${reading.since} – ${reading.until}.`
+          ? `Rows read and written per class and day, against the day before. Flagged at ${t.ratio}× the day before (from ${compactCount(t.minRowsRead)} rows read, ${compactCount(t.minRowsWritten)} written or ${usd(t.minUsd)}), or over ${compactCount(t.absRowsRead)} read or ${compactCount(t.absRowsWritten)} written in a day, or over ${usd(t.absUsd.class)} for a class, ${usd(t.absUsd.script)} for a script or ${usd(t.absUsd.total)} for the day. A jump is also mailed to the staff alert address, where one is set. ${reading.since} – ${reading.until}.`
           : 'Reading…'
       }
       actions={
@@ -114,6 +131,16 @@ export function CostAnomalies({ api }: { api: Api }) {
             )}
             {reading.truncated && <span style={muted}> · a day hit the row cap: its figures are a lower bound</span>}
           </div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Cost jumps · class, script and day, at list price</div>
+          <Table
+            label="Cost jumps per class, script and day"
+            columns={jumpColumns}
+            rows={reading.jumps}
+            rowKey={(r) => `${r.day}|${r.subject}|${r.name ?? ''}`}
+            paged
+            emptyText="No class, script or day crossed a threshold in cost on the read days."
+          />
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Rows read and written per class</div>
           <Table
             label="Durable Object rows read and written per class and day"
             columns={columns}
@@ -122,6 +149,11 @@ export function CostAnomalies({ api }: { api: Api }) {
             paged
             emptyText={scope === 'flagged' ? 'No class crossed a threshold on the read days.' : 'No Durable Object rows on the read days.'}
           />
+          <div style={{ fontSize: 13, fontWeight: 600 }}>Workers for Platforms scripts</div>
+          <Table label="Scripts in the dispatch namespace per day" columns={scriptColumns} rows={[...reading.scripts].reverse()} paged emptyText="No day in the window was read." />
+          <p style={{ margin: 0, fontSize: 12, ...muted }}>
+            The count is the namespace as it was when the rollup read the day, a few hours into the day after. The fee is each script beyond the 1,000 the plan includes, at $0.02 a month, over the month's days; the plan's own fee is not in it.
+          </p>
         </div>
       )}
     </Card>

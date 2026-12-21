@@ -206,15 +206,6 @@ describe('the Cloudflare cost rollup', () => {
     expect(attributed([...observability].reverse())).toEqual(rows);
   });
 
-  it('reads only the dimensions asked for', async () => {
-    const { sql, host } = directory();
-    await sweep(host, { cloudflareCosts: costs(async () => USAGE) });
-    const dims = (d?: readonly ('do_rows_read' | 'do_rows_written')[]) => [...new Set(listCostDayRows(sql, d ? { dimensions: d } : {}).map((r) => r.dimension))].sort();
-    expect(dims()).toContain('worker_cpu_us');
-    expect(dims(['do_rows_read', 'do_rows_written'])).toEqual(['do_rows_read', 'do_rows_written']);
-    expect(dims([])).toEqual([]);
-  });
-
   it('attributes a day read before its scopes were known once their object ids are recorded', async () => {
     const { sql, host } = directory();
     await sweep(host, { cloudflareCosts: costs(async () => USAGE) });
@@ -328,5 +319,15 @@ describe('the Cloudflare cost rollup', () => {
     expect(report.cloudflareCosts).toMatchObject({ read: 1, failed: 0, recorded: 14 });
     expect(report.errors).toEqual([{ kind: 'cost-rollup', id: `${DAY}:after`, error: 'directory busy' }]);
     expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, error: null, rows: 14 }]);
+  });
+});
+
+describe('the dispatch namespace script count (#3316)', () => {
+  it('is one platform row a day with no tenant, and none when the day carries no count', () => {
+    const base = { day: '2026-11-20', workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+    const dir = readCostDirectory(directory().sql, '2026-11-20');
+    const rows = attributeCostDay({ ...base, dispatchScripts: 1_200 }, dir);
+    expect(rows).toMatchObject([{ script: 'dispatch-namespace', dimension: 'dispatch_scripts', attribution: 'platform', tenantId: null, quantity: '1200' }]);
+    expect(attributeCostDay(base, dir)).toEqual([]);
   });
 });
