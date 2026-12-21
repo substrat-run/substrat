@@ -206,8 +206,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not in the rfc (K-82, after it)',
     ambiguous:
       'The position of a person’s rollback copy from a scope whose roles are its own, per tenant, scope and person: D, beside ' +
-      'the tenant’s roles it sets. No cut-over family carries it yet, so a cut-over tenant’s copy is refused rather than kept ' +
-      'in two places.',
+      'the tenant’s roles it sets. The nineteenth cut-over family carries it, so a cut-over tenant’s copy writes its position ' +
+      'and the roles it sets in one unit in the object.',
   },
   _substrat_findings: { to: 'tenant', rfc: 'D' },
   _substrat_finding_rules: { to: 'tenant', rfc: 'D' },
@@ -217,8 +217,8 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     ambiguous:
       'A tenant’s time-bound trace read for one app’s developer, given and revoked by the tenant: D. Every call names the ' +
       'granting tenant, so a read under one finds it in that tenant’s object. Giving one and each read also read the app’s ' +
-      'owner team (`verticals.owner_tenant`, G), a read across objects that decides nothing in G. No ledger family carries ' +
-      'it yet, so a cut-over tenant’s grants stay in this directory until one does.',
+      'owner team (`verticals.owner_tenant`, G), a read across objects that decides nothing in G. The nineteenth cut-over ' +
+      'family carries it: the owner is read where G is and handed to the tenant’s object.',
   },
   _substrat_scope_storage: { to: 'tenant', rfc: 'D window + L' },
   _substrat_scope_storage_attempts: { to: 'tenant', rfc: 'D window + L' },

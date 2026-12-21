@@ -257,6 +257,31 @@ describe('the Cloudflare cost rollup', () => {
     expect(rows()).toContain('5 ScopeDO unmapped -');
   });
 
+  it('counts the dispatch scripts per stem and kind, each count going to the stem owner (wfp_script_days)', () => {
+    const { sql } = directory();
+    const dir = readCostDirectory(sql, DAY);
+    const other = `tenant-a-crm-${'01KQ0000000000000000000V02'.toLowerCase()}`;
+    const rows = attributeCostDay(
+      {
+        day: DAY,
+        workers: [],
+        doInvocations: [],
+        doObjects: [],
+        namespaces: [],
+        scripts: [{ script: STABLE }, { script: PER_VERSION }, { script: other }, { script: 'substrat-router' }, { script: 'unknown-app' }],
+      },
+      dir,
+    )
+      .map((r) => [r.script, r.dimension, r.attribution, r.tenantId ?? '-', r.kind, r.quantity].join(' '))
+      .sort();
+    expect(rows).toEqual([
+      'script-count:substrat-router:live wfp_script_days platform - live 1',
+      `script-count:${STABLE}:live wfp_script_days script ${OWNER} live 2`,
+      `script-count:${STABLE}:preview wfp_script_days script ${OWNER} preview 1`,
+      'script-count:unknown-app:live wfp_script_days unknown - live 1',
+    ]);
+  });
+
   it('attributes a day read before its scopes were known once their object ids are recorded', async () => {
     const { sql, host } = directory();
     await sweep(host, { cloudflareCosts: costs(async () => USAGE) });

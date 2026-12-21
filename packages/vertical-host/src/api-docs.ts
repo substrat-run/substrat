@@ -24,7 +24,6 @@ import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { declaredPayloadsOf, deliveryContractOf, type ContractManifest } from '@substrat-run/kernel';
 import { carriesAct, servedPathOf } from './mcp-guard.js';
-import { DOCS_RENDERER } from './docs-renderer.generated.js';
 
 const HTML = `<!doctype html>
 <html lang="en">
@@ -80,6 +79,20 @@ const HTML = `<!doctype html>
 </script>
 </body></html>`;
 
+/**
+ * The renderer, unpacked: a stream of the 4.75 MB script the page loads. The module holding it is
+ * imported here, on the first request for the script, and not at the top of the file: a static
+ * import puts the renderer's source text on the heap of every vertical's worker for its whole life,
+ * about a fifth of the startup budget, to serve a page few requests ask for. The bytes are gzipped
+ * in that module and unpacked with the runtime's `DecompressionStream`, so nothing holds the
+ * unpacked script between requests.
+ */
+async function rendererScript(): Promise<ReadableStream<Uint8Array>> {
+  const { DOCS_RENDERER_GZIP_BASE64 } = await import('./docs-renderer.generated.js');
+  const packed = Uint8Array.from(atob(DOCS_RENDERER_GZIP_BASE64), (char) => char.charCodeAt(0));
+  return new Blob([packed]).stream().pipeThrough(new DecompressionStream('gzip'));
+}
+
 export interface ApiDocsMount {
   /** The mount's base path: the page is `${base}/docs`, the document `${base}/openapi.json`. */
   readonly base: string;
@@ -107,7 +120,7 @@ export function mountApiDocs(app: Hono<any, any, any>, mount: ApiDocsMount): voi
     app.get(page, (c) => c.html(HTML));
   }
   if (!registered(app, `${page}/renderer.js`)) {
-    app.get(`${page}/renderer.js`, (c) => c.body(DOCS_RENDERER, 200, {
+    app.get(`${page}/renderer.js`, async (c) => c.body(await rendererScript(), 200, {
       'Content-Type': 'text/javascript; charset=utf-8',
       'X-Content-Type-Options': 'nosniff',
     }));

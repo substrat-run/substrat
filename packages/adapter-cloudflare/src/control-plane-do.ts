@@ -5,6 +5,7 @@ import {
   membershipFencesBackfillSql,
   MEMBERSHIP_FENCES_DDL,
   MEMBERSHIP_COPIES_DDL,
+  MEMBERSHIP_COPIES_TABLE,
   type MembershipCopy,
   type MembershipCopyResult,
   MEMBERSHIP_FENCES_TABLE,
@@ -144,6 +145,8 @@ import {
   assertFindingPage,
   assertFindingRuleExpiry,
   createFindingRule,
+  appOwnerIn,
+  assertSupportGrantWindow,
   giveSupportGrant,
   listSupportGrants,
   openSupportRead,
@@ -535,6 +538,7 @@ import {
   type LedgerRead,
   type LedgerStore,
 } from './directory-tenant-ledgers.js';
+import { SUPPORT_GRANTS, type AppOwner, type SupportGrantOp, type SupportGrantOpResult } from './directory-tenant-support-grants.js';
 import {
   forgetScopeStorageIn,
   SCOPE_STORAGE,
@@ -8360,15 +8364,30 @@ export class ControlPlaneDO extends DurableObject {
    * K-82's rollback copy as ONE DO unit — `HostAdmin.copyScopeMembership`, synchronous: the position
    * held, each role's reservation (`reserved`, #2430), then the person's tenant-node roles set to the
    * scope's, the position and, when a role moved, the coordinator's row with its `before`/`after`
-   * filled here. A cut-over tenant's copy is refused: its tuples are written in its object first
-   * (K-68 step 3e), and no family carries the copy table there yet, so the directory keeps it alone.
+   * filled here. A cut-over tenant's copy is run first in its object, position and tuples in one unit
+   * (K-68 step 3e, the nineteenth family). A tenant flipped on before that family is refused: its tuples
+   * are its object's and its positions still this directory's, and one unit cannot write both. Flipping
+   * it off and on again moves the positions with the tuples.
    */
-  copyScopeMembership(copy: MembershipCopy, row: AdminEntryInput, reserved: readonly string[] = []): MembershipCopyResult {
+  copyScopeMembership(
+    copy: MembershipCopy,
+    row: AdminEntryInput,
+    reserved: readonly string[] = [],
+  ): MembershipCopyResult | Promise<MembershipCopyResult> {
     const parsed = membershipCopyInput.parse(copy);
     if (this.tuplesCutOver(parsed.tenantId)) {
-      throw new Error(
-        `the membership copy (K-82) is kept in the directory alone, and ${parsed.tenantId}'s tuples are its object's (K-68 step 3e)`,
-      );
+      if (!this.directoryCutover!.cutOverFor(parsed.tenantId, MEMBERSHIP_COPIES_TABLE)) {
+        throw new Error(
+          `the membership copy (K-82) of ${parsed.tenantId} is kept in the directory, and its tuples are its object's: ` +
+            'it was flipped on before the copy moved with them (K-68 step 3e); flip it off and on again',
+        );
+      }
+      return this.directoryCutover!.tupleWrite<MembershipCopyResult>(parsed.tenantId, {
+        kind: 'membershipCopy',
+        copy: parsed,
+        row: row as unknown as TupleAdminEntry,
+        reserved: [...reserved],
+      });
     }
     return this.ctx.storage.transactionSync(() =>
       copyMembershipIn(this.tupleStore(), parsed, row as unknown as TupleAdminEntry, reserved),
@@ -10878,26 +10897,84 @@ export class ControlPlaneDO extends DurableObject {
     return this.audited(audit, (sql, write) => revokeFindingRule(sql, tenantId, ruleId, at, write));
   }
 
-  /**
-   * D-92 Q3: a tenant's support grant for one app's developer, audited in the same unit. Kept in this
-   * directory for a tenant cut over too: no ledger family carries it yet (`directory-placement.ts`).
-   */
-  giveSupportGrant(tenantId: TenantId, input: SupportGrantInput, grantedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry {
+  // -- K-68 step 3e, the nineteenth family's support grants (`directory-tenant-support-grants.ts`) -----
+  // A cut-over tenant's grants are judged, written and read in its own object. Which team develops the
+  // app is the registry's (`verticals`), read here and handed in.
+
+  /** Whether the tenant's support grants are its object's. */
+  private supportGrantsCutOver(tenantId: string): boolean {
+    return this.directoryCutover?.cutOverFor(tenantId, SUPPORT_GRANTS) ?? false;
+  }
+
+  private supportGrantFirst<T>(tenantId: string, op: SupportGrantOp): Promise<T> {
+    return this.directoryCutover!.tupleWrite<SupportGrantOpResult>(tenantId, { kind: 'supportGrant', op }).then((r) => {
+      if (r.refused) throw substratError(r.refused.code as Parameters<typeof substratError>[0], r.refused.message);
+      return r.supportGrant as T;
+    });
+  }
+
+  /** The team that develops `vertical` now, from this directory's `verticals`. */
+  private appOwner(vertical: string): AppOwner {
+    return { vertical, owner: appOwnerIn(doRedactionSql(this.sql))(vertical) };
+  }
+
+  /** D-92 Q3: a tenant's support grant for one app's developer, audited in the same unit. */
+  giveSupportGrant(
+    tenantId: TenantId,
+    input: SupportGrantInput,
+    grantedBy: string,
+    at: string,
+    audit: AdminEntryInput,
+  ): SupportGrantEntry | Promise<SupportGrantEntry> {
+    if (this.supportGrantsCutOver(tenantId)) {
+      assertSupportGrantWindow(input, at); // refused here, with its code, before the hop
+      const op: SupportGrantOp = { kind: 'give', input, grantedBy, at, app: this.appOwner(input.vertical), audit: entryOf(audit) };
+      return this.supportGrantFirst<SupportGrantEntry>(tenantId, op);
+    }
     return this.audited(audit, (sql, write) => giveSupportGrant(sql, tenantId, input, grantedBy, at, write));
   }
 
   /** D-92 Q3: end one of a tenant's support grants now, audited in the same unit. */
-  revokeSupportGrant(tenantId: TenantId, grantId: string, revokedBy: string, at: string, audit: AdminEntryInput): SupportGrantEntry | undefined {
+  revokeSupportGrant(
+    tenantId: TenantId,
+    grantId: string,
+    revokedBy: string,
+    at: string,
+    audit: AdminEntryInput,
+  ): SupportGrantEntry | undefined | Promise<SupportGrantEntry | undefined> {
+    if (this.supportGrantsCutOver(tenantId)) {
+      return this.supportGrantFirst<SupportGrantEntry | null>(tenantId, { kind: 'revoke', grantId, revokedBy, at, audit: entryOf(audit) })
+        .then((g) => g ?? undefined);
+    }
     return this.audited(audit, (sql, write) => revokeSupportGrant(sql, tenantId, grantId, revokedBy, at, write));
   }
 
   /** D-92 Q3: a tenant's support grants, newest first. */
-  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): SupportGrantEntry[] {
+  listSupportGrants(tenantId: TenantId, activeAt: string | undefined, limit: number | undefined): SupportGrantEntry[] | Promise<SupportGrantEntry[]> {
+    if (this.supportGrantsCutOver(tenantId)) {
+      if (limit !== undefined) assertRowLimit('limit', limit); // refused here, with its code
+      return this.directoryCutover!.tupleRead<SupportGrantEntry[]>(tenantId, {
+        kind: 'supportGrantRead',
+        q: { kind: 'list', activeAt: activeAt ?? null, limit: limit ?? null },
+      });
+    }
     return listSupportGrants(doRedactionSql(this.sql), tenantId, activeAt, limit);
   }
 
-  /** D-92 Q3: judge one read under a support grant, and write its admin row in the same unit on a yes. */
-  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntryInput): SupportReadOpening {
+  /**
+   * D-92 Q3: judge one read under a support grant, and write its admin row in the same unit on a yes. For
+   * a cut-over granting tenant the grant's app is read from its object first, then its owner here: a
+   * grant's app never changes, so the owner handed in is the one the object's judgement needs.
+   */
+  openSupportRead(input: SupportReadInput, now: string, audit: AdminEntryInput): SupportReadOpening | Promise<SupportReadOpening> {
+    if (this.supportGrantsCutOver(input.tenantId)) {
+      return this.directoryCutover!
+        .tupleRead<string | null>(input.tenantId, { kind: 'supportGrantRead', q: { kind: 'appOf', grantId: input.grantId } })
+        .then((vertical) =>
+          this.supportGrantFirst<SupportReadOpening>(input.tenantId, {
+            kind: 'open', input, now, app: vertical === null ? null : this.appOwner(vertical), audit: entryOf(audit),
+          }));
+    }
     return this.audited(audit, (sql, write) => openSupportRead(sql, input, now, write));
   }
 
