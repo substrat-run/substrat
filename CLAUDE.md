@@ -122,6 +122,16 @@ A PR adds a `.changeset/*.md` file for every **published** package it changes: `
 fix, `minor` for a feature, one short line per package. The `fixed` group bumps together;
 a private package needs none. If `lint:changeset-bump` fails, fix the changeset in the PR.
 
+**Demos keep fixed versions.** `todo`, `ticket0`, `manyfold`, `notes`, `tock`, `start` and `auth-server`
+(and each one's `-app` package) are in `ignore` in `.changeset/config.json`: a kernel or engine release
+no longer gives them a follow-on patch through their workspace dependencies, so the Version PR carries no
+demo noise and no demo is redeployed only because a release happened. A demo's deploy workflow triggers on
+a push to `main` that touches its own directory (or `.github/workflows/**`, the root `package.json` or the
+lockfile), so **to deploy one, change something under `demos/<name>/`** — raising `version` in its
+`package.json` by hand is the usual way, and the Version PR no longer does it. A changeset may not name an
+ignored package together with a non-ignored one (changesets refuses the mix), and one naming only an ignored
+package changes nothing: leave a demo's version to the hand bump. A new demo is added to `ignore`.
+
 - `pnpm install` · `pnpm build` · `pnpm typecheck` · `pnpm test` (builds first) — the root
   scripts, not `pnpm -r …` directly, **in a local checkout**: they exclude
   `.builder/projects/**`, the gitignored builder-studio scratch projects that are also
