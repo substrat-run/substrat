@@ -36,7 +36,7 @@ export function ulid(now = Date.now()): string {
  * answers — its isolate reset, the stub threw — the worker can still say which build
  * stopped, and that id finds the record the agent stored.
  */
-export const BUILD_ID_HEADER = 'x-substrat-build-id';
+export { BUILD_ID_HEADER } from '@substrat-run/contracts';
 
 const BUILD_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 

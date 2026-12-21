@@ -95,6 +95,7 @@ import {
   verticalSlug,
   verticalTraceSamplingReading,
   z,
+  teamBuild,
 } from '@substrat-run/contracts';
 import { LOGS_INCOMPLETE_HEADER } from '@substrat-run/control-plane-api/browser';
 import { appAuthChoiceBody } from './app-auth-body.js';
@@ -2567,8 +2568,24 @@ export const dashboardRoutes = defineRoutes({
     // else `on-request`.
     input: z.object({ repo: githubRepo }),
     // `pushBuilds` (D-66): the team owner's consent to have pushes to `branch` build the app, null
-    // when none was given; a repo not linked to this team reads as none.
-    output: z.object({ linked: z.boolean(), slug: z.string().nullable(), previews: previewMode, pushBuilds: pushBuildConsent.nullable() }),
+    // when none was given; a repo not linked to this team reads as none. `pushBuildsOn`: whether
+    // this environment starts builds from pushes at all, so the card can say when it does not.
+    // `canSetPushBuilds`: whether the caller is the team owner, who alone changes the consent.
+    // `pushBuildsFrom`: the branch whose pushes can build, which is the app's project's and not
+    // the one setup or the card names; with no such branch, why.
+    output: z.object({
+      linked: z.boolean(),
+      slug: z.string().nullable(),
+      previews: previewMode,
+      pushBuilds: pushBuildConsent.nullable(),
+      pushBuildsOn: z.boolean(),
+      canSetPushBuilds: z.boolean(),
+      pushBuildsFrom: z.object({
+        branch: z.string().nullable(),
+        /** `no-project`, `elsewhere` (a hosted or another repository) or `unread` (it could not be asked); null with a branch. */
+        reason: z.enum(['no-project', 'elsewhere', 'unread']).nullable(),
+      }),
+    }),
     http: { method: 'GET', path: '/github/repo-link' },
   },
   'dashboard/set-github-push-builds': {
@@ -2577,7 +2594,8 @@ export const dashboardRoutes = defineRoutes({
     // `on` names the branch whose pushes build; turning it on again for that branch keeps the
     // consent as first given. Stored only: nothing starts a build from a push yet (#2955).
     // A flat object rather than a union on `on`, so the generated client can type it; turning
-    // it on without a branch is refused with a 400 by the handler.
+    // it on without a branch is refused with a 400 by the handler, and for a branch the app's
+    // project does not build from with a 409, since no push to it would ever build.
     input: z.object({ repo: githubRepo, on: z.boolean(), branch: z.string().min(1).max(200).optional() }),
     output: z.object({ pushBuilds: pushBuildConsent.nullable() }),
     http: { method: 'POST', path: '/github/push-builds' },
@@ -2600,6 +2618,17 @@ export const dashboardRoutes = defineRoutes({
       canRequest: z.boolean(),
     }),
     http: { method: 'GET', path: '/github/preview-request' },
+  },
+  'dashboard/team-build': {
+    summary: 'One platform build of this team: what its check runs on GitHub link to',
+    input: z.object({ buildId: z.string().min(1).max(100) }),
+    output: teamBuild.extend({
+      /** `building`, `built`, `failed` or `interrupted` (`teamBuild`); the plane may come to answer one more. */
+      outcome: z.string(),
+      /** Whether what the build printed was left out: only someone who may manage the team's apps reads it. */
+      outputHidden: z.boolean(),
+    }),
+    http: { method: 'GET', path: '/builds/{buildId}' },
   },
   'dashboard/request-github-preview': {
     summary: "Build a PR's preview: label it `preview` through the GitHub App, which starts the repo's preview job",

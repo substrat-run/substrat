@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEV_NODE_SCOPE_ID, DEV_NODE_TENANT_ID, EMAIL_SENT, PLATFORM_SECRET_HEADER, SHARED_ISSUER_CONFIG_KEY, principalId, scopeId, verticalSlug } from '@substrat-run/contracts';
-import { LOCAL_CLIENT_ID, LocalPlatformError, childTypesOnce, chooseInnerPorts, loadState, localClientIds, localConfigFor, localPlatform, localUlid, type LocalChild } from '../src/serve.js';
+import { LOCAL_CLIENT_ID, LocalPlatformError, childTypesOnce, chooseInnerPorts, loadState, localClientIds, localConfigFor, localPlatform, localUlid, servedIdentity, type LocalChild } from '../src/serve.js';
 
 const dirs: string[] = [];
 const scratch = () => {
@@ -50,6 +50,18 @@ function fakeEntry(answers: Record<string, { status: number; body: unknown }> = 
 }
 
 const AUTH = { owner: principalId.parse(localUlid()), issuer: 'http://localhost:8879', clientId: LOCAL_CLIENT_ID, clientSecret: 's', sharedIssuer: false, contractBindings: [] };
+
+// D-89 Q2: the uses a dependency entry names, which a local run binds to that app alone.
+describe('servedIdentity', () => {
+  it('reads the app each contract a dependency entry names is used with, and none without an entry', () => {
+    const dir = scratch();
+    const write = (substrat: object) => writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'crm', substrat: { slug: 'crm', ...substrat } }));
+    write({ dependencies: [{ app: 'todo', uses: ['@todo/lists@1'] }] });
+    expect(servedIdentity(dir)).toMatchObject({ slug: 'crm', calls: ['todo'], usedWith: { '@todo/lists@1': 'todo' } });
+    write({ calls: ['todo'] });
+    expect(servedIdentity(dir).usedWith).toEqual({});
+  });
+});
 
 describe('localConfigFor', () => {
   it("is the push's derived config, run from the data directory, with a dev node and this run's secret", () => {

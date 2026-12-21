@@ -107,6 +107,7 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintBuildToken, verifyBuildToken, buildTokenAuth, BUILD_TOKEN_TTL_MS, type BuildGrant } from './build-token.js';
 export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
 export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {

@@ -521,6 +521,10 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #3530 step 5, D-90, TEST only: a named environment's queued peer call (`peer-invoke`) is placed
+				// through the router at the pair of that environment, so the proof on examples/environment-edge
+				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
+				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
 				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
 				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
 				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
@@ -575,6 +579,11 @@
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
+				// K-68 step 3e/3f, TEST only: staff may flip one TEST tenant at a time onto its own object
+				// (POST /api/directory-split/cutover/:tenantId), so the copy-gone paths can be proven on TEST. It
+				// flips no tenant by itself. Production leaves it unset. Off again: remove the line, and every
+				// tenant on is drained back to the directory by its alarm.
+				"DIRECTORY_CUTOVER": "on", // differs
 				// K-68, TEST only: a tenant's object projects its summary into the registry, the staff team list, at most
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.

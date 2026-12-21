@@ -1130,7 +1130,7 @@ export interface DashboardClient {
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
    */
-  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null }>;
+  githubRepoLink(input: { repo: string }): Promise<{ linked: boolean; slug: string | null; previews: "every-pr" | "on-request"; pushBuilds: { branch: string; by: string; at: string } | null; pushBuildsOn: boolean; canSetPushBuilds: boolean; pushBuildsFrom: { branch: string | null; reason: "no-project" | "elsewhere" | "unread" | null } }>;
 
   /**
    * The deploy workflow to commit by hand, from the same generator one-click setup uses
@@ -1800,6 +1800,13 @@ export interface DashboardClient {
   switchAppPeer(input: { scopeId: string; vertical: string; to: "on" | "off"; reason: string }): Promise<{ operationId: string; vertical: string; calls: string; changed: boolean; permissions: string[]; auditWarning?: string }>;
 
   /**
+   * One platform build of this team: what its check runs on GitHub link to
+   *
+   * `GET /builds/{buildId}` — `dashboard/team-build`
+   */
+  teamBuild(input: { buildId: string }): Promise<{ buildId: string; slug: string | null; outcome: string; startedAt: string | null; steps: ({ step: string; startedAt: string; ms: number; failed: boolean; commands: ({ command: string; exitCode: number; ms: number; output: string | null })[] })[]; detail: string | null; version: { id: string; admitted: boolean } | null; outputHidden: boolean }>;
+
+  /**
    * Zero-filled traffic series for this team's installed apps
    *
    * `GET /observability/traffic` — `dashboard/team-traffic`
@@ -2081,6 +2088,8 @@ export const reads = {
   readMeteredUsage: read("dashboard/read-metered-usage", "readMeteredUsage"),
   /** What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
   readPlatformUsage: read("dashboard/read-platform-usage", "readPlatformUsage"),
+  /** One platform build of this team: what its check runs on GitHub link to */
+  teamBuild: read("dashboard/team-build", "teamBuild"),
   /** Zero-filled traffic series for this team's installed apps */
   teamTraffic: read("dashboard/team-traffic", "teamTraffic"),
   /** Bucketed traffic for this team's installed apps */
@@ -2520,6 +2529,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/subjects/${encodeURIComponent(String(input.subjectId))}/access`, "POST", omit(input, ["scopeId","subjectId"]), undefined),
     switchAppPeer: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/peers/switch`, "POST", omit(input, ["scopeId"]), undefined),
+    teamBuild: (input: Args) =>
+      send(`/builds/${encodeURIComponent(String(input.buildId))}`, "GET", undefined, omit(input, ["buildId"])),
     teamTraffic: (input: Args) =>
       send("/observability/traffic", "GET", undefined, input),
     tenantMetricsSeries: (input: Args) =>

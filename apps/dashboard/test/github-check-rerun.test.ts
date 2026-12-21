@@ -95,9 +95,9 @@ function harness(over: Partial<CheckRerunDeps> & { t?: PushBuildTarget | null } 
   };
   const t = over.t === undefined ? target() : over.t;
   const deps: CheckRerunDeps = { enabled: true, secret: SECRET, appId: APP_ID, target: async () => t, ledger, accept, now: () => 1_000_000, ...over };
-  const push = () => receivePushDelivery(
+  const push = (by = accept) => receivePushDelivery(
     { eventName: 'push', signature: sign(pushBody()), rawBody: pushBody() },
-    { enabled: true, secret: SECRET, platformActors: [], target: async () => target(), ledger, accept, now: () => 1_000_000 },
+    { enabled: true, secret: SECRET, platformActors: [], target: async () => target(), ledger, accept: by, now: () => 1_000_000 },
   );
   const rerun = (body = rerunBody(), eventName = 'check_run', signature: string | null = sign(body)) =>
     receiveCheckRerunDelivery({ eventName, signature, rawBody: body }, deps);
@@ -215,5 +215,26 @@ describe('a rerun asked for on a platform check run', () => {
     expect(entry(h)).toEqual({ state: 'accepted', at: 1_000_000, buildId: 'build-1' });
     h.failNextAccepts(false);
     expect(await h.rerun()).toMatchObject({ outcome: 'accepted', buildId: 'build-2', rerunOf: 'build-1' });
+  });
+
+  it('asks again for the build whose answer was lost, and the next rerun for a new one', async () => {
+    const builds: string[] = [];
+    let lose = false;
+    const accept: CheckRerunDeps['accept'] = async (_tenant, _slug, _request, buildId) => {
+      if (!builds.includes(buildId)) builds.push(buildId);
+      if (lose) throw new Error('the answer was lost');
+      return { buildId };
+    };
+    const h = harness({ accept });
+    await h.push(accept);
+    const press = (buildId: string) => h.rerun(rerunBody({ check_run: { external_id: checkRunExternalId(buildId, 'test') } }));
+    const pushed = builds[0]!;
+    lose = true;
+    expect(await press(pushed)).toMatchObject({ outcome: 'failed', stage: 'accept' });
+    lose = false;
+    expect(await press(pushed)).toMatchObject({ outcome: 'accepted', buildId: builds[1], rerunOf: pushed });
+    expect(builds).toHaveLength(2);
+    expect(await press(builds[1]!)).toMatchObject({ outcome: 'accepted', rerunOf: builds[1] });
+    expect(new Set(builds).size).toBe(3);
   });
 });

@@ -365,6 +365,56 @@ export const sourceBuildRecord = z.object({
 export type SourceBuildRecord = z.infer<typeof sourceBuildRecord>;
 
 /**
+ * One build as its own team reads it (D-66, #2957): what a check run's link opens. It is the record
+ * without what is the platform's: what stopped an `interrupted` build is said by the outcome alone,
+ * and a step that keeps no output shows how long it took and not its commands, since those are the
+ * platform's own work on the repository. `detail` and a command's `output` carry what the team's
+ * code printed, so a reader who may not see that is given neither.
+ */
+export const teamBuild = z.object({
+  buildId: z.string().min(1),
+  slug: z.string().nullable(),
+  outcome: z.enum(['building', 'built', 'failed', 'interrupted']),
+  startedAt: z.string().nullable(),
+  steps: z.array(z.object({
+    step: z.string(),
+    startedAt: z.string(),
+    ms: z.number(),
+    failed: z.boolean(),
+    commands: z.array(z.object({ command: z.string(), exitCode: z.number(), ms: z.number(), output: z.string().nullable() })),
+  })),
+  /** Why a failed build failed, as the push that asked for it was told. */
+  detail: z.string().nullable(),
+  /** The version the build was published as, once it was. */
+  version: z.object({ id: z.string(), admitted: z.boolean() }).nullable(),
+});
+export type TeamBuild = z.infer<typeof teamBuild>;
+
+/** A build's record as its team reads it. */
+export function teamBuildOf(record: SourceBuildRecord): TeamBuild {
+  return {
+    buildId: record.buildId,
+    slug: record.slug,
+    outcome: record.outcome,
+    startedAt: record.steps[0]?.startedAt ?? null,
+    steps: record.steps.map(({ step, startedAt, commands }) => ({
+      step,
+      startedAt,
+      ms: commands.reduce((ms, c) => ms + c.ms, 0),
+      failed: commands.some((c) => c.exitCode !== 0),
+      commands: commands.flatMap(({ command, exitCode, ms, output }) => (output === undefined ? [] : [{ command, exitCode, ms, output }])),
+    })),
+    detail: record.outcome === 'failed' ? record.detail ?? null : null,
+    version: record.published ? { id: record.published.versionId, admitted: record.published.admission === 'admitted' } : null,
+  };
+}
+
+/** The dashboard path a build's page is at: what a check run links to, and the dashboard's router reads back. */
+export const BUILD_PAGE = 'build';
+export const buildPagePath = (tenantId: string, buildId: string): string =>
+  `/${BUILD_PAGE}?${new URLSearchParams({ team: tenantId, id: buildId }).toString()}`;
+
+/**
  * The packages a hosted build runs with (#3503). A source build runs the CLI and contracts the
  * builder was deployed with, never the ones in the commit it builds, so what the build decides —
  * the compatibility date, the platform entry, the push gates — is theirs. A deploy that must be
@@ -390,11 +440,26 @@ export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
  */
 export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
 
+/**
+ * The id a build is known by. The control plane sends it when the caller's credential names the one
+ * build it starts (D-66): the builder accepts an id once and answers a repeat with the same build.
+ * Absent, the builder names the build itself.
+ */
+export const BUILD_ID_HEADER = 'x-substrat-build-id';
+
+/**
+ * How long after naming a build its id may be sent again: what the caller that named it holds itself
+ * to, and what the builder remembers an accepted id past, so an id never starts a second build.
+ */
+export const BUILD_ID_REUSE_MS = 7 * 24 * 60 * 60_000;
+
 /** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
 export interface SourcePush {
   actor: string;
   /** The one scope the pusher may build for (D-94); absent for anybody else. */
   builtForScope?: string;
+  /** The id to accept the build under (D-66), so accepting it again starts nothing; absent, the builder picks one. */
+  buildId?: string;
 }
 
 export interface SourceBuildService {

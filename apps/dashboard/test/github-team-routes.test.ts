@@ -79,7 +79,11 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   /** Every project-repository association the plane was asked for (#2953), and its next answer. */
   let associations: Array<{ path: string; body: unknown }>;
   let association: Response | (() => Response);
+  /** What the app's project builds from, as the plane answers it, or the status it fails with. */
+  let projectStatus: object | number;
   let githubWrites: string[];
+  /** The builds team A's builder keeps, as the plane answers them to the team. */
+  let teamBuilds: Record<string, object>;
   /** Whether the fake repo already carries the deploy workflow on its branch. */
   let workflowContent: string | null;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
@@ -128,6 +132,8 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     links = [];
     associations = [];
     githubWrites = [];
+    teamBuilds = {};
+    projectStatus = { state: 'github', projectId: 'P1', owner: 'Acme', repo: 'helpdesk', branch: 'main', directory: '.' };
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
     workflowContent = null;
     storedLink = null;
@@ -183,6 +189,16 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
           if (/\/verticals\/[^/]+\/repository$/.test(path) && init?.method === 'PUT') {
             associations.push({ path, body: JSON.parse(String(init.body)) });
             return typeof association === 'function' ? association() : association;
+          }
+          const asked = /^\/tenants\/([^/]+)\/builds\/([^/]+)$/.exec(path);
+          if (asked) {
+            const held = asked[1] === teamA ? teamBuilds[asked[2]!] : undefined;
+            return held ? Response.json(held) : Response.json({ type: 'about:blank', status: 404, detail: 'no such build' }, { status: 404 });
+          }
+          if (path === `/tenants/${teamA}/verticals/team-a%2Fhelpdesk/repository`) {
+            return typeof projectStatus === 'number'
+              ? Response.json({ type: 'about:blank', status: projectStatus, detail: 'down' }, { status: projectStatus })
+              : Response.json({ outcome: 'unchanged', status: projectStatus });
           }
           return plane.request(path, init);
         },
@@ -278,7 +294,7 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       links = [];
       const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
       expect(card.status, await card.clone().text()).toBe(200);
-      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null });
+      expect(await card.json()).toEqual({ linked: link !== null, slug: link ? 'helpdesk' : null, previews: mode, pushBuilds: null, pushBuildsOn: false, canSetPushBuilds: false, pushBuildsFrom: link ? { branch: 'main', reason: null } : { branch: null, reason: 'no-project' } });
       const setup = await fromTab(teamB, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
       expect(await setup.json()).toMatchObject({ ok: true, previews: mode });
       expect(links).toEqual([expect.objectContaining({ previews: mode })]);
@@ -304,7 +320,13 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     const again = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
     expect(await again.json()).toEqual({ pushBuilds: given });
     const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
-    expect(await card.json()).toMatchObject({ linked: true, pushBuilds: given });
+    expect(await card.json()).toMatchObject({ linked: true, pushBuilds: given, pushBuildsOn: false, canSetPushBuilds: true });
+    const switchedOn = await app.request(
+      `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`,
+      { headers: { cookie: `sb_session=${OWNER}; sb_team=${teamA}` } },
+      { ...env, GITHUB_PUSH_BUILDS: 'on' },
+    );
+    expect(await switchedOn.json()).toMatchObject({ pushBuildsOn: true });
 
     const setup = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
     expect(setup.status).toBe(200);
@@ -322,6 +344,33 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     const overlapping = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/setup-ci`, { repo: 'acme/helpdesk', branch: 'main' });
     expect(overlapping.status).toBe(200);
     expect(storedLink?.pushBuilds ?? null).toBeNull();
+  });
+
+  it('building on push is offered and taken only for the branch the app’s project builds from this repository (D-66)', async () => {
+    await seedRoster();
+    const given = { branch: 'release', by: 'p', at: '2026-12-20T10:00:00.000Z' };
+    const project = projectStatus as object;
+    for (const [status, from, says] of [
+      [{ ...project, branch: 'release' }, { branch: 'release', reason: null }, 'builds this app from release'],
+      [{ state: 'artifacts', projectId: 'P2', branch: 'main' }, { branch: null, reason: 'elsewhere' }, 'does not build this app from acme/helpdesk'],
+      [{ ...project, repo: 'other' }, { branch: null, reason: 'elsewhere' }, 'does not build this app from acme/helpdesk'],
+      [{ state: 'none' }, { branch: null, reason: 'no-project' }, 'does not build this app from acme/helpdesk'],
+      [503, { branch: null, reason: 'unread' }, 'down'],
+    ] as const) {
+      projectStatus = status;
+      storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/helpdesk' };
+      const card = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repo-link?repo=acme/helpdesk`);
+      expect(await card.json()).toMatchObject({ linked: true, pushBuildsFrom: from });
+      const on = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: true, branch: 'main' });
+      expect(on.status).toBe(status === 503 ? 503 : 409);
+      expect(await on.json()).toMatchObject({ detail: expect.stringContaining(says) });
+      expect(storedLink).not.toHaveProperty('pushBuilds');
+
+      // One given before is withdrawn whatever the project is now.
+      storedLink = { ...storedLink, pushBuilds: given };
+      const off = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/push-builds`, { repo: 'acme/helpdesk', on: false });
+      expect(await off.json()).toEqual({ pushBuilds: null });
+    }
   });
 
   it('building on push is refused without a branch, to anyone but the team owner, and on a repo this team did not link', async () => {
@@ -402,6 +451,27 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     );
     expect(res.status).toBe(403);
     untouched();
+  });
+
+  it('a build\'s page shows every member how it went, and what it printed only to who may manage the apps (#2957)', async () => {
+    const viewer = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: teamA, scopeId: null } });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-viewer', principal: viewer, tenantId: teamA, scopeId: dashA });
+    const printed = 'expected 3, got 4';
+    const step = { step: "run the project's checks", startedAt: '2026-12-20T10:00:00.000Z', ms: 40, failed: true, commands: [{ command: 'pnpm run test', exitCode: 1, ms: 40, output: printed }] };
+    teamBuilds = { 'build-1': { buildId: 'build-1', slug: 'team-a/helpdesk', outcome: 'failed', startedAt: step.startedAt, steps: [step], detail: `tests failed: ${printed}`, version: null } };
+    const read = async (sub: string, id = 'build-1', team = teamA) => {
+      const res = await app.request(`/api/teams/${team}/builds/${id}`, { headers: { cookie: `sb_session=${sub}` } }, env);
+      return { status: res.status, text: await res.text() };
+    };
+
+    const owner = await read(OWNER);
+    expect([owner.status, JSON.parse(owner.text)]).toEqual([200, { ...teamBuilds['build-1'], outputHidden: false }]);
+    const seen = await read('sub-viewer');
+    expect(JSON.parse(seen.text)).toMatchObject({ outcome: 'failed', outputHidden: true, detail: null, steps: [{ failed: true, commands: [{ command: 'pnpm run test', exitCode: 1, output: null }] }] });
+    expect(seen.text).not.toContain(printed);
+    expect((await read(OWNER, 'build-2')).status).toBe(404);
+    expect((await read('sub-viewer', 'build-1', teamB)).status).toBe(404);
   });
 
   it('the install callback connects the team its signed state names, and points the cookie back at it', async () => {

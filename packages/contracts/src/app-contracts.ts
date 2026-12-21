@@ -289,7 +289,7 @@ export interface StoredAppContracts extends EmittedAppContracts {
  * push routes held the field to its schema (`appDependencies`) before the manifest was stored, and an
  * entry that is not the shape names nothing here rather than failing the whole read.
  */
-function usedWithOf(dependencies: unknown): Record<string, string> {
+export function usedWithOf(dependencies: unknown): Record<string, string> {
   const usedWith: Record<string, string> = {};
   if (!Array.isArray(dependencies)) return usedWith;
   for (const d of dependencies as { app?: unknown; uses?: unknown }[]) {
