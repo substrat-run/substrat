@@ -2706,7 +2706,7 @@ describe('directory cut-over, what a tenant’s scopes take up (K-68 step 3e)', 
 describe('directory cut-over, the tenant’s own row and its apps’ bindings (K-68 step 3e)', () => {
   const rowIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
-      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
+      state.storage.sql.exec(`SELECT name, status, deleting_at, serving_held_until, serving_checked_at, serving_notice, background_paused_until FROM tenants WHERE tenant_id = ?`, tenantId).toArray()[0]);
   const bindingsIn = (stub: DurableObjectStub, tenantId: string) =>
     runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec(`SELECT caller_scope_id, vertical, target_scope_id, invalidated, contracts FROM peer_bindings WHERE tenant_id = ?`, tenantId).toArray());
@@ -2726,7 +2726,7 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     expect(page.tenants[0]?.name).toBe('B');
   });
 
-  it('a verified tenant’s name, status and serving hold are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
+  it('a verified tenant’s name, status, serving hold and background pause are written and read first in its own object, the registry’s copy follows, and flipping it off returns the row with no difference', async () => {
     const { directory, world } = await verified((sql, w) => sql.exec(`UPDATE tenants SET provisioned_by_tenant = ? WHERE tenant_id = ?`, w.t, w.other));
     const { t, other } = world;
     expect((await flip(directory, t, 'on')).tables).toContain('tenants');
@@ -2747,15 +2747,22 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     await same({ serving_held_until: HELD });
     expect(await rowIn(directory, other)).toMatchObject({ serving_held_until: HELD });
     expect(await actionsOf(directory, t, 'setServingHold')).toEqual([[{ until: null }, { until: HELD, tenants: 2 }]]);
-    expect(await directory.claimServingCheck(other, NOW, NOW)).toEqual({ payer: t, notice: null, heldUntil: HELD });
+    // D-88's background pause, the hold's write on its own column.
+    for (let i = 0; i < 2; i++) {
+      expect(await directory.setBackgroundPause(other, HELD, entry(other, 'setBackgroundPause') as never)).toEqual({ payer: t, tenants: [t, other].sort() });
+    }
+    await same({ background_paused_until: HELD });
+    expect(await rowIn(directory, other)).toMatchObject({ background_paused_until: HELD });
+    expect(await actionsOf(directory, t, 'setBackgroundPause')).toEqual([[{ until: null }, { until: HELD, tenants: 2 }]]);
+    expect(await directory.claimServingCheck(other, NOW, NOW)).toEqual({ payer: t, notice: null, heldUntil: HELD, pausedUntil: HELD });
     expect(await directory.claimServingCheck(other, NOW, '2020-01-01T00:00:00.000Z')).toBeNull();
     expect([await directory.recordServingNotice(t, 'warned'), await directory.recordServingNotice(t, 'warned')]).toEqual([true, false]);
     await same({ serving_checked_at: NOW, serving_notice: 'warned' });
 
     // Read from the object, not the copy.
-    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL WHERE tenant_id = ?`, t));
-    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t)]).toEqual(['Renamed', HELD]);
-    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'Renamed', serving_held_until = ? WHERE tenant_id = ?`, HELD, t));
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'drift', serving_held_until = NULL, background_paused_until = NULL WHERE tenant_id = ?`, t));
+    expect([(await directory.getTenant(t))?.name, await directory.servingHoldOf(t), await directory.backgroundPauseOf(t)]).toEqual(['Renamed', HELD, HELD]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET name = 'Renamed', serving_held_until = ?, background_paused_until = ? WHERE tenant_id = ?`, HELD, HELD, t));
 
     await directory.settleDirectoryMirror();
     expect(await rowIn(registryStub(env.DIRECTORY_REGISTRY), t)).toMatchObject({ name: 'Renamed', status: 'suspended' });

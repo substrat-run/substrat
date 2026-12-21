@@ -252,6 +252,7 @@ import {
   type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
+  adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
@@ -1282,10 +1283,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
    * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
-   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * The owner chose 13 months (2026-12-21), set by a person as `397`: the longest 13 calendar months can be,
+   * so no row younger than 13 months is ever taken. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Even then the pass
+   * deletes only rows whose sealed copy it has just read back from the lake and opened to the directory's
+   * own row (`adminArchiveLake`), so without the lake's query engine nothing goes. Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
@@ -1966,6 +1970,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BILLING_SERVING_CEILING?: string;
   /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
   BILLING_SERVING_CEILING_USD?: string;
+  /**
+   * D-88 (2026-12-21): `on` pauses the background work of a team with no card on file once its month
+   * reaches the free allowance (connector sweeps, this plane's scheduled runs, inbound mail delivery),
+   * until a card is added, staff clear it or the month turns, and tells its owners once
+   * (`billingAllowancePause` in control-plane-api). Its apps keep serving. Unset, nobody is paused.
+   */
+  BILLING_ALLOWANCE_PAUSE?: string;
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
@@ -2924,7 +2935,7 @@ export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_I
  * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
  */
 export function servingCeilingOptionsFor(
-  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_ALLOWANCE_PAUSE' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
 ): ServingCeilingApiOptions {
   const usd = env.BILLING_SERVING_CEILING_USD?.trim();
   const notices = env.BILLING_NOTICES;
@@ -2933,6 +2944,7 @@ export function servingCeilingOptionsFor(
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
+    ...(env.BILLING_ALLOWANCE_PAUSE === 'on' ? { billingAllowancePause: 'on' as const } : {}),
     ...(usd && /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd) > 0 ? { billingServingCeilingUsd: usd } : {}),
   };
 }
@@ -6513,6 +6525,13 @@ export default {
                 capture: directoryLakeCaptureOf(env),
                 ...directoryLakePruneOf(env),
                 archiveAdminLog: directoryLakeAdminArchiveOf(env),
+                // K-70 (the owner, 2026-12-21): the admin log is pruned only row by row, each row's sealed
+                // copy read back from the lake and opened first. Without the lake's query engine there is
+                // no such read, so its prune refuses `not-verified`.
+                ...(() => {
+                  const lake = lakeQueryFor(env);
+                  return lake ? { adminArchiveLake: adminArchiveLakeOf(host.admin, SWEEP_ACTOR, lake) } : {};
+                })(),
               },
             }
           : {}),
@@ -8272,11 +8291,12 @@ export default {
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        // D-88 (#3186): the serving ceiling, off unless switched on; its notices go to the dashboard's
-        // BillingNotices when bound.
-        ...(({ billingServingCeiling, billingServingCeilingUsd, servingNotify }) => ({
+        // D-88 (#3186): the serving ceiling and the pause at the allowance, each off unless switched on;
+        // their notices go to the dashboard's BillingNotices when bound.
+        ...(({ billingServingCeiling, billingServingCeilingUsd, billingAllowancePause, servingNotify }) => ({
           ...(billingServingCeiling ? { billingServingCeiling } : {}),
           ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+          ...(billingAllowancePause ? { billingAllowancePause } : {}),
           ...(servingNotify ? { servingNotify } : {}),
         }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),

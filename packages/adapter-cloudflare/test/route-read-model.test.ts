@@ -257,10 +257,11 @@ describe('#3395: the routing read model', () => {
     });
   });
 
-  it('holds every tenant its payer pays for, whichever is named, audits once under the payer, and a tenant provisioned under it is held too (D-88)', async () => {
+  it('holds every tenant its payer pays for, whichever is named, audits once under the payer, and a tenant provisioned under it is held and paused too (D-88)', async () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory & {
         setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
+        setBackgroundPause(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
         createTenant(id: string, slug: string, name: string, createdAt: string, provisionedByTenant?: string | null): unknown;
       };
       const sql = state.storage.sql;
@@ -287,9 +288,13 @@ describe('#3395: the routing read model', () => {
       dir.setServingHold(root.tenant, HELD, audit(HELD));
       expect(audited(), 'a repeat audits nothing').toHaveLength(1);
 
+      // The allowance's background pause rides the same rows.
+      expect(dir.setBackgroundPause(managed.tenant, HELD, { ...audit(HELD), action: 'setBackgroundPause' }).tenants).toHaveLength(2);
+
       const later = ulid();
       dir.createTenant(later, `t-${later.toLowerCase()}`, 'Later', AT, managed.tenant);
       expect(held(later), 'provisioned under the held team').toBe(1);
+      expect(sql.exec('SELECT background_paused_until AS p FROM tenants WHERE tenant_id = ?', later).one()['p'], 'and under the paused team').toBe(HELD);
 
       // Released through the root, no tenant it pays for stays held, the one provisioned since included.
       expect(dir.setServingHold(root.tenant, null, audit(null)).tenants).toHaveLength(3);

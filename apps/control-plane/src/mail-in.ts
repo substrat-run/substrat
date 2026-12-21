@@ -23,7 +23,7 @@ import {
   type MailInLandingOf,
   type MailInStore,
 } from '@substrat-run/connector-mail-in';
-import { runningVersionOf, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
+import { backgroundPauseReader, runningVersionOf, type HostAdmin, type ScopeHost } from '@substrat-run/kernel';
 import type { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
 import { mintedConnectionBook, mintedConnectionDoor, mintedConnectionsByAccount, type MailInTenantDoor, type MintedConnection } from '@substrat-run/control-plane-api';
 
@@ -196,6 +196,14 @@ export async function handleInboundEmail(
   console.log('mail-in: received', { connectionId: outcome.connectionId, messageId: outcome.messageId, duplicate: outcome.duplicate });
   if (outcome.duplicate) return;
   const { connectionId, messageId } = outcome;
+  // D-88: a tenant whose background work is paused at its allowance gets its mail all the same: the
+  // message is already durable and the sender was told so. Only the delivery into its app waits. It
+  // is not tried now, and the connector sweep, which skips the tenant's connections while the pause
+  // lasts, delivers it on its first pass after the pause ends. Untried, it spends none of its
+  // delivery attempts, so the wait never dead-letters it. Refusing at SMTP time instead would hand a
+  // month-long pause to the sender's retry schedule, which gives up after days.
+  const tenantId = found.address?.tenantId;
+  if (tenantId && (await backgroundPauseReader(host.admin, MAIL_IN_ACTOR, 'mail-in')(tenantId))) return;
   ctx.waitUntil(
     deliverInboundMail(found.address ?? mintedConnectionDoor(host, connectionId), deps, messageId).then(
       (d) => {

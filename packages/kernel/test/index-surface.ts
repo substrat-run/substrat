@@ -669,6 +669,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2527: both adapters share one directory intent/outcome grammar for scope permission writes.
   'auditedScopePermissionWrite',
   'autoAdmittedProdRefusal',
+  // D-88: the hard cap at the allowance, as the background work that skips a paused tenant reads it.
+  'backgroundPauseReader',
   'backoffAt',
   'becomeMintCheck',
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
@@ -1771,6 +1773,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',
+  // K-70: an admin row's sealed archive opened and compared before the prune takes it.
+  'verifyAdminArchive',
   'versionMigrationsExtractedOf',
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.

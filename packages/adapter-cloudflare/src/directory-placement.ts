@@ -289,6 +289,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: '(not named; K-70’s record of where the admin archive began)',
     ambiguous: 'Added by K-70’s admin archive. Goes with the capture switch it is dropped with: one record per object.',
   },
+  _substrat_directory_prune_cursor: {
+    to: 'both',
+    rfc: '(not named; K-70’s resume point for the admin log’s verified prune)',
+    ambiguous: 'Added by K-70’s verified prune. Goes with the prune it resumes: one cursor per object, as each object prunes its own log.',
+  },
   _substrat_admin_archive_keys: {
     to: 'both',
     rfc: '(not named; K-70’s admin archive, one key per owner)',
@@ -346,6 +351,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_held_until TEXT'],
   ['tenants', 'serving_checked_at TEXT'],
   ['tenants', 'serving_notice TEXT'],
+  ['tenants', 'background_paused_until TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],

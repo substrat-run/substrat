@@ -18,8 +18,9 @@ lake file (#3481). So the lake's copy is not the record, and the owner decided o
 directory keeps every admin row until the lake holds a whole archive of it.
 
 This is that archive, the proof it is whole, and the window that may follow it. The archive deletes
-nothing from the directory. The window does, behind switches that are off in every environment, and
-its length is the owner's choice.
+nothing from the directory. The window does, behind switches that are off in every environment. The
+owner decided on 2026-12-21: the directory keeps 13 months of the admin log, the archive is kept 7
+years, and the archive is verified before anything is pruned.
 
 ## What the archive is
 
@@ -64,10 +65,23 @@ The admin log's prune verdict (`directoryLakePruneVerdict`, read by the prune it
 then refuses `not-archived` until the archive's walk has reached its end (`archivedAt`). The data sets
 other than the admin log are untouched.
 
-**What the directory cannot see.** The census asks the lake whether it holds each key a prune would
-delete. It does not yet ask whether the version the lake holds carries `_archive`. A lake that
-committed the projection of a row and not its sealed version would pass. That check is on the target
-row's Missing list.
+**What the walk cannot see, and what proves it.** The walk's end says every admin row was shipped
+sealed. It cannot say the lake committed each sealed version, or that it opens. So the admin log is
+proved to the row, by the census and by the prune itself (`verifyAdminArchive`,
+`packages/kernel/src/directory-lake-archive.ts`): the directory hands each row older than the cut whole
+(`directoryLakeCensus` with `{ whole: true }`), the lake is asked for every version of its key, and the
+row is proven only when one version carries `_archive` under the row's own owner and that cell, opened
+with the directory's key (`HostAdmin.openAdminArchive`, recorded in the access log), is the directory's
+row. Anything else keeps the row, with why:
+
+| Reason | What it means |
+|---|---|
+| `missing` | the lake holds no version of the key |
+| `no-archive` | the lake holds the key, but only as its projection |
+| `shredded` | every archived version says the owner's key was shredded before it shipped |
+| `unopenable` | no sealed version opens with the directory's keys: shredded since, or another directory's |
+| `differs` | a sealed version opens, and it is not the directory's row |
+| `no-whole` | the directory handed the row without its whole copy (a directory on older code) |
 
 ## Runbook: switching the archive on
 
@@ -103,9 +117,11 @@ without `--file` and `--cp` runs against PROD. Below, `<env>` stands for one of:
    record, whose walk starts over.
 5. **Check.** `GET /api/directory-lake/census?dataset=admin_log` (staff). Its `verdict.archivedAt` is set
    and `verdict.refused` is no longer `not-archived`.
-6. **Open one row.** Before relying on the archive, open one sealed row from the lake with the
-   directory's key and compare it with the directory's own row. There is no staff read for that yet; it
-   is on the Missing list, and until it exists this check is done by hand.
+6. **Prove the rows.** Walk the same census from `after=0` until `done`, at the cut you mean to prune
+   to. For the admin log each page opens every row's sealed copy and compares it with the directory's
+   row, so a page proves its rows when both `missing` and `unarchived` are empty. Any entry in either
+   means stop and find out why: the prune would keep those rows anyway, but the archive is not what it
+   should be.
 
 **To stop.** Set the switch back to `off` (or unset it). The next pass drops the archive record; rows
 already in the lake keep their sealed copies, which only the directory's keys open. Switching it on
@@ -117,10 +133,15 @@ no staff route to `shredAdminArchive` yet.
 ## The admin log's window
 
 Once the archive is whole, the directory may keep only a window of the admin log, the rest being in
-the lake: its projection for every reader, and its whole row sealed for whoever holds the key. The owner
-decided on 2026-12-17: the window is required configuration, unset keeps every row, and it is **35 days**
-once a person switches it on. `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` is unset in every environment, and with
-it unset nothing of the admin log is pruned, whatever else is switched on.
+the lake: its projection for every reader, and its whole row sealed for whoever holds the key. The window
+is required configuration: unset keeps every row. The owner decided on 2026-12-21 that it is **13
+months** (replacing the 35 days of 2026-12-17), set as `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS=397`, the longest
+13 calendar months can be, so no row younger than 13 months is ever taken. The switch is unset in every
+environment, and with it unset nothing of the admin log is pruned, whatever else is switched on.
+
+**When it first takes anything.** Production's oldest admin row is from July 2026 (a read-only census on
+2026-12-21 found none before 2026-07-01), so a 13-month window deletes nothing there before August 2027.
+TEST's directory begins on 2026-12-05.
 
 The prune takes the admin log only when every one of these holds, and the pass logs the first that
 does not (`prunableDirectoryDatasets`):
@@ -161,11 +182,21 @@ does not (`prunableDirectoryDatasets`):
    (the kernel's `adminRecordCatchUpsOf` names the actions a record follows), on every start of the
    directory and after a restore.
 
-Then the kernel's verdict decides, row by row, as for every data set. It deletes nothing unless the
-admin log captures, its capture backfill and the **archive's** backfill have both ended (`not-archived`
+Then the kernel's verdict decides, as for every data set. It deletes nothing unless the admin log
+captures, its capture backfill and the **archive's** backfill have both ended (`not-archived`
 otherwise), and none of its rows older than the cut is still queued. The cut is
 `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS` before now. The history reads and the census's default cut use the
 same window, because the worker hands the pass and the API the same windows.
+
+**Verified before it is pruned** (the owner, 2026-12-21). The verdict is not enough for the admin log:
+the pass proves each row first, the way the census does above, and the kernel deletes only the rowids it
+was handed as proven (`pruneDirectoryLakeWindow`'s `verified`; without the list it refuses
+`not-verified`). Each page is at most 200 rows, one lake query, and a row that does not prove out is kept
+and counted in the pass's report (`archiveVerify`) without holding back the rows after it. Each pass
+resumes where the last one stopped (`_substrat_directory_prune_cursor`, moved in the same transaction as
+the page's prune) and wraps to the first row when the walk reaches the end, so rows that can never prove
+out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The pass reads
+the lake through the control plane's query engine, so a control plane without one prunes no admin row.
 
 What a read of a pruned admin row returns is its **projection**: `before` and `after` without the
 fields #3481 drops. The whole row is in the sealed archive, and no staff read opens it yet.
@@ -192,11 +223,14 @@ has not run takes it from a release before that one.
 1. **The list of readers is empty.** Until `ADMIN_LOG_RECORD_READERS` is, the pass logs
    `not pruning admin_log: decisions still read it as their own record` and the steps below change
    nothing. Do not start them.
-2. **The length is 35 days** (the owner, 2026-12-17). A different length is the owner's decision again.
-3. **Census, with that length.** `GET /api/directory-lake/census?dataset=admin_log&before=<now − days>`,
-   walked from `after=0` until `done`. Every page must have `missing: []`, and `verdict.refused` must be
-   null. Missing keys mean the lake does not hold rows the prune would delete: stop and find out why.
-4. **Check one sealed row by hand** (the archive runbook's step 6), for a row older than the cut.
+2. **The length is 13 months, `397` days** (the owner, 2026-12-21). A different length is the owner's
+   decision again.
+3. **Census, with that length.** `GET /api/directory-lake/census?dataset=admin_log&before=<now − 397 days>`,
+   walked from `after=0` until `done`. Every page must have `missing: []` and `unarchived: []`, and
+   `verdict.refused` must be null. An entry in either means the lake does not hold, whole, rows the prune
+   would delete: stop and find out why.
+4. **The lake's query engine** is configured on the control plane (`LAKE_BUCKET` and the read-only query
+   credential): the pass reads the sealed copies through it, and without it prunes no admin row.
 5. **Switch the reads.** `DIRECTORY_LAKE_READS` with `admin_log:on` (in the list form, beside whatever
    it already names). Deploy and read `GET /admin-log` across the cut: older rows come from the lake.
 6. **Switch the window.** Set `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS=<days>`, and add `admin_log` by name to
@@ -208,3 +242,18 @@ has not run takes it from a release before that one.
 **To stop.** Unset `DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`, or take `admin_log` off `DIRECTORY_LAKE_PRUNE`.
 The next pass prunes nothing more of it. Rows already pruned are not brought back: they are in the
 lake, as their projection and, sealed, whole.
+
+**TEST has no directory lake.** The directory lake's stream is a deploy-only binding that TEST does not
+hold, and the lake's query engine is production's alone, so in TEST the pass ships, archives and prunes
+nothing of the directory, whatever these switches say. Everything above is held by the kernel's and the
+control plane's suites and by the directory lake contract suite on both adapters (SQLite and workerd).
+
+## Kept 7 years
+
+The owner decided on 2026-12-21 that the archive is kept 7 years. **Not built.** Today each owner has one
+archive key for every row it ever sealed, so the only way to make old rows unreadable is to shred the
+owner's key, which takes its newer rows too. The proposed shape: one key per owner and calendar year
+(`tenant:<id>@2027`), and a pass that shreds a year's key once the year is 7 years old, keeping its
+tombstone. The rows sealed before that change stay under today's key, which then counts as the year it
+stopped sealing. Nothing in the archive can be 7 years old before 2033, so this does not hold back the
+window; it does need to be built before then.

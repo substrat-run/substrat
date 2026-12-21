@@ -163,4 +163,9 @@ export interface ScheduleSweepReport {
    * summed from each pass's `ScheduleRunReport.deferred`. Already counted in `skipped`. Absent when none.
    */
   deferred?: number;
+  /**
+   * D-88's hard cap at the allowance: scopes left out of this pass because their tenant's background
+   * work is paused (`HostAdmin.setBackgroundPause`). Their schedules stay due. Absent when none was.
+   */
+  paused?: number;
 }
