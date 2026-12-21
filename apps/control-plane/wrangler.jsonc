@@ -63,8 +63,10 @@
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
-		// CONNECTION_TYPED_HOSTS (`on`) is what sends one, and is set nowhere: see src/typed-hosts.ts.
+		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
+		// 2026-12-21; the `test` env below sets it nowhere, and a probe there switches it on for that probe alone.
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
+		"CONNECTION_TYPED_HOSTS": "on",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
 		// D-91 (#3476): CREDENTIAL_RESOLVER is deliberately NOT stated here: production's is a secret,
