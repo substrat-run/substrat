@@ -415,7 +415,13 @@ export async function reconcileDelegations(deps: {
         );
         await Promise.all(
           callers.map(async (a) => {
-            personUsesOf.set(a.app_scope_id, new Set((await deps.personCallsOf!(a))?.personUses ?? []));
+            // A caller the team cannot read (an unlisted app of another owner) says nothing: it gets no
+            // offer's keys, and the host's other grants still converge. Any other failure stops the pass.
+            const read = await deps.personCallsOf!(a).catch((e: unknown) => {
+              if (e instanceof ControlPlaneError && e.status === 404) return null;
+              throw e;
+            });
+            personUsesOf.set(a.app_scope_id, new Set(read?.personUses ?? []));
           }),
         );
       } catch (e) {

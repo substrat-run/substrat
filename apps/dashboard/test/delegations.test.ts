@@ -299,13 +299,16 @@ describe('the reconcile pass over offers', () => {
   const CONTRACT = '@todo/people@1';
   const todo = row({ vertical_slug: 'todo' });
   const notes = row({ vertical_slug: 'notes' });
-  const pass = (personCallsOf: (a: DashboardAppRow) => Promise<{ offered: ManifestDelegation[]; personUses: string[] } | null>) => {
+  const pass = (
+    personCallsOf: (a: DashboardAppRow) => Promise<{ offered: ManifestDelegation[]; personUses: string[] } | null>,
+    declared: ManifestDelegation[] = [],
+  ) => {
     const configured: Array<{ scopeId: string; key: string; value: string }> = [];
     const run = reconcileDelegations({
       apps: [issuerApp, todo, notes],
       isIssuer: (a) => a.vertical_slug === 'auth-server',
       issuerOf: async () => ISSUER,
-      declaredOf: async () => [],
+      declaredOf: async (a) => (a.app_scope_id === todo.app_scope_id ? declared : []),
       boundTo: async (host) => (host === todo.app_scope_id ? [{ callerScopeId: notes.app_scope_id, contracts: [CONTRACT] }] : []),
       personCallsOf,
       tenantSlug: null,
@@ -338,6 +341,20 @@ describe('the reconcile pass over offers', () => {
     const result = await run;
     expect(delegationsConverged(result)).toBe(false);
     expect(configured.filter((c) => c.key === `substrat:delegations:${todo.app_scope_id}`)).toEqual([]);
+  });
+
+  it("delivers the host's own grants when a bound install's app cannot be read by the team, giving it no offer's keys", async () => {
+    const named = [{ actor: 'notes', permissions: ['item:read'], channels: ['peer'] }] as ManifestDelegation[];
+    const { configured, run } = pass(async (a) => {
+      if (a.app_scope_id === todo.app_scope_id) return { offered, personUses: [] };
+      throw new ControlPlaneError(404, 'not found');
+    }, named);
+    // Notes is a host here too, and its own read is the one a 404 still stops; the pass over Todo converges.
+    const todoOutcome = (await run).outcomes.find((o) => o.hostScopeId === todo.app_scope_id);
+    expect(todoOutcome).toMatchObject({ readFailed: null, failed: [] });
+    expect(configured.find((c) => c.key === `substrat:delegations:${todo.app_scope_id}`)?.value).toBe(
+      JSON.stringify([{ actor: notes.app_scope_id, permissions: ['item:read'], channels: ['peer'] }]),
+    );
   });
 });
 
