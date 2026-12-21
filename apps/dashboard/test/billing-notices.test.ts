@@ -51,6 +51,18 @@ describe('BillingNotices (D-88)', () => {
     expect(transport.sent[0]!.text).toContain('They resume on January 1, or within about five minutes of a card being added in Billing.');
   });
 
+  it('mails a pause of background work at the allowance, saying reads go on and nothing is deleted', async () => {
+    const transport = new MockEmailTransport();
+    const pause = { ...stop(node.tenantId), kind: 'pause', usedUsd: '5.2', allowanceUsd: '5' };
+    expect(await sendServingNotice({ host, staff, transport, from: senderFor({}) }, pause)).toEqual({ sent: 1, owners: 1 });
+    expect(transport.sent[0]).toMatchObject({ subject: "Acme's background work is paused: the month reached its $5.00 free allowance" });
+    expect(transport.sent[0]!.text).toContain(
+      'Background work and new builds are paused until you add a card in Billing or the month turns on January 1. Your apps keep answering reads, and nothing is deleted.',
+    );
+    // A pause names its allowance; a stop does not.
+    await expect(sendServingNotice({ host, staff, transport, from: senderFor({}) }, { ...pause, allowanceUsd: undefined })).rejects.toThrow();
+  });
+
   it('refuses a notice it cannot parse before reading anything', async () => {
     const transport = new MockEmailTransport();
     await expect(sendServingNotice({ host, staff, transport, from: senderFor({}) }, { ...stop(node.tenantId), heldUntil: null })).rejects.toThrow();

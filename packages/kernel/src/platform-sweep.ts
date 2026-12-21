@@ -83,6 +83,7 @@ import type { ScheduleSweepReport } from './schedule-state.js';
 import { INERT_SCOPE_REASON, isPrimaryScope, servingPointersFor } from './scope-identity.js';
 import { entitlementsOfTenants, provisionReconcileTarget } from './provision-reconcile.js';
 import { mapBounded, message } from './map-bounded.js';
+import { backgroundPauseReader } from './background-pause.js';
 import { runningImportsOf } from './export-break.js';
 import { ORPHAN_SWEEP_DRY_RUN_WINDOW_MS, type OrphanSweepReport } from './attachment-sweep.js';
 import { LandingPass, binderOf, type ConnectionLandingOptionsInput } from './connection-landings.js';
@@ -2291,8 +2292,15 @@ async function runPlatformSweepPass(
       // kind is a copy or a throwaway; firing its schedules would run real recurring side
       // effects off it. Lineage alone (`forkedFrom === null`) let a clean-room preview through.
       const scopes = (await listScopes({ status: 'active' })).filter(isPrimaryScope);
+      // D-88: a scope of a tenant whose background work is paused runs nothing this pass. Its
+      // schedules are not marked, so what is due stays due and runs once the pause ends.
+      const paused = backgroundPauseReader(host.admin, options.actor, 'schedules');
       await mapBounded(scopes, concurrency, async (s) => {
         if (failedThisPass.has(s.id)) return;
+        if (await paused(s.tenantId)) {
+          schedules.paused = (schedules.paused ?? 0) + 1;
+          return;
+        }
         let touched = false;
         let platformRequests = 0;
         // #2517: the requests this scope's purge runs enqueued so far in the tick, across modules —
@@ -4513,6 +4521,10 @@ async function sweepOrphanAttachmentWindow(
 /** The `error` of a paused connection's `skipped` row (#3324). */
 export const CONNECTOR_SWEEP_PAUSED = 'paused by an operator: this connection is not swept until the pause is lifted';
 
+/** The `error` of a `skipped` row for a connection whose tenant's background work is paused (D-88). */
+export const CONNECTOR_SWEEP_ALLOWANCE_PAUSED =
+  "paused: the team's month reached its free allowance with no card on file; swept again once a card is added or the month turns";
+
 /**
  * How long a connection whose sweep the pass died in is waited out (#3324): `baseDelayMs` after the
  * first, doubling with each attempt in a row that did not finish, never more than `maxDelayMs`.
@@ -4645,6 +4657,7 @@ async function sweepConnections(
     maxDelayMs: options.connectorCrashBackoff?.maxDelayMs ?? CONNECTOR_CRASH_BACKOFF.maxDelayMs,
   };
   const connections = options.connections ?? (await host.admin.listConnections(options.actor, {}));
+  const paused = backgroundPauseReader(host.admin, options.actor, 'connector-sweep', () => new Date(clock()));
   const landings = options.connectionLandings ? new LandingPass(host, options.actor, options.connectionLandings, concurrency, listScopes) : null;
   await mapBounded(connections, concurrency, async (c) => {
     // #1232: the connection's durable sweep record. A connection row carries no
@@ -4673,6 +4686,14 @@ async function sweepConnections(
       report.connectionsPaused += 1;
       report.connectionsSkipped += 1;
       record('skipped', { error: CONNECTOR_SWEEP_PAUSED });
+      return;
+    }
+    // D-88: the tenant's background work is paused at its allowance. Recorded, as an operator's pause
+    // is, and nothing noted as an attempt: the connection is swept on the first pass after the pause
+    // ends, a card lifting it included, so no next attempt is promised for the pause's end.
+    if (await paused(c.tenantId)) {
+      report.connectionsSkipped += 1;
+      record('skipped', { error: CONNECTOR_SWEEP_ALLOWANCE_PAUSED });
       return;
     }
     // #3530 step 6: a scope's own connection is swept only while that scope may make effects through

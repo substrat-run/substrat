@@ -1958,6 +1958,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
   BILLING_SERVING_CEILING_USD?: string;
   /**
+   * D-88 (2026-12-21): `on` pauses the background work of a team with no card on file once its month
+   * reaches the free allowance (connector sweeps, this plane's scheduled runs, inbound mail delivery),
+   * until a card is added, staff clear it or the month turns, and tells its owners once
+   * (`billingAllowancePause` in control-plane-api). Its apps keep serving. Unset, nobody is paused.
+   */
+  BILLING_ALLOWANCE_PAUSE?: string;
+  /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
    * Absent, a notice is recorded and logged as unsent.
@@ -2915,7 +2922,7 @@ export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_I
  * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
  */
 export function servingCeilingOptionsFor(
-  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_ALLOWANCE_PAUSE' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
 ): ServingCeilingApiOptions {
   const usd = env.BILLING_SERVING_CEILING_USD?.trim();
   const notices = env.BILLING_NOTICES;
@@ -2924,6 +2931,7 @@ export function servingCeilingOptionsFor(
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
+    ...(env.BILLING_ALLOWANCE_PAUSE === 'on' ? { billingAllowancePause: 'on' as const } : {}),
     ...(usd && /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd) > 0 ? { billingServingCeilingUsd: usd } : {}),
   };
 }
@@ -8252,11 +8260,12 @@ export default {
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        // D-88 (#3186): the serving ceiling, off unless switched on; its notices go to the dashboard's
-        // BillingNotices when bound.
-        ...(({ billingServingCeiling, billingServingCeilingUsd, servingNotify }) => ({
+        // D-88 (#3186): the serving ceiling and the pause at the allowance, each off unless switched on;
+        // their notices go to the dashboard's BillingNotices when bound.
+        ...(({ billingServingCeiling, billingServingCeilingUsd, billingAllowancePause, servingNotify }) => ({
           ...(billingServingCeiling ? { billingServingCeiling } : {}),
           ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+          ...(billingAllowancePause ? { billingAllowancePause } : {}),
           ...(servingNotify ? { servingNotify } : {}),
         }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),

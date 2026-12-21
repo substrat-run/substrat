@@ -524,6 +524,7 @@ import {
   resolvePeerInstanceIn,
   TENANTS,
   writePeerBindingIn,
+  writeBackgroundPauseIn,
   writeServingHoldIn,
   writeServingNoticeIn,
   writeTenantNameIn,
@@ -2224,6 +2225,7 @@ export const REPLIED_METHODS = [
   'createTenant',
   'setTenantStatus',
   'setServingHold',
+  'setBackgroundPause',
   'markScopeStoresFenced',
   'reapTenant',
   'setTenantName',
@@ -3562,6 +3564,9 @@ export class ControlPlaneDO extends DurableObject {
     // the notice its owners were last sent ('YYYY-MM:warn' or 'YYYY-MM:stop', once a month each).
     this.addColumn('tenants', 'serving_checked_at TEXT');
     this.addColumn('tenants', 'serving_notice TEXT');
+    // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL =
+    // running). Written as the hold is, onto every tenant the payer pays for. See setBackgroundPause.
+    this.addColumn('tenants', 'background_paused_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.addColumn('hostnames', 'custom_hostname_id TEXT');
     this.addColumn('hostnames', 'validation_records TEXT');
@@ -4359,14 +4364,17 @@ export class ControlPlaneDO extends DurableObject {
     if (slugOwner) {
       throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
     }
-    // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
+    // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes its
+    // payer's hold and pause.
     this.writeAndAudit(() => this.sql.exec(
-      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
-       VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
+      `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until, background_paused_until)
+       VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}),
+               (SELECT background_paused_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
       id,
       slug,
       name,
       createdAt,
+      provisionedByTenant,
       provisionedByTenant,
       provisionedByTenant,
     ).rowsWritten > 0, audit && (() => ({ ...audit, after: this.readTenant(id) })));
@@ -4387,7 +4395,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryCutover!.scopeWrite<TenantRowOpResult>(tenantId, { kind: 'tenantRow', op }).then((r) => r.row as T);
   }
 
-  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null }) | null> {
+  private tenantRowRead(tenantId: string): Promise<(TenantRow & { serving_held_until: string | null; background_paused_until?: string | null }) | null> {
     return this.directoryCutover!.tupleRead(tenantId, { kind: 'tenantRow' });
   }
 
@@ -4653,7 +4661,7 @@ export class ControlPlaneDO extends DurableObject {
   claimServingCheck(tenantId: string, at: string, notBefore: string): ServingCheckClaim | null | Promise<ServingCheckClaim | null> {
     if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
-    const claim = (row: ServingCheck | null) => row && { payer, notice: row.notice, heldUntil: row.heldUntil };
+    const claim = (row: ServingCheck | null) => row && { payer, notice: row.notice, heldUntil: row.heldUntil, pausedUntil: row.pausedUntil ?? null };
     if (this.tenantRowCutOver(payer)) {
       return this.scopeStep(payer, () => this.tenantRowFirst<ServingCheck | null>(payer, { kind: 'check', at, notBefore })).then(claim);
     }
@@ -4686,6 +4694,52 @@ export class ControlPlaneDO extends DurableObject {
     if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.serving_held_until ?? null);
     const row = this.sql.exec('SELECT serving_held_until AS until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { until: string | null } | undefined;
     return row?.until ?? null;
+  }
+
+  /**
+   * D-88's hard cap at the allowance (`HostAdmin.setBackgroundPause`): the serving hold's write, on the
+   * pause's column. One statement onto every tenant the payer of `tenantId` pays for, or, where one of
+   * them keeps its own row (K-68), a write for each, the payer's first with the admin row.
+   */
+  setBackgroundPause(tenantId: string, until: string | null, audit?: AdminEntryInput): ServingHoldSet | Promise<ServingHoldSet> {
+    if (!this.readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+    const payer = (this.sql.exec(`SELECT ${payerSql('?')} AS payer`, tenantId).toArray()[0] as { payer: string }).payer;
+    const covered = `${payerSql('tenants.tenant_id')} = ?`;
+    const tenants = (this.sql.exec(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`, payer).toArray() as { tenant_id: string }[])
+      .map((r) => r.tenant_id);
+    const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.pausedUntilHere(payer) }, after: { until, tenants: tenants.length } };
+    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setBackgroundPauseApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
+    this.writeAndAudit(
+      () => this.sql.exec(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`, until, payer, until).rowsWritten > 0,
+      entry(),
+    );
+    return { payer, tenants };
+  }
+
+  private pausedUntilHere(tenantId: string): string | null {
+    return (this.sql.exec('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { until: string | null } | undefined)?.until ?? null;
+  }
+
+  /** `setServingHoldApart`, for the pause. */
+  private async setBackgroundPauseApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+    for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
+    const due = tenants.filter((t) => this.pausedUntilHere(t) !== until);
+    if (due.length === 0) return;
+    const audit = entry();
+    for (const t of [payer, ...due.filter((d) => d !== payer)]) {
+      const row = t === payer ? audit : undefined;
+      if (this.tenantRowCutOver(t)) {
+        await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'pause', until, audit: cutoverEntryOf(row) }));
+      } else {
+        this.writeAndAudit(() => (writeBackgroundPauseIn({ sql: this.sql }, t, until), true), row);
+      }
+    }
+  }
+
+  /** The background pause on a tenant's own row (`setBackgroundPause`), or null. */
+  backgroundPauseOf(tenantId: string): string | null | Promise<string | null> {
+    if (this.tenantRowCutOver(tenantId)) return this.tenantRowRead(tenantId).then((r) => r?.background_paused_until ?? null);
+    return this.pausedUntilHere(tenantId);
   }
 
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Tenant[] {

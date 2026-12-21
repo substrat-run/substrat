@@ -32,6 +32,8 @@ import { connectionStateOf, type FirstPartyConnectionState } from './first-party
  */
 export interface MintedConnection {
   readonly connectionId: ConnectionId;
+  /** The connection's tenant, where the door was opened with it (`of`). */
+  readonly tenantId?: TenantId;
   readonly state: FirstPartyConnectionState;
   scope(scopeId: string): Promise<ScopeStub>;
   attachments(scopeId: string): Promise<ScopeAttachments>;
@@ -43,6 +45,7 @@ export function mintedConnectionDoor(host: Pick<ScopeHost, 'admin' | 'getConnect
   const connectionId = connectionIdSchema.parse(id);
   return {
     connectionId,
+    ...(of ? { tenantId: of.tenantId } : {}),
     state: connectionStateOf(host.admin, connectionId, of),
     scope: (scopeId) => host.getConnectorScope(connectionId, scopeIdSchema.parse(scopeId), of),
     attachments: (scopeId) => host.getConnectorAttachments(connectionId, scopeIdSchema.parse(scopeId), undefined, of),

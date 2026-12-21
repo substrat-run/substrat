@@ -1263,7 +1263,16 @@ export interface ControlPlaneApiOptions {
   billingServingCeiling?: 'on';
   /** The ceiling in USD, a decimal string. Default `SERVING_CEILING_USD_DEFAULT` (50). */
   billingServingCeilingUsd?: string;
-  /** Tells a team's owners of a warning or a stop; absent ⇒ the check holds and tells nobody. */
+  /**
+   * D-88's hard cap at the free allowance (2026-12-21): whether a team with no card on file has its
+   * background work paused once its month reaches the allowance, until a card is added, staff clear it
+   * or the month turns (`HostAdmin.setBackgroundPause`). The serving ceiling's check does it, so the
+   * check runs while either switch is on; its owners are told once (`servingNotify`, kind `pause`).
+   * New builds are refused by `billingGate`, not by this. Absent ⇒ nobody is paused (the default), and
+   * the allowance read carries no `backgroundPause`.
+   */
+  billingAllowancePause?: 'on';
+  /** Tells a team's owners of a warning, a stop or a pause; absent ⇒ the check acts and tells nobody. */
   servingNotify?: (notice: ServingNotice) => Promise<void>;
   /**
    * D-88's gate (#3186): where the gate keeps each team's month for `GATE_ALLOWANCE_TTL_MS`, so a
@@ -2891,16 +2900,21 @@ export async function readTeamAllowanceOf(
 
 /** What the serving ceiling takes from the API's options. */
 export type ServingCeilingApiOptions = AllowanceReadOptions &
-  Pick<ControlPlaneApiOptions, 'billingServingCeiling' | 'billingServingCeilingUsd' | 'servingNotify'>;
+  Pick<ControlPlaneApiOptions, 'billingServingCeiling' | 'billingServingCeilingUsd' | 'billingAllowancePause' | 'servingNotify'>;
 
 /**
  * D-88's serving ceiling check, as the API and every other writer of a team's usage (the drain, a
- * review, the cost rollup) build it from the same options: null while it is switched off.
+ * review, the cost rollup) build it from the same options: null while the ceiling and the pause at
+ * the allowance are both switched off. With one of them on, it does that one's part only.
  */
 export function servingCeilingOf(options: ServingCeilingApiOptions): ServingCeilingCheck | null {
-  if (options.billingServingCeiling !== 'on') return null;
+  const holds = options.billingServingCeiling === 'on';
+  const pauses = options.billingAllowancePause === 'on';
+  if (!holds && !pauses) return null;
   return servingCeilingCheck({
     ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT,
+    holdAtCeiling: holds,
+    pauseAtAllowance: pauses,
     readAllowance: (admin, actor, payer, window, now) => readTeamAllowanceOf(options, admin, actor, payer, window, now, MANAGED_MONTHS_MAX, true),
     ...(options.servingNotify ? { notify: options.servingNotify } : {}),
   });
@@ -5088,7 +5102,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     managedMax: number = MANAGED_MONTHS_MAX,
     root = false,
   ): Promise<TeamBillingAllowance | null> => readTeamAllowanceOf(options, admin, actor, tenantId, window, now, managedMax, root);
-  /** D-88's serving ceiling check, or null while it is switched off. */
+  /** D-88's serving ceiling check (the ceiling's and the allowance pause's), or null while both are switched off. */
   const servingCeiling = servingCeilingOf(options);
 
   /**
@@ -5149,7 +5163,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The hold is written onto every tenant the payer pays for, so the tenant's own row answers it.
     // Shown to a team that pays for itself with no card, which the ceiling applies to, and to any
     // tenant held (a managed one is held by its manager's month, which this reading is not).
-    if (servingCeiling && window.current && c.var.admin.servingHoldOf) {
+    if (options.billingServingCeiling === 'on' && window.current && c.var.admin.servingHoldOf) {
       const actor = c.get('actor');
       const at = now.toISOString();
       const until = await c.var.admin.servingHoldOf(actor, tenantId);
@@ -5160,13 +5174,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         allowance.servingCeiling = { ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT, heldUntil };
       }
     }
+    // D-88's hard cap at the allowance, beside it and read the same way: the pause on the tenant's own
+    // row, shown to a team the pause applies to and to any tenant paused.
+    if (options.billingAllowancePause === 'on' && window.current && c.var.admin.backgroundPauseOf) {
+      const actor = c.get('actor');
+      const at = now.toISOString();
+      const until = await c.var.admin.backgroundPauseOf(actor, tenantId);
+      const pausedUntil = until !== null && until > at ? instant.parse(until) : null;
+      const tenant = pausedUntil === null ? await c.var.admin.getTenant(actor, tenantId) : undefined;
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      if (pausedUntil !== null || applies) allowance.backgroundPause = { pausedUntil };
+    }
     return c.json(allowance);
   });
 
   // D-88's serving ceiling: staff release a team's hold. It acts on the team's payer, whichever of
   // its tenants is named, and releases every tenant the payer pays for (audited once, as
-  // `setServingHold`). The month's notice becomes `cleared`, so the check does not hold the team
-  // again before the month turns. Staff only, on neither allowlist.
+  // `setServingHold`), and lifts the team's background pause the same way (`setBackgroundPause`).
+  // The month's notice becomes `cleared`, so the check neither holds nor pauses the team again before
+  // the month turns. Staff only, on neither allowlist.
   app.post('/tenants/:tenantId/billing/serving-hold/clear', async (c) => {
     if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
     const admin = c.var.admin;
@@ -5175,6 +5201,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     if (!(await admin.getTenant(actor, tenantId))) return refuse(c, 'not_found', 'no such tenant');
     const { payer, tenants } = await admin.setServingHold(actor, tenantId, null);
+    if (admin.setBackgroundPause) await admin.setBackgroundPause(actor, payer, null);
     await admin.recordServingNotice(actor, payer, servingNoticeFor(new Date().toISOString().slice(0, 7), 'cleared'));
     return c.json({ payer, tenants });
   });

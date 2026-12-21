@@ -202,6 +202,12 @@
 		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
 		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
 		// before setting it: a platform-owned team without the entitlement would stop serving.
+		// Off until set (D-88, 2026-12-21): BILLING_ALLOWANCE_PAUSE=on pauses the background work of every
+		// tenant a payer with no `payment-method` entitlement pays for once the payer's month reaches its free
+		// allowance (5 USD): connector sweeps, this plane's scheduled runs and inbound mail delivery wait,
+		// skipped and left due, until a card is added, staff clear it (the serving-hold clear above lifts
+		// both) or the month turns. Apps keep serving and nothing is deleted. Checked by the serving
+		// ceiling's check, which runs while either switch is on. The same grant rule as BILLING_GATE applies.
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -373,7 +379,8 @@
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
 		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
 		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
-		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING=on;
+		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING or
+		// BILLING_ALLOWANCE_PAUSE is on (a pause notice too);
 		// a call that fails (the dashboard deployed without the entrypoint yet) is logged, never retried.
 		{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard", "entrypoint": "BillingNotices" }
 	],
@@ -618,6 +625,10 @@
 				"BILLING_GATE": "on", // differs
 				"BILLING_SERVING_CEILING": "on", // differs
 				"BILLING_SERVING_CEILING_USD": "6", // differs
+				// D-88 (2026-12-21), TEST only: the hard cap at the free allowance, pausing a test team's background
+				// work at 5 USD. Production leaves it unset until TEST has proven it. Off again: remove the line, and
+				// clear each paused team (the same serving-hold clear route lifts the pause).
+				"BILLING_ALLOWANCE_PAUSE": "on", // differs
 				"BILLING_OVERAGE": "on", // differs
 				// D-94, TEST only: the studio's hostname, which lets a person build in the studio for one scope with
 				// their sign-in at its issuer. Set together with the builder's STUDIO_TENANT_SIGN_IN. Production leaves

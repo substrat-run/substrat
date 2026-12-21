@@ -104,17 +104,22 @@ function escapeAttr(s: string): string {
   return escapeHtml(s).replace(/"/g, '&quot;');
 }
 
-/** D-88's serving notice (#3186), as the control plane sends it: a warning at 80% of the ceiling, or the stop. */
+/**
+ * D-88's serving notice (#3186), as the control plane sends it: a warning at 80% of the ceiling, the
+ * stop, or the pause of background work at the free allowance.
+ */
 export interface ServingNoticeMail {
   to: string;
   from: EmailAddress;
   teamName: string;
-  kind: 'warn' | 'stop';
+  kind: 'warn' | 'stop' | 'pause';
   /** `YYYY-MM`, UTC. */
   month: string;
   usedUsd: string;
   ceilingUsd: string;
-  /** The stop's end, the first instant of next month; null for a warning. */
+  /** The free allowance, on a pause only. */
+  allowanceUsd?: string;
+  /** The stop's or the pause's end, the first instant of next month; null for a warning. */
   heldUntil: string | null;
 }
 
@@ -131,12 +136,21 @@ const longDate = (instant: string) =>
 export function servingNoticeEmail(input: ServingNoticeMail): EmailMessage {
   const used = dollars(input.usedUsd);
   const ceiling = dollars(input.ceilingUsd);
+  const allowance = dollars(input.allowanceUsd ?? '0');
   const subject =
-    input.kind === 'stop'
+    input.kind === 'pause'
+      ? `${input.teamName}'s background work is paused: the month reached its ${allowance} free allowance`
+      : input.kind === 'stop'
       ? `${input.teamName}'s apps are paused: the month reached ${ceiling}`
       : `${input.teamName} has used ${used} of its ${ceiling} limit this month`;
   const lines =
-    input.kind === 'stop'
+    input.kind === 'pause'
+      ? [
+          `${input.teamName} has used at least ${used} on Substrat this month, which reaches the ${allowance} free allowance for teams with no card on file.`,
+          '',
+          `Background work and new builds are paused until you add a card in Billing or the month turns on ${longDate(input.heldUntil!)}. Your apps keep answering reads, and nothing is deleted.`,
+        ]
+      : input.kind === 'stop'
       ? [
           `${input.teamName} has used at least ${used} on Substrat this month, which reaches the ${ceiling} limit for teams with no card on file.`,
           '',

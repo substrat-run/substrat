@@ -665,6 +665,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2527: both adapters share one directory intent/outcome grammar for scope permission writes.
   'auditedScopePermissionWrite',
   'autoAdmittedProdRefusal',
+  // D-88: the hard cap at the allowance, as the background work that skips a paused tenant reads it.
+  'backgroundPauseReader',
   'backoffAt',
   'becomeMintCheck',
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
