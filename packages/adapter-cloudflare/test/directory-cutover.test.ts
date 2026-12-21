@@ -83,6 +83,11 @@ async function flip(directory: Directory, tenantId: string, to: 'on' | 'off') {
   return r.row;
 }
 
+/** The tenant's last flip dated before the sign-in window after it (`directory-tenant-sign-in.ts`), so holds judge on their own rows. */
+const pastSignInWindow = (directory: Directory, tenantId: string) =>
+  runInDurableObject(directory, (_i, state) =>
+    void state.storage.sql.exec(`UPDATE directory_mirror_cutover SET changed_at = '2000-01-01T00:00:00.000Z' WHERE tenant_id = ?`, tenantId));
+
 describe('directory cut-over (K-68 step 3e)', () => {
   it('is off unless switched on, even beside the dual-write', async () => {
     const mirror = env.MIRROR_CONTROL_PLANE.get(env.MIRROR_CONTROL_PLANE.idFromName(`cutover-off-${ulid()}`));
@@ -1609,11 +1614,12 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await claimed()).toEqual(expect.any(String));
   });
 
-  it('records a scope’s sign-in in a cut-over tenant’s object first, its hold judged here, and records null after a write the object never made (#4133)', async () => {
+  it('records a scope’s sign-in in a cut-over tenant’s object, its hold judged there beside the row, and records null after a record the object never made (#4133)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
     const scope = world.scope;
     await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
     const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
     const b = { ...a, clientId: 'client-b' };
     const none = [{ issuer: null, clientId: null }];
@@ -1621,14 +1627,14 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
       runInDurableObject(stub, (_i, state) =>
         state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, scope).toArray(),
       );
-    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, scope).toArray());
+    const holds = () => runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, scope).toArray());
     const deliver = async (signIn: typeof a) => {
       const begun = await directory.beginScopeSignIn(t, scope, signIn, entry(t, 'recordScopeSignIn') as never);
       if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
       return begun.hold;
     };
 
-    // Written in the object, the directory's copy after it, with the admin row; the hold released here.
+    // Written in the object, the directory's copy after it, with the admin row; the hold released there.
     const first = entry(t, 'recordScopeSignIn');
     expect(await directory.recordScopeSignIn(t, scope, a, first as never, await deliver(a))).toBe(true);
     expect(await recorded(tenantObject(t))).toEqual([a]);
@@ -1640,9 +1646,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const lost = await deliver(b);
     expect(await recorded(tenantObject(t))).toEqual(none);
     await runInDurableObject(directory, async (instance) => {
-      const own = instance as unknown as { scopeFirst: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const own = instance as unknown as { scopeFirst(tenantId: string, op: { kind: string }): Promise<unknown>; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
       const scopeFirst = own.scopeFirst;
-      own.scopeFirst = () => Promise.reject(new Error('the object did not answer'));
+      // The record's unit is lost; the abandon after it reaches the object.
+      own.scopeFirst = (tenantId, op) => (op.kind === 'signInRecord' ? Promise.reject(new Error('the object did not answer')) : scopeFirst.call(own, tenantId, op));
       try {
         await expect(() => own.recordScopeSignIn(t, scope, b, entry(t, 'recordScopeSignIn'), lost)).rejects.toThrow(/did not answer/);
       } finally {
@@ -1657,23 +1664,24 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await recorded(directory)).toEqual(none);
   });
 
-  it('taints a held delivery in flight before anything that can fail, for a cut-over tenant’s record made without a hold (#4133)', async () => {
+  it('taints a held delivery in flight in a unit of its own, for a cut-over tenant’s record made without a hold that then fails (#4133)', async () => {
     const { directory, world } = await verified();
     const t = world.t;
     await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
     const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
-    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    const holds = () => runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
     expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toMatchObject({ hold: expect.any(String) });
     expect(await holds()).toEqual([{ tainted: 0 }]);
-    // The unheld delivery already replaced the held one's at the instance; its read of the object then fails.
+    // The unheld delivery already replaced the held one's at the instance; its record's unit then fails.
     await runInDurableObject(directory, async (instance) => {
-      const own = instance as unknown as { scopeRead: unknown; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
-      const scopeRead = own.scopeRead;
-      own.scopeRead = () => Promise.reject(new Error('the object did not answer'));
+      const own = instance as unknown as { scopeFirst(tenantId: string, op: { kind: string }): Promise<unknown>; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
+      const scopeFirst = own.scopeFirst;
+      own.scopeFirst = (tenantId, op) => (op.kind === 'signInRecord' ? Promise.reject(new Error('the object did not answer')) : scopeFirst.call(own, tenantId, op));
       try {
         await expect(() => own.recordScopeSignIn(t, world.scope, { ...a, clientId: 'client-b' }, entry(t, 'recordScopeSignIn'))).rejects.toThrow(/did not answer/);
       } finally {
-        own.scopeRead = scopeRead;
+        own.scopeFirst = scopeFirst;
       }
     });
     expect(await holds()).toEqual([{ tainted: 1 }]);
@@ -1683,8 +1691,9 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const { directory, world } = await verified();
     const t = world.t;
     await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
     const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
-    const holds = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
+    const holds = () => runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
     const recorded = () =>
       runInDurableObject(tenantObject(t), (_i, state) =>
         state.storage.sql.exec(`SELECT sign_in_issuer AS issuer, sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, world.scope).toArray(),
@@ -1697,8 +1706,8 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
     expect(await holds()).toEqual([]);
     expect(await recorded()).toEqual([a]);
-    // Kept here, beside the holds, so that version records null once served while this one may land.
-    const detached = () => runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`SELECT version_id FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray());
+    // Kept in the object, beside the holds, so that version records null once served while this one may land.
+    const detached = () => runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT version_id FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray());
     expect(await detached()).toEqual([{ version_id: 'a-version-it-does-not-serve' }]);
     expect(await directory.recordScopeSignIn(t, world.scope, b, entry(t, 'recordScopeSignIn') as never, begun.hold, 'a-version-it-does-not-serve')).toBe(true);
     expect(await recorded()).toEqual([a]);
@@ -1709,6 +1718,7 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const { directory, world } = await verified();
     const t = world.t;
     await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
     const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
     const b = { ...a, clientId: 'client-b' };
     const row = () =>
@@ -1725,6 +1735,68 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     // The bind that moves clears it in the same write, since b may still land in v1.
     expect(await directory.bindScopeVersion(world.scope, 'v1', 'cutover-app', 'v2', undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
     expect(await row()).toEqual({ version: 'v1', clientId: null });
+  });
+
+  it('records null, and clears with a bind, for the window after a flip either way, where the other side’s holds are not seen (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    const scope = world.scope;
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const recorded = (stub: DurableObjectStub, at = scope) =>
+      runInDurableObject(stub, (_i, state) => state.storage.sql.exec(`SELECT sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, at).one());
+    const deliver = async (signIn: typeof a, at = scope) => {
+      const begun = await directory.beginScopeSignIn(t, at, signIn, entry(t, 'recordScopeSignIn') as never);
+      if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+      return directory.recordScopeSignIn(t, at, signIn, entry(t, 'recordScopeSignIn') as never, begun.hold);
+    };
+    // A hold the directory gave before the flip, still live: the object cannot see it.
+    const before = await directory.beginScopeSignIn(t, scope, a, entry(t, 'recordScopeSignIn') as never);
+    if (!('hold' in before)) throw new Error(`no hold: ${before.refused}`);
+    await flip(directory, t, 'on');
+    // Not busy, since the object holds no hold; but taken tainted, so it records null.
+    expect(await deliver(a)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual({ clientId: null });
+    // The delivery from before the flip records on a token the object never gave: null too.
+    expect(await directory.recordScopeSignIn(t, scope, a, entry(t, 'recordScopeSignIn') as never, before.hold)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual({ clientId: null });
+    await pastSignInWindow(directory, t);
+    expect(await deliver(a)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual({ clientId: 'client-a' });
+    // Inside the window, a bind clears the record although no detached delivery is known on this side.
+    await flip(directory, t, 'off');
+    await flip(directory, t, 'on');
+    expect(await directory.bindScopeVersion(scope, 'v2', 'cutover-app', undefined, undefined, undefined, undefined, undefined, entry(t, 'bindScopeVersion') as never)).toBe(true);
+    expect(await recorded(tenantObject(t))).toEqual({ clientId: null });
+    // Flipped back off, the directory takes the holds again, tainted for the window the object's would have kept.
+    // (A scope of its own: the first one's hold from before the flip on is still live in the directory.)
+    const other = ulid();
+    expect(await directory.provisionScope(t, other, scopeRecord('other'), NOW)).toBe(true);
+    await pastSignInWindow(directory, t);
+    expect(await deliver(a, other)).toBe(true);
+    await flip(directory, t, 'off');
+    expect(await deliver({ ...a, clientId: 'client-b' }, other)).toBe(true);
+    expect(await recorded(directory, other)).toEqual({ clientId: null });
+    await pastSignInWindow(directory, t);
+    expect(await deliver({ ...a, clientId: 'client-b' }, other)).toBe(true);
+    expect(await recorded(directory, other)).toEqual({ clientId: 'client-b' });
+  });
+
+  it('drops a cut-over tenant’s sign-in holds in its object with the scope’s reap (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await pastSignInWindow(directory, t);
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    const held = () => runInDurableObject(tenantObject(t), (_i, state) => ({
+      holds: state.storage.sql.exec(`SELECT 1 FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray().length,
+      detached: state.storage.sql.exec(`SELECT 1 FROM scope_sign_in_detached WHERE scope_id = ?`, world.scope).toArray().length,
+    }));
+    expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toMatchObject({ hold: expect.any(String) });
+    expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never, 'another-version')).toMatchObject({ hold: expect.any(String) });
+    expect(await held()).toEqual({ holds: 1, detached: 1 });
+    await directory.transitionScopeOrRefusal(t, world.scope, ['active'], 'archived', 'archive');
+    await directory.transitionScopeOrRefusal(t, world.scope, ['archived'], 'reaped', 'reap');
+    expect(await held()).toEqual({ holds: 0, detached: 0 });
   });
 });
 

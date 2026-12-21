@@ -46,6 +46,20 @@ import { deleteScopeHostnamesIn } from './directory-tenant-hostnames.js';
 import { forgetSwitchesIn } from './directory-tenant-switches.js';
 import { forgetScopeStorageIn, retireScopeStorageIn } from './directory-tenant-storage.js';
 import { invalidatePeerBindingsIn } from './directory-tenant-row.js';
+import {
+  abandonSignInIn,
+  detachedInFlightIn,
+  detachedSignInOfIn,
+  forgetSignInHoldsIn,
+  sameSignIn,
+  signInElsewhereIn,
+  signInHoldOfIn,
+  signInRecordOfIn,
+  taintSignInHoldsIn,
+  undetached,
+  type RecordedSignIn,
+  type SignInBegun,
+} from './directory-tenant-sign-in.js';
 import { bumpLifecycleRevisionIn, forgetLifecycleDeliveriesIn, forgetScopeLifecycleIn } from './directory-tenant-lifecycle.js';
 
 export const SCOPES = 'scopes';
@@ -351,6 +365,8 @@ export function applyTransitionIn(store: ScopeStore, tenantId: string, scopeId: 
   }
   if (store.switches && to === 'reaped') forgetSwitchesIn(store, scopeId);
   if (store.storage && to === 'reaped') retireScopeStorageIn(store, scopeId);
+  // K-67: a reaped scope's sign-in holds go with its issuer, in whichever store holds them (never mirrored).
+  if (to === 'reaped') forgetSignInHoldsIn(store.sql, scopeId);
   if (store.peers && (to === 'archived' || to === 'reaped')) invalidatePeerBindingsIn(store, scopeId);
   store.carry({ kind: 'scopeTransitioned', tenantId, scopeId, to, ...ownOf(store) });
 }
@@ -407,8 +423,9 @@ export const signInOfRow = (row: Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_clie
 
 /**
  * K-67: record the sign-in a scope's instance was delivered, or clear it (`null`); false for a scope the
- * tenant does not hold, or one reaped. The delivery's hold (`scope_sign_in_holds`) is the directory's, judged
- * and settled there: this is only the row's write, with its admin row.
+ * tenant does not hold, or one reaped. This is only the row's write, with its admin row: the delivery's hold
+ * (`scope_sign_in_holds`) is judged and settled beside it by `beginSignInIn` / `recordSignInIn`, or by the
+ * directory for a tenant whose scopes are written there.
  */
 export function setScopeSignInIn(store: ScopeStore, tenantId: string, scopeId: string, signIn: ScopeSignIn | null, audit: ScopeAdminEntry | null): boolean {
   const written = store.sql.exec(
@@ -420,6 +437,82 @@ export function setScopeSignInIn(store: ScopeStore, tenantId: string, scopeId: s
     if (audit) store.admin(audit);
   }
   return written;
+}
+
+/** #4134: a move's clear of the recorded sign-in, unconditional or (`ifDetached`) judged on this store's holds. */
+export interface SignInClear {
+  audit: ScopeAdminEntry | null;
+  ifDetached?: { flipUntil: string | null };
+}
+
+/** K-67: the sign-in recorded for a scope the tenant holds and has not reaped, with its version (#4134); undefined for none. */
+export function recordedSignInIn(sql: SqlStorage, tenantId: string, scopeId: string): RecordedSignIn | undefined {
+  const row = sql.exec(
+    "SELECT sign_in_issuer, sign_in_client_id, vertical_version_id FROM scopes WHERE scope_id = ? AND tenant_id = ? AND status <> 'reaped'",
+    scopeId, tenantId,
+  ).toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id' | 'vertical_version_id'> | undefined;
+  return row ? { signIn: signInOfRow(row), versionId: row.vertical_version_id } : undefined;
+}
+
+/** The admin row of a sign-in written from `before` to `after`, from the entry the caller handed in. */
+const signInEntry = (audit: ScopeAdminEntry | null, before: ScopeSignIn | null, after: ScopeSignIn | null): ScopeAdminEntry | null =>
+  audit ? { ...audit, before: { signIn: before }, after: { signIn: after } } : null;
+
+/**
+ * K-67, for a cut-over tenant (#4133): `ControlPlaneDO.beginScopeSignIn`'s judgement, its clear of the
+ * record and its hold, in one unit beside the scope's row. A clear and its hold commit together or not at
+ * all, so a refused or failed unit takes no hold and clears nothing.
+ */
+export function beginSignInIn(
+  store: ScopeStore,
+  tenantId: string,
+  scopeId: string,
+  signIn: ScopeSignIn | null,
+  versionId: string | null,
+  unrecorded: boolean,
+  audit: ScopeAdminEntry | null,
+  flipUntil: string | null,
+): SignInBegun {
+  const now = Date.now();
+  const served = recordedSignInIn(store.sql, tenantId, scopeId);
+  if (served === undefined) return { refused: 'not_found' };
+  if (unrecorded && served.signIn !== null) return { refused: 'recorded' };
+  if (versionId !== null && served.versionId !== versionId) return { hold: detachedSignInOfIn(store.sql, tenantId, scopeId, versionId, now) };
+  const taken = signInHoldOfIn(store.sql, tenantId, scopeId, served.versionId, now, flipUntil);
+  if ('refused' in taken) return taken;
+  const before = served.signIn;
+  if (before !== null && !sameSignIn(before, signIn)) setScopeSignInIn(store, tenantId, scopeId, null, signInEntry(audit, before, null));
+  taken.take();
+  return { hold: taken.hold };
+}
+
+/**
+ * K-67, for a cut-over tenant (#4133): `ControlPlaneDO.recordScopeSignIn`'s judgement, the hold's
+ * settlement and the row's write, in one unit. A delivery made without a hold has its holds tainted by a
+ * unit of its own first (`signInTaint`), so a record that then fails still leaves them tainted.
+ */
+export function recordSignInIn(
+  store: ScopeStore,
+  tenantId: string,
+  scopeId: string,
+  signIn: ScopeSignIn | null,
+  heldAs: string | null,
+  versionId: string | null,
+  audit: ScopeAdminEntry | null,
+  flipUntil: string | null,
+): boolean {
+  const now = Date.now();
+  const served = recordedSignInIn(store.sql, tenantId, scopeId);
+  const elsewhere = signInElsewhereIn(store.sql, served, heldAs ?? undefined, versionId ?? undefined, now);
+  if (elsewhere !== undefined) return elsewhere;
+  const { hold, signIn: recorded } = undetached(heldAs ?? undefined, signIn);
+  const { next, settle } = signInRecordOfIn(store.sql, tenantId, scopeId, recorded, hold, served?.versionId ?? null, now, flipUntil);
+  settle();
+  const before = served?.signIn;
+  if (before === undefined) return false;
+  // Recording what is recorded writes nothing, and leaves no admin row.
+  if (sameSignIn(before, next)) return true;
+  return setScopeSignInIn(store, tenantId, scopeId, next, signInEntry(audit, before, next));
 }
 
 /**
@@ -501,8 +594,10 @@ export function moveScopeIn(
   /**
    * #4134: clear the recorded sign-in with the move, only if it moves, audited from the record to none
    * (`before`/`after` filled here): the version it now serves may still take a detached delivery's late write.
+   * With `ifDetached`, only when this store's own record of detached deliveries (or the window after a flip)
+   * says one may: the cut-over tenant's holds are its object's (K-68 step 3e).
    */
-  clearSignIn?: { audit: ScopeAdminEntry | null },
+  clearSignIn?: SignInClear,
 ): boolean {
   const { sql: setSql, args } = scopeMoveSetSql(set);
   const moved = store.sql.exec(
@@ -520,7 +615,10 @@ export function moveScopeIn(
   if (confirm?.copies) confirmCopyMoveIn(store, tenantId, scopeId, confirm.move, confirm.at);
   else if (confirm) store.carry({ kind: 'copyMoveConfirmed', tenantId, scopeId, confirm: confirm.move, at: confirm.at });
   if (audit) store.admin(audit);
-  if (clearSignIn) {
+  const clears = clearSignIn !== undefined
+    && (clearSignIn.ifDetached === undefined
+      || detachedInFlightIn(store.sql, scopeId, set.versionId ?? null, Date.now(), clearSignIn.ifDetached.flipUntil));
+  if (clearSignIn && clears) {
     const row = store.sql.exec('SELECT sign_in_issuer, sign_in_client_id FROM scopes WHERE scope_id = ? AND tenant_id = ?', scopeId, tenantId)
       .toArray()[0] as Pick<ScopeRow, 'sign_in_issuer' | 'sign_in_client_id'> | undefined;
     const before = row ? signInOfRow(row) : null;
@@ -665,6 +763,7 @@ export function deleteScopeIn(store: ScopeStore, scopeId: string, onlyWhile: 'pr
   if (store.switches) forgetSwitchesIn(store, scopeId);
   if (store.storage) forgetScopeStorageIn(store, scopeId);
   if (store.peers) invalidatePeerBindingsIn(store, scopeId);
+  forgetSignInHoldsIn(store.sql, scopeId);
   store.carry({ kind: 'scopeDeleted', scopeId, ...ownOf(store) });
   store.sql.exec('DELETE FROM scopes WHERE scope_id = ?', scopeId);
   // Named whether or not a row went: the directory's removal of what it holds of the scope rides it.
@@ -694,8 +793,14 @@ export type ScopeOp =
       confirm: CopyConfirm | null;
       audit: ScopeAdminEntry | null;
       /** #4134: the recorded sign-in cleared with the move, only if it moves (`moveScopeIn`). */
-      clearSignIn?: { audit: ScopeAdminEntry | null };
+      clearSignIn?: SignInClear;
     }
+  // K-67 (#4133): a sign-in delivery's hold, judged beside the row it records on (`beginSignInIn` and the rest).
+  // `flipUntil`: the end of the window after the tenant's last flip (`directory-tenant-sign-in.ts`), or null.
+  | { kind: 'signInBegin'; scopeId: string; signIn: ScopeSignIn | null; versionId: string | null; unrecorded: boolean; audit: ScopeAdminEntry | null; flipUntil: string | null }
+  | { kind: 'signInRecord'; scopeId: string; signIn: ScopeSignIn | null; heldAs: string | null; versionId: string | null; audit: ScopeAdminEntry | null; flipUntil: string | null }
+  | { kind: 'signInTaint'; scopeId: string }
+  | { kind: 'signInAbandon'; scopeId: string; hold: string }
   | { kind: 'fenceStores'; scopeId: string; archivedBy: string | null; tenantRefusal: WireFailure | null; audit: ScopeAdminEntry | null }
   | { kind: 'claimReap'; scopeId: string; expiredBy: string | null; copiesPending: boolean }
   | { kind: 'claimErasure'; scopeId: string; fence: SubjectErasureFence; vertical: string | null }
@@ -740,6 +845,16 @@ function scopeOpValue(store: ScopeStore, tenantId: string, op: ScopeOp): unknown
       return keepAliveScopeIn(store, tenantId, op.scopeId, op.status, op.expectedExpiresAt, op.expiresAt, op.audit);
     case 'move':
       return moveScopeIn(store, tenantId, op.scopeId, op.set, op.cond, op.confirm, op.audit, op.clearSignIn);
+    case 'signInBegin':
+      return beginSignInIn(store, tenantId, op.scopeId, op.signIn, op.versionId, op.unrecorded, op.audit, op.flipUntil);
+    case 'signInRecord':
+      return recordSignInIn(store, tenantId, op.scopeId, op.signIn, op.heldAs, op.versionId, op.audit, op.flipUntil);
+    case 'signInTaint':
+      taintSignInHoldsIn(store.sql, tenantId, op.scopeId);
+      return null;
+    case 'signInAbandon':
+      abandonSignInIn(store.sql, tenantId, op.scopeId, op.hold, Date.now());
+      return null;
     case 'fenceStores':
       return fenceScopeStoresIn(
         store, tenantId, op.scopeId, op.archivedBy ?? undefined, op.tenantRefusal ? fromWireFailure(op.tenantRefusal) : null, op.audit,
