@@ -606,7 +606,8 @@ export const CONNECTOR_CALL_MAX_OPENED_ATTACHMENTS = 8;
  * came from (`keyId` and `ciphertext`, which the connector matches against the cell it reads). An
  * attachment is opened by the platform too, as the delivery: the call declares each one (its id, the
  * filename and content type of its record, and the length of its bytes), and the bytes travel with the
- * call, in the order declared, never inside it. Optional on a first-party dispatch; a vertical's call
+ * call, in the order declared, never inside it: as streams in process, and framed into the call's one body
+ * over a hop (`connectorCallFrame`). Optional on a first-party dispatch; a vertical's call
  * carries none, since its connector is handed no sealed cell.
  */
 export const connectorCallOpened = z

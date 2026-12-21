@@ -2,18 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { createHmac } from 'node:crypto';
 import { checkRunExternalId, type ProjectRepositoryStatus } from '@substrat-run/contracts';
 import {
-  acceptUnavailable,
   deliveryRepo,
   deliveryStatus,
   deliveryTarget,
   platformActorsOf,
   type DeliveryLink,
 } from '../src/github-build-deliveries.js';
+import { acceptPushBuild, type PlaneRequest } from '../src/push-build-accept.js';
 import { PushLedger, pushLedgerKey, receivePushDelivery, type PushLedgerStorage } from '../src/github-push-build.js';
 
 /**
  * The webhook's `push` and `check_run` wiring (#2955, #2957): what a delivery is judged against,
- * and what it comes to while no credential may start the build. The boundaries' own rules are
+ * and the credential its build is started with. The boundaries' own rules are
  * `github-push-build.test.ts`'s and `github-check-rerun.test.ts`'s.
  */
 const SECRET = 'wh_secret_wiring';
@@ -67,21 +67,37 @@ describe('the webhook routes push and check_run deliveries to the build boundari
     await expect(deliveryTarget(consented, readProject, async () => null)).rejects.toThrow(/no slug/);
   });
 
-  it('runs an opted-in push to the accept, which has no credential yet, and leaves its commit claimable', async () => {
+  it('starts an opted-in push\'s build with a credential for that commit, and leaves a refused one claimable', async () => {
     const storage = mapStorage();
+    const calls: { token: string; path: string; body: unknown }[] = [];
+    let refusal: string | null = 'the team has no card on file';
+    const plane: PlaneRequest = async (token, path, init) => {
+      calls.push({ token, path, body: JSON.parse(String(init.body)) });
+      if (path === '/build-tokens') return Response.json({ token: 'one-build' }, { status: 201 });
+      return refusal ? Response.json({ detail: refusal }, { status: 403 }) : Response.json({ buildId: 'build-1' }, { status: 202 });
+    };
     const deps = {
       enabled: true,
       secret: SECRET,
       platformActors: platformActorsOf('substrat-platform'),
       target: () => deliveryTarget(consented, async () => github, async () => 'acme'),
       ledger: new PushLedger(storage),
-      accept: acceptUnavailable,
+      accept: (tenant: string, slug: string, request: Parameters<typeof acceptPushBuild>[4], buildId: string) => acceptPushBuild(plane, 'own', tenant, slug, request, buildId),
     };
     const body = pushBody();
     const outcome = await receivePushDelivery({ eventName: 'push', signature: sign(body), rawBody: body }, deps);
-    expect(outcome).toMatchObject({ outcome: 'failed', stage: 'accept', detail: expect.stringMatching(/no credential that may start a build/) });
+    expect(outcome).toMatchObject({ outcome: 'failed', stage: 'accept', detail: expect.stringMatching(/refused the build \(403\): the team has no card on file/) });
     expect(deliveryStatus(outcome)).toBe(502);
     expect(storage.map.has(pushLedgerKey('proj_1', SHA))).toBe(false);
+
+    // Redelivered once the plane accepts: the dashboard's own credential only asks, the minted one starts.
+    refusal = null;
+    calls.length = 0;
+    expect(await receivePushDelivery({ eventName: 'push', signature: sign(body), rawBody: body }, deps)).toMatchObject({ outcome: 'accepted', buildId: 'build-1' });
+    expect(calls).toEqual([
+      { token: 'own', path: '/build-tokens', body: { tenantId: 'tenant-a', vertical: 'hr-portal', revision: SHA, version: `0.0.0-git-${SHA}`, buildId: expect.stringMatching(/^[0-9A-Z]{26}$/) } },
+      { token: 'one-build', path: '/verticals/hr-portal/builds', body: expect.objectContaining({ tenant: 'tenant-a', revision: SHA }) },
+    ]);
 
     // The platform's own App pushing is skipped before the accept, by the bot login the slug names.
     const own = pushBody('substrat-platform[bot]');

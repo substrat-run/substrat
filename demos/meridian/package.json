@@ -7,8 +7,10 @@
   "substrat": {
     "slug": "meridian",
     "name": "Meridian",
+    "uses": [
+      "@substrat/oidc-issuer@1"
+    ],
     "requires": [
-      "oidc-issuer",
       "scrive"
     ],
     "permissions": "src/provision.ts",

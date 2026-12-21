@@ -19951,13 +19951,57 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "pushBuildsOn": {
+                      "type": "boolean"
+                    },
+                    "canSetPushBuilds": {
+                      "type": "boolean"
+                    },
+                    "pushBuildsFrom": {
+                      "type": "object",
+                      "properties": {
+                        "branch": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "no-project",
+                                "elsewhere",
+                                "unread"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "branch",
+                        "reason"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "linked",
                     "slug",
                     "previews",
-                    "pushBuilds"
+                    "pushBuilds",
+                    "pushBuildsOn",
+                    "canSetPushBuilds",
+                    "pushBuildsFrom"
                   ],
                   "additionalProperties": false
                 }

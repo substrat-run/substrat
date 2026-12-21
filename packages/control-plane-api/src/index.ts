@@ -107,6 +107,7 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintBuildToken, verifyBuildToken, buildTokenAuth, BUILD_TOKEN_TTL_MS, type BuildGrant } from './build-token.js';
 export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
 export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {
@@ -167,9 +168,6 @@ export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
-export {
-  BIRTH_WINDOW_MS, backfillScopeScriptCopies, type CopyBackfillPage,
-} from './scope-copy-backfill.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
 // #1705 PR 2: the cross-vertical phase's reach for a control plane whose scopes live elsewhere.
 export { hostedCrossVerticalReach } from './cross-vertical.js';

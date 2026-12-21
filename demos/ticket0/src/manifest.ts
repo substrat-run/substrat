@@ -420,6 +420,7 @@ export const ticket0Manifest = moduleManifest.parse({
   // hostname, client minted by dynamic registration, delivered as `substrat:auth`.
   // ticket0 runs no credential store at all, so this is how a hosted desk gets a
   // login; the OIDC_* envSpec above is the hand-configured fallback for an
-  // externally-hosted issuer. Mirrored in `package.json` `substrat.requires`.
+  // externally-hosted issuer. Mirrored in `package.json` `substrat.uses` as
+  // `@substrat/oidc-issuer@1`, which `substrat push` folds into `requires` (D-89).
   requires: ['oidc-issuer'],
 });

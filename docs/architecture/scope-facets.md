@@ -201,6 +201,16 @@ declaration taken back) refuses a scope started this way, as one routed before t
 rollback (below) gives it its rows in the object form. It is behind the same switches as the first
 spelling: on in TEST since 16 December, off in production.
 
+**The studio's default for a new app.** Where the builder's `SCOPE_FACETS` is on, the studio writes
+`scopes: "new-supervised"` into a new app's entry declaration (`declareProjectEntry`'s
+`supervisedScopes`), with the app's slug as `substrat.slug` when the project declares none, since a
+supervised entry names its facet's isolate by the app; a deployed supervisor reads the app the platform
+binds first. The studio writes the declaration once, so an app it declared before the switch keeps its
+scopes as objects, and the source says what runs: `substrat entry --check` and the build hold the entry
+to it as to any other. The same switch is what lets that builder build such a release, so the default
+holds only where the environment can push one: in TEST. A project from `npm create substrat` declares
+nothing, since it may be pushed to a plane without the switch.
+
 **Moving an existing scope (RFC §6.6, K-69), switched off.** In an app that runs both classes the
 supervisor is exported under a class name of its own beside the object form, so a scope id names
 one object in each and the supervisor's own storage starts empty. One function runs a move both ways

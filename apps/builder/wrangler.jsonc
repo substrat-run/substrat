@@ -7,6 +7,12 @@
 	"compatibility_flags": ["nodejs_compat"],
 	"observability": { "enabled": true },
 
+	// D-66: the studio asks for an accepted build and follows it, as TEST has since 11 December
+	// (the "test" env below sets its own, as wrangler does not inherit vars). Owner-approved for
+	// production on 20 December. Off again: remove this line and deploy; the studio then builds
+	// while the page waits, as it did before.
+	"vars": { "STUDIO_ASYNC_BUILD": "on" },
+
 	// Staff-only (builder-studio.md §1.1): builder.substrat.net, same
 	// custom-domain shape as console.substrat.net. Deliberately on the
 	// substrat.net (brand) zone — the router's `*/*` claim is on substrat.run,
@@ -88,7 +94,7 @@
 			"routes": [{ "pattern": "builder-test.substrat.net", "custom_domain": true }],
 			"workers_dev": true,
 			// D-66: the studio asks for an accepted build and follows it. On here first; production
-			// gets it once this has run, and then the switch goes.
+			// has it too since 20 December, so the switch stays as the way back.
 			// D-94, TEST only (STUDIO_TENANT_SIGN_IN): a person signs in at the issuer of one scope and builds for it,
 			// where the app holding the scope lets them. Set together with the control plane's STUDIO_TENANT_SIGN_IN.
 			// Production leaves both unset until TEST has proven it. Off again: remove it here and there.

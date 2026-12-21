@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -319,6 +319,7 @@ import {
 import { DEV_ACTOR_HEADER, TENANT_HEADER, confinedTenant } from './auth.js';
 import type { PlatformActorAuth, BuilderAuth, Principal, TenantServiceAuth } from './auth.js';
 import { mintTenantToken } from './tenant-token.js';
+import { buildIdSchema, mintBuildToken } from './build-token.js';
 import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
@@ -370,7 +371,6 @@ import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRe
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
-import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -1390,7 +1390,8 @@ export interface ControlPlaneApiOptions {
   pushTokenSecret?: string;
   /**
    * Signs tenant tokens (tenant-token.ts, #977) — the dashboard's per-tenant
-   * credential. Absent ⇒ `POST /tenant-tokens` 501s. A DEDICATED secret: sharing
+   * credential — and the build tokens a push starts its one build with (build-token.ts,
+   * D-66). Absent ⇒ `POST /tenant-tokens` and `POST /build-tokens` 501. A DEDICATED secret: sharing
    * `pushTokenSecret` would make a compromised CI token and a compromised dashboard
    * credential one incident, and `PLATFORM_SECRET` is injected into every pushed
    * vertical. Rotating it revokes every issued tenant token at once; the dashboard
@@ -3705,6 +3706,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           tenantId: builder.tenantId,
           tenantSlug: builder.tenantSlug,
           ...(builder.scope ? { scope: builder.scope } : {}),
+          ...(builder.build ? { build: builder.build } : {}),
           ...(builder.person ? { person: builder.person } : {}),
         };
       }
@@ -3880,10 +3882,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     { method: 'POST', re: /\/verticals\/[^/]+\/deploy$/ },
     { method: 'GET', re: /\/verticals\/[^/]+\/deploy\/[^/]+$/ },
   ];
+  // D-66: a build credential (`sbt1.`, `build-token.ts`) starts the one build it names, and reads
+  // nothing, that build's progress included. The handler holds it to its app and commit.
+  const BUILD_ROUTES: readonly { method: string; re: RegExp }[] = [
+    { method: 'POST', re: /\/verticals\/[^/]+\/builds$/ },
+  ];
   app.use('*', async (c, next) => {
     const p = c.get('principal');
     if (p.kind === 'builder') {
-      const routes = p.scope ? SCOPE_BUILDER_ROUTES : BUILDER_ROUTES;
+      const routes = p.build ? BUILD_ROUTES : p.scope ? SCOPE_BUILDER_ROUTES : BUILDER_ROUTES;
       const allowed = routes.some((r) => r.method === c.req.method && r.re.test(c.req.path));
       if (!allowed) return refuse(c, 'forbidden', 'forbidden');
     }
@@ -13492,26 +13499,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
   });
 
-  // -- copy-ledger backfill (#1722) ------------------------------------------------------------
-  // Records the scripts a scope was copied into before the ledger existed, read from the admin
-  // log, as `retained`: reached by reap and erasure from then on, never wiped from here
-  // (`scope-copy-backfill.ts`). A dry run unless the body says otherwise, one page per call,
-  // resumed with the `nextCursor` it answers. Staff only, by default-deny: on neither
-  // BUILDER_ROUTES nor TENANT_ROUTES.
-  const copyBackfillBody = z.object({
-    dryRun: z.boolean().default(true),
-    cursor: z.string().min(1).optional(),
-    limit: z.number().int().min(1).max(BACKFILL_PAGE_MAX).optional(),
-  }).strict();
-  app.post('/scope-copies/backfill', async (c) => {
-    const body = await readJsonBody(c, copyBackfillBody);
-    if (!options.resolveVerticalRef) throw new ControlPlaneError(501, 'the copy backfill needs dispatch resolution by script');
-    return c.json(await backfillScopeScriptCopies(
-      { admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef },
-      body,
-    ));
-  });
-
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
   const adminLogHistoryDeps = (admin: HostAdmin, actor: PlatformActorId) => directoryHistoryDepsOf(options, admin, actor);
 
@@ -21159,14 +21146,38 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(progress);
   });
 
+  /** The registry slug a build accepted for `tenant` releases as: one it names whole or already owns, else its own prefix on the name. */
+  const buildSlugOf = async (c: Context<{ Variables: Vars }>, tenant: { id: TenantId; slug: string }, bare: string): Promise<string> =>
+    verticalSlug.parse(bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`);
+
+  // D-66: mint the credential that starts one build of one commit, for a push a connected repository
+  // sent. Staff only, as the two mints above it in this file are: it is on no allowlist, so neither a
+  // tenant's credential nor a build's own can mint one. The caller has already judged the
+  // push, and names the build, so it can ask again for the same one when an answer was lost.
+  app.post('/build-tokens', async (c) => {
+    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.tenantTokenSecret) return refuseStatus(c, 501, 'build credentials are not configured on this control plane');
+    const ask = z.object({ tenantId: tenantIdSchema, vertical: verticalSlug, revision: buildRevision, version: sourceBuildScalars.shape.version, buildId: buildIdSchema }).strict().parse(await c.req.json());
+    const tenant = await c.var.admin.getTenant(c.get('actor'), ask.tenantId);
+    if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${ask.tenantId}`);
+    const vertical = await buildSlugOf(c, tenant, ask.vertical);
+    const owner = await ownerOf(c.var.admin, c.get('actor'), vertical);
+    if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
+    const token = await mintBuildToken(options.tenantTokenSecret, { tenantId: tenant.id, tenantSlug: tenant.slug, vertical, revision: ask.revision, version: ask.version, buildId: ask.buildId }, Date.now());
+    return c.json({ token }, 201);
+  });
+
   // -- accepted source builds (#2951): a build that runs with nobody waiting -----
   // A pinned revision or a submitted snapshot, accepted and answered with the id its record above is
   // read by. The builder keeps a snapshot before it answers, so the caller is not needed again, a
   // restart after a reset included. Once built, the builder hands its release to the route below,
-  // which publishes and meters it as the deploy route does. Staff only: what a tenant drives reaches
-  // the same acceptance through the deploy route, when its client asks for an answer at once.
+  // which publishes and meters it as the deploy route does. For staff, and for a build credential
+  // (D-66, `build-token.ts`), which starts the one build it was minted for, once however often it is used: what else a tenant drives
+  // reaches the same acceptance through the deploy route, when its client asks for an answer at once.
   app.post('/verticals/:slug/builds', async (c) => {
-    if (!staffCaller(c)) return refuse(c, 'forbidden', 'forbidden');
+    const p = c.get('principal');
+    const bound = p.kind === 'builder' ? p.build : undefined;
+    if (!staffCaller(c) && !bound) return refuse(c, 'forbidden', 'forbidden');
     if (!options.sourceBuilds?.accept) return refuseStatus(c, 501, 'accepted source builds are not configured');
     // A snapshot can be tens of MB: read past Hono's body cache, as the deploy route does.
     let input: SourceBuildRequest | undefined = sourceBuildRequest.parse(JSON.parse(await c.req.raw.text()));
@@ -21177,14 +21188,21 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const pin = input.tenant;
     if (!pin) return refuse(c, 'validation_failed', 'tenant is required');
+    // D-66: the commit itself, with none of the waivers a person may push with. Said before the
+    // workspace is looked up, so a credential asking for another learns nothing of it.
+    if (bound && p.kind === 'builder' && (pin !== p.tenantId || input.revision !== bound.revision || input.version !== bound.version
+      || input.allowFork || input.allowUnservedUi || input.allowUnsweptSchedules)) {
+      return refuse(c, 'forbidden', 'this credential starts the one build it was minted for');
+    }
     const tenant = (await c.var.admin.listTenants(c.get('actor'))).find((t) => t.id === pin || t.slug === pin);
     if (!tenant) return refuse(c, 'not_found', 'unknown workspace');
-    const bare = c.req.param('slug');
-    const slug = bare.startsWith(`${tenant.slug}/`) || await ownerOf(c.var.admin, c.get('actor'), bare) === tenant.id ? bare : `${tenant.slug}/${bare}`;
-    verticalSlug.parse(slug);
+    const slug = await buildSlugOf(c, tenant, c.req.param('slug'));
+    if (bound && slug !== bound.vertical) return refuse(c, 'forbidden', 'this credential starts the one build it was minted for');
     const owner = await ownerOf(c.var.admin, c.get('actor'), slug);
     if (owner !== undefined && owner !== tenant.id) return refuse(c, 'forbidden', 'forbidden');
-    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor') });
+    const paused = await paymentRefusal(c, confinedTenant(p));
+    if (paused) return paused;
+    const accepting = options.sourceBuilds.accept(tenant.id, slug, input, { actor: c.get('actor'), ...(bound ? { buildId: bound.buildId } : {}) });
     input = undefined;
     const { buildId } = await interruptedFiled(c, accepting, { operation: 'build.accept', stage: 'interrupted', vertical: slug, tenantId: tenant.id });
     return c.json({ buildId, tenantId: tenant.id, slug, record: `/builder-builds/${encodeURIComponent(tenant.id)}/${encodeURIComponent(buildId)}` }, 202);

@@ -123,6 +123,8 @@ dispatches a connector call into a vertical.
   the store-driver route before any production placement.
 - **No scoped roles.** `bind`, `sweep` and `dispatch` are refused by the router and the script. They
   need the scope lease and the state application of §2, which Bolagsverket does not exercise.
+  *Since #3377 the router admits one:* a `dispatch` that carries everything the platform opened for it
+  (`opened`), its attachments' bytes framed into the call's body. The control plane sends none.
 - **No connector state** crosses the call; Bolagsverket keeps none. A script that answers state writes
   is treated as a failure.
 - **The egress refusal text names a vertical's `package.json`.** It is the vertical's message, and

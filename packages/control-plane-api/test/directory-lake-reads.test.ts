@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { AdminLogEntry, PlatformActorId } from '@substrat-run/contracts';
 import type { AuditLogFilter, HostAdmin } from '@substrat-run/kernel';
 import {
+  ADMIN_LOG_RECORD_READERS,
   compileDirectoryLakeQuery,
   parseDirectoryLakeReads,
   parseDirectoryLakeAdminWindow,
@@ -167,7 +168,7 @@ describe('which data sets the prune may take (K-70)', () => {
     });
   });
 
-  it('refuses the admin log until it is named, archived whole, given a window and read on, and then while a decision reads it as its record', () => {
+  it('refuses the admin log until it is named, archived whole, given a window and read on, and then allows it', () => {
     const ready = { archive: true, windowDays: 90 };
     const judge = (setting: Parameters<typeof prunableDirectoryDatasets>[1], adminLog: { archive: boolean; windowDays: number | null }, all = false) =>
       prunableDirectoryDatasets(['admin_log'], setting, all, adminLog).refused[0]?.reason ?? 'allowed';
@@ -175,10 +176,11 @@ describe('which data sets the prune may take (K-70)', () => {
     expect(judge('on', { ...ready, archive: false })).toMatch(/whole archive is off/);
     expect(judge('on', { ...ready, windowDays: null })).toBe('no window is chosen for it (DIRECTORY_LAKE_ADMIN_WINDOW_DAYS)');
     expect(judge(parseDirectoryLakeReads('admin_log:compare'), ready)).toBe('DIRECTORY_LAKE_READS is compare for it, not on');
-    // Every switch set, and still refused: the wire's confirming walk older than the window would read
-    // as none (the first of the readers named).
-    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toMatch(/^decisions still read it as their own record: backfillScopeScriptCopies \(scope-copy-backfill\.ts\)$/);
-    expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['sweep_runs']);
+    // Every switch set: no decision reads it as its own record any more (ADMIN_LOG_RECORD_READERS is
+    // empty), so it is allowed, and the kernel's archive check is what still stands before the prune.
+    expect(ADMIN_LOG_RECORD_READERS).toEqual([]);
+    expect(judge(parseDirectoryLakeReads('admin_log:on'), ready)).toBe('allowed');
+    expect(prunableDirectoryDatasets(['admin_log', 'sweep_runs'], 'on', false, ready).allowed).toEqual(['admin_log', 'sweep_runs']);
   });
 
   it('reads the admin window as off unless it is a whole number of days no shorter than the default window', () => {

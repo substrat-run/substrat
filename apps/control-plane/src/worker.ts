@@ -286,6 +286,7 @@ import {
   mintTenantToken,
   SERVICE_TOKEN_HEADER,
   scopeBuilderTokenAuth,
+  buildTokenAuth,
   type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
@@ -1283,7 +1284,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`), which today refuses it always. Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
@@ -8141,6 +8142,8 @@ export default {
           ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
             ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
             : []),
+          // D-66: the credential a push to a connected repository starts its one build with.
+          ...(env.TENANT_TOKEN_SECRET ? [buildTokenAuth(env.TENANT_TOKEN_SECRET)] : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves
