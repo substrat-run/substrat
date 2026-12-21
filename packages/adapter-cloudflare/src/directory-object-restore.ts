@@ -29,7 +29,7 @@
  * since stays, and the comparison (step 3d) counts it as extra.
  */
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
-import { DIRECTORY_LAKE_DATASETS, STORAGE_SAMPLE_DATASETS } from '@substrat-run/kernel';
+import { DIRECTORY_LAKE_DATASETS, STORAGE_SAMPLE_DATASETS, storageRetentionHorizon } from '@substrat-run/kernel';
 import {
   DIRECTORY_EXPORT_BUCKET_BINDING,
   DIRECTORY_OBJECT_EXPORT_FORMAT,
@@ -56,8 +56,10 @@ const OBJECT_OWN: ReadonlySet<string> = new Set([
 /**
  * Tables an export carried before they became lake data sets, which no new export carries (D-78): the
  * storage gauge's samples, since K-69 step 6. A restore still loads them from an export that holds them,
- * replacing the object's own rows of that table, so an export taken before the change restores whole. An
- * export without them leaves the object's samples as they are.
+ * replacing the object's own rows of that table, so an export taken before the change restores its
+ * samples. It loads only those retention still keeps (`storageRetentionHorizon` at the restore), so a
+ * restore never brings back a sample the prune has since let go. An export without samples in
+ * retention leaves the object's samples as they are.
  */
 const FORMERLY_EXPORTED: ReadonlySet<string> = new Set(STORAGE_SAMPLE_DATASETS.map((d) => DIRECTORY_LAKE_DATASETS[d].table));
 
@@ -161,6 +163,14 @@ export function loadTenantExport(
   if (count('directory_mirror_owed') > 0) refuse('this object still owes the directory writes it made first');
   const tables = exportedTables(sql).filter((t) => placed.has(t) && !OBJECT_OWN.has(t));
   // A table an older export still carries is replaced too, so the force guard counts it as well.
+  // An old export's samples, only those within retention now: restore and prune agree on what may exist.
+  const horizon = storageRetentionHorizon(options.nowMs);
+  for (const table of body.tables) {
+    if (!FORMERLY_EXPORTED.has(table.name)) continue;
+    const day = table.columns.indexOf('day');
+    if (day < 0) refuse(`the export holds ${table.name} without its day`);
+    table.rows = table.rows.filter((row) => typeof row[day] === 'string' && (row[day] as string) >= horizon);
+  }
   const formerly = [...FORMERLY_EXPORTED].filter((t) => placed.has(t) && body.tables.some((b) => b.name === t && b.rows.length > 0));
   if (!options.force) {
     const held = [...tables, ...formerly].find((t) => count(t) > 0);

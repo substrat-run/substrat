@@ -196,15 +196,21 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
       const datasets = ['scope_storage', 'scope_store_storage', 'scope_attachment_storage'] as const;
       try {
         const [t, other] = [await newTenant(host, staff), await newTenant(host, staff)];
-        const old = new Date();
-        old.setUTCMonth(old.getUTCMonth() - 14);
+        const monthsAgo = (months: number) => {
+          const d = new Date();
+          d.setUTCMonth(d.getUTCMonth() - months);
+          return d.toISOString();
+        };
+        const sample = (tenant: TenantId, s: string, readAt: string) => host.admin.recordScopeStorage!(staff, [{
+          tenantId: tenant, scopeId: scopeId.parse(s), bytes: 1, readAt, stores: [{ binding: 'GRAPH', bytes: 2 }], attachments: 3,
+        }]);
+        const scopes = new Map<TenantId, string>();
         for (const tenant of [t, other]) {
           const s = scopeId.parse(ulid());
+          scopes.set(tenant, s);
           await host.provisionScope(staff, { tenantId: tenant, scopeId: s });
           await host.admin.activateScope(staff, tenant, s);
-          await host.admin.recordScopeStorage!(staff, [{
-            tenantId: tenant, scopeId: s, bytes: 1, readAt: old.toISOString(), stores: [{ binding: 'GRAPH', bytes: 2 }], attachments: 3,
-          }]);
+          await sample(tenant, s, monthsAgo(14));
         }
         const samples = async (tenant: TenantId) => (await host.admin.listScopeStorage!(staff, { tenantId: tenant, since: '2000-01-01' })).length;
         const now = new Date().toISOString();
@@ -226,6 +232,21 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         expect(await prune()).toEqual({ pruned: 0, refused: null });
         expect(await samples(t)).toBe(0);
         expect(await samples(other)).toBe(1);
+
+        // A sample written while capture is on is queued, at its day; until the lake confirms it, the
+        // prune refuses, so no row past retention goes before the lake holds it.
+        const readAt = monthsAgo(15);
+        await sample(t, scopes.get(t)!, readAt);
+        const mine = (await queued(host, staff)).filter((r) => r.tenantId === t && (datasets as readonly string[]).includes(r.dataset));
+        // Each of the three; a table captured on update may queue a sample twice.
+        expect([...new Set(mine.map((r) => r.dataset))].sort()).toEqual([...datasets].sort());
+        for (const r of mine) expect(r.at).toBe(readAt.slice(0, 10));
+        expect(await prune()).toEqual({ pruned: 0, refused: 'queued-before-window', dataset: 'scope_storage' });
+        await host.admin.ackDirectoryOutbox!(staff, Math.max(...mine.map((r) => r.seq!)), 'test:samples');
+        const after = await prune();
+        expect(after.refused).toBeNull();
+        expect(after.pruned).toBeGreaterThanOrEqual(3);
+        expect(await samples(t)).toBe(0);
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
         await cleanup();
@@ -254,6 +275,30 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
             expect(typeof JSON.parse(r.row)).toBe('object');
           }
         }
+      } finally {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
+    it('refuses a backfill page read against a capture switched off and on since, through the host', async () => {
+      // The backfill reads the capture before its page; the host must hand that capture's start on,
+      // or a page read before a restart would vouch for the new capture.
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      try {
+        await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+        const [first] = await host.admin.directoryLakeCapture!(staff);
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+        const [now] = await host.admin.directoryLakeCapture!(staff);
+        expect(now!.since).not.toBe(first!.since);
+        const page = { after: 0, next: now!.backfillUntil, done: true };
+        await expect(() => host.admin.advanceDirectoryLakeBackfill!(staff, 'admin_log', { ...page, since: first!.since }))
+          .rejects.toThrow(/read the page again/);
+        expect(await host.admin.advanceDirectoryLakeBackfill!(staff, 'admin_log', { ...page, since: now!.since }))
+          .toMatchObject({ dataset: 'admin_log', backfilledAt: expect.any(String) });
       } finally {
         await host.admin.setDirectoryLakeCapture!(staff, []);
         await cleanup();

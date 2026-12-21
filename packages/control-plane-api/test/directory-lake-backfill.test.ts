@@ -51,6 +51,24 @@ describe('the directory lake backfill (K-70)', () => {
     expect(answer).toMatchObject({ done: true, resumeAfter: 3, backfilledAt: expect.any(String) });
   });
 
+  it('refuses to record a page when the capture it was read against was switched off and on during the ship', async () => {
+    const { host } = await world();
+    await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+    // The capture restarts while the page is in flight: its rows vouch for the old capture, not this one.
+    const sink = {
+      ship: async () => {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+        return { ref: 'r1' };
+      },
+    };
+    await expect(backfillDirectoryLake({ admin: host.admin, actor: staff, sink }, { dataset: 'admin_log', dryRun: false, after: 0, limit: 2 }))
+      .rejects.toThrow(/read the page again/);
+    const [state] = await host.admin.directoryLakeCapture!(staff);
+    expect(state).toMatchObject({ backfillAfter: 0, backfilledAt: null });
+  });
+
   it('walks the admin archive only while it is on, shipping each row sealed under its owner\'s key, under its own mark', async () => {
     const { host, shipped, run } = await world();
     await expect(run({ archive: true, dataset: 'access_log' })).rejects.toMatchObject({ reason: 'unfit' });

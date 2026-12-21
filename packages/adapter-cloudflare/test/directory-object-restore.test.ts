@@ -128,9 +128,11 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
   // export written before that holds them, and it still restores whole.
   it('loads the storage samples an export from before they left for the lake still holds', async () => {
     const { tenantId, scopeId, bucket, source, key } = await aTenantExported();
+    const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+    const [recent, pastRetention] = [daysAgo(30), daysAgo(430)];
     const sample = await runInDurableObject(source, (_i, state) => {
       const sql = state.storage.sql;
-      sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-02', 42, ?)`, scopeId, tenantId, NOW);
+      sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, ?, 42, ?)`, scopeId, tenantId, recent, NOW);
       const row = sql.exec(`SELECT * FROM _substrat_scope_storage WHERE scope_id = ?`, scopeId).toArray()[0]!;
       return { columns: Object.keys(row), values: Object.values(row) };
     });
@@ -138,7 +140,9 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
       tables: { name: string; columns: string[]; rows: unknown[][] }[];
     };
     expect(body.tables.map((t) => t.name)).not.toContain('_substrat_scope_storage');
-    body.tables.push({ name: '_substrat_scope_storage', columns: sample.columns, rows: [sample.values] });
+    // A sample past retention now, which the prune may already have let go: the restore leaves it out.
+    const old = sample.values.map((v, at) => (sample.columns[at] === 'day' ? pastRetention : v));
+    body.tables.push({ name: '_substrat_scope_storage', columns: sample.columns, rows: [sample.values, old] });
     const older = key.replace(/\d+\.json/, '2001.json');
     bucket.bodies.set(older, await new Response(new Blob([JSON.stringify(body)]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
 
@@ -146,7 +150,7 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     await reading(fresh, bucket);
     // Samples the object holds would be replaced, so a restore without force refuses them as it does any held row.
     await runInDurableObject(fresh, (_i, state) => {
-      state.storage.sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, '2026-01-03', 7, ?)`, scopeId, tenantId, NOW);
+      state.storage.sql.exec(`INSERT INTO _substrat_scope_storage (scope_id, tenant_id, day, bytes, read_at) VALUES (?, ?, ?, 7, ?)`, scopeId, tenantId, daysAgo(29), NOW);
     });
     await expect(() => fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [] })).rejects.toThrow(
       /holds rows \(_substrat_scope_storage\)/,
@@ -154,7 +158,7 @@ describe('a tenant’s directory object restored from its export (D-78)', () => 
     const out = await fresh.restoreExport(tenantOwnerOf(tenantId), 'global', tenantId, { key: older, owedAbove: 0, erased: [], force: true });
     expect(out).toMatchObject({ rows: { _substrat_scope_storage: 1 } });
     await runInDurableObject(fresh, (_i, state) => {
-      expect(state.storage.sql.exec('SELECT day, bytes FROM _substrat_scope_storage WHERE scope_id = ?', scopeId).toArray()).toEqual([{ day: '2026-01-02', bytes: 42 }]);
+      expect(state.storage.sql.exec('SELECT day, bytes FROM _substrat_scope_storage WHERE scope_id = ?', scopeId).toArray()).toEqual([{ day: recent, bytes: 42 }]);
     });
   });
 
