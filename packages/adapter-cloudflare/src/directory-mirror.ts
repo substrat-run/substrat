@@ -153,7 +153,11 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
     targets: [TENANT, viaScope('target_scope_id')],
     // K-68 A2: the tenant's own bindings and those of every tenant that binds into one of its scopes, as
     // one IN on the key's first column, so a page is read in key order: the OR of the two targets was
-    // sorted whole on every page. The other tenants' bindings into elsewhere are read and left out.
+    // sorted whole on every page. The other tenants' bindings into elsewhere are read and left out, from
+    // the page's cursor on: a page that fills before another tenant's key range never reaches it, so a
+    // fill walks such a tenant's bindings once (again only for a page ending inside its range, which takes
+    // a page of its bindings into this tenant). No key-ordered read is narrower: a binding into this
+    // tenant may sit anywhere in its owner's key order, and a row-value IN is not read as an index lookup.
     rows: {
       tenant: (ref) => ({
         sql:
