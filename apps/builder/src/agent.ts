@@ -93,8 +93,8 @@ import { digestOf, readRecord, TurnRecord, type TurnOutcome } from './record.js'
 import { underProject, withinProject } from './project-path.js';
 import { projectStorageKeys, withoutProject } from './project-removal.js';
 import { deleteProject, deleteWorkspace, RemovalGate, type ProjectHold } from './scope-workspace.js';
-import { associationPlan, cloneRepository, repositoryStatus } from './project-repository.js';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
+import { associationPlan, cloneRepository, repointed, repositoryStatus, unfinishedChats, type HostedBefore } from './project-repository.js';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, STUDIO_BUILDER_ANSWER_TTL_MS, containerLabels, githubCheckRunsAnswer, SOURCE_STREAM_TYPE, sourceBuildRequest, scopeId as scopeIdSchema, tenantId as tenantIdSchema, projectRepository, repositoryAssociationRequest, type RepositoryAssociation, type SourceBuildRequest, type ProjectRepository } from '@substrat-run/contracts';
 import { collectRelease, RELEASE_DIR } from './release-files.js';
 import { surfaceRefusalIn, SurfaceRefused } from './surface-refusal.js';
 import { projectChecksPlan, runProjectChecks, SEAL_RELEASE } from './project-checks.js';
@@ -149,6 +149,8 @@ interface ProjectEntry {
 	/** Each a line of work on its own branch; unset on a project from before chats (chats.ts). */
 	chats?: ChatEntry[];
 	currentChatId?: string;
+	/** The hosted repository it built from before the owner re-pointed it (project-repository.ts). */
+	hostedBefore?: HostedBefore;
 }
 
 interface Registry {
@@ -319,12 +321,13 @@ export class BuilderAgent extends DurableObject<Env> {
 	/**
 	 * Write one project entry into the registry as it is NOW. A registry read before a long
 	 * await is stale by the time it is saved: a build of another vertical may have added or
-	 * updated its own entry meanwhile (#2795), and saving the old copy would drop that.
+	 * updated its own entry meanwhile (#2795), and saving the old copy would drop that. A copy read
+	 * before the project was re-pointed is not written at all: it would point it back (#2953).
 	 */
 	async #putEntry(entry: ProjectEntry, revoked?: AbortSignal): Promise<void> {
 		const reg = await this.#registry();
 		revoked?.throwIfAborted();
-		reg.projects = reg.projects.map((p) => p.id === entry.id ? entry : p);
+		reg.projects = reg.projects.map((p) => p.id === entry.id && p.repository.kind === entry.repository.kind ? entry : p);
 		await this.#save(reg);
 	}
 
@@ -435,8 +438,8 @@ export class BuilderAgent extends DurableObject<Env> {
 	 * Which repository a vertical's project builds from, and, on a PUT, the `github` project a
 	 * connected repository becomes when the vertical has none (project-repository.ts). The tenant
 	 * is the control plane's, after its ownership check; the repository is checked readable through
-	 * the tenant's own GitHub connection before anything is created. Never selects the project in
-	 * the studio, and never re-points one that exists.
+	 * the tenant's own GitHub connection before anything changes. Never selects the project in the
+	 * studio, and re-points one that exists only when the request names it (`#repoint`).
 	 */
 	async #projectRepository(req: Request, url: URL): Promise<Response> {
 		if (req.method === 'GET' || req.method === 'POST') {
@@ -457,7 +460,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		const body = await req.json().catch(() => null) as { slug?: unknown; name?: unknown; association?: unknown } | null;
 		if (typeof body?.slug !== 'string' || !body.slug) return refuse(400, 'slug is required');
 		const slug = body.slug;
-		const wanted = repositoryAssociation.safeParse(body.association);
+		const wanted = repositoryAssociationRequest.safeParse(body.association);
 		if (!wanted.success) return refuse(400, `invalid repository association (${invalidFields(wanted.error.issues).join(', ')})`);
 		// A build of this vertical may create its project as it runs; the association waits it out.
 		const build = this.#builds.occupant(slug);
@@ -465,6 +468,7 @@ export class BuilderAgent extends DurableObject<Env> {
 		if (this.#busy && this.#studioSlug === slug) return this.#refuseBusy();
 		const project = (await this.#registry()).projects.find((p) => p.slug === slug);
 		const plan = associationPlan(project, wanted.data);
+		if (project && 'repoint' in plan) return this.#repoint(project, plan.repoint);
 		if (!('create' in plan)) return json(200, { ...plan, status: repositoryStatus(project) });
 		try {
 			await this.#access({ repository: plan.create } as ProjectEntry, 'read', this.#tenant);
@@ -476,6 +480,44 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (error instanceof SourceBuildError) return refuse(409, sourceBuildFailure(error));
 			throw error;
 		}
+	}
+
+	/**
+	 * Build a hosted project from the team's GitHub repository from now on. It holds the studio, so no
+	 * turn or save runs and a build of the vertical waits. The sandbox goes before the project is
+	 * written: its checkout has the hosted repository's history, which the next save would otherwise
+	 * push to GitHub, so a sandbox that will not stop refuses the change.
+	 */
+	async #repoint(project: ProjectEntry, wanted: RepositoryAssociation): Promise<Response> {
+		if (this.#busy) return this.#refuseBusy();
+		const building = this.#claimStudio(project);
+		if (building) return building;
+		this.#occupy(`moving project "${project.name}" to GitHub`);
+		try {
+			const { entry } = withChats(project);
+			const chats = entry.chats ?? [];
+			const stored = new Map(await Promise.all(chats.map(async (c) => [c.id, await this.ctx.storage.get<string>(this.#snapshotKey(c))] as const)));
+			const reason = unfinishedChats(chats, stored);
+			if (reason) return json(200, { outcome: 'refused', status: repositoryStatus(project), reason });
+			const next = repointed(entry, wanted, `${PROJECTS}/${entry.id}`, new Date().toISOString());
+			await this.#access(next, 'read', this.#tenant);
+			const { raw } = this.#sandboxPair(entry);
+			try {
+				await raw.destroy();
+			} catch (error) {
+				console.error('source.repoint.sandbox_failed', { projectId: entry.id }, error);
+				return refuse(502, 'The studio’s sandbox for this project could not be stopped, so nothing was changed. Try again.');
+			}
+			const reg = await this.#registry();
+			reg.projects = reg.projects.map((p) => p.id === next.id ? next : p);
+			await Promise.all([this.#save(reg), this.ctx.storage.delete(chats.map((c) => this.#snapshotKey(c)))]);
+			// A file read meanwhile may have checked the hosted repository out again.
+			await raw.destroy().catch(() => undefined);
+			return json(200, { outcome: 'repointed', status: repositoryStatus(next) });
+		} catch (error) {
+			if (error instanceof SourceBuildError) return refuse(409, sourceBuildFailure(error));
+			throw error;
+		} finally { this.#releaseStudio(); }
 	}
 
 	async #access(entry: ProjectEntry, scope: 'read' | 'write', tenant: string, revoked?: AbortSignal) {

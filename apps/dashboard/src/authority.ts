@@ -100,7 +100,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -1902,8 +1902,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * so the first push builds from it rather than creating a hosted one. The plane holds `slug` to
    * this tenant, the builder checks the repository is readable through the team's own connection,
    * and a project that already exists is kept as it is: the answer says which repository it holds.
+   * `replaces` names the hosted project the team's owner chose to re-point, after the caller asked
+   * that they are the owner.
    */
-  associateRepository(slug: string, association: RepositoryAssociation): Promise<RepositoryAssociationResult> {
+  associateRepository(slug: string, association: RepositoryAssociationRequest): Promise<RepositoryAssociationResult> {
     return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`, {
       method: 'PUT',
       body: JSON.stringify(association),

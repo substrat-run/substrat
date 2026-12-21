@@ -13,6 +13,8 @@ export const studioAgentName = (tenantId: string, scopeId?: string): string =>
 interface StoredProject {
 	id: string;
 	repository: ProjectRepository;
+	/** The hosted repository it was re-pointed away from, kept until the project goes (project-repository.ts). */
+	hostedBefore?: { name: string };
 }
 
 /** Where a project lives outside the agent's own storage, and how its entry is forgotten. */
@@ -29,6 +31,7 @@ export interface ProjectHold<P extends StoredProject> {
  */
 export async function deleteProject<P extends StoredProject>(entry: P, hold: ProjectHold<P>): Promise<void> {
 	if (entry.repository.kind === 'artifacts') await hold.repositories.delete(entry.repository.name);
+	if (entry.hostedBefore) await hold.repositories.delete(entry.hostedBefore.name);
 	// The submitted snapshots of its builds (#2952). Absent unless it is a GitHub project that took a
 	// CLI push; a missing repository deletes as false.
 	await hold.repositories.delete(snapshotRepositoryName(entry.id));
