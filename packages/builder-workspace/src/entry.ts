@@ -36,7 +36,31 @@ export interface EntryDeclaration {
 	attachments?: boolean;
 	routes?: string;
 	door?: string;
+	/** Track B (#3466): `new-supervised` starts each new scope in a facet; written only by the host's default. */
+	scopes?: 'new-supervised';
 }
+
+/** What the host's environment decides for a build it declares, beside what the build's files decide. */
+export interface DeclareEntryOptions {
+	/**
+	 * Start the new app's scopes in facets (`substrat.entry.scopes: "new-supervised"`, Track B, #3466).
+	 * The builder sets it where its `SCOPE_FACETS` switch is on, the same switch that lets it build such
+	 * a release, so the default holds only where the environment can push one. It is written into the
+	 * declaration, so the source says what runs; and only once, with the rest of it, so an app the
+	 * studio declared before the switch keeps its scopes as objects.
+	 */
+	readonly supervisedScopes?: boolean;
+	/**
+	 * The app's slug, written as `substrat.slug` beside the default when the project declares none: a
+	 * supervised entry names its facet's isolate by the app (`substrat entry` refuses one without it).
+	 * A deployed supervisor reads the app the platform binds (`SUBSTRAT_VERTICAL`) first, so this is
+	 * the local run's name. Without a slug of either kind the default is not applied.
+	 */
+	readonly slug?: string;
+}
+
+/** The slug `substrat entry` takes for a supervised entry's app (model-emit's `SLUG`). */
+const APP_SLUG = /^[a-z][a-z0-9-]*$/;
 
 const withoutComments = (src: string): string => src.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm, '$1');
 
@@ -108,13 +132,17 @@ export async function declaredEntry(ws: Workspace, dir: string): Promise<Partial
  * `runtimeNeeds.entry` at the emitted file. True when it wrote. A project that already declares
  * one is the build's, and a project with a hand-written `src/worker.ts` keeps it.
  */
-export async function declareProjectEntry(ws: Workspace, dir: string): Promise<boolean> {
+export async function declareProjectEntry(ws: Workspace, dir: string, opts: DeclareEntryOptions = {}): Promise<boolean> {
 	const pkg = await readPkg(ws, dir);
 	if (!pkg?.substrat || pkg.substrat.entry !== undefined || (await ws.exists(`${dir}/src/worker.ts`))) return false;
-	const entry = await deriveEntryDeclaration(ws, dir);
-	if (!entry) return false;
+	const derived = await deriveEntryDeclaration(ws, dir);
+	if (!derived) return false;
+	const declaredSlug = typeof pkg.substrat.slug === 'string' && pkg.substrat.slug ? pkg.substrat.slug : undefined;
+	const slug = declaredSlug ?? (opts.slug && APP_SLUG.test(opts.slug) ? opts.slug : undefined);
+	const supervised = opts.supervisedScopes === true && slug !== undefined;
+	const entry: EntryDeclaration = supervised ? { ...derived, scopes: 'new-supervised' } : derived;
 	const runtimeNeeds = { ...(pkg.substrat.runtimeNeeds ?? {}), entry: ENTRY_OUT };
-	pkg.substrat = { ...pkg.substrat, entry, runtimeNeeds };
+	pkg.substrat = { ...pkg.substrat, ...(supervised && !declaredSlug ? { slug } : {}), entry, runtimeNeeds };
 	await ws.writeFile(`${dir}/package.json`, `${JSON.stringify(pkg, null, 2)}\n`);
 	return true;
 }

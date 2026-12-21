@@ -1193,6 +1193,10 @@ export class BuilderAgent extends DurableObject<Env> {
 						message: label,
 						gates: standaloneGates(entry.directory),
 						onGateResult: (result) => emit({ type: 'check', result }),
+						// #3466: where this builder may build a supervised release, a new app's scopes start in facets.
+						...(this.env.SCOPE_FACETS === 'on'
+							? { entry: { supervisedScopes: true, slug: entry.slug.slice(entry.slug.lastIndexOf('/') + 1) } }
+							: {}),
 					});
 					revoked.signal.throwIfAborted();
 					// A failed model emit leaves the PREVIOUS model.json in the tree, so the
