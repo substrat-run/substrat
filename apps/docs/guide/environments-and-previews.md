@@ -277,7 +277,8 @@ substrat preview create . --tag sandbox --empty     # a source-less environment
 ```
 
 It follows the tenant-app hostname convention (`<vertical>-<tenant>--<tag>.<base>`) since there is no
-source URL to derive from. This is the "empty / seed data → clean-room preview" cell of the model —
+source URL to derive from; `<base>` is the domain the environment's router answers, so a TEST
+preview lands under TEST's own domain. This is the "empty / seed data → clean-room preview" cell of the model —
 a first environment before any prod exists (#514).
 
 Production promotion and bulk serving adoption exclude every preview, including clean-room

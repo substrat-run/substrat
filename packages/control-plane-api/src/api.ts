@@ -1,6 +1,6 @@
 import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
-import { SubstratError, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
+import { SubstratError, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
 import { bindOutsideConnectorScope, outsideConnectorBindings, unbindOutside, type OutsideBindTarget } from './outside-connector-bindings.js';
 import { outsideConnectorWorkerTransport, type OutsideConnectorNamespace, type OutsideConnectorScriptUploader } from './outside-connector-worker.js';
@@ -315,6 +315,7 @@ import {
   foldModelUsage,
   type ConnectionLandingOptionsInput,
   REGISTRY_TENANTS_PAGE_MAX,
+  type RegistryTenantEntry,
   type RegistryTenantPage,
   type RegistryTenantQuery,
   peerBindingName,
@@ -1475,6 +1476,14 @@ export interface ControlPlaneApiOptions {
    */
   directoryRegistry?: DirectoryRegistryReads;
   /**
+   * K-68 step 3f, part B3 (owner decision 8 of the retirement plan): where the staff fleet lists that
+   * name no app read. Absent or `copy` (the default): the directory's copy, as `HostAdmin` reads it.
+   * `registry`: `GET /tenants` reads the summary each tenant object projects into the registry, and says
+   * when its rows were true (`asOf`, `consistency: 'eventual'`); it falls back to the copy where no
+   * `directoryRegistry` is bound, or for a descending page, which the registry's keyset does not serve.
+   */
+  fleetListsFrom?: 'copy' | 'registry';
+  /**
    * D-85: `'on'` serves the container pass ledger (`GET /tenants/:tenantId/container-passes`): each
    * pass a tenant's scopes ran, read from the lake's `job.pass-ended` rows and priced at list price with
    * the markup in force. Absent (the default), that route answers 501. Needs `lakeQuery`.
@@ -2145,6 +2154,21 @@ const listHostnamesQuery = z.object({
 // keyset over the list's own sort key, `limit` DEFAULTED at this egress (the kernel
 // reads stay unbounded for in-process callers — the admin-log precedent, generalized),
 // `{ entries, nextCursor }` out. The cursor is the last entry's sort key verbatim.
+/**
+ * K-68 step 3f, part B3: one row of the registry's staff list as the copy's `Tenant`. A summary from an
+ * object built before `deletingAt` was projected reads null there until that object sends again.
+ */
+const tenantOfRegistry = (t: RegistryTenantEntry): Tenant =>
+  tenantSchema.parse({
+    id: t.tenantId,
+    slug: t.slug,
+    name: t.name,
+    status: t.status,
+    createdAt: t.createdAt,
+    deletingAt: t.deletingAt ?? null,
+    provisionedByTenant: t.provisionedByTenant,
+  });
+
 const pageParams = (c: { req: { query(key: string): string | undefined } }): ListPageQuery =>
   listPageQuery.parse({
     limit: c.req.query('limit'),
@@ -4299,6 +4323,20 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   app.get('/tenants', async (c) => {
     const page = pageParams(c);
+    const registry = options.fleetListsFrom === 'registry' && page.order !== 'desc' ? options.directoryRegistry : undefined;
+    if (registry) {
+      // K-68 step 3f, part B3: the registry's summary, not the copy. Its cursor is the last tenant id, as the copy's is.
+      const read = await registry.listTenants({ limit: Math.min(page.limit, REGISTRY_TENANTS_PAGE_MAX), ...(page.cursor ? { after: page.cursor } : {}) });
+      const entries = read.tenants.map(tenantOfRegistry);
+      await c.var.admin.recordDelegatedRead(c.get('actor'), {
+        method: 'listRegistryTenants',
+        tenantId: null,
+        scopeId: null,
+        params: { limit: page.limit, ...(page.cursor ? { cursor: page.cursor } : {}) },
+        resultCount: entries.length,
+      });
+      return c.json({ entries, nextCursor: read.nextCursor, asOf: read.asOf, consistency: read.consistency });
+    }
     const entries = await c.var.admin.listTenants(c.get('actor'), page);
     return c.json(pageOf(entries, page.limit, (t) => t.id));
   });
