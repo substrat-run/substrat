@@ -4073,6 +4073,13 @@ export interface HostAdmin {
   /** The scope inventory. Ordered by scope_id (ULID = chronological); cursor = scope id. */
   listScopes(actor: PlatformActorId, filter?: ScopeFilter): Promise<Scope[]>;
   /**
+   * K-68 step 3f, part B3: every tenant's scopes, read from the apps' install indexes rather than from
+   * the directory's copy, one page in `listScopes`' order and cursor. A host with no install indexes has
+   * none; one whose index reads are off, or whose index read failed, answers null, and the caller reads
+   * `listScopes`. A scope with no app is in no index, and is not in this list.
+   */
+  listFleetScopes?(actor: PlatformActorId, filter: FleetScopeFilter): Promise<FleetScopePage | null>;
+  /**
    * `listScopes` for a fleet-wide pass: the same rows in the same order, except that a row which
    * does not read as a `Scope` is named in `unreadable` instead of failing the whole list. A
    * healthy directory answers exactly what `listScopes` does, with `unreadable` empty.
@@ -6511,6 +6518,23 @@ export interface ScopeFilter extends ListPage {
   vertical?: string;
   /** #2995: the children of this scope only. A reap path lists those to reap before their parent. */
   parentScopeId?: ScopeId;
+}
+
+/** `listFleetScopes`' filter: a whole fleet's, so no tenant and no app, and always a page. */
+export interface FleetScopeFilter extends ListPage {
+  status?: ScopeStatus | ScopeStatus[];
+  limit: number;
+}
+
+/** One page of the fleet's scopes from the install indexes, and how old the oldest index it read is. */
+export interface FleetScopePage {
+  entries: Scope[];
+  nextCursor: string | null;
+  /** The oldest time any index read holds its tenants' rows as of; null where no index holds a tenant. */
+  asOf: string | null;
+  consistency: 'eventual';
+  /** How many apps' indexes were read. */
+  apps: number;
 }
 
 /**

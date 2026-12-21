@@ -354,6 +354,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listEnvironments: FILTER,
   listFindingRules: FILTER,
   listFindings: FILTER,
+  listFleetScopes: FILTER,
   listSupportGrants: FILTER,
   listHostnames: FILTER,
   listIdentityLinks: FILTER,
