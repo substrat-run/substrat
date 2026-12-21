@@ -74,6 +74,8 @@
 		// Off until set (D-88, #3186): BILLING_TEAM_LIMIT=on refuses a new team to a login that owns a
 		// team and has no `payment-method` entitlement on any team it owns (forbidden, reason
 		// payment_required). Switch it on with the control plane's BILLING_GATE, once cards can be added.
+		// Off until set (D-84): PLUGIN_CATALOG_HOST_FILTER=on lists a plugin in a team's install catalog
+		// only where an install offers every contract it uses.
 	},
 	// Cloudflare Email Service — transactional mail (team invites). The `send_email`
 	// binding needs no API key; onboard a dedicated SENDING SUBDOMAIN once with
