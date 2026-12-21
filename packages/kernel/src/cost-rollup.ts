@@ -227,7 +227,23 @@ export interface CostDirectory {
    * containers alone has no lines to judge.
    */
   tenantByScope?: ReadonlyMap<string, string>;
+  /**
+   * Every tenant the directory holds, so an object the platform named `tenant:<id>` is attributed
+   * only to a tenant that exists here (`object`). Optional: a directory read for containers alone.
+   */
+  tenants?: ReadonlySet<string>;
+  /**
+   * A script the directory records scopes in → the one tenant they belong to, or null when they
+   * belong to several (`installation`). Optional, as `tenants` is.
+   */
+  installationTenantByScript?: ReadonlyMap<string, string | null>;
 }
+
+/** The classes whose objects hold a scope: an object of one is attributed by its recorded id, never by its script. */
+export const SCOPE_OBJECT_CLASSES: ReadonlySet<string> = new Set(['ScopeDO', SUPERVISED_SCOPE_CLASS]);
+
+/** The name the platform gives a tenant's own object (`TenantDirectoryDO`): `tenant:<tenant id>`. */
+const TENANT_OBJECT_NAME = /^tenant:([0-9A-HJKMNP-TV-Z]{26})$/;
 
 interface ScriptInfo {
   attribution: 'script' | 'platform' | 'unknown';
@@ -366,9 +382,25 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       // In a preview script the copy ledger says whose it is, when it names one tenant (#3353).
       const base = scriptRow(ns?.script ?? '', ns?.objectClass ?? null);
       const copyTenant = base.attribution === 'script' && base.kind === 'preview' ? dir.copyTenantByScript.get(base.script) ?? null : null;
+      // The platform names a tenant's own object after it (#3316 follow-up): only platform code
+      // runs in a platform script, so the name is the platform's, and the tenant must be one the
+      // directory holds. Any other platform object serves every tenant and stays `platform`.
+      const named = base.attribution === 'platform' && o.name !== undefined ? TENANT_OBJECT_NAME.exec(o.name)?.[1] : undefined;
+      const objectTenant = named !== undefined && dir.tenants?.has(named) ? named : null;
+      // A vertical script's object of a class that holds no scope is the installation's when the
+      // directory records one tenant's scopes in that script. A scope class's object is not: its id
+      // is recorded later, and an object of an unknown class may be one.
+      const installationTenant =
+        base.attribution === 'script' && base.objectClass !== null && !SCOPE_OBJECT_CLASSES.has(base.objectClass)
+          ? dir.installationTenantByScript?.get(base.script) ?? null
+          : null;
       row = copyTenant !== null
         ? { ...base, objectId: o.objectId, attribution: 'copy', tenantId: copyTenant as TenantId }
-        : { ...base, objectId: o.objectId, attribution: base.attribution === 'script' ? 'unmapped' : base.attribution, tenantId: null };
+        : objectTenant !== null
+          ? { ...base, objectId: o.objectId, attribution: 'object', tenantId: objectTenant as TenantId }
+          : installationTenant !== null
+            ? { ...base, objectId: o.objectId, attribution: 'installation', tenantId: installationTenant as TenantId }
+            : { ...base, objectId: o.objectId, attribution: base.attribution === 'script' ? 'unmapped' : base.attribution, tenantId: null };
     }
     add(row, 'do_rows_read', o.rowsRead);
     add(row, 'do_rows_written', o.rowsWritten);
@@ -501,7 +533,43 @@ export function readCostDirectory(sql: RedactionSql, day: string): CostDirectory
   for (const r of sql('SELECT scope_id, tenant_id FROM scopes', []) as { scope_id: string; tenant_id: string }[]) {
     tenantByScope.set(r.scope_id, r.tenant_id);
   }
-  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope };
+  const tenants = new Set<string>();
+  for (const r of sql('SELECT tenant_id FROM tenants', []) as { tenant_id: string }[]) tenants.add(r.tenant_id);
+  const installationTenantByScript = new Map<string, string | null>();
+  for (const r of sql(INSTALLATION_TENANTS_SQL, []) as { script: string; tenant_id: string; tenants: number }[]) {
+    installationTenantByScript.set(r.script, r.tenants === 1 ? r.tenant_id : null);
+  }
+  return { objects, slugByScript, versionByScript, versionById, ownerBySlug, liveScripts, copyTenantByScript, tenantByScope, tenants, installationTenantByScript };
+}
+
+/**
+ * Each script the directory records scopes in, with one of their tenants and how many there are:
+ * the scopes it holds now (their serving ref, or their bound version's own script) and the objects
+ * recorded for scopes in it, which outlive a reaped scope.
+ */
+const INSTALLATION_TENANTS_SQL = `
+  SELECT script, MIN(tenant_id) AS tenant_id, COUNT(DISTINCT tenant_id) AS tenants FROM (
+    SELECT COALESCE(s.serving_ref, vv.deployment_ref) AS script, s.tenant_id
+      FROM scopes s LEFT JOIN vertical_versions vv ON vv.id = s.vertical_version_id
+    UNION ALL
+    SELECT script, tenant_id FROM _substrat_scope_objects
+  ) WHERE script IS NOT NULL GROUP BY script`;
+
+/**
+ * Attribute the stored `unmapped` rows of non-scope objects by the installation rule
+ * `attributeCostDay` applies to a day it reads, so the days read before the rule reach their tenant
+ * too. Only a row with a known class that holds no scope; one statement, never an `IN` list.
+ */
+function attributeStoredInstallationRows(sql: RedactionSql): void {
+  const classes = [...SCOPE_OBJECT_CLASSES];
+  sql(
+    `UPDATE _substrat_cost_days SET attribution = 'installation', tenant_id = i.tenant_id
+       FROM (${INSTALLATION_TENANTS_SQL}) AS i
+      WHERE _substrat_cost_days.script = i.script AND i.tenants = 1
+        AND _substrat_cost_days.attribution = 'unmapped' AND _substrat_cost_days.object_id <> ''
+        AND _substrat_cost_days.object_class <> '' AND _substrat_cost_days.object_class NOT IN (${classes.map(() => '?').join(', ')})`,
+    classes,
+  );
 }
 
 /** Each script the copy ledger names, with one of its tenants and how many there are. */
@@ -557,6 +625,7 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
   sql('DELETE FROM _substrat_cost_days WHERE day = ?', [day]);
   insertCostRows(sql, day, rows);
   attributeStoredCopyRows(sql);
+  attributeStoredInstallationRows(sql);
   sql(
     `INSERT INTO _substrat_cost_day_reads (day, attempted_at, read_at, row_count, error, failing_since, failing_count)
      VALUES (?, ?, ?, ?, NULL, NULL, NULL)
@@ -959,7 +1028,7 @@ export function attributeScopeObjectCost(sql: RedactionSql, input: ScopeObjectRe
   sql(
     `UPDATE _substrat_cost_days
         SET attribution = 'scope', scope_id = ?, tenant_id = ?, vertical = ?, kind = ?, version_id = ?, preview_tag = ?
-      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy')`,
+      WHERE object_id = ? AND attribution IN ('unmapped', 'unknown', 'copy', 'installation')`,
     [input.scopeId, input.tenantId, input.vertical, input.kind, input.versionId, input.previewTag, input.objectId],
   );
 }

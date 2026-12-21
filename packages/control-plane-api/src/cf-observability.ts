@@ -3122,7 +3122,9 @@ const DISPATCH_SCRIPT_PAGES_MAX = 100;
  * - `durableObjectsInvocationsAdaptiveGroups` per (namespace, script): requests, each RPC call and
  *   each alarm, with its 95% interval (sampled);
  * - `durableObjectsPeriodicGroups` per (namespace, object): rows read and written, storage write
- *   units, duration in GB-s (an aggregate, not a sample).
+ *   units, duration in GB-s (an aggregate, not a sample), and the name the object was created with,
+ *   which attributes a tenant's own object in a platform script (`object`). An object's id is
+ *   derived from its name, so asking for it adds no group.
  *
  * And, for a day Cloudflare still keeps container usage for (`CONTAINER_USAGE_RETENTION_DAYS`,
  * far fewer than the other datasets' 90), `containersUsageAdaptiveGroups` per (application,
@@ -3286,7 +3288,7 @@ export function createCloudflareUsageDayReader(opts: {
     const objects = await pages(
       'durableObjectsPeriodicGroups',
       'objectId',
-      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId }',
+      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId name }',
       day,
     );
     // Cloudflare refuses a container read reaching further back than it keeps them, so an older
@@ -3335,6 +3337,7 @@ export function createCloudflareUsageDayReader(opts: {
       doObjects: objects.map((r) => ({
         namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
         objectId: String(at(r, 'dimensions', 'objectId') ?? ''),
+        ...(label(at(r, 'dimensions', 'name')) !== null ? { name: label(at(r, 'dimensions', 'name'))! } : {}),
         rowsRead: num(at(r, 'sum', 'rowsRead')),
         rowsWritten: num(at(r, 'sum', 'rowsWritten')),
         storageWriteUnits: num(at(r, 'sum', 'storageWriteUnits')),

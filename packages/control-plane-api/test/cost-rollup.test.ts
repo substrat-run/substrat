@@ -35,8 +35,9 @@ const DATASETS: Record<string, { key: string; rows: Row[] }> = {
   },
   durableObjectsPeriodicGroups: {
     key: 'objectId',
+    // An unnamed object answers its name as an empty string, or not at all.
     rows: ['c', 'a', 'b'].map((c) => ({
-      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64) },
+      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64), ...(c === 'a' ? { name: 'tenant:01JZ0000000000000000TEN001' } : c === 'b' ? { name: '' } : {}) },
       sum: { rowsRead: 1, rowsWritten: 2, storageWriteUnits: 0, duration: 0.5 },
     })),
   },
@@ -115,7 +116,7 @@ describe('the cost rollup reader', () => {
       { script: 'substrat-router', cpuTimeUs: 99 },
       { script: 'tenant-a-crm', cpuTimeUs: 1500, lower: 1400.5, upper: 1599.5 },
     ]);
-    expect(day.doObjects.map((o) => o.objectId[0])).toEqual(['a', 'b', 'c']);
+    expect(day.doObjects.map((o) => `${o.objectId[0]} ${o.name ?? '-'}`)).toEqual(['a tenant:01JZ0000000000000000TEN001', 'b -', 'c -']);
     expect(day.namespaces).toEqual([{ id: 'ns-1', script: 'tenant-a-crm', class: 'ScopeDO' }]);
     await read('2026-11-19');
     // Three objects in pages of two: a second page after `b`. One namespace list for both days.

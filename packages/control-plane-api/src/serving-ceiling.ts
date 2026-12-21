@@ -36,6 +36,7 @@ import {
   compareDecimal,
   mulDecimal,
   PAYMENT_METHOD_ENTITLEMENT,
+  UNBILLED_ATTRIBUTIONS,
   type PlatformActorId,
   type teamBillingAllowance,
   type TenantId,
@@ -225,7 +226,10 @@ export function servingCeilingCheck(options: ServingCeilingOptions, clock: () =>
       let payers: TenantId[];
       try {
         const { totals } = await admin.sumCostDays(actor, { since: day, until: day });
-        const tenants = [...new Set(totals.flatMap((t) => (t.tenantId ? [t.tenantId as TenantId] : [])))];
+        // Only a tenant the day bills is a payer to check: a cost attributed to a tenant without
+        // billing it (`UNBILLED_ATTRIBUTIONS`, its directory object, an installation's sweeper) is in
+        // no month the check reads, and would take the walk's places from payers that are.
+        const tenants = [...new Set(totals.flatMap((t) => (t.tenantId && !UNBILLED_ATTRIBUTIONS.has(t.attribution) ? [t.tenantId as TenantId] : [])))];
         const notBefore = new Date(clock().getTime() - (options.intervalMs ?? SERVING_CHECK_INTERVAL_MS)).toISOString();
         payers = await admin.servingPayersDue(actor, tenants, notBefore);
       } catch (e) {
