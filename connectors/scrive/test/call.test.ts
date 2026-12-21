@@ -99,13 +99,6 @@ describe('scrive over the call contract', () => {
       );
     expect(await call('inst-1', ulid())).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(`was sent from scope ${sentFrom}`), uses: [], origin: 'unknown' } });
     expect(await call('inst-2', sentFrom)).toEqual({ status: 200, body: { ok: false, refused: true, error: expect.stringMatching(/no scrive dispatch recorded for instance inst-2/), uses: [], origin: 'unknown' } });
-    // Asked to rethrow, a reconcile throws instead: the return path's sweep and callback read the throw.
-    await expect(
-      runScriveCall(
-        { role: 'reconcile', provider: 'scrive', connection: dispatch.connection, scopeId: sentFrom, record: 'inst-2', state: [], config: { baseUrl: BASE } },
-        { fetch: async () => { throw new Error('no provider call is expected'); }, state: ledger, landing, rethrow: true },
-      ),
-    ).rejects.toThrow(/no scrive dispatch recorded for instance inst-2/);
   });
 
   // #3377, D-73's state half: handed no live ledger, a call's ledger is its own `state`, and every write is
@@ -196,7 +189,7 @@ describe('scrive over the call contract', () => {
   });
 
   // #3377: the drain decides a dispatch's terminality from the status and who refused (#841) from the
-  // origin and code, so a failed dispatch answers them, and is never thrown, whatever `rethrow` says.
+  // origin and code, so a failed dispatch answers them, and is never thrown.
   describe('a failed dispatch, answered with its status and who refused', () => {
     const ledger = () => {
       const rows = new Map<string, unknown>();
@@ -223,7 +216,7 @@ describe('scrive over the call contract', () => {
       config: { baseUrl: BASE },
     };
     const run = (fetch: ScriveMock['fetch'], unseal: () => Promise<string>) =>
-      runScriveCall(requested, { fetch, state: ledger(), delivery: { unseal, openAttachmentStream: async () => null }, rethrow: true });
+      runScriveCall(requested, { fetch, state: ledger(), delivery: { unseal, openAttachmentStream: async () => null } });
     const address = async () => JSON.stringify({ email: 'anstalld@example.se' });
 
     it.each([
