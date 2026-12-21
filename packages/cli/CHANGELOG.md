@@ -1,5 +1,86 @@
 # @substrat-run/cli
 
+## 0.99.0
+
+### Minor Changes
+
+- fd2bd5f: An app's worker can read an address a person supplies with `publicReadLine`: https on every redirect, without credentials, capped and budgeted, with its `Content-Length` kept. The platform can enable public reads for named apps. A read that fails or is abandoned gives its budget back, and no error repeats the address.
+- 3426f20: `substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.
+- 2b77211: A connector field may declare `reaches`: the address of the customer's own server. A push checks it and a promote asks about it; no call reaches the address yet.
+
+### Patch Changes
+
+- d2f45f6: Migration state that nothing records is no longer reported as success. `GET /fleet/migrations` answers `501` on a control plane that runs no app modules, so `StaffClient.migrationProgress()` now throws a `501` against the hosted control plane. `substrat scope status` says a hosted app's schema is unknown, and the console drops its Migrations tab and the `Schema 0` row.
+- 5234ee7: The control plane computes a version's permission digest from the registry it carries, and stores that one.
+- 1cd2aa7: A push warns when the app's code holds more than 60 MB of JavaScript heap once it is loaded, since Cloudflare may then refuse it for taking too long to start (error 10021). The platform measures it during the build, after garbage collection, so memory let go of while loading and `ArrayBuffer` bytes are not counted. The version is published all the same.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [5234ee7]
+- Updated dependencies [3426f20]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/control-plane-client@0.21.0
+
+## 0.98.1
+
+### Patch Changes
+
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+  - @substrat-run/contracts@0.266.0
+
+## 0.98.0
+
+### Minor Changes
+
+- 8a22d8a: A contract binding names the contracts its caller's running version uses with personal data, and the offering install marks each one beside its bound marker (D-89, row 14 step 3-3).
+- 4e9ab92: An app's declarations, for an entry whose scopes and routes all run as facets (Track B, scope-facets.md §9): kernel's `appDeclarationsOf` states a provision module's modules, roles, grants, settings and service roles as data, `declaredApp` reads them back, and a module's declaration now carries the event payloads it states; `renderEntry` writes them into a `scopes: "supervised"` entry with `routesFacet`, which imports no provision module, and `substrat entry` makes them with the kernel the app pins.
+- 3792ee8: A delegation may name a contract the app offers instead of an app (`{ contract, permissions, channels: ['peer'] }`, D-89): whichever install a tenant binds to the app for that contract may act for a person there with those keys, and no other. The door hands the keys on as `bound`, and both scope hosts count them only once they find the calling install bound for the contract (`delegationThroughBindings`); the dashboard delivers the grant to each bound install (`GET /tenants/:t/scopes/:s/contract-bindings-to`), and `PERMISSIONS.md` names the row by its contract.
+- edca19a: Push sends each module's offers, and both control-plane push routes refuse a registry whose offers differ from what the modules declare.
+
+### Patch Changes
+
+- d5b3442: Authorize direct peer writes for a person under D-96 using the plugin's people binding in the K-72 read model. Person calls read only KV and a separate 10-second isolate cache. A rebind takes effect after KV propagation and at most another 10 seconds of isolate caching. The publisher seeds routes for peer delegations and marked people bindings. A missing KV route answers unavailable for 10 seconds per isolate and peer key, with one background publication request per window. The router carries the write facts in the signed peer invocation body, including in signed-only mode. The local serve broker marks calls from the served people master.
+
+  Deploy the publisher and complete the K-63 people-binding backfill before deploying the router's KV-only person path. Verify that the routes and write facts are published before rebuilding a dependent that relies on them. Run `POST /people-bindings/backfill` as a dry run first, then apply it with `dryRun: false` while `PEOPLE_BINDING_BACKFILL=on`. Follow `nextCursor` for each pass and have tenants choose a master for any undecided installs that need direct writes.
+
+- d5d73ac: An entitlement grant or revoke now reaches a tenant's existing installs: a revoked key was honoured until something else reconciled them (#4795).
+
+  `provisionReconcileTarget` and `reconcileProgressOf` take the tenant's list, and `HostAdmin` gains `fleetEntitlements`.
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [fc97662]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [aae44b9]
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/model-view@0.17.0
+
 ## 0.97.0
 
 ### Minor Changes

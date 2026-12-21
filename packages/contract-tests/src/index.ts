@@ -143,6 +143,7 @@ export { causedByContractSuite, scopeCausedByContractSuite } from './caused-by-s
 export { causedByMod } from './caused-by-module.js';
 // #1184: the membership executor — accept, redelivery, rollback, and the authority bound.
 export { membershipExecutorContractSuite } from './membership-executor-suite.js';
+export { scopeMembershipContractSuite } from './scope-membership-suite.js';
 // #2430: a key reserved to a system principal at the role doors, and the declared module list.
 export { reservedRoleContractSuite } from './reserved-role-suite.js';
 export { roleStateContractSuite } from './role-state-suite.js';
@@ -176,6 +177,13 @@ export { jobStartContractSuite } from './job-start-suite.js';
 export { platformContractSuite } from './platform-contract-suite.js';
 export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
 export { processContractSuite } from './process-suite.js';
+export {
+  PROCESS_MODULE_ID,
+  PROCESS_START_KEY,
+  PROCESS_WRITE_KEY,
+  QUEUED_PROCESS_PEER,
+  processMod,
+} from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { containerPassContractSuite } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';

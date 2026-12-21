@@ -20,3 +20,4 @@ export { DEV_ACTOR_HEADER, SERVICE_TOKEN_HEADER, TENANT_HEADER } from './headers
 export { ControlPlaneBuilderClient, WALK_PAGE_LIMIT, walkPages } from './builder-client.js';
 export type { PageRequest } from './builder-client.js';
 export type * from './builder-types.js';
+export { SCOPE_MIGRATION_UNKNOWN_REASONS } from './builder-types.js';

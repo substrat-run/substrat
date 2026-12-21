@@ -1,4 +1,5 @@
 import { AUTO_ADMISSION_NOTE } from '@substrat-run/contracts';
+import { SCOPE_MIGRATION_UNKNOWN_REASONS, type ScopeMigrationStatus } from '@substrat-run/control-plane-api/browser';
 import type { EntitlementGrant, HostnameBinding, Scope, ScopeStatus, Tenant, TenantId, VerticalVersion } from '@substrat-run/contracts';
 import type { RequestState } from '@substrat-run/ui';
 
@@ -254,4 +255,36 @@ export function availableActions(
     case 'suspended-via-tenant':
       return [];
   }
+}
+
+/** What the scope page knows of the question it asked: nothing yet, no answer at all, or an answer. */
+export type MigrationReading = ScopeMigrationStatus | 'loading' | 'unanswered';
+
+/**
+ * What the scope page says about migrations. A measured answer wins; without one, a count the
+ * directory holds is shown (only a host that runs the app's modules records one), and '0' there is
+ * no record, so it is never shown. `reading` is null for a scope that was not asked.
+ */
+export function migrationSummary(
+  recorded: string,
+  reading: MigrationReading | null,
+): {
+  row: { label: string; value: string } | null;
+  missing: { moduleId: string; version: string }[];
+  /** Why the row says unknown. */
+  unknown: string | null;
+} {
+  const none = { missing: [], unknown: null };
+  if (typeof reading === 'object' && reading?.known) {
+    const version = reading.version ? ` · ${reading.version}` : '';
+    return { row: { label: 'Migrations', value: `${reading.applied} of ${reading.total} applied${version}` }, missing: reading.missing, unknown: null };
+  }
+  if (recorded !== '0') return { ...none, row: { label: 'Schema', value: recorded } };
+  if (reading === null) return { ...none, row: null };
+  if (reading === 'loading') return { ...none, row: { label: 'Migrations', value: 'Asking the app…' } };
+  return {
+    missing: [],
+    row: { label: 'Migrations', value: 'Unknown' },
+    unknown: reading === 'unanswered' ? 'the control plane did not answer' : SCOPE_MIGRATION_UNKNOWN_REASONS[reading.reason],
+  };
 }

@@ -1,4 +1,5 @@
 import { capabilityQuery, denialQuery } from '@substrat-run/contracts';
+import type { AskMessage } from '@substrat-run/contracts/assistant-turn';
 import type {
   FleetAppPlacement,
   FleetRegionSubmission,
@@ -88,7 +89,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
-import type { ClientProvisionScopeInput, RebindReview } from '@substrat-run/control-plane-client';
+import type { ClientProvisionScopeInput, RebindReview, ScopeMigrationStatus } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
@@ -392,6 +393,13 @@ function query(params: Record<string, string | string[] | number | undefined>): 
 
 const seg = encodeURIComponent;
 
+/** `GET /assistant/status`. */
+export interface AssistantStatus {
+  available: boolean;
+  /** `provider/modelId`, or null when there is none. */
+  model: string | null;
+}
+
 export class ControlPlaneStaffClient extends ControlPlaneTransport {
   private json<T>(method: string, path: string, body?: unknown): Promise<T> {
     return this.call(path, {
@@ -508,6 +516,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // was never minted, invisible until the code touches it.
   scopeHealth = (tenantId: TenantId, scopeId: ScopeId): Promise<ScopeHealth> =>
     this.call(`/tenants/${tenantId}/scopes/${scopeId}/health`);
+
+  // How far one scope has migrated, asked of its app when the page is opened.
+  scopeMigrationStatus = (tenantId: TenantId, scopeId: ScopeId): Promise<ScopeMigrationStatus> =>
+    this.call(`/tenants/${tenantId}/scopes/${scopeId}/migration-status`);
 
   // The K-35 denial log (#867) — the scope's own record of every ENFORCED permission
   // refusal. Summary first: the raw log's volume is attacker-influenceable (a probing
@@ -934,4 +946,14 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // window, plus the pending count as of the sweep's last drain pass (#1840). See
   // `PlatformRequestBacklog`'s own doc.
   platformRequestBacklog = (): Promise<PlatformRequestBacklog> => this.call('/platform-requests/backlog');
+
+  // -- the console's assistant ----------------------------------------------
+  /** Whether this plane offers the assistant, and which model answers. */
+  assistantStatus = (): Promise<AssistantStatus> => this.call('/assistant/status');
+  /**
+   * One question with the conversation before it, answered as one turn's events. Takes up to 45 seconds.
+   * The time zone goes along, since a "this morning" in it is the asker's: this runs in their browser.
+   */
+  askAssistant = (messages: readonly AskMessage[], init: { signal?: AbortSignal } = {}): Promise<{ events: unknown[] }> =>
+    this.call('/assistant/ask', { method: 'POST', body: JSON.stringify({ messages, timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }), ...init });
 }

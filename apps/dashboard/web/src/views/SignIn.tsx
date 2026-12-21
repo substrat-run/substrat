@@ -6,7 +6,7 @@ import { signIn } from '../lib/api';
 /**
  * The login-failed retry card. Signed-out visits normally redirect straight to the
  * configured OIDC issuer (App.tsx hands off to `/api/auth/login` without
- * rendering anything local) — this card only renders after a failed OIDC round-trip
+ * rendering anything local) — this card renders after a failed OIDC round-trip
  * (`?error=auth`), where auto-redirecting again could loop. "Continue" retries the
  * hand-off; the email field seeds `login_hint`. First login bootstraps the tenant
  * (worker `resolveAccount`), so there is no separate sign-up call here.
@@ -39,7 +39,29 @@ export function SignIn({ error }: { error?: boolean }) {
   );
 }
 
-/** The page and card both invite blocks render in. */
+/**
+ * Where signing out ends. The dashboard otherwise starts sign-in by itself, and an account still
+ * signed in at Google or GitHub would come straight back in, so this page waits for a click.
+ */
+export function SignedOut({ onSignIn }: { onSignIn: () => void }) {
+  return (
+    <div style={INVITE_PAGE}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <StrataGlyph size={20} />
+        <span style={{ fontSize: 17, fontWeight: 600, letterSpacing: '-0.02em', color: 'var(--text-primary)' }}>substrat</span>
+      </div>
+      <div style={INVITE_CARD}>
+        <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-primary)' }}>You’re signed out</div>
+        <div style={{ fontSize: 13, lineHeight: 1.5, color: 'var(--text-secondary)' }}>Sign in again with the same account or another one.</div>
+        <Button style={{ width: '100%', justifyContent: 'center' }} onClick={onSignIn}>
+          Sign in again
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** The page and card the signed-out page and both invite blocks render in. */
 const INVITE_PAGE: CSSProperties = { minHeight: '100vh', background: 'var(--surface-page)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 24, padding: 24 };
 const INVITE_CARD: CSSProperties = { width: 380, maxWidth: '100%', background: 'var(--surface-card)', border: '1px solid var(--border-default)', borderRadius: 12, boxShadow: 'var(--shadow-sm)', padding: 24, display: 'flex', flexDirection: 'column', gap: 14, boxSizing: 'border-box' };
 

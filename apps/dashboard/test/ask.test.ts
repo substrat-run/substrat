@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ASK_STRING_MAX, ASK_TOOL_OUTPUT_MAX, answeredTurn, fitToolOutput, shapeForModel, toolNameOf } from '../src/ask.js';
+import { ASK_STRING_MAX, ASK_TOOL_OUTPUT_MAX, answeredTurn, fitToolOutput, shapeForModel } from '@substrat-run/contracts/assistant-turn';
+import { toolNameOf } from '../src/ask.js';
 
 /**
  * What a dashboard read looks like to the model (#2283): redacted where it is free text, kept

@@ -1,5 +1,7 @@
 import {
   ADMISSIBLE_BINDING_TYPES,
+  permissionDigestOf,
+  UNHELD_MIGRATION_DIGEST_PREFIX,
   assertDeclaredScopeStores,
   PLATFORM_BINDING_PREFIX,
   scopeStoreScriptName,
@@ -205,6 +207,8 @@ export class DeployUploadError extends Error {
   constructor(
     readonly upstreamStatus: number,
     message: string,
+    /** The runtime refused the script because it takes too long to start (`saysStartupTooSlow`). */
+    readonly startupTooSlow = false,
   ) {
     super(message);
     this.name = 'DeployUploadError';
@@ -326,6 +330,15 @@ export function verticalUploadBindings<B>(input: {
 }): (DeclaredBinding | B)[] {
   const plan = scopeStoreUploadPlan({ vertical: input.vertical, stores: input.manifest.scopeStores, drivers: input.drivers });
   return [...input.manifest.bindings, ...input.platformBindings, ...plan.bindings];
+}
+
+/**
+ * The permission digest a publish stores: the one its registry gives, whatever was sent beside it. A
+ * version that carries no registry gets a value no other version has, as one without its migrations
+ * does, so a promote to or over it always asks.
+ */
+export async function storedPermissionDigest(versionId: string, registry: unknown): Promise<string> {
+  return registry == null ? `${UNHELD_MIGRATION_DIGEST_PREFIX}${versionId}` : permissionDigestOf(registry);
 }
 
 /**

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CREDENTIAL_REF_HEADER, credentialRefHeader } from '@substrat-run/contracts';
 import worker, { type Env, type OutboundPolicy } from '../src/worker.js';
 
 /**
@@ -437,6 +438,44 @@ describe('outbound policy (#303)', () => {
  * to no third party at all — while the platform's own loopback and relay still answer, since
  * neither is the outside world.
  */
+describe("the address a connection's customer typed in (#4846)", () => {
+  const HOST = 'storage.example.com';
+  const policy = (over: Partial<OutboundPolicy> = {}): OutboundPolicy => ({ slug: 'acme', tenant: 't1', hosts: ['api.example.com'], scope: 's1', calls: [], primary: true, connectionHost: HOST, ...over });
+  const ask = async (url: string, over: Partial<Env> = {}, headers: Record<string, string> = {}) => {
+    const internet = vi.fn(async () => new Response('stored'));
+    vi.stubGlobal('fetch', internet);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const points: { blobs: string[] }[] = [];
+    const env = envWith({ SUBSTRAT_PLATFORM_DOMAINS: 'substrat.run,substrat.net', OUTBOUND_POLICY: policy(), ANALYTICS: meterInto(points), ...over });
+    const res = await worker.fetch(new Request(url, { method: 'PUT', body: 'x', headers }), env);
+    return { status: res.status, detail: res.status === 200 ? null : ((await res.json()) as { detail: string }).detail, sent: internet.mock.calls.length, verdicts: points.map((p) => p.blobs[1]) };
+  };
+
+  it('is reached over https on 443 and metered apart from the declared hosts', async () => {
+    expect(await ask(`https://${HOST}/bucket/key`)).toEqual({ status: 200, detail: null, sent: 1, verdicts: ['connection'] });
+    expect((await ask('https://api.example.com/')).verdicts).toEqual(['allowed']);
+  });
+
+  it.each([
+    ['another host', 'https://other.example.com/', {}, /not in this app's declared outbound surface/],
+    ['a host under it', `https://a.${HOST}/`, {}, /not in this app's declared outbound surface/],
+    ['http', `http://${HOST}/`, {}, /over https only/],
+    ['another port', `https://${HOST}:9000/`, {}, /port 443 only/],
+    ["an environment that does not name the platform's domains", `https://${HOST}/`, { SUBSTRAT_PLATFORM_DOMAINS: undefined }, /does not name the platform's own domains/],
+    ["a host of the platform's, whoever sent it", 'https://docs.substrat.net/', { OUTBOUND_POLICY: policy({ connectionHost: 'docs.substrat.net' }) }, /the platform's own/],
+    ['a preview or a fork', `https://${HOST}/`, { OUTBOUND_POLICY: policy({ primary: false }) }, /preview or a fork/],
+    ['a dispatch that carries no such host', `https://${HOST}/`, { OUTBOUND_POLICY: policy({ connectionHost: undefined }) }, /not in this app's declared outbound surface/],
+  ])('refuses %s, with nothing sent', async (_, url, over, message) => {
+    const out = await ask(url, over as Partial<Env>);
+    expect(out).toMatchObject({ status: 403, detail: expect.stringMatching(message), sent: 0 });
+  });
+
+  it('injects no credential into it (D-81)', async () => {
+    const out = await ask(`https://${HOST}/`, { CREDENTIAL_INJECTION: 'on' }, { [CREDENTIAL_REF_HEADER]: credentialRefHeader({ provider: 'acme.storage', field: 'key' }) });
+    expect(out).toMatchObject({ status: 403, sent: 0, verdicts: ['credential'], detail: expect.stringMatching(/only into a call to a host the version declares/) });
+  });
+});
+
 describe('a non-primary scope reaches no third party (#2005)', () => {
   const policy = (primary: boolean | undefined, hosts: string[] | null = ['api.scrive.com']): OutboundPolicy => ({
     slug: 'acme-crm',

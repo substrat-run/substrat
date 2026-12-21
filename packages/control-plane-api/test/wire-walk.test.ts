@@ -14,7 +14,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { LIST_PAGE_MAX, platformActorId, SCOPE_PROMPTS_BINDING, SCOPE_PROMPTS_ENTRYPOINT, scopeId, tenantId, type DeploymentWireAuth, type TenantId } from '@substrat-run/contracts';
 import { generateScopeStoreKeyPair, scopeStoreKeyId } from '@substrat-run/contracts/scope-store-envelope';
 import { deploymentCredentialDigest } from '@substrat-run/contracts/wire-auth';
-import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_MIN_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
+import { WIRE_AUDIENCE_VAR, WIRE_ENVELOPE_VERSION, WIRE_PLATFORM_KEYS_VAR, WIRE_ROUTER_KEYS_VAR, WIRE_STATE_VAR } from '@substrat-run/contracts/wire-signing';
 import { previewScopeSlug, ulid } from '@substrat-run/kernel';
 import {
   createWfpUploader,
@@ -33,7 +33,9 @@ const WIRE = /^SUBSTRAT_WIRE_/;
 const SECRET_VALUE = 'injected-secret-value-never-echoed';
 
 /** A vertical module whose scope host keeps nonces, as `wireNonceStoreOf` reads one: the claim and its table. */
-const KEEPS_NONCES = "export default {}; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+const KEEPS_NONCES = "export default {}; globalThis[Symbol.for('substrat.scope-sweep-host')] = () => host; const host = { claimWireNonceLocal() {} }; const sql = 'CREATE TABLE _substrat_wire_nonces (nonce TEXT)';";
+/** One that only names the store, in a comment and a list, as every bundle importing contracts and the kernel does. */
+const NAMES_NONCES = "export default {}; /** Kept by `claimWireNonceLocal`. */ const NAMES = ['_substrat_wire_nonces'];";
 
 describe('the fleet walk', () => {
   let dir: string;
@@ -55,7 +57,7 @@ describe('the fleet walk', () => {
   /** Scripts whose modules, read back, lack the platform's entry: uploaded before it existed. */
   let unwrapped: Set<string>;
   /** Scripts whose entry, read back, is one built to verify version 2 (K-66): its text carries the tag. */
-  let bothVersions: Set<string>;
+  let versionTwo: Set<string>;
   /** Scripts whose entry also admits the MCP line's caller row (#4159). */
   let mcpLine: Set<string>;
   /** The vertical's own module as a push uploads it: by default one whose scope host keeps no nonces. */
@@ -76,7 +78,7 @@ describe('the fleet walk', () => {
     writeHook = null;
     readFails = new Set();
     unwrapped = new Set();
-    bothVersions = new Set();
+    versionTwo = new Set();
     mcpLine = new Set();
     const [r1, r2, p1, p2] = await Promise.all([1, 2, 3, 4].map(() => generateScopeStoreKeyPair()));
     routerKeys = `${r1!.publicKey},${r2!.publicKey}`;
@@ -137,7 +139,7 @@ describe('the fleet walk', () => {
         const kind = 'application/javascript+module';
         const own = { name: 'worker.js', content: new TextEncoder().encode(workerSource), contentType: kind };
         const v2 = 'const tags = ["substrat-wire/1", "substrat-wire/2"]; const STREAM = "substrat-wire-stream/1";';
-        const entry = bothVersions.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
+        const entry = versionTwo.has(ref) ? (mcpLine.has(ref) ? `${v2} const CALLER = ["/api/mcp"];` : v2) : 'export default {}';
         return unwrapped.has(ref) ? [own] : [{ name: PLATFORM_ENTRY_MODULE, content: new TextEncoder().encode(entry), contentType: kind }, own];
       },
       wireSettings: settingsApi,
@@ -337,25 +339,6 @@ describe('the fleet walk', () => {
     expect(JSON.stringify([dry, applied, back, await walkRows(), records])).not.toContain(SECRET_VALUE);
   });
 
-  it('`WIRE_ENVELOPE_MIN` reaches every recorded script on an ordinary pass, is recorded, and its revert is taken back the same way', async () => {
-    const tenant = await tenantOf('walk-envelope-min');
-    const v = await vertical(appWith(fleet()), tenant);
-    const refusing = (): WireUploadSettings => ({ ...fleet(), envelopeMin: '2' });
-    // Not a confirming pass: every record was current before the setting moved, and is stale after.
-    const on = await walkAll(appWith(refusing()), { apply: true, limit: 10 });
-    expect(on.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
-    const records = await recordsOf(v.slug);
-    for (const s of v.scripts) {
-      expect(wireOf(s)[WIRE_ENVELOPE_MIN_VAR], s).toBe('2');
-      expect(records[s]?.record.envelopeMin, s).toBe(2);
-    }
-    expect((await walkAll(appWith(refusing()), { apply: true, limit: 10 })).map((s) => s.action)).toEqual(['current', 'current', 'current']);
-    const back = await walkAll(appWith(fleet()), { apply: true, limit: 10 });
-    expect(back.map((s) => [s.action, s.changes])).toEqual(v.scripts.map(() => ['updated', [WIRE_ENVELOPE_MIN_VAR]]));
-    for (const s of v.scripts) expect(wireOf(s), s).not.toHaveProperty(WIRE_ENVELOPE_MIN_VAR);
-    expect(Object.values(await recordsOf(v.slug)).map((r) => r.record.envelopeMin)).toEqual([undefined, undefined, undefined]);
-  });
-
   it('one script’s failure is that script’s: recorded, and the pass goes on to the rest', async () => {
     const tenant = await tenantOf('walk-fail');
     const v = await vertical(appWith(off()), tenant);
@@ -548,6 +531,53 @@ describe('the fleet walk', () => {
     expect(JSON.stringify(audited)).not.toContain(shared.PLATFORM_SECRET);
   });
 
+  it('the version script re-upload where the withdrawal names the app: each script is given values of its own again, as its push would be, a script holding its own included', async () => {
+    workerSource = KEEPS_NONCES;
+    const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
+    const deployVertical = createWfpUploader({
+      accountId: 'acct', namespace: 'ns', apiToken: 'tok', injectSecrets: shared,
+      legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
+      scopePrompts: { service: 'substrat-control-plane' },
+    });
+    const v = await vertical(appWith(fleet(), { deployVertical }), await tenantOf('reupload-own'));
+    const [, servedOwn, version] = v.scripts as [string, string, string];
+    // The served version's own script holds values of its own (its push's, under the withdrawal).
+    const held = (await recordsOf(v.slug))[servedOwn]!;
+    const perDeployment = { routerDigest: await deploymentCredentialDigest('own-router'), platformDigest: await deploymentCredentialDigest('own-platform') };
+    await host.admin.recordWireAuth!(person, { ...held, record: { ...held.record, perDeployment }, recordedAt: new Date().toISOString() });
+    // A settings write took the door's props off the other.
+    scripts.set(version, scripts.get(version)!.map((b) => (b.name === SCOPE_PROMPTS_BINDING ? Object.fromEntries(Object.entries(b).filter(([k]) => k !== 'props')) : b) as ScriptBinding));
+    const app = appWith(fleet(), { deployVertical, wireCredentialWithdraw: 'fleet' });
+    const reupload = async (body: object, plane = app) => {
+      const res = await plane.request(`/verticals/${encodeURIComponent(v.slug)}/version-scripts/reupload`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: person, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      return (await res.json()) as { scripts: { deploymentRef: string; action: string; ownValues?: true }[] };
+    };
+    expect((await reupload({})).scripts.map((s) => [s.deploymentRef, s.action, s.ownValues])).toEqual([
+      [servedOwn, 'would-reupload', true],
+      [version, 'would-reupload', true],
+    ]);
+    // Where the script could not hold new values (no key lists while the rollout is off), it is not given the shared ones.
+    const bindingsBefore = structuredClone(scripts.get(servedOwn));
+    const unheld = await reupload({ apply: true, scripts: [servedOwn] }, appWith(off(), { deployVertical, wireCredentialWithdraw: 'fleet' }));
+    expect(unheld.scripts).toEqual([expect.objectContaining({ deploymentRef: servedOwn, action: 'failed', reason: expect.stringContaining('cannot hold values of its own') })]);
+    expect(scripts.get(servedOwn)).toEqual(bindingsBefore);
+    expect((await recordsOf(v.slug))[servedOwn]!.record.perDeployment).toEqual(perDeployment);
+    const applied = await reupload({ apply: true });
+    expect(applied.scripts.map((s) => [s.deploymentRef, s.action]), JSON.stringify(applied)).toEqual([[servedOwn, 'reuploaded'], [version, 'reuploaded']]);
+    const records = await recordsOf(v.slug);
+    expect(records[servedOwn]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    expect(records[servedOwn]!.record.perDeployment).not.toEqual(perDeployment);
+    expect(records[version]!.record.perDeployment).toMatchObject({ routerDigest: expect.any(String) });
+    for (const script of [servedOwn, version]) {
+      expect((scripts.get(script) ?? []).find((b) => b.name === SCOPE_PROMPTS_BINDING)).toMatchObject({ props: { app: v.slug } });
+      const values = (scripts.get(script) ?? []).filter((b) => b.type === 'secret_text').map((b) => b['text']);
+      expect(values).not.toContain(shared.ROUTER_SECRET);
+      expect(values).not.toContain(shared.PLATFORM_SECRET);
+    }
+  });
+
   it('WIRE_CREDENTIAL_WITHDRAW: every script of an app it names, its version’s own included, holds values of its own; any other or a refused setting keeps the shared ones (K-58 step 7, W6; row 11 step 1)', async () => {
     workerSource = KEEPS_NONCES;
     const shared = { ROUTER_SECRET: 'shared-router-value', PLATFORM_SECRET: 'shared-platform-value' };
@@ -556,9 +586,9 @@ describe('the fleet walk', () => {
       legacyCredentialNames: { router: 'ROUTER_SECRET', platform: 'PLATFORM_SECRET' },
     });
     const secret = (script: string, name: string) => (scripts.get(script) ?? []).find((b) => b.type === 'secret_text' && b.name === name)?.['text'] as string;
-    const served = async (tenant: string, setting: (slug: string) => string) => {
+    const served = async (tenant: string, setting: (slug: string) => string, fresh = true) => {
       // The setting names the app by its registry slug, which the push mints: read it off a first push.
-      const t = await tenantOf(tenant);
+      const t = fresh ? await tenantOf(tenant) : tenant;
       const slug = (await push(appWith(fleet(), { deployVertical }), t)).verticalSlug;
       const withdrawing = appWith(fleet(), { deployVertical, wireCredentialWithdraw: setting(slug) });
       const pushed = await push(withdrawing, t);
@@ -588,6 +618,15 @@ describe('the fleet walk', () => {
     // with the shared value and be refused against a value of its own, so it keeps the shared ones.
     workerSource = 'export default {}';
     const storeless = await served('withdraw-storeless', (slug) => `canary:${slug}`);
+    // Nor does one that held values of its own, pushed again on a bundle that only names the store, as an
+    // auth server's does: its serving script gets the shared ones back, and its record says neither.
+    expect((await recordsOf(named.slug))[named.serving]?.record.nonceStore).toBe(1);
+    workerSource = NAMES_NONCES;
+    const renamed = await served('withdraw-named', (slug) => `canary:${slug}`, false);
+    expect(renamed.serving).toBe(named.serving);
+    expect([secret(named.serving, 'ROUTER_SECRET'), secret(named.serving, 'PLATFORM_SECRET')]).toEqual([shared.ROUTER_SECRET, shared.PLATFORM_SECRET]);
+    const after = (await recordsOf(named.slug))[named.serving]?.record;
+    expect([after?.perDeployment, after?.nonceStore]).toEqual([undefined, undefined]);
     const others: [string, (slug: string) => string][] = [['withdraw-other', () => 'canary:someone/else'], ['withdraw-refused', (slug) => `canary:${slug},x`]];
     for (const [tenant, setting] of others) {
       const other = await served(tenant, setting);
@@ -677,7 +716,7 @@ describe('the fleet walk', () => {
     vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
     const newer = await push(appWith(off()), tenant);
     const newerScript = deploymentRefFor(newer.verticalSlug, newer.id);
-    bothVersions.add(newerScript);
+    versionTwo.add(newerScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newer.verticalSlug))[newerScript]?.record).toMatchObject({ envelope: 2, streamMarker: 1, state: 'dual', audience: newerScript });
     // Built before the MCP line's caller row (#4159), it is not recorded as admitting it; one built after is.
@@ -685,7 +724,7 @@ describe('the fleet walk', () => {
     vi.spyOn(host.admin, 'recordWireAuth').mockRejectedValueOnce(new Error('directory unavailable'));
     const newest = await push(appWith(off()), tenant);
     const newestScript = deploymentRefFor(newest.verticalSlug, newest.id);
-    bothVersions.add(newestScript);
+    versionTwo.add(newestScript);
     mcpLine.add(newestScript);
     await walkAll(appWith(fleet()), { apply: true, limit: 10 });
     expect((await recordsOf(newest.verticalSlug))[newestScript]?.record).toMatchObject({ envelope: 2, mcpLineCaller: 1 });

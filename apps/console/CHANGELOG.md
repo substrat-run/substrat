@@ -1,5 +1,105 @@
 # @substrat-run/console
 
+## 0.16.0
+
+### Minor Changes
+
+- 14310fa: The console's ⌘K palette can ask the assistant: the last row asks what was typed, and the answer is drawn in the same box with what was read and links to the console's own pages. Shown only where the control plane offers one.
+- 124e645: The console has a search palette. ⌘K or Ctrl+K, or the search box in the top bar, opens it from any page; it finds pages (every menu entry and the tabs inside Settings, Permissions and Apps), tenants, apps, scopes and domains by name, slug or id, and an empty field offers the places you opened last. The bell next to the search box, which opened nothing, is gone.
+
+### Patch Changes
+
+- d2f45f6: Migration state that nothing records is no longer reported as success. `GET /fleet/migrations` answers `501` on a control plane that runs no app modules, so `StaffClient.migrationProgress()` now throws a `501` against the hosted control plane. `substrat scope status` says a hosted app's schema is unknown, and the console drops its Migrations tab and the `Schema 0` row.
+- 3426f20: `substrat scope status` and the console's scope page say how many of the running version's migrations a scope has recorded, and which are missing, or why that is unknown. The platform sweep no longer reports migration figures from a control plane that runs no modules, where every scope read as migrated.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [d73b88c]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/control-plane-api@0.273.0
+  - @substrat-run/kernel@0.273.0
+
+## 0.15.1
+
+### Patch Changes
+
+- 2a966c9: Signing out ends on a "You're signed out" page with a "Sign in again" button, instead of starting a new sign-in that could bring the same account straight back.
+- Updated dependencies [9d2744b]
+- Updated dependencies [30a9eb0]
+- Updated dependencies [345574d]
+- Updated dependencies [345574d]
+- Updated dependencies [8910b8a]
+- Updated dependencies [90c9910]
+- Updated dependencies [e2b13c0]
+  - @substrat-run/contracts@0.266.0
+  - @substrat-run/control-plane-api@0.272.0
+  - @substrat-run/kernel@0.272.0
+
+## 0.15.0
+
+### Minor Changes
+
+- db4701d: Filter and sort the console's scopes, run explicit backups with progress, and inspect backup history and retention. The staff client supports polling a backup in progress and reading the platform's retention settings.
+
+### Patch Changes
+
+- Updated dependencies [ab1d8f4]
+- Updated dependencies [8ff7946]
+- Updated dependencies [25c9817]
+- Updated dependencies [8a22d8a]
+- Updated dependencies [d5b3442]
+- Updated dependencies [03e79cf]
+- Updated dependencies [df0a1a8]
+- Updated dependencies [4e9ab92]
+- Updated dependencies [2d1e228]
+- Updated dependencies [3792ee8]
+- Updated dependencies [d5d73ac]
+- Updated dependencies [562b4d0]
+- Updated dependencies [fc97662]
+- Updated dependencies [353e209]
+- Updated dependencies [d26478d]
+- Updated dependencies [f57eef5]
+- Updated dependencies [40b9512]
+- Updated dependencies [56ed8fe]
+- Updated dependencies [98c6d9f]
+- Updated dependencies [9dd7fe1]
+- Updated dependencies [ebf6798]
+- Updated dependencies [1c80600]
+- Updated dependencies [edca19a]
+- Updated dependencies [02a5771]
+- Updated dependencies [1dc4f66]
+- Updated dependencies [126ac06]
+- Updated dependencies [4f2c4fe]
+- Updated dependencies [caa692f]
+- Updated dependencies [db4701d]
+- Updated dependencies [057af4c]
+- Updated dependencies [5d4144b]
+- Updated dependencies [c00fc0c]
+- Updated dependencies [69cc2ac]
+- Updated dependencies [931b667]
+- Updated dependencies [fce5762]
+- Updated dependencies [d945ccc]
+- Updated dependencies [6b3df3e]
+- Updated dependencies [42b4be5]
+- Updated dependencies [a3d9941]
+- Updated dependencies [aae44b9]
+- Updated dependencies [243c029]
+- Updated dependencies [3bcad30]
+  - @substrat-run/contracts@0.265.0
+  - @substrat-run/kernel@0.271.0
+  - @substrat-run/control-plane-api@0.271.0
+
 ## 0.14.188
 
 ### Patch Changes

@@ -7,6 +7,7 @@ import { schema } from '../src/auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { buildAuth, type Auth } from '../src/auth.js';
 import { createAdminApi } from '../src/admin-api.js';
+import { localPeople, type People } from '../src/people.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { SessionSubject } from '../src/do-contract.js';
 import { publicProvidersFrom, readProviders } from '../src/providers.js';
@@ -36,6 +37,7 @@ let sql: SqlExec;
 let queries: string[];
 let auth: Auth;
 let api: ReturnType<typeof createAdminApi>;
+let deps: Parameters<typeof createAdminApi>[0];
 let memberId: string;
 
 function sqlExecOf(database: Database.Database): SqlExec {
@@ -138,7 +140,7 @@ beforeEach(async () => {
       const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;
       return u ? { sub: u.id, email: u.email ?? null, name: u.name ?? null, role: u.role ?? null } : null;
     });
-  api = createAdminApi({
+  deps = {
     sql,
     session,
     effectiveCfg: () => ({}),
@@ -148,7 +150,8 @@ beforeEach(async () => {
     offeredProviders: () => publicProvidersFrom(readProviders(sql)),
     // No case here imports users, the one caller that needs a real transaction.
     transaction: (fn) => fn(),
-  });
+  };
+  api = createAdminApi(deps);
 });
 
 describe("an administrator's read of another person's sign-in methods", () => {
@@ -398,6 +401,31 @@ describe("an administrator's unlink of another person's sign-in method", () => {
     const res = await removeMethod(memberId, 'acct-admin-google', admin);
     expect(res.status).toBe(404);
     expect(accountIdsOf(adminId)).toContain('acct-admin-google');
+  });
+
+  /**
+   * On a partitioned issuer the person's rows are an RPC away (K-71), and a partition object's
+   * input gate opens at each await. Two unlinks arriving together, one per method, must not both
+   * pass a guard read on one side of that hop and delete on the other: the guard and the delete
+   * are one call where the person is, so one of them is refused.
+   */
+  it('refuses the second of two unlinks racing for their last two ways in, across an asynchronous hop', async () => {
+    linkUpstream(memberId, 'acct-google', 'google', 'google-subject-42');
+    const admin = await signInAs(ADMIN);
+    const credential = (await methodsFor(memberId, admin)).find((m) => m.provider === 'credential')!;
+    // The issuer's own SQLite, with each person operation a macrotask away, as an RPC is.
+    const local = localPeople(sql);
+    const people: People = {
+      ...local,
+      ofUser: (userId, op, ...args) => new Promise((resolve) => setTimeout(() => resolve(local.ofUser(userId, op, ...args)), 0)),
+    };
+    const racing = createAdminApi({ ...deps, people });
+    const remove = (accountId: string) =>
+      racing.request(`http://localhost/users/${memberId}/sign-in-methods/${accountId}`, { method: 'DELETE', headers: { cookie: admin } });
+
+    const statuses = (await Promise.all([remove(credential.id), remove('acct-google')])).map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(accountIdsOf(memberId)).toHaveLength(1);
   });
 
   it('answers 404 for a user who is nobody', async () => {

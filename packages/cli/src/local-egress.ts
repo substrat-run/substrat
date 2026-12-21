@@ -18,8 +18,13 @@
 import {
   DEFAULT_PLATFORM_BASE_DOMAIN,
   PUBLIC_READ_DROPPED_REQUEST_HEADERS,
+  PUBLIC_READ_MAX_REDIRECTS,
+  PUBLIC_READ_URL_HEADER,
   isPlatformHost,
+  isPublicReadLineHost,
   matchesOutboundHost,
+  publicReadLineTarget,
+  publicReadRedirect,
   publicReadRefusal,
   undeclaredOutboundRefusal,
 } from '@substrat-run/contracts';
@@ -67,6 +72,38 @@ export function judgeLocalEgress(
   return { send: false, refusal: undeclaredOutboundRefusal(host, outbound.slug) };
 }
 
+/**
+ * A read on the public-read line (contracts' `public-read-line.ts`), answered as the egress worker
+ * answers it: the address in the header, judged and sent without credentials, each redirect judged
+ * before it is followed.
+ */
+export async function localPublicRead(
+  send: typeof fetch,
+  request: { method: string; headers: Headers; hasBody: boolean },
+  outbound: Pick<LocalOutbound, 'publicRead'>,
+): Promise<Response> {
+  const refuse = (detail: string) =>
+    new Response(JSON.stringify({ type: 'about:blank', title: 'Forbidden', status: 403, detail }), {
+      status: 403,
+      headers: { 'content-type': 'application/problem+json', 'x-substrat-egress': 'refused' },
+    });
+  if (!outbound.publicRead) return refuse('this app declares no public read: add package.json substrat.publicRead (D-86)');
+  const headers = new Headers(request.headers);
+  for (const name of [...PUBLIC_READ_DROPPED_REQUEST_HEADERS, PUBLIC_READ_URL_HEADER]) headers.delete(name);
+  let target = request.headers.get(PUBLIC_READ_URL_HEADER);
+  for (let redirects = 0; ; redirects++) {
+    const judged = publicReadLineTarget({ method: request.method, hasBody: request.hasBody, target }, [DEFAULT_PLATFORM_BASE_DOMAIN]);
+    if ('refusal' in judged) return refuse(`this is not a public read: ${judged.refusal} (D-86)`);
+    const answer = await send(judged.url, { method: request.method, headers, redirect: 'manual' });
+    const next = publicReadRedirect({ status: answer.status, location: answer.headers.get('location') }, judged.url);
+    if (next === null) return answer;
+    await answer.body?.cancel();
+    if ('refusal' in next) return refuse(next.refusal);
+    if (redirects === PUBLIC_READ_MAX_REDIRECTS) return refuse(`a public read follows at most ${PUBLIC_READ_MAX_REDIRECTS} redirects`);
+    target = next.url;
+  }
+}
+
 /** The line a refusal prints, once per host: an app that swallows a 403 would otherwise say nothing. */
 export function refusalNotice(log: (line: string) => void): (url: string) => void {
   const told = new Set<string>();
@@ -98,7 +135,11 @@ export function heldFetch(
     // An address that does not parse is the runtime's to refuse, in its own words.
     if (!URL.canParse(address)) return send(input, init);
     const method = init?.method ?? from?.method ?? 'GET';
-    const verdict = judgeLocalEgress({ method, url: address, hasBody: (init?.body ?? from?.body ?? null) !== null }, outbound, issuer());
+    const hasBody = (init?.body ?? from?.body ?? null) !== null;
+    if (isPublicReadLineHost(new URL(address).hostname)) {
+      return localPublicRead(send, { method, headers: new Headers(init?.headers ?? from?.headers), hasBody }, outbound);
+    }
+    const verdict = judgeLocalEgress({ method, url: address, hasBody }, outbound, issuer());
     if (!verdict.send) {
       refused(address);
       return verdict.refusal;

@@ -1,10 +1,9 @@
 import { useMemo, useState } from 'react';
-import type { Tenant, TenantId, Vertical, VerticalSource } from '@substrat-run/contracts';
-import { Badge, Button, Card, Dialog, Input, RequestError, Select, Skeleton, SkeletonRegion, Table, Tabs, Tag, useRequest, valueOr } from '../components';
+import type { Vertical, VerticalSource } from '@substrat-run/contracts';
+import { Badge, Button, Card, Dialog, Input, RequestError, Select, Skeleton, SkeletonRegion, Table, Tag, useRequest, valueOr } from '../components';
 import type { TableColumn } from '../components';
 import { walkAll } from '../lib/api';
 import type { Api } from '../lib/api';
-import { MigrationProgressCard } from '../patterns/MigrationProgressCard';
 import { VerticalDetail } from './VerticalDetail';
 
 const NONE: Vertical[] = [];
@@ -19,7 +18,6 @@ const NONE: Vertical[] = [];
 
 export interface VerticalsProps {
   api: Api;
-  tenants: Map<TenantId, Tenant>;
   /** The slug whose detail is open (App owns the URL); undefined = the list. */
   openSlug?: string;
   onOpen: (slug: string) => void;
@@ -29,7 +27,7 @@ export interface VerticalsProps {
   onToast: (title: string, detail?: string, status?: 'success' | 'danger') => void;
 }
 
-export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailures, onToast }: VerticalsProps) {
+export function Verticals({ api, openSlug, onOpen, onBack, onOpenFailures, onToast }: VerticalsProps) {
   // The registry is small: walked to the end, like Tenants, Domains and App do, so search,
   // paging and the deep-link resolve all see every row. Held as a request (#3244): read as
   // a bare `[]`, a deep link drew the whole list saying "No verticals registered yet." until
@@ -58,7 +56,6 @@ export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailur
     [openSlug, verticals],
   );
 
-  const [tab, setTab] = useState('apps');
   const [showRegister, setShowRegister] = useState(false);
   const [reg, setReg] = useState<{ slug: string; name: string; source: VerticalSource }>({
     slug: '',
@@ -172,56 +169,41 @@ export function Verticals({ api, tenants, openSlug, onOpen, onBack, onOpenFailur
         </Button>
       </div>
 
-      <Tabs
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { value: 'apps', label: 'Apps' },
-          { value: 'migrations', label: 'Migrations' },
-        ]}
-      />
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+        <Input
+          ariaLabel="Search apps"
+          placeholder="Search slug, name, or source…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          style={{ width: 320 }}
+        />
+        {q !== '' && (
+          <Button variant="ghost" size="sm" onClick={() => setQ('')}>
+            Clear filters
+          </Button>
+        )}
+      </div>
 
-      {tab === 'migrations' && <MigrationProgressCard api={api} tenants={tenants} />}
-
-      {tab === 'apps' && (
-        <>
-          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-            <Input
-              ariaLabel="Search apps"
-              placeholder="Search slug, name, or source…"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              style={{ width: 320 }}
-            />
-            {q !== '' && (
-              <Button variant="ghost" size="sm" onClick={() => setQ('')}>
-                Clear filters
-              </Button>
-            )}
-          </div>
-
-          <Card padding={0}>
-            {registry.state.state === 'error' ? (
-              <RequestError what="the app registry" error={registry.state.error} onRetry={() => void registry.reload()} />
-            ) : (
-              <Table
-                columns={verticalColumns}
-                rows={filtered}
-                paged
-                resetKey={q}
-                onRowClick={(v) => onOpen(v.slug)}
-                emptyText={
-                  registry.state.state === 'loading'
-                    ? 'Loading apps…'
-                    : verticals.length === 0
-                      ? 'No apps registered yet.'
-                      : 'No apps match this filter.'
-                }
-              />
-            )}
-          </Card>
-        </>
-      )}
+      <Card padding={0}>
+        {registry.state.state === 'error' ? (
+          <RequestError what="the app registry" error={registry.state.error} onRetry={() => void registry.reload()} />
+        ) : (
+          <Table
+            columns={verticalColumns}
+            rows={filtered}
+            paged
+            resetKey={q}
+            onRowClick={(v) => onOpen(v.slug)}
+            emptyText={
+              registry.state.state === 'loading'
+                ? 'Loading apps…'
+                : verticals.length === 0
+                  ? 'No apps registered yet.'
+                  : 'No apps match this filter.'
+            }
+          />
+        )}
+      </Card>
 
       {/* Register a vertical — the only producer action on this surface; publishing a
           version needs digests from a build and stays with CI/CLI. */}

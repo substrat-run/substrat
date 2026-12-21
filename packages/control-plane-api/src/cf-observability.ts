@@ -60,6 +60,7 @@ import {
 import { authChecksOf } from '@substrat-run/contracts/auth-diagnostics';
 import { AE_DATASET_NAME } from './broker-dataset.js';
 import type { WireCountRow } from './wire-down-channel.js';
+import type { WireFaultPoint } from './wire-faults.js';
 
 export const HTTP_METHOD_PATTERN = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$";
 
@@ -385,6 +386,11 @@ const CONTROL_PLANE_SCRIPT_NAMES: readonly string[] = ['substrat-control-plane',
  */
 const WIRE_COUNT_GROUPS = ['$metadata.service', 'versionId', 'outcome', 'legacy'] as const;
 const WIRE_REASON_GROUPS = [...WIRE_COUNT_GROUPS, 'reason'] as const;
+/**
+ * The `wire` line's fields the faults are grouped by (`wire-faults.ts`). The query admits only the lines
+ * whose outcome is `fault`, each of which names its kind, so `fault` drops no line here.
+ */
+const WIRE_FAULT_GROUPS = ['$metadata.service', 'versionId', 'state', 'fault', 'legacy'] as const;
 const GROUP_PAGE_CAP = 20;
 /** How many times a full span is halved before a single grain is paged instead. */
 const SPLIT_DEPTH_CAP = 6;
@@ -1316,6 +1322,42 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
         if (rest > 0) rows.push({ ...r, count: rest });
       }
       return { since, until, rows, sampled: estimated, complete: all.complete && withReason.complete };
+    },
+    /**
+     * RFC wire-signing §8: the `wire` lines whose outcome is a fault, by script, version, state, kind and
+     * legacy credential, per time bucket. ONE query, never split or paged: an answer from a sample or a
+     * full page is marked, and the caller asks for a shorter window.
+     */
+    async wireFaults({ since, until, buckets }) {
+      const calc = await queryCalculation(
+        [
+          { key: 'substrat', operation: 'eq', type: 'string', value: 'wire' },
+          { key: 'outcome', operation: 'eq', type: 'string', value: 'fault' },
+        ],
+        { from: Date.parse(since), to: Date.parse(until) },
+        { groupBys: WIRE_FAULT_GROUPS.map((value) => ({ type: 'string', value })), granularity: buckets, chartType: 'timeseries', limit: GROUP_PAGE },
+      );
+      const points: WireFaultPoint[] = [];
+      // The store's `limit` is a number of groups, however many buckets each is in.
+      const answered = new Set<string>();
+      let estimated = (calc.abrLevel ?? 1) > 1;
+      for (const { time, data } of calc.series ?? []) {
+        const ms = time ? Date.parse(time) : NaN;
+        const at = Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+        for (const d of data ?? []) {
+          answered.add(JSON.stringify(d.groups));
+          const count = countOf(d);
+          if (count === 0) continue;
+          estimated ||= sampled(d);
+          const groups = new Map((d.groups ?? []).map((g) => [g.key ?? '', g.value]));
+          const text = (key: (typeof WIRE_FAULT_GROUPS)[number]) => {
+            const v = groups.get(key);
+            return typeof v === 'string' && v !== '' ? v : null;
+          };
+          points.push({ at, deploymentRef: text('$metadata.service'), versionId: text('versionId'), state: text('state'), fault: text('fault'), legacy: text('legacy'), count });
+        }
+      }
+      return { points, sampled: estimated, complete: answered.size < GROUP_PAGE };
     },
     /**
      * K-58, #3373: for the scripts named, the `wire` lines each one's entry wrote (by the script that
@@ -2647,7 +2689,9 @@ export function createCfObservabilityReader(opts: CfObservabilityOptions): Obser
     if (json.success === false) throw telemetryFailure(502, text);
     const abr = json.result?.statistics?.abr_level;
     const calcs = json.result?.calculations ?? [];
-    return typeof abr === 'number' ? calcs.map((c) => ({ ...c, abrLevel: abr })) : calcs;
+    if (typeof abr !== 'number') return calcs;
+    // An answer that matched nothing keeps its level too: none in a sample is not none.
+    return calcs.length > 0 ? calcs.map((c) => ({ ...c, abrLevel: abr })) : [{ abrLevel: abr }];
   }
 
   /** A telemetry `events` query returning the raw events, filters passed through. */

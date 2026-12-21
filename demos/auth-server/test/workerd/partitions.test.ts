@@ -5,13 +5,13 @@
  * one process; this holds what only workerd has: the object, its own schema, and a query and
  * its dates crossing RPC.
  */
-import { env, runInDurableObject } from 'cloudflare:test';
+import { env, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { memoryAdapter } from 'better-auth/adapters/memory';
 import { buildAuth } from '../../src/auth.js';
 import { partitionedAdapter } from '../../src/partitioned-adapter.js';
-import { durablePartitions, partitionName } from '../../src/partition-rpc.js';
-import { carriedBucket, hashedBucket, partitionOf } from '../../src/partition-route.js';
+import { durablePartitions, durablePeople, partitionName } from '../../src/partition-rpc.js';
+import { carriedBucket, carryingBucket, hashedBucket, partitionOf } from '../../src/partition-route.js';
 
 const ORIGIN = 'https://issuer.partition.test';
 const COUNT = 2;
@@ -62,8 +62,47 @@ describe('a shared issuer on partition objects', () => {
     expect(((await session.json()) as { user: { email: string } }).user.email).toBe(people[1]);
   });
 
+  it('arms its alarm on a write, and the alarm deletes what is a day past expiry and re-arms for the rest', async () => {
+    const DAY = 86_400_000;
+    const stub = env.AUTH_PARTITION.get(env.AUTH_PARTITION.idFromName('k71-prune'));
+    const live = Date.now() + DAY;
+    await runInDurableObject(stub, (_i, state) => {
+      const sql = state.storage.sql;
+      const past = Date.now() - 2 * DAY;
+      sql.exec("INSERT INTO user (id, name, email) VALUES ('u1', 'Ada', 'ada@example.com')");
+      sql.exec("INSERT INTO session (id, expires_at, token, updated_at, user_id) VALUES ('gone', ?, 't1', 0, 'u1'), ('kept', ?, 't2', 0, 'u1')", past, live);
+      sql.exec("INSERT INTO partition_claim (kind, key, bucket, expires_at) VALUES ('oauth-token', 'h-gone', 1, ?), ('email', 'ada@example.com', 1, NULL)", past);
+    });
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).toBeNull();
+    // A write through the adapter arms it.
+    await stub.query('update', { model: 'user', where: [{ field: 'id', value: 'u1' }], update: { name: 'Ada L.' } });
+    expect(await runInDurableObject(stub, (_i, state) => state.storage.getAlarm())).not.toBeNull();
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const after = await runInDurableObject(stub, async (_i, state) => ({
+      sessions: [...state.storage.sql.exec('SELECT id FROM session')].map((r) => r.id),
+      claims: [...state.storage.sql.exec('SELECT key FROM partition_claim ORDER BY key')].map((r) => r.key),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(after).toEqual({ sessions: ['kept'], claims: ['ada@example.com'], alarm: live + DAY });
+  });
+
   it('answers only the adapter\u2019s queries', async () => {
     const stub = partitionStub(0) as unknown as { query(method: string, args: object): Promise<unknown> };
     await expect(() => stub.query('transaction', {})).rejects.toThrow(/answers no 'transaction'/);
+  });
+
+  it("runs the issuer's own person operations by name, in the partition the id carries", async () => {
+    const issuer = 'k71-people';
+    const id = carryingBucket(0x8001, 'PersonOps00000000000000000000000');
+    const home = env.AUTH_PARTITION.get(env.AUTH_PARTITION.idFromName(partitionName(issuer, COUNT, partitionOf(0x8001, COUNT))));
+    await runInDurableObject(home, (_i, state) => {
+      state.storage.sql.exec("INSERT INTO user (id, name, email) VALUES (?, 'Ada', 'ada@people.test')", id);
+    });
+    const people = durablePeople(env.AUTH_PARTITION, issuer, COUNT);
+    await people.ofUser(id, 'recordLogin', id);
+    expect(await people.ofUser(id, 'readActivity', id)).toEqual({ lastLoginAt: expect.any(Number), loginsCount: 1 });
+    const stub = home as unknown as { personOp(op: string, args: unknown[]): Promise<unknown> };
+    await expect(() => stub.personOp('dropEverything', [])).rejects.toThrow(/no person operation 'dropEverything'/);
   });
 });

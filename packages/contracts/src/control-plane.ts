@@ -71,6 +71,8 @@ export const adminAction = z.enum([
   'grantToOrg',
   'addMember',
   'removeMember', // K-21 — tombstones the membership tuple, never deletes it
+  // K-82 — a scope whose roles are its own copied a person's roles to the tenant node, at a later position
+  'copyScopeMembership',
   'createOrg', // K-22 — orgs are a real record, not a free-form string
   'registerIdentityPool',
   'registerVertical', // #31 — the vertical + version registry
@@ -1105,7 +1107,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',
@@ -1123,16 +1125,16 @@ export const ACCESS_LOG_METHODS = [
   'listStaleScopes', 'listSweepRuns', 'listSystemSwitches', 'listTenantBuildUsage',
   'listTenantModelUsageMeter', 'listTenantRequestMeter', 'listTenantStores', 'listTenants',
   'listVersions', 'listVerticalOwners', 'listVerticals', 'listWireAuth', 'liveStoreDriverApproval',
-  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
+  'openEnvironmentSecrets', 'openSubjectPayloads', 'operationSeries', 'outsideConnectorReleases', 'passReceiptPrior', 'peerBinding', 'peerBindings', 'peerGrantsStatus',
   'peerSwitchCarry', 'promotionImpact', 'queryScope', 'readExportedEvents', 'readHostnameClaim', 'readMeters',
   'readScopeTable', 'readSubject', 'readTenantStorageGauge', 'readUndrainedEvents',
   'redrainEvents', 'scopeAppliedMigrations', 'scopeAttachmentBytes', 'scopeDatabaseSize',
   'scopeMigrationBookmarks', 'scopeStoreSizes', 'sealAdminArchive', 'sealSubjectPayloads', 'secretBoxCanaryPreflight', 'shredAdminArchive', 'shredSubject',
-  'storeDriverApprovals', 'storeDriverDeclarations', 'storeDriverRebuild', 'storeDriverRevokeWalk',
-  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'sumCostDays',
+  'storeDriverApprovals', 'storeDriverAttestation', 'storeDriverDeclarations', 'storeDriverGoodRollout', 'storeDriverRebuild', 'storeDriverRevokeWalk',
+  'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'storeDriverState', 'studioAdmission', 'sumCostDays',
   'summarizeDenials', 'summarizeModelUsage', 'summarizedReads', 'systemGrantsStatus',
   'tenantHeldSystemModules', 'versionManifest', 'versionMigrations', 'versionMigrationsExtracted',
-  'verticalScopeStores', 'verticalServing',
+  'verticalScopeStores', 'verticalServing', 'wireDownChannel', 'wireWalkPasses',
 ] as const;
 export type AccessLogMethod = (typeof ACCESS_LOG_METHODS)[number];
 
@@ -1310,6 +1312,16 @@ export const delegatedReadRecord = z.union([
     scopeId: scopeId.nullable(),
     params: z.unknown(),
     resultCount: z.number().int().nonnegative(),
+  }),
+  // A question to the console's assistant, written before the model is asked. It names no tenant: the
+  // reads it leads to each leave their own row, as the person who asked. `params` is closed, and the
+  // question's own words are not in it: how many characters and turns, and the id its usage line has.
+  z.object({
+    method: z.literal('assistantAsk'),
+    tenantId: z.null(),
+    scopeId: z.null(),
+    params: z.object({ askId: z.string().regex(/^[0-9A-HJKMNP-TV-Z]{26}$/), chars: z.number().int().positive(), turns: z.number().int().positive() }).strict(),
+    resultCount: z.literal(0),
   }),
 ]);
 export type DelegatedReadRecord = z.infer<typeof delegatedReadRecord>;
@@ -2914,56 +2926,22 @@ export type BuilderSandboxObjects = z.infer<typeof builderSandboxObjects>;
 export const WALK_HOLD_BINDINGS_MAX = 64;
 
 /**
- * The up-calls a deployed bundle can make to a platform worker with the shared credential (RFC
- * wire-signing §7 and §9, step 6; the inventory on #3374), by family, each with the route paths that
- * name it. The uploader reads them out of the modules it uploads, the platform's own included
- * (`wireUpCallsOf` in control-plane-api), and records the families it found on the capability record,
- * so the readiness report can name every version that still holds the withdrawal of the credential
- * (step 7) back.
- *
- * A path matches only whole, so `/internal/connections/bind` is not found inside `…/bindings`.
- * A path is a string literal every build keeps, which is why it is the thing read: a minifier
- * renames functions and keeps a URL's text. A path found proves the bundle CAN make the call, not
- * that it does, which is the side a gate should err on. A path not found proves only that no module
- * writes it whole: one a vertical assembled from pieces at run time is not seen, and the caller is
- * expected to write the path whole, as every caller the platform ships does. Each step 6 removal that moves a family off
- * the credential while keeping its path says here how a bundle built after it is told apart from one
- * built before; until then a bundle naming the path is counted as making the call.
+ * The families of up-call a deployed bundle can make to a platform worker with the shared credential
+ * (RFC wire-signing §7 and §9, step 6; the inventory on #3374). Names only: the route paths that tell
+ * one are `WIRE_UP_CALLS`, in the subpath `@substrat-run/contracts/wire-up-calls`. The list is
+ * written out, not derived from that table: the uploader reads a bundle's text for those paths, this
+ * root is in every vertical's bundle, and deriving it would keep the table in all of them.
  */
-export const WIRE_UP_CALLS = {
-  /**
-   * A1, A2, A3: the scope object's wake, the scope sweeper's and the delivery broker's drain prompt.
-   * A kernel that knows the drain door names its binding (`SCOPE_PROMPTS_BINDING`) beside the route,
-   * and a script uploaded with the door asks over it, so such a module is not counted.
-   */
-  'drain-prompt': ['/internal/drain-scope'],
-  /** B1, B2: the outbound mail relay. */
-  'email-relay': ['/internal/email/send'],
-  /** C1, C2: the consent URL, and a connect link's mint and revoke. */
-  consent: ['/internal/connections/connect-url', '/internal/connections/connect-links', '/internal/connections/connect-links/revoke'],
-  /** D1: the connection writes. */
-  'connection-relay': ['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/unbind'],
-  /**
-   * D2 to D4 and C2's list: the synchronous reads. Since decision (d)(2) a read made on the worker's
-   * own request path is accepted on the caller the dispatch proves. An older vertical-host sends the
-   * credential when its caller passes it, and a current one never does. The text cannot show which a
-   * bundle holds, so one naming any of these is counted, which over-counts a rebuilt bundle.
-   * The counters, which see what arrives, are what can tell them apart.
-   */
-  'synchronous-read': [
-    '/internal/connections/bindings',
-    '/internal/connections/sync',
-    '/internal/connections/checkout',
-    '/internal/connections/connect-links/list',
-  ],
-  /** E: the scope's inbound mail address. */
-  'mail-in': ['/internal/mail-in/address'],
-  /** F: the Auth Server's platform sign-in self-heal, at the social relay (`SOCIAL_RELAY_SELF_PATH`). */
-  'social-relay-self': ['/internal/social-relay/self'],
-} as const satisfies Record<string, readonly string[]>;
-
-export type WireUpCall = keyof typeof WIRE_UP_CALLS;
-export const WIRE_UP_CALL_FAMILIES = Object.keys(WIRE_UP_CALLS) as [WireUpCall, ...WireUpCall[]];
+export const WIRE_UP_CALL_FAMILIES = [
+  'drain-prompt',
+  'email-relay',
+  'consent',
+  'connection-relay',
+  'synchronous-read',
+  'mail-in',
+  'social-relay-self',
+] as const;
+export type WireUpCall = (typeof WIRE_UP_CALL_FAMILIES)[number];
 
 /**
  * The capability record (RFC wire-signing §7, Q8): what the uploader gave one deployment, written
@@ -2977,7 +2955,7 @@ export const wireAuthRecord = z
     /**
      * The newest envelope version the uploaded entry verifies (`WIRE_ENVELOPE_VERSION`), or null when
      * the bundle was uploaded without the platform's entry, which carries the verifier. `2` verifies
-     * both versions (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
+     * version 2 (K-66); `1` is an entry uploaded before version 2 existed, which refuses a version 2
      * envelope as malformed, so the signers switch only once no live script records `1` (#3373). A
      * wrapped bundle whose default export has no `fetch` verifies nothing either; no upload can see
      * that, so the report reads it from the counts.
@@ -3007,8 +2985,9 @@ export const wireAuthRecord = z
      * endpoint. An upload of the current entry does, and the fleet walk reads it from the entry's own
      * text (the endpoint's path is in it only since the amendment). Absent on an entry built before
      * it, which verifies version 2 but refuses that row as `caller`, and on a record written before it
-     * was read: the readiness report names each such script as blocking the router's `MCP_LINE_CALLER`
-     * (#4159). Only beside an entry that verifies version 2.
+     * was read: the readiness report names each such script as blocking the MCP line's caller row,
+     * which a router built since W9 names on every delivery (#4159). Only beside an entry that verifies
+     * version 2.
      */
     mcpLineCaller: z.literal(1).optional(),
     /** Why the platform's entry was left off, when it was. */
@@ -3057,14 +3036,6 @@ export const wireAuthRecord = z
       .strict()
       .optional(),
     /**
-     * The oldest envelope version the upload or the walk told the script to admit (K-66): `2` when it
-     * was given `SUBSTRAT_WIRE_ENVELOPE_MIN`, which refuses version 1. Absent is `1`, both admitted,
-     * which every record written before version 1 could be refused is. Only beside lists given. The walk
-     * and the readiness report compare it, so a change of the control plane's `WIRE_ENVELOPE_MIN`
-     * makes every script's record stale until the script is given the new value.
-     */
-    envelopeMin: z.literal(2).optional(),
-    /**
      * The fleet walk (follow-on 4) stopped touching this script until a person looks: what it read
      * after its update differed (`verify`), or the serve moved under the update (`serve-in-flight`).
      * Names the bindings that differed, never a value. Absent unless the walk held it; the next upload
@@ -3103,9 +3074,6 @@ export const wireAuthRecord = z
     }
     if (r.mcpLineCaller !== undefined && r.envelope !== 2) {
       ctx.addIssue({ code: 'custom', path: ['mcpLineCaller'], message: 'the MCP line’s caller row is admitted only by an entry that verifies version 2' });
-    }
-    if (r.envelopeMin !== undefined && r.withheld !== null) {
-      ctx.addIssue({ code: 'custom', path: ['envelopeMin'], message: 'the refusal of version 1 is given only beside the lists' });
     }
     if (r.withheld === 'unverified' && r.walkHold === undefined) {
       ctx.addIssue({ code: 'custom', path: ['withheld'], message: '`unverified` is the fleet walk’s, and only beside its hold' });

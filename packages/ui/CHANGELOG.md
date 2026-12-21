@@ -1,5 +1,11 @@
 # @substrat-run/ui
 
+## 0.5.1
+
+### Patch Changes
+
+- db4701d: Filter and sort the console's scopes, run explicit backups with progress, and inspect backup history and retention. The staff client supports polling a backup in progress and reading the platform's retention settings.
+
 ## 0.5.0
 
 ### Minor Changes

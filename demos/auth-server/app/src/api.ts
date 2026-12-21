@@ -1004,6 +1004,8 @@ export interface RegisteredClient {
    * has is the theme and the sign-in methods THIS screen is drawn with.
    */
   builtin?: boolean;
+  /** Nobody can sign in here: its sign-in policy accepts no method this issuer offers now. */
+  no_sign_in_method?: boolean;
 }
 
 /** The editable half of a relying party — what the new/edit form collects. */

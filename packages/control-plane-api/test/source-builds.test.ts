@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { submittedSourceBytes } from '../src/source-builds.js';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintPushToken, pushActorFor, pushTokenBuilderAuth, sourceBuildService, UNSAFE_devPlatformActorAuth } from '../src/index.js';
@@ -35,7 +35,7 @@ describe('platform source releases', () => {
         version: input.version, entry: 'worker.js', compatibilityDate: '2026-06-01',
         doClasses: [], bindings: [], migrations: [],
         registry: { permissions: [], roles: [], entityGrants: [] },
-        digests: { manifest: 'manifest', permission: 'permission', migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
+        digests: { manifest: 'manifest', permission: await permissionDigestOf({ permissions: [], roles: [], entityGrants: [] }), migration: await migrationDigestOf({ doClasses: [], migrations: [] }) },
         build: { id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' },
       }));
       form.set('worker.js', new Blob(['export default {fetch(){return new Response("built")}}'], { type: 'application/javascript+module' }), 'worker.js');
@@ -79,6 +79,34 @@ describe('platform source releases', () => {
     expect(result).toMatchObject({ verticalSlug: 'acme/demo', admission: 'admitted', revision, projectId: 'project-1', dataLoss: { status: 'passed' } });
     const stored = await host.admin.versionManifest(staff, 'acme/demo', result.id);
     expect(JSON.parse(stored!).build).toEqual({ id: 'build-1', projectId: 'project-1', revision, toolchain: 'pinned-toolchain' });
+  });
+
+  it('warns a push whose app holds over 60 MB of heap once loaded, and publishes it all the same', async () => {
+    let startupHeapMB: unknown;
+    const service = sourceBuildService({
+      async fetch(request) {
+        const { request: input } = (await request.json()) as { request: { version: string; revision: string } };
+        const { form, ...result } = await build(tenant, 'acme/demo', input as never);
+        form.set('buildResult', JSON.stringify({ ...result, startupHeapMB }));
+        return new Response(form);
+      },
+    }, 'token');
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: service, deployVertical: deploy,
+    });
+    let patch = 0;
+    const warningsAt = async (heapMB: unknown) => {
+      startupHeapMB = heapMB;
+      const response = await push({ version: `1.0.${patch++}`, revision });
+      expect(response.status, await response.clone().text()).toBe(201);
+      return ((await response.json()) as { warnings?: string[] }).warnings;
+    };
+    expect(await warningsAt(77.4)).toEqual([expect.stringMatching(/holds 77 MB of JavaScript heap once it is loaded.*10021.*first use/)]);
+    expect(await warningsAt(60)).toBeUndefined();
+    // A builder that measured nothing, or answered something that is no size, costs no release.
+    expect(await warningsAt(undefined)).toBeUndefined();
+    expect(await warningsAt('much')).toBeUndefined();
   });
 
   it('hands the build the body it received and no parsed snapshot, so a push holds its snapshot once', async () => {
@@ -399,7 +427,7 @@ describe('platform source releases', () => {
         form.set('manifest', JSON.stringify({ ...manifest, build: { ...manifest.build, id: opts.builtBy } }));
         result.usage = { ...result.usage!, buildId: opts.builtBy };
       }
-      form.set('buildResult', JSON.stringify(result));
+      form.set('buildResult', JSON.stringify({ ...result, startupHeapMB: 77.4 }));
       form.set('tenant', opts.tenant ?? tenant);
       form.set('requestedVersion', '1.0.0');
       return app.request(`/verticals/${encodeURIComponent('acme/demo')}/builds/${opts.buildId ?? 'build-1'}/release`, { method: 'POST', headers: opts.headers ?? asStaff, body: form });
@@ -412,10 +440,12 @@ describe('platform source releases', () => {
     expect(deploy).toHaveBeenCalledOnce();
     expect(JSON.parse((await host.admin.versionManifest(staff, 'acme/demo', published.id))!).build.id).toBe('build-1');
 
-    // The builder repeats a hand-over whose answer it lost: the same version, no second upload or bill.
+    expect(published.warnings).toEqual([expect.stringMatching(/holds 77 MB/)]);
+
+    // The builder repeats a hand-over whose answer it lost: the same version and startup warning, no second upload or bill.
     const again = await handOver();
     expect(again.status).toBe(200);
-    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true });
+    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true, warnings: published.warnings });
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
 

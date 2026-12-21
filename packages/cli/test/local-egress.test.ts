@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isProjectEntry } from '../src/dev-egress-preload.js';
 import { localOutboundOf } from '../src/dev-outbound.js';
+import { publicReadLine } from '@substrat-run/contracts';
 import { heldFetch, judgeLocalEgress, type LocalOutbound } from '../src/local-egress.js';
 
 /** An app's own outbound `fetch` in a local run, held to what it declares (D-93 Q1). */
@@ -54,6 +55,22 @@ describe('heldFetch', () => {
     }
     expect(send).not.toHaveBeenCalled();
     expect(refused).toHaveBeenCalledTimes(3);
+  });
+
+  it('answers the public-read line itself: https on every hop, no credentials, and only where one is declared', async () => {
+    const hops: Record<string, string> = { 'https://files.example.org/a': '/b', 'https://files.example.org/b': 'http://files.example.org/c' };
+    const send = vi.fn<typeof fetch>(async (url) =>
+      hops[String(url)] ? new Response(null, { status: 302, headers: { location: hops[String(url)]! } }) : new Response('file'),
+    );
+    const reader = heldFetch(send, { ...DECLARED, publicRead: true }, () => undefined, () => {});
+    expect(await (await reader(...publicReadLine('https://files.example.org/x?sig=1', { headers: { authorization: 'Bearer t', range: 'bytes=0-1' } }))).text()).toBe('file');
+    expect([send.mock.calls[0]![0], Object.fromEntries(send.mock.calls[0]![1]!.headers as Headers)]).toEqual(['https://files.example.org/x?sig=1', { range: 'bytes=0-1' }]);
+    send.mockClear();
+    expect((await reader(...publicReadLine('https://files.example.org/a'))).status).toBe(403);
+    expect(send.mock.calls.map(([url]) => url)).toEqual(['https://files.example.org/a', 'https://files.example.org/b']);
+    send.mockClear();
+    expect((await heldFetch(send, DECLARED, () => undefined, () => {})(...publicReadLine('https://api.example.com/x'))).status).toBe(403);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('refuses an answer a redirect brought from an undeclared host', async () => {

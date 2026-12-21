@@ -382,11 +382,11 @@ it('Pulse draws one row per app — its numbers, its verdict in words — and a 
   );
   expect(metrics).toHaveBeenCalledWith('team-a', 24);
   expect(connectorCalls).toHaveBeenCalledWith('team-a', { hours: 24 });
-  const rows = [...container.querySelectorAll<HTMLAnchorElement>('[data-pulse-card] a[role="row"]')];
+  const rows = [...container.querySelectorAll<HTMLElement>('[data-pulse-card] [data-app-row]')];
   // Name order stays consistent regardless of health or traffic.
   expect(rows.map((r) => [...r.querySelectorAll('[role="cell"]')].map((c) => c.textContent))).toEqual([
-    ['App Ahelpdesk', '3.3k', '<0.1%', '140 ms', '', 'OK'],
-    ['App Bcrm', '412', '1.9%', '1.2 s', '', 'Failing'],
+    ['App AhelpdeskLogs', '3.3k', '<0.1%', '140 ms', '', 'OK'],
+    ['App BcrmLogs', '412', '1.9%', '1.2 s', '', 'Failing'],
   ]);
   // Each row carries its own sparkline, drawn from its own series.
   expect(rows[0]!.querySelector('svg path')).not.toBeNull();
@@ -396,6 +396,11 @@ it('Pulse draws one row per app — its numbers, its verdict in words — and a 
   expect(connectorRow?.querySelector('path[stroke-dasharray]')).not.toBeNull();
   expect(connectorRow?.querySelector('[data-pulse-axis]')?.getAttribute('aria-label'))
     .toContain('90 ms');
+  // Each row's own way to its lines: the app and the card's exact period, in the address.
+  const logs = new URL(rows[1]!.querySelector('a[aria-label="Logs for App B"]')!.getAttribute('href')!, 'http://x');
+  expect(logs.pathname).toBe('/observability');
+  expect([logs.searchParams.get('app'), logs.searchParams.get('view')]).toEqual(['app-b', 'logs']);
+  expect(Date.parse(logs.searchParams.get('to')!) - Date.parse(logs.searchParams.get('from')!)).toBe(24 * 3_600_000);
   click(rows[0]!);
   expect(onNav).toHaveBeenLastCalledWith(expect.objectContaining({ app: 'app-a' }));
 });

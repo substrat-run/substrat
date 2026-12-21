@@ -7,7 +7,6 @@ import {
   decodeWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
-  WIRE_ENVELOPE_MIN_VAR,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_SIGNATURE_HEADER,
@@ -21,10 +20,13 @@ import {
 } from '@substrat-run/contracts/wire-signing';
 import { CONNECTOR_ATTACHMENT_META_HEADER } from '@substrat-run/contracts/wire-headers';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { ulidFloor } from '@substrat-run/kernel';
 import { mountPlatformSurface, readRoutedNode, withInvocationLog, type VerticalScopeHost } from '@substrat-run/vertical-host';
-import { withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
-import { platformCallScope, platformSignedFetch, platformWireVersionOf, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
-import { PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
+import { WIRE_FAULT_BODY, withWireGate, type GatedWorker } from '../platform-entry/wire-gate.js';
+import { deploymentRefFor, environmentServingRefFor, stableDeploymentRefFor } from '../src/deploy.js';
+import { FAULT_RESEND_DELAYS_MS, FRESH_SCRIPT_MS, freshScriptUntil, platformCallScope, platformSignedFetch, PlatformWireVersionRefused, streamedCallBinding, topLevelIds } from '../src/platform-wire.js';
+import { SIGN_IN_DELIVERY_DEADLINE_MS } from '../src/sign-in-record.js';
+import { AUDITED_CALL_DEADLINE_MS, PAGE_CALL_DEADLINE_MS, VerticalClient } from '../src/vertical-client.js';
 
 /**
  * RFC wire-signing step 2, the control plane's signer: a `call` envelope, issuer `platform`, on
@@ -287,7 +289,7 @@ describe('on: every call a client makes carries a call envelope beside the legac
     const lines: string[] = [];
     const client = new VerticalClient({ fetch: signed(recorder().fetch, active.privateKey, (l) => lines.push(l)), platformSecret: SECRET });
     await client.listScopeTables(S);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'signed' }]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, v: 2, outcome: 'signed' }]);
   });
 
   it('a call’s deadline still aborts it: the signed request carries the caller’s signal', async () => {
@@ -436,20 +438,14 @@ describe('a streamed call (#2498): signed with a stream marker, its body never r
       bodyDigest: `${WIRE_STREAM_MARKER_TAG}:3:${await wireDigest(meta)}`,
     });
     expect(headers.get('x-substrat-platform')).toBe(SECRET);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'signed' }]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, v: 2, outcome: 'signed' }]);
   });
 
-  it('a metadata header that does not name the size and the scope cannot be signed: sent as given, counted stream-meta', async () => {
+  it('the metadata header binds the size and the scope it names, or nothing', () => {
     expect(streamedCallBinding(streamMeta(3))).toEqual({ length: 3, tenantId: T, scopeId: S });
     for (const bad of [null, '%', '[]', encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S })), encodeURIComponent(JSON.stringify({ tenantId: T, size: 1 })), encodeURIComponent(JSON.stringify({ tenantId: T, scopeId: S, size: -1 }))]) {
       expect(streamedCallBinding(bad), String(bad)).toBeNull();
     }
-    const lines: string[] = [];
-    const calls: RequestInit[] = [];
-    const send = (async (_input: RequestInfo | URL, init?: RequestInit) => (calls.push(init!), Response.json({}))) as typeof globalThis.fetch;
-    await signed(send, active.privateKey, (l) => lines.push(l))(`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: streamOf(), duplex: 'half' } as RequestInit);
-    expect(new Headers(calls[0]!.headers).has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-meta' }]);
   });
 
   it('off: the client is handed the very fetch it had, so the streamed call reaches it unchanged and nothing is counted', async () => {
@@ -464,41 +460,20 @@ describe('a streamed call (#2498): signed with a stream marker, its body never r
     expect(lines).toEqual([]);
   });
 
-  it('a streamed call to any other route is sent as given and counted a failure: no route is unsigned by design now', async () => {
-    const lines: string[] = [];
-    const calls: string[] = [];
-    const send = (async (input: RequestInfo | URL) => (calls.push(String(input)), Response.json({}))) as typeof globalThis.fetch;
-    const fetch = signed(send, active.privateKey, (l) => lines.push(l));
-    const headers = { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() };
-    // The same path under another method, and another path, take no marker.
-    await fetch(`https://vertical.invalid${STREAM.path}`, { method: 'PUT', headers, body: streamOf(), duplex: 'half' } as RequestInit);
-    await fetch('https://vertical.invalid/internal/another-stream', { method: 'POST', headers, body: streamOf(), duplex: 'half' } as RequestInit);
-    expect(calls).toHaveLength(2);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
-      { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
-      { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
-    ]);
-  });
-
-  it('a Request handed whole with a body is not read either, whatever it was built from: sent as given, an unlisted route counted a failure', async () => {
+  it('a Request handed whole with a body is never read, whatever it was built from: to an unlisted route it is refused unsent', async () => {
     const lines: string[] = [];
     const calls: { input: RequestInfo | URL; init: RequestInit | undefined }[] = [];
     const send = (async (input: RequestInfo | URL, init?: RequestInit) => (calls.push({ input, init }), Response.json({}))) as typeof globalThis.fetch;
     const fetch = signed(send, active.privateKey, (l) => lines.push(l));
     const whole = new Request('https://vertical.invalid/internal/x', { method: 'POST', body: '{"a":1}', headers: { 'x-substrat-platform': SECRET } });
-    await fetch(whole);
-    expect(calls[0]!.input).toBe(whole);
-    expect(calls[0]!.init).toBeUndefined();
+    await expect(fetch(whole)).rejects.toBeInstanceOf(PlatformWireVersionRefused);
     expect(whole.bodyUsed).toBe(false);
-    expect(whole.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
     // A null `init.body` keeps the Request's own body, as the Request constructor reads it.
     const kept = new Request('https://vertical.invalid/internal/x', { method: 'POST', body: '{"a":1}' });
-    await fetch(kept, { body: null });
+    await expect(fetch(kept, { body: null })).rejects.toBeInstanceOf(PlatformWireVersionRefused);
     expect(kept.bodyUsed).toBe(false);
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
-      { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
-      { substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason: 'stream-unlisted' },
-    ]);
+    expect(calls).toEqual([]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'stream-unlisted' }, { substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason: 'stream-unlisted' }]);
     // Handed whole to the streamed route with its metadata, it is signed with a marker and still not read.
     const toStream = new Request(`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: 'x', headers: { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() } });
     await fetch(toStream);
@@ -528,68 +503,45 @@ describe('a streamed call (#2498): signed with a stream marker, its body never r
     const sent = r.sent[0]!;
     expect(new URL(sent.url).pathname).toBe('/internal/connector-attachment');
     expect(claimsOf(sent)).toMatchObject({ iss: 'platform', kind: 'call', aud: AUD, bodyDigest: await wireDigest(await sent.clone().arrayBuffer()) });
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'signed' }]);
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, v: 2, outcome: 'signed' }]);
   });
 });
 
-describe('on, a signer that cannot sign: the call goes with its legacy header and its whole body', () => {
-  it.each([
-    ['unset', '', 'unset'],
-    ['not base64url', '!!not-a-key!!', 'encoding'],
-    ['not PKCS8', 'AAAA', 'not-pkcs8-v1'],
-  ])('a key that is %s: unsigned, counted failed with its reason, never its value', async (_, key, reason) => {
-    const lines: string[] = [];
-    const r = recorder();
-    const client = new VerticalClient({ fetch: signed(r.fetch, key, (l) => lines.push(l)), platformSecret: SECRET });
-    await client.provisionInstance({ tenantId: T, scopeId: S, owner: principalId.parse('01JZ0000000000000000PRNCP1'), slug: 'acme', name: 'Acme' } as never);
-    const sent = r.sent[0]!;
-    expect(sent.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(sent.headers.has(WIRE_SIGNATURE_HEADER)).toBe(false);
-    expect(sent.headers.get('x-substrat-platform')).toBe(SECRET);
-    expect(JSON.parse(await sent.text())).toMatchObject({ tenantId: T, scopeId: S, slug: 'acme' });
-    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([{ substrat: 'wire-sign', issuer: 'platform', aud: AUD, outcome: 'failed', reason }]);
-    if (key) expect(lines.join('')).not.toContain(key);
-  });
+describe('version 2 (K-66): the platform row, and never a call without the envelope once the flag is on', () => {
+  const v2 = (send: typeof fetch, over: { key?: string } = {}, log?: (line: string) => void, aud = AUD) =>
+    platformSignedFetch({ sign: 'on', key: active.privateKey, ...over, ...(log ? { log } : {}) }, aud, send);
 
-  it('claims the encoder refuses (an over-long deployment name): unsigned, counted failed, and its twin signs', async () => {
-    const lines: string[] = [];
-    const r = recorder();
-    await new VerticalClient({ fetch: signed(r.fetch, active.privateKey, (l) => lines.push(l), 'a'.repeat(256)), platformSecret: SECRET }).listScopeTables(S);
-    expect(r.sent[0]!.headers.has(WIRE_ENVELOPE_HEADER)).toBe(false);
-    expect(JSON.parse(lines[0]!)).toMatchObject({ outcome: 'failed', reason: 'claims' });
-    const twin = recorder();
-    await new VerticalClient({ fetch: signed(twin.fetch, active.privateKey, () => {}, 'a'.repeat(255)), platformSecret: SECRET }).listScopeTables(S);
-    expect(claimsOf(twin.sent[0]!).aud).toBe('a'.repeat(255));
-  });
-});
-
-describe('version 2 (K-66): the platform row, and never a fall back to version 1', () => {
-  const v2 = (send: typeof fetch, over: { sign?: string; key?: string } = {}, log?: (line: string) => void) =>
-    platformSignedFetch({ sign: 'on', key: active.privateKey, ...over, version: '2', ...(log ? { log } : {}) }, AUD, send);
-
-  it('`WIRE_SIGN_VERSION` of exactly `2` signs version 2 naming no caller and the actor `platform`; anything else signs version 1', async () => {
+  it('signs version 2 naming no caller and the actor `platform`, beside the legacy header', async () => {
     const lines: string[] = [];
     const r = recorder();
     await new VerticalClient({ fetch: v2(r.fetch, {}, (l) => lines.push(l)), platformSecret: SECRET }).listScopeTables(S);
-    expect(claimsOf(r.sent[0]!)).toMatchObject({ v: 2, iss: 'platform', kind: 'call', aud: AUD, callerApp: null, callerScope: null, actor: 'platform' });
+    expect(claimsOf(r.sent[0]!)).toMatchObject({ iss: 'platform', kind: 'call', aud: AUD, callerApp: null, callerScope: null, actor: 'platform' });
     expect(r.sent[0]!.headers.get('x-substrat-platform')).toBe(SECRET);
     expect(JSON.parse(lines[0]!)).toEqual({ substrat: 'wire-sign', issuer: 'platform', aud: AUD, v: 2, outcome: 'signed' });
-    expect([' 2 ', undefined, '', '1', 'on', 2].map(platformWireVersionOf)).toEqual([2, 1, 1, 1, 1, 1]);
   });
 
   it.each([
-    ['the sign flag off', { sign: 'off' }, 'unsigned'],
     ['no key', { key: '' }, 'unset'],
+    ['a key that is not base64url', { key: '!!not-a-key!!' }, 'encoding'],
     ['a key that will not import', { key: 'AAAA' }, 'not-pkcs8-v1'],
-  ])('%s: the call is refused and never sent, and the line says why', async (_, over, reason) => {
+    ['claims the encoder refuses (an over-long deployment name)', {}, 'claims', 'a'.repeat(256)],
+  ])('%s: the call is refused and never sent, and the line says why, never the key', async (_, over, reason, aud = AUD) => {
     const lines: string[] = [];
     const r = recorder();
-    const client = new VerticalClient({ fetch: v2(r.fetch, over, (l) => lines.push(l)), platformSecret: SECRET });
+    const client = new VerticalClient({ fetch: v2(r.fetch, over, (l) => lines.push(l), aud), platformSecret: SECRET });
     await expect(client.listScopeTables(S)).rejects.toThrow();
     expect(r.sent).toEqual([]);
-    expect(lines.map((l) => JSON.parse(l) as { substrat: string }).filter((l) => l.substrat === 'wire-sign-refused')).toEqual([
-      { substrat: 'wire-sign-refused', issuer: 'platform', aud: AUD, v: 2, reason },
+    expect(lines.map((l) => JSON.parse(l) as unknown)).toEqual([
+      { substrat: 'wire-sign', issuer: 'platform', aud, v: 2, outcome: 'failed', reason },
+      { substrat: 'wire-sign-refused', issuer: 'platform', aud, v: 2, reason },
     ]);
+    if (over.key) expect(lines.join('')).not.toContain(over.key);
+    // Its twin: a deployment name at the encoder's limit signs.
+    if (reason === 'claims') {
+      const twin = recorder();
+      await new VerticalClient({ fetch: v2(twin.fetch, {}, () => {}, 'a'.repeat(255)), platformSecret: SECRET }).listScopeTables(S);
+      expect(claimsOf(twin.sent[0]!).aud).toBe('a'.repeat(255));
+    }
   });
 
   it('a streamed call is signed version 2 with its marker; one it cannot bind, or to an unlisted route, is refused', async () => {
@@ -598,7 +550,7 @@ describe('version 2 (K-66): the platform row, and never a fall back to version 1
     const fetch = v2(send, {}, () => {});
     const headers = { [CONNECTOR_ATTACHMENT_META_HEADER]: streamMeta() };
     await fetch(`https://vertical.invalid${STREAM.path}`, { method: 'POST', headers, body: streamOf(), duplex: 'half' } as RequestInit);
-    expect(decodeWireEnvelope(new Headers(calls[0]!.headers).get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ v: 2, actor: 'platform', scopeId: S });
+    expect(decodeWireEnvelope(new Headers(calls[0]!.headers).get(WIRE_ENVELOPE_HEADER)!)!.claims).toMatchObject({ actor: 'platform', scopeId: S });
     for (const [url, init] of [
       [`https://vertical.invalid${STREAM.path}`, { method: 'POST', body: streamOf(), duplex: 'half' }],
       ['https://vertical.invalid/internal/another-stream', { method: 'POST', headers, body: streamOf(), duplex: 'half' }],
@@ -780,6 +732,119 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(await reap([down, down])).toEqual({ status: 503, handed: 0, outcomes: ['nonce-store', 'nonce-store'], nonces: 2, resent: [false, true] });
   });
 
+  describe('a script just made, whose scope object cannot be reached yet', () => {
+    const MADE = Date.parse('2026-12-18T12:00:00.000Z');
+    const NEW_AUD = `acme-widgets-${ulidFloor(MADE).toLowerCase()}`;
+    /** A clock nobody waits for: a wait moves it, and is recorded. */
+    const clockAt = (start: number) => {
+      const waits: number[] = [];
+      let at = start;
+      return { waits, now: () => at, advance: (ms: number) => void (at += ms), sleep: async (ms: number) => (waits.push(ms), void (at += ms)) };
+    };
+    /** A deployment whose nonce store cannot be reached until `reachableAt`, and a client at `aud` that waits on `clock`. */
+    const fresh = (clock: ReturnType<typeof clockAt>, reachableAt: number, aud = NEW_AUD, env = deploymentEnv('signed-only', active.publicKey, aud)) => {
+      const d = deployment(env, () => ({
+        claim: () => {
+          if (clock.now() < reachableAt) throw new Error('not reachable');
+          return true;
+        },
+      }));
+      let sends = 0;
+      const send = ((input: RequestInfo | URL, init?: RequestInit) => (sends++, d.fetch(input, init))) as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, aud, send);
+      const reap = () => new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S }).then(() => 200, (e: unknown) => (e as ControlPlaneError).status);
+      return { reap, d, sends: () => sends };
+    };
+
+    it('is asked again until its store is reached, and runs the writing call once', async () => {
+      const clock = clockAt(MADE + 11_000);
+      const f = fresh(clock, MADE + 25_000);
+      expect(await f.reap()).toBe(200);
+      expect(clock.waits).toEqual([750, 2_500, 5_000, 10_000]);
+      expect(f.d.handed).toHaveLength(1);
+      expect(f.d.lines.map((l) => l.outcome)).toEqual(['fault', 'fault', 'fault', 'fault', 'fault', 'signed-accepted']);
+    });
+
+    it('one that never answers: callers that try the whole call again share the one end, a minute after it was made', async () => {
+      const clock = clockAt(MADE + 11_000);
+      const f = fresh(clock, Number.POSITIVE_INFINITY);
+      for (let attempt = 0; attempt < 9; attempt++) expect(await f.reap()).toBe(503);
+      expect(clock.now()).toBeLessThanOrEqual(MADE + FRESH_SCRIPT_MS);
+      expect(clock.waits.slice(0, 5)).toEqual(FAULT_RESEND_DELAYS_MS);
+      const sends = f.sends();
+      const waited = clock.waits.length;
+      clock.advance(FRESH_SCRIPT_MS);
+      expect(await f.reap()).toBe(503);
+      expect([f.sends() - sends, clock.waits.length - waited]).toEqual([2, 0]);
+      expect(f.d.handed).toEqual([]);
+    });
+
+    it('a stable script, and a version script made earlier, are asked twice at once and never waited for', async () => {
+      for (const [aud, at] of [[AUD, MADE], [NEW_AUD, MADE + FRESH_SCRIPT_MS]] as const) {
+        const clock = clockAt(at);
+        const f = fresh(clock, Number.POSITIVE_INFINITY, aud);
+        expect(await f.reap()).toBe(503);
+        expect([f.sends(), clock.waits]).toEqual([2, []]);
+      }
+    });
+
+    it('a signature the script refuses, and a 503 of the vertical’s own, are sent once', async () => {
+      const clock = clockAt(MADE);
+      const refused = fresh(clock, 0, NEW_AUD, deploymentEnv('signed-only', standby.publicKey, NEW_AUD));
+      expect(await refused.reap()).toBe(401);
+      expect([refused.sends(), refused.d.handed, refused.d.lines.map((l) => l.outcome)]).toEqual([1, [], ['refused']]);
+      let calls = 0;
+      const busy = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: clock.now, sleep: clock.sleep } }, NEW_AUD, busy);
+      await expect(new VerticalClient({ fetch, platformSecret: SECRET }).deleteScope({ tenantId: T, scopeId: S })).rejects.toMatchObject({ status: 503 });
+      expect([calls, clock.waits]).toEqual([1, []]);
+    });
+
+    it.each([
+      ['the caller’s clock is 20 s behind the one that minted the id: the end comes 20 s later', -20_000, 11_000, FRESH_SCRIPT_MS + 20_000],
+      ['the caller’s clock is 20 s ahead: the end comes 20 s sooner', 20_000, 11_000, FRESH_SCRIPT_MS - 20_000],
+      ['the upload ended 34 s after the id: what is left of the minute', 0, 34_000, FRESH_SCRIPT_MS],
+      ['the upload ended past the minute: the one resend, as to an older script', 0, FRESH_SCRIPT_MS + 1, FRESH_SCRIPT_MS + 1],
+    ])('%s', async (_, skew, firstCallAt, end) => {
+      const clock = clockAt(MADE + firstCallAt + skew);
+      const f = fresh(clock, Number.POSITIVE_INFINITY);
+      for (let attempt = 0; attempt < 9; attempt++) expect(await f.reap()).toBe(503);
+      const endedAt = clock.now() - skew - MADE;
+      expect(endedAt).toBeLessThanOrEqual(end);
+      // Less than the shortest wait is left unused, so the end is the one named and not some earlier one.
+      expect(endedAt).toBeGreaterThan(end - FAULT_RESEND_DELAYS_MS[0]!);
+      if (firstCallAt > FRESH_SCRIPT_MS) expect(clock.waits).toEqual([]);
+    });
+
+    it('a call past its deadline stops waiting and is not sent again', async () => {
+      const aborter = new AbortController();
+      let sends = 0;
+      const faulting = (async () => {
+        if (++sends === 2) setTimeout(() => aborter.abort(new Error('past its deadline')), 0);
+        return new Response(WIRE_FAULT_BODY, { status: 503, headers: { 'content-type': 'application/problem+json' } });
+      }) as unknown as typeof globalThis.fetch;
+      const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, log: () => {}, resend: { now: () => MADE } }, NEW_AUD, faulting);
+      await expect(fetch('https://vertical.invalid/internal/x', { method: 'POST', body: '{}', signal: aborter.signal })).rejects.toThrow('past its deadline');
+      expect(sends).toBe(2);
+    });
+
+    it('reads when a script was made off the names the deploys mint, and nothing off any other', () => {
+      const id = ulidFloor(MADE);
+      expect(freshScriptUntil(deploymentRefFor('acme', id))).toBe(MADE + FRESH_SCRIPT_MS);
+      expect(freshScriptUntil(environmentServingRefFor('acme', id))).toBe(MADE + FRESH_SCRIPT_MS);
+      for (const name of [stableDeploymentRefFor('acme'), 'acme', id, `acme-${'z'.repeat(26)}`]) expect(freshScriptUntil(name)).toBeNull();
+    });
+
+    it('waits inside every limit it runs under', () => {
+      const ladder = FAULT_RESEND_DELAYS_MS.reduce((a, b) => a + b, 0);
+      expect(ladder).toBe(28_250);
+      // A held sign-in delivery and a page call are aborted at their deadlines; the ladder ends before either.
+      expect(ladder).toBeLessThan(Math.min(SIGN_IN_DELIVERY_DEADLINE_MS, PAGE_CALL_DEADLINE_MS, AUDITED_CALL_DEADLINE_MS));
+      // A create, and a scheduled pass, have fifteen minutes.
+      expect(FRESH_SCRIPT_MS).toBeLessThan(15 * 60_000);
+    });
+  });
+
   it('a 503 of the vertical’s own is its answer, never resent', async () => {
     let calls = 0;
     const send = (async () => (calls++, Response.json({ detail: 'busy' }, { status: 503, headers: { 'content-type': 'application/problem+json' } }))) as unknown as typeof globalThis.fetch;
@@ -797,17 +862,11 @@ describe('the control plane’s envelopes, judged by the entry’s verifier', ()
     expect(twin.handed).toEqual([]);
   });
 
-  it('a deployment refusing version 1 serves a version 2 call on its envelope alone and hands the vertical the actor `platform`; a version 1 call is refused as `version`', async () => {
-    const refusing = { ...deploymentEnv('signed-only'), [WIRE_ENVELOPE_MIN_VAR]: '2' };
-    const d = deployment(refusing);
-    const fetch = platformSignedFetch({ sign: 'on', key: active.privateKey, version: '2', log: () => {} }, AUD, d.fetch);
-    await new VerticalClient({ fetch, platformSecret: SECRET }).listScopeTables(S);
+  it('signed-only serves a call on its envelope alone and hands the vertical the actor `platform`', async () => {
+    const d = deployment(deploymentEnv('signed-only'));
+    await new VerticalClient({ fetch: signed(d.fetch, active.privateKey, () => {}), platformSecret: SECRET }).listScopeTables(S);
     expect(d.lines).toEqual([expect.objectContaining({ state: 'signed-only', outcome: 'signed-accepted', envelope: 2 })]);
     expect(wireVerifiedCallerOf(d.handed[0]!)).toEqual({ iss: 'platform', callerApp: null, callerScope: null, actor: 'platform' });
-    const v1 = deployment(refusing);
-    await expect(new VerticalClient({ fetch: signed(v1.fetch, active.privateKey, () => {}), platformSecret: SECRET }).listScopeTables(S)).rejects.toThrow();
-    expect(v1.handed).toEqual([]);
-    expect(v1.lines).toEqual([expect.objectContaining({ outcome: 'refused', reason: 'version' })]);
   });
 
   it('a deployment named otherwise refuses the envelope as another audience’s', async () => {

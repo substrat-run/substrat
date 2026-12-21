@@ -72,6 +72,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   createOrg: after('id', 'tenantId'),
   addMember: after('orgId', 'principal', 'expiresAt'),
   removeMember: both(['principal', 'orgId'], []),
+  // K-82: a person's roles as a scope decided them, and that scope event's id.
+  copyScopeMembership: both(['principal', 'roles'], ['principal', 'roles', 'scopeId', 'position']),
   transferOwner: after(...PHASE, 'from', 'to', 'abandon', 'outcome', 'fromRevoked'),
   manageScopeMember: after(...PHASE, 'change', 'caller', 'principal', 'roleKey', 'from', 'to', 'revoked'),
   // Kill switches and their restores: module, vertical and permission keys.
@@ -299,6 +301,8 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // How long the question was and how many turns; its words are in no row to begin with.
+  assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,
   auditedOperations: FILTER,
   bindingImpact: FILTER,
@@ -394,6 +398,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,
+  // K-70: a release is named by the digest of its bytes, which is no one's data.
+  outsideConnectorReleases: [...FILTER, 'digest', 'decided'],
   peerBinding: FILTER,
   peerBindings: FILTER,
   peerGrantsStatus: FILTER,
@@ -422,13 +428,19 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   // K-70: the owner (`tenant:<id>` or `platform`) is a pseudonymous id, kept as `shredSubject` keeps its subject.
   shredAdminArchive: ['owner'],
   shredSubject: FILTER,
+  // K-70: a registration digest names a configuration, no one's data.
+  storeDriverAttestation: [...FILTER, 'registrationDigest'],
   storeDriverApprovals: FILTER,
   storeDriverDeclarations: FILTER,
+  storeDriverGoodRollout: FILTER,
   storeDriverRebuild: FILTER,
   storeDriverRevokeWalk: FILTER,
   storeDriverRolloutPending: FILTER,
   storeDriverRolloutWalked: FILTER,
   storeDriverState: FILTER,
+  studioAdmission: FILTER,
+  // K-70: a receipt's admin id names a row of the admin log, no one's data.
+  passReceiptPrior: [...FILTER, 'receiptAdminId'],
   sumCostDays: FILTER,
   summarizeDenials: FILTER,
   summarizeModelUsage: FILTER,
@@ -441,4 +453,6 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   versionMigrationsExtracted: FILTER,
   verticalScopeStores: FILTER,
   verticalServing: FILTER,
+  wireDownChannel: FILTER,
+  wireWalkPasses: FILTER,
 };

@@ -25,7 +25,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -51,7 +51,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
-export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, VerticalConnectorDeclarationOf } from './connection-relay.js';
+export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
   verifyConnectState,
@@ -216,6 +216,7 @@ export {
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
+export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   pauseManagedSignIn,
@@ -422,7 +423,7 @@ export {
   type OutsideBindTarget,
   type OutsideConnectorRunDeps,
 } from './outside-connector-bindings.js';
-export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
+export { createWfpUploader, createWfpModulesFetcher, createWfpBindingsPatcher, StoreAttachRefused, STORE_ATTACH_PROPS_UNREAD, createWfpScriptDeleter, restorePassBoxApplication } from './wfp.js';
 export { AE_DATASET_NAME, brokerDatasetReadiness, controlPlaneDatasetsTaken, type BrokerDatasetReadiness } from './broker-dataset.js';
 export {
   BROKER_DELIVERY_STREAM_SCHEMA_ID,
@@ -499,6 +500,8 @@ export {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';
+// What the uploader reads out of a bundle's text: exported for a vertical's own suite to hold its real bundle to.
+export { wireNonceStoreOf, wireUpCallsOf } from './wire-upload.js';
 export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,
@@ -525,6 +528,17 @@ export {
   collectTenantStoreHandles,
   tenantStoreBindings,
 } from './tenant-stores.js';
+export {
+  ASSISTANT_MAX_READS,
+  ASSISTANT_MAX_STEPS,
+  ASSISTANT_READS,
+  ASSISTANT_TIMEOUT_MS,
+  type AssistantReadName,
+  type AssistantTool,
+  type AssistantUsage,
+  type StaffAssistant,
+  type StaffAssistantRun,
+} from './assistant.js';
 export {
   auditedChange,
   settleUnrecordedOutcomes,
@@ -696,6 +710,7 @@ export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,
+  parseDirectoryLakeAdminWindow,
   parseDirectoryLakeReads,
   prunableDirectoryDatasets,
   readAdminLogHistory,

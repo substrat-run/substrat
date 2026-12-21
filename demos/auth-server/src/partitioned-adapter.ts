@@ -1,15 +1,17 @@
 import type { DBAdapter, DBAdapterInstance, Where } from 'better-auth';
-import type { ClaimedBucket, PartitionClaims } from './partition-claims.js';
+import type { ClaimAnswer, ClaimedBucket, ClaimOwner, PartitionClaims } from './partition-claims.js';
 import {
   carriedBucket,
   carryingBucket,
   hashedBucket,
+  MAY_BELONG_TO_NOBODY,
   partitionOf,
   routeQuery,
   type Claim,
   type QueryMethod,
   type Route,
 } from './partition-route.js';
+import { holding, type PersonLock } from './person-locks.js';
 
 /**
  * Better Auth's database, over a shared issuer's partitions (K-71, `docs/rfc/tenant-scale.md` §10).
@@ -26,7 +28,15 @@ import {
  *     never reachable only by id: a failed row leaves a claim pointing at a partition that answers
  *     "no such row". Changing or deleting a user's email, or deleting an account, releases the
  *     claim AFTER the row is gone.
+ *   - A write of a person's own rows, their user or one of their accounts (a change of address or
+ *     name, a sign-in method linked or unlinked, a deletion), holds that person's lock in their
+ *     partition (`src/person-locks.ts`), the one a SCIM change and an erasure hold, from the read it
+ *     releases claims from to its last release: interleaved, two writers can leave a claim on a
+ *     value no row holds, or a row value no claim holds.
  *   - The admin plugin's user list and count ask every partition and merge the answers.
+ *   - Deleting a client first deletes its tokens and consents in every partition and in the
+ *     configuration object, as the foreign key from them to the client did on one object. A
+ *     token's claim is left to expire with it: it now leads to a partition with no such row.
  *
  * Better Auth runs its callbacks without a transaction on the issuer's SQLite (the drizzle
  * adapter's `transaction` is off), and this adapter does the same: each single query is as
@@ -36,10 +46,11 @@ import {
  * own Durable Objects, behind a switch, is the next step.
  */
 
-/** One partition: its Better Auth adapter and its claims. */
+/** One partition: its Better Auth adapter, its claims, and its locks on its people. */
 export interface Partition {
   adapter: DBAdapterInstance;
   claims: PartitionClaims;
+  locks: PersonLock;
 }
 
 /** A shared issuer's storage: the configuration object, and `count` partitions (a power of two). */
@@ -68,7 +79,7 @@ export function randomAlphanumeric(length = 32): string {
 }
 
 type Args = { model: string; where?: Where[]; join?: unknown; data?: Record<string, unknown>; update?: Record<string, unknown> } & Record<string, unknown>;
-type Inner = { adapter: DBAdapter; claims: PartitionClaims; bucket?: number };
+type Inner = { adapter: DBAdapter; claims: PartitionClaims; locks: PersonLock; bucket?: number };
 
 /** The empty answer of each method, for a lookup nothing claims. */
 const NOTHING: Record<QueryMethod, unknown> = {
@@ -84,20 +95,41 @@ const NOTHING: Record<QueryMethod, unknown> = {
   incrementOne: null,
 };
 
-/** The claim a model's row is reachable by, and the value it is claimed under. */
-function claimOf(model: string, row: Record<string, unknown>): { kind: Claim; value: string } | undefined {
-  if (model === 'user' && typeof row.email === 'string') return { kind: 'email', value: row.email };
+type ClaimOfRow = { kind: Claim; value: string; owner: ClaimOwner };
+
+/** The person a row belongs to: `field`'s value, or nobody. */
+const personOf = (row: Record<string, unknown>, field: string): ClaimOwner => (typeof row[field] === 'string' ? (row[field] as string) : null);
+
+/**
+ * The claim a model's row is reachable by, the value it is claimed under, and its owner: the
+ * person whose row it is (a user is their own), or nobody (a reservation, a machine client's token).
+ */
+function claimOf(model: string, row: Record<string, unknown>): ClaimOfRow | undefined {
+  if (model === 'user' && typeof row.email === 'string') return { kind: 'email', value: row.email, owner: personOf(row, 'id') };
   if (model === 'account' && typeof row.providerId === 'string' && typeof row.accountId === 'string') {
-    return { kind: 'provider-account', value: `${row.providerId}:${row.accountId}` };
+    return { kind: 'provider-account', value: `${row.providerId}:${row.accountId}`, owner: personOf(row, 'userId') };
   }
   if ((model === 'oauthAccessToken' || model === 'oauthRefreshToken') && typeof row.token === 'string') {
-    return { kind: 'oauth-token', value: row.token };
+    return { kind: 'oauth-token', value: row.token, owner: personOf(row, 'userId') };
   }
   if (model === 'verification' && typeof row.id === 'string' && carriedBucket(row.id) === undefined) {
-    return { kind: 'reservation', value: row.id };
+    return { kind: 'reservation', value: row.id, owner: null };
   }
   return undefined;
 }
+
+/**
+ * What names a client and lives beside a person, so no foreign key reaches it from the client:
+ * deleted with the client, in every partition. An access token goes before the refresh token it
+ * names.
+ */
+const HELD_FOR_A_CLIENT = ['oauthAccessToken', 'oauthRefreshToken', 'oauthConsent'] as const;
+
+/** The models whose rows are a person's own, and the field naming the person. */
+const PERSON_FIELD: Readonly<Record<string, string>> = { user: 'id', account: 'userId' };
+
+/** The methods that write a row. */
+const WRITES: ReadonlySet<string> = new Set(['update', 'updateMany', 'delete', 'deleteMany']);
 
 /** Released when the row goes; a token's claim instead expires with the token. */
 const RELEASED_WITH_ROW: ReadonlySet<string> = new Set(['user', 'account']);
@@ -117,7 +149,7 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       let inner = built.get(index);
       if (!inner) {
         const p = layout.partition(index);
-        inner = { adapter: p.adapter(options), claims: p.claims };
+        inner = { adapter: p.adapter(options), claims: p.claims, locks: p.locks };
         built.set(index, inner);
       }
       return inner;
@@ -154,14 +186,26 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       }
     }
 
-    async function put(kind: Claim, value: string, bucket: ClaimedBucket, expiresAt?: number): Promise<void> {
-      if (!(await (await claimsFor(value)).put(kind, value, bucket, expiresAt))) {
-        throw new PartitionRouteError(`${kind} is already claimed`);
-      }
+    /**
+     * Run `fn` holding each person's lock, in their partition, one after another in id order so two
+     * writers holding several cannot wait for each other. An id carrying no partition names nobody.
+     */
+    async function holdingEach<T>(personIds: readonly string[], fn: () => Promise<T>): Promise<T> {
+      const [first, ...rest] = [...new Set(personIds)].sort();
+      if (first === undefined) return fn();
+      const bucket = carriedBucket(first);
+      if (bucket === undefined) return holdingEach(rest, fn);
+      return holding(ofBucket(bucket).locks, first, () => holdingEach(rest, fn));
     }
 
-    async function release(kind: Claim, value: string, bucket: ClaimedBucket): Promise<void> {
-      await (await claimsFor(value)).release(kind, value, bucket);
+    async function put(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner, expiresAt?: number): Promise<ClaimAnswer> {
+      const answer = await (await claimsFor(value)).put(kind, value, bucket, owner, expiresAt);
+      if (!answer) throw new PartitionRouteError(`${kind} is already claimed`);
+      return answer;
+    }
+
+    async function release(kind: Claim, value: string, bucket: ClaimedBucket, owner: ClaimOwner): Promise<void> {
+      await (await claimsFor(value)).release(kind, value, bucket, owner);
     }
 
     async function create(args: Args): Promise<unknown> {
@@ -171,7 +215,7 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       if (route.to === 'unroutable') throw new PartitionRouteError(route.reason);
       if (route.to === 'config') {
         const claim = claimOf(model, data);
-        if (claim) await put(claim.kind, claim.value, null, epochMs(data.expiresAt));
+        if (claim) await put(claim.kind, claim.value, null, claim.owner, epochMs(data.expiresAt));
         return config.create(args as never);
       }
       if (route.to !== 'partition') throw new PartitionRouteError(`create: ${route.to}`);
@@ -184,14 +228,24 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
         throw new PartitionRouteError(`a new ${model}'s id does not carry its partition`);
       }
       if (model === 'session' && typeof data.token === 'string') data.token = carryingBucket(bucket, data.token);
-      const claim = claimOf(model, data);
-      if (claim) await put(claim.kind, claim.value, bucket, epochMs(data.expiresAt));
-      return ofBucket(bucket).adapter.create({ ...args, data, forceAllowId: true } as never);
+      const write = async () => {
+        const claim = claimOf(model, data);
+        if (claim) await put(claim.kind, claim.value, bucket, claim.owner, epochMs(data.expiresAt));
+        return ofBucket(bucket).adapter.create({ ...args, data, forceAllowId: true } as never);
+      };
+      // A new user is nobody else's to write yet; a sign-in method linked to one is theirs.
+      return model === 'account' && typeof data.userId === 'string' ? holdingEach([data.userId], write) : write();
     }
 
     /** Every partition's answer to a read, merged: concatenated, sorted, then paged. */
-    async function fanOut(method: 'findMany' | 'count', args: Args): Promise<unknown> {
+    async function fanOut(method: 'findMany' | 'count' | 'deleteMany', args: Args): Promise<unknown> {
       const indexes = Array.from({ length: layout.count }, (_, i) => i);
+      if (method === 'deleteMany') {
+        // A client's rows: in every partition, and a token belonging to nobody in the configuration.
+        const counts = await Promise.all(indexes.map((i) => partition(i).adapter.deleteMany(args as never)));
+        const nobody = MAY_BELONG_TO_NOBODY.has(args.model) ? await config.deleteMany(args as never) : 0;
+        return counts.reduce((a, b) => a + b, nobody);
+      }
       if (method === 'count') {
         const counts = await Promise.all(indexes.map((i) => partition(i).adapter.count(args as never)));
         return counts.reduce((a, b) => a + b, 0);
@@ -212,6 +266,11 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       return rows.slice(offset, limit === undefined ? undefined : offset + limit);
     }
 
+    /** A client's tokens and consents, each model a fan-out (`routeQuery`). */
+    async function deleteHeldFor(clientId: string): Promise<void> {
+      for (const model of HELD_FOR_A_CLIENT) await run('deleteMany', { model, where: [{ field: 'clientId', value: clientId }] });
+    }
+
     async function run(method: Exclude<QueryMethod, 'create'>, args: Args): Promise<unknown> {
       const { model } = args;
       const route = routeQuery({
@@ -222,13 +281,28 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       });
       if (route.to === 'unroutable') throw new PartitionRouteError(route.reason);
       if (route.to === 'own-sweep') return NOTHING[method];
-      if (route.to === 'fan-out') return fanOut(method as 'findMany' | 'count', args);
+      if (route.to === 'fan-out') return fanOut(method as 'findMany' | 'count' | 'deleteMany', args);
       const target = await resolve(route);
       if (target === 'nowhere') return NOTHING[method];
       const adapter = target === 'config' ? config : target.adapter;
       const bucket: ClaimedBucket = target === 'config' ? null : (target.bucket ?? null);
       const call = (m: string, a: Args) => (adapter as unknown as Record<string, (a: Args) => Promise<unknown>>)[m]!(a);
+      const field = PERSON_FIELD[model];
+      if (field === undefined || !WRITES.has(method)) return write(method, args, call, bucket);
+      // Whose rows these are, read before the lock; the write reads them again under it.
+      const rows = (await call('findMany', { model, where: args.where })) as Record<string, unknown>[];
+      const persons = rows.map((row) => personOf(row, field)).filter((id): id is string => id !== null);
+      return holdingEach(persons, () => write(method, args, call, bucket));
+    }
 
+    /** A routed query in one store, giving back the claims of what it replaced or removed. */
+    async function write(
+      method: Exclude<QueryMethod, 'create'>,
+      args: Args,
+      call: (m: string, a: Args) => Promise<unknown>,
+      bucket: ClaimedBucket,
+    ): Promise<unknown> {
+      const { model } = args;
       // A user's new email is claimed before it is written, and the old one released after.
       const newEmail = model === 'user' && typeof args.update?.email === 'string' ? args.update.email : undefined;
       if (newEmail !== undefined && method === 'updateMany') {
@@ -239,29 +313,36 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       const before = releasing
         ? ((await call('findMany', { model, where: args.where })) as Record<string, unknown>[])
         : [];
-      // A claim this change takes names this user's bucket, not the one the address hashes to, so
-      // a failed or empty update must give it back, or the address is locked for everyone else.
+      // A claim this change takes names this user, not the one the address hashes to, so a failed
+      // or empty update must give it back, or the address is locked for everyone else. Only a claim
+      // this call wrote is its to give back: one the user already held stays theirs.
       let took = false;
+      const owner = newEmail === undefined ? null : personOf(before[0] ?? {}, 'id');
       if (newEmail !== undefined) {
-        took = (await (await claimsFor(newEmail)).find('email', newEmail)) === undefined;
-        await put('email', newEmail, bucket);
+        // Nobody to update, so no address to claim for them.
+        if (owner === null) return NOTHING[method];
+        took = (await put('email', newEmail, bucket, owner)) === 'taken';
+      }
+      if (model === 'oauthClient' && (method === 'delete' || method === 'deleteMany')) {
+        const clients = (await call('findMany', { model, where: args.where })) as { clientId?: unknown }[];
+        for (const { clientId } of clients) if (typeof clientId === 'string') await deleteHeldFor(clientId);
       }
       let result: unknown;
       try {
         result = await call(method, args);
       } catch (error) {
-        if (took) await release('email', newEmail!, bucket);
+        if (took) await release('email', newEmail!, bucket, owner);
         throw error;
       }
       if (took && (result === null || result === undefined)) {
-        await release('email', newEmail!, bucket);
+        await release('email', newEmail!, bucket, owner);
         return result;
       }
       for (const row of before) {
         const claim = claimOf(model, row);
         if (!claim) continue;
         if (newEmail !== undefined && claim.value.toLowerCase() === newEmail.trim().toLowerCase()) continue;
-        await release(claim.kind, claim.value, bucket);
+        await release(claim.kind, claim.value, bucket, claim.owner);
       }
       return result;
     }

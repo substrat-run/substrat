@@ -85,7 +85,10 @@ hazard; this rule is what keeps it from undoing a removal.
 **The rest of the executor holds unchanged.** A refusal is terminal and journaled, a delivered event
 never reaches its handler again, every write is idempotent, the inviter and remover are the kernel's
 stamped actors, and one invitation admits one join. A role carrying a key reserved to a system
-principal is refused at every door, as #2430 and #2447 decided.
+principal is refused at every door, as #2430 and #2447 decided. One answer is not a refusal: a scope
+that says its roles are not its own, to a host that says they are, has decided nothing about the person.
+The two disagree only while a switch between the levels rolls out, so the request is retried, at whichever
+level the host that retries it mounts, and dead-letters only if the scope keeps answering so.
 
 **What the executor does not write.** Role definitions and entitlements are constants of the host's
 code: the host seats them in its scope when it provisions the scope and again when its code changes,

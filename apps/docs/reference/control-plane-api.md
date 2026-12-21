@@ -39,7 +39,8 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
 - **Tenants** — `/tenants` (+ `/status`, `/reap`, `/identities`, `/entitlements`): the
   tenant registry, lifecycle, identity links, and per-tenant SKU grants.
 - **Scopes** — `/scopes`, `/tenants/:t/scopes/:s` and its lifecycle verbs (`configure`,
-  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`, `reap`), the
+  `version`, `snapshots`, `expires-at`, `restore`, `rewind`, `bookmarks`, `migrations`,
+  `migration-status`, `reap`), the
   read-only data window (`tables`, `tables/:table`, `query`, `export`, `health`, and the
   six event reads over it — `history`, one record's story; `facets`, the outbox narrowed,
   grouped and counted; `cause` and `effects`, one event walked backwards to what started it
@@ -49,7 +50,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   which the scope's outbox is replayed against for the process map — edge counts, instances
   per state, time in state, the longest stuck, the funnel; `operation-series`, a POST carrying
   `(entityType, operation)` pairs and a window of at most seven days, answered with the calls
-  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`. The table, query, health,
+  that made each move per time bucket — Pulse's business volumes), and `/fleet/migrations`
+  (which answers `501` on a control plane that runs no app modules, the hosted one included,
+  because nothing records the migrations a hosted app has run). The table, query, health,
   denial and event reads (`tables`, `tables/:table`, `query`, `health`, `denials`,
   `denials/summary`, `capabilities`, `history`, `facets`, `cause`, `effects`, `invocation`, `dead-letters`, `lifecycle-flow`, `operation-series`) run one ladder: resolve the
   scope record, then ask the app's own `/internal/*` route when one is bound and the
@@ -65,6 +68,12 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   that is the call that writes its access-log entry (the app supplies only the bytes
   when one is bound), and `migrations` is schema metadata, read from whichever side holds
   it with no access row at all.
+  `migration-status` asks the app for its journal, under a five second deadline, and compares it
+  with the migration list the running version was pushed with: `{ known: true, applied, total,
+  missing, versionId, version }`, or `{ known: false, reason }` with `no-deployment`,
+  `version-unnamed`, `no-migration-list`, `app-no-answer` or `app-refused`. A scope migrates on
+  its next use, so a missing entry is not by itself a failure, and a full count does not say the
+  scope is healthy. It runs no migration and stores nothing.
   Two routes are forwarded to the scope's own [app host](/reference/vertical-host)
   rather than answered from the directory: `GET …/owner-seat` reads whether the instance's
   owner seat has been claimed, and `POST …/owner-claim` mints the short-lived claim link

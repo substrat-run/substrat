@@ -267,6 +267,28 @@ describe('vertical-side size reads are one call into the scope object (#2541)', 
     expect(keys(await host.readTombstoneTable(s, meta))).toContain(CARRIED_AWAY_KEY);
   });
 
+  // The control plane asks this journal when a scope page opens (`migration-status`), so the read
+  // must not be what migrates the scope: a woken object with a migration pending leaves it pending.
+  it('the journal read wakes the scope and runs no migration', async () => {
+    const { host, s } = await heldScope();
+    onTestFinished(async () => host.close());
+    const before = await host.appliedMigrationsLocal(s);
+    expect(before.length).toBeGreaterThan(0);
+    // One journal row gone, and the object evicted, so the next call finds it cold with work pending.
+    // Two calls: an abort in the call that wrote would lose the write.
+    await runInDurableObject(objectOf(s), (_i, state) => {
+      state.storage.sql.exec('DELETE FROM _substrat_migrations WHERE rowid = (SELECT MAX(rowid) FROM _substrat_migrations)');
+    });
+    await runInDurableObject(objectOf(s), (_i, state) => state.abort('journal read test: evict')).catch(() => undefined);
+
+    const probe = () => objectOf(s) as unknown as { migrationAttemptsOnInstance(): Promise<number>; migrate(): Promise<unknown> };
+    expect(await host.appliedMigrationsLocal(s)).toHaveLength(before.length - 1);
+    expect(await probe().migrationAttemptsOnInstance()).toBe(0);
+    // The twin: there was work, and a call that does migrate starts a pass on this same object.
+    await probe().migrate().then(() => undefined, () => undefined);
+    expect(await probe().migrationAttemptsOnInstance()).toBe(1);
+  });
+
   // #2544: the introspection reads follow the same shape. Every one of them reaches the object once,
   // by an `IfHeld` method, never by a check followed by a read (two RPCs a reap could land between).
   it('each introspection read makes exactly one RPC to the scope, an IfHeld one', async () => {

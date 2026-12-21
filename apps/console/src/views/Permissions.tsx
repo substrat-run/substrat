@@ -5,6 +5,7 @@ import type { TableColumn } from '../components';
 import { ActorCell } from '../patterns/ActorCell';
 import { JsonDiff } from '../patterns/JsonDiff';
 import type { Api } from '../lib/api';
+import { SUBTABS } from '../lib/nav';
 import { usePagedList } from '../lib/use-paged-list';
 
 /**
@@ -53,10 +54,12 @@ export const permissionReviewRows = (rows: readonly AdminLogEntry[]): AdminLogEn
 export interface PermissionsProps {
   api: Api;
   tenants: Map<TenantId, Tenant>;
+  /** The tab to open on, from the search palette. */
+  initialTab?: string;
 }
 
-export function Permissions({ api, tenants }: PermissionsProps) {
-  const [tab, setTab] = useState('review');
+export function Permissions({ api, tenants, initialTab }: PermissionsProps) {
+  const [tab, setTab] = useState(initialTab ?? 'review');
   const [rows, setRows] = useState<AdminLogEntry[]>([]);
   // Null = the log is exhausted (pagination.ts); non-null continues the walk below.
   const [logCursor, setLogCursor] = useState<string | null>(null);
@@ -136,14 +139,7 @@ export function Permissions({ api, tenants }: PermissionsProps) {
       <Tabs
         value={tab}
         onChange={setTab}
-        tabs={[
-          { value: 'review', label: 'Needs review', count: pending.length },
-          // One Roles tab with a source filter, not a structurally separate
-          // "operator roles" — a reviewer wants code-declared roles next to the
-          // operator-made ones, not a tab that hides them.
-          { value: 'roles', label: 'Roles' },
-          { value: 'grants', label: 'Capability grants' },
-        ]}
+        tabs={SUBTABS.permissions!.map((t) => (t.value === 'review' ? { ...t, count: pending.length } : t))}
       />
 
       {tab === 'review' && (

@@ -1,3 +1,5 @@
+import type { MembershipCopy, MembershipCopyResult } from './membership-copy.js';
+import type { ScopeMembershipChange, ScopeMembershipResult, ScopeMembershipState } from './scope-membership.js';
 import type { OrphanSweepReport, OrphanSweepRequest } from './attachment-sweep.js';
 import type { ScopeStoreStubOptions, StoreErasureReplay, StoreStub } from './scope-store.js';
 import type { ModuleLog } from './module-log.js';
@@ -7,7 +9,12 @@ import type { ContractBindingTo, ContractBindingsOfTarget } from './peer.js';
 import type { ScopeRoleHolder } from './scope-role-admin.js';
 import type { ScopeCopyBackfillResult, SubjectErasureFence } from './scope-copy-ledger.js';
 import type { VerticalScopeStore } from './vertical-scope-stores.js';
-import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireWalkAudit } from './deployment-wire-auth.js';
+import type { DeploymentWireAuthFilter, DeploymentWireAuthInput, WireDownChannelRecord, WireWalkAudit } from './deployment-wire-auth.js';
+import type { WireWalkPassRecord } from './wire-walk-passes-record.js';
+import type { OutsideConnectorReleaseFilter, OutsideConnectorReleaseRecord } from './outside-connector-release-record.js';
+import type { StudioAdmissionRecord } from './studio-admission-record.js';
+import type { PassReceiptPriorRecord } from './pass-receipt-record.js';
+import type { StoreDriverAttestationRecord, StoreDriverGoodRolloutRecord } from './store-driver-deploy-record.js';
 import type { StoreDriverApprovalRecord, StoreDriverHoldMode, StoreDriverRebuildFailure, StoreDriverRebuildRecord, StoreDriverReleaseRecord, StoreDriverRevokeWalkRecord, StoreDriverRolloutAction, StoreDriverRolloutRecord, StoreDriverRolloutState, StoreDriverRolloutTarget, StoreDriverState } from './store-driver-releases.js';
 import type { SubjectRedactionCounts } from './subject-redaction.js';
 import type { SecretBoxCanaryPreflightReport } from './secret-box-canary.js';
@@ -251,6 +258,7 @@ import type { AttachmentOpenOptions, BlobStoreProvisionInput, BlobStoreRecord, O
 import type {
   ConnectorOptions,
   ExecutorDeadLetter,
+  ExecutorOwed,
   ExecutorRetryPolicy,
   ScopedConnectorConnection,
 } from './connector-transport.js';
@@ -1587,6 +1595,19 @@ export interface ExecutorScope {
    * not define.
    */
   covers(principal: PrincipalId, roleKey: string, level: 'scope' | 'tenant'): Promise<Coverage>;
+  /**
+   * K-82: effect a scope-level add or removal in this scope, as ONE task of it
+   * (`applyScopeMembershipIn`): the fence, the bound, the role and its record. Answers
+   * `{ notOwn: true }` and writes nothing at a scope whose roles are not its own, which the membership
+   * executor retries rather than refuses. Absent on a host
+   * from before K-82.
+   */
+  applyScopeMembership?(change: ScopeMembershipChange): Promise<ScopeMembershipResult>;
+  /**
+   * K-82: `principal`'s scope roles here now and their position, read in one task of this scope
+   * (`scopeMembershipStateIn`), for the rollback copy. Absent on a host from before it.
+   */
+  scopeMembershipOf?(principal: PrincipalId): Promise<ScopeMembershipState>;
 }
 
 /**
@@ -2174,6 +2195,9 @@ export interface ServingCheckClaim {
   heldUntil: string | null;
 }
 
+/** What `HostAdmin.seatScopeRoleUnlessRemoved` did: seated, or refused at the removal record it read. */
+export type ScopeSeatResult = { seated: true } | { seated: false; removedAt: string };
+
 export interface HostAdmin {
   /**
    * This same admin, with every row written through it also naming `onBehalfOf` (#977, #2069),
@@ -2219,6 +2243,15 @@ export interface HostAdmin {
    * keeps the earlier key-only decision. A person-held role made only of reserved keys is refused.
    */
   assignRole(actor: PlatformActorId, assignment: RoleAssignment): Promise<void>;
+  /**
+   * K-82: `assignRole` at a scope node, made only when the person's latest membership record at that
+   * scope is not a take (`scopeMembershipTakenIn`), judged in the same unit as the write. A removal
+   * at the scope that commits before the seat is seen, and the seat answers `{ seated: false,
+   * removedAt }` having written nothing; one that commits after it comes after it. The one-time
+   * conversion seats through it, so it never undoes a removal the scope made from a rollback copy
+   * that has not caught up. Refuses a tenant node. Absent on a host from before it.
+   */
+  seatScopeRoleUnlessRemoved?(actor: PlatformActorId, assignment: RoleAssignment): Promise<ScopeSeatResult>;
   /**
    * Revoke a role assignment — the inverse of `assignRole`, same `RoleAssignment`
    * shape. Tombstones the role tuple (K-21, never DELETE), so the checker stops
@@ -2618,6 +2651,17 @@ export interface HostAdmin {
    * since a removal of someone whose add is still on its way must still win.
    */
   applyMembership(actor: PlatformActorId, change: MembershipChange): Promise<MembershipChangeResult>;
+  /**
+   * K-82's rollback copy, as ONE directory unit: `copy.principal`'s roles at the tenant node set to
+   * exactly `copy.roles`, the scope's decision, when `copy.position` is later than the position the
+   * directory holds for that person and scope; otherwise nothing changes and the answer names the
+   * position held. It asks no bound and applies no removal fence, and a role it takes is tombstoned
+   * (K-21) without one: the scope decided, and its fence is its own. A role this tenant does not
+   * define, or one carrying a key reserved to a system principal (#2430), is refused and nothing is
+   * written. One `copyScopeMembership` admin row is written when a role moved. The table is
+   * `_substrat_membership_copies` (`membership-copy.ts`).
+   */
+  copyScopeMembership(actor: PlatformActorId, copy: MembershipCopy): Promise<MembershipCopyResult>;
   /**
    * Revoke a membership (K-21). **Tombstones, never deletes**: the tuple keeps its
    * row, gains a `revokedAt`, and the permission walk skips it. Deletion would
@@ -3129,9 +3173,24 @@ export interface HostAdmin {
    * D-94: write one studio admission to the admin log of the tenant holding the scope — the platform
    * let a login build there because the app answered `@substrat/studio.builder@1` with `allowed`.
    * Refuses a scope that is not that tenant's. The caller admits nobody whose row was not written.
-   * Optional: a host without it admits nobody.
+   * Optional: a host without it admits nobody. The scope's own record ({@link studioAdmission}) is
+   * caught up from the row in the unit that writes it (K-70).
    */
   admitStudioBuilder?(actor: PlatformActorId, admission: StudioBuilderAdmission): Promise<void>;
+  /**
+   * D-94, K-70: the scope's newest studio admission (`StudioAdmissionRecord`), or null when nobody was let
+   * into its studio. Read from its own record, never from the admin log, which may keep only a window: a
+   * reap reads it to know whether the scope has a studio workspace to delete with it. Access-logged (K-24).
+   */
+  studioAdmission?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId): Promise<StudioAdmissionRecord | null>;
+  /**
+   * K-70, #3540: the row before provision receipt `receiptAdminId` on its install (`PassReceiptPriorRecord`:
+   * the previous receipt or a kill switch's row, or none), or null when no record holds that receipt. Taken
+   * when the receipt was written and kept for as long as the admin log keeps receipts, never read from the
+   * admin log, which may keep only a window: what the parity reading judges a pass receipt's kind from.
+   * Access-logged (K-24).
+   */
+  passReceiptPrior?(actor: PlatformActorId, tenantId: TenantId, scopeId: ScopeId, receiptAdminId: string): Promise<PassReceiptPriorRecord | null>;
   /**
    * D-94: write one install confirmed in the studio to the admin log of the tenant holding the scope
    * the plugin was built for, before the install is made. Refuses a scope that is not that tenant's.
@@ -3161,18 +3220,39 @@ export interface HostAdmin {
   /**
    * Audit one pass of the fleet walk (RFC wire-signing follow-on 4) as `walkWireAuth`: a person's act,
    * dry run or applied. Each script the pass changed writes its own `recordWireAuth` row as well, with
-   * its record, in one directory transaction.
+   * its record, in one directory transaction. An applied pass also moves the down channel's own
+   * record (`wireDownChannel`) in the transaction that writes the row (K-70).
    */
   recordWireWalk?(actor: PlatformActorId, entry: WireWalkAudit): Promise<void>;
+  /**
+   * The down channel the newest applied fleet walk pass gave (`WireDownChannelRecord`), or null while
+   * none is recorded: what an upload and the next pass follow (RFC wire-signing follow-on 7). Read from
+   * its own record, never from the admin log, which may keep only a window (K-70). Access-logged (K-24).
+   */
+  wireDownChannel?(actor: PlatformActorId): Promise<WireDownChannelRecord | null>;
+  /**
+   * K-70: the fleet walk's rows that the last confirming walk is judged from (`WireWalkPassRecord`),
+   * newest first, at most `limit` (1 to `WIRE_WALK_PASSES_READ_MAX`, else a `RangeError`). Read from
+   * their own record, which keeps every pass that is not a dry run since the newest row the judgement
+   * stops at, never from the admin log, which may keep only a window. Access-logged (K-24).
+   */
+  wireWalkPasses?(actor: PlatformActorId, limit: number): Promise<WireWalkPassRecord[]>;
   /**
    * Audit one step of an outside connector release's life (#2614, outside-connectors.md §2): its
    * bytes stored (`uploadOutsideConnectorRelease`), a person's approval of its digest
    * (`approveOutsideConnectorRelease`) or that approval's revoke (`revokeOutsideConnectorRelease`).
-   * The row is the record: the control plane reads a release's live approval back from the newest of
-   * these rows naming it (`control-plane-api`'s `outside-connectors.ts`), so it writes only the row.
+   * The release's own record ({@link outsideConnectorReleases}) is caught up from the row in the unit
+   * that writes it (K-70), and the control plane reads a release's state there, never from the admin log.
    * Absent ⇒ the control plane keeps no outside connector releases.
    */
   recordOutsideConnectorRelease?(actor: PlatformActorId, entry: OutsideConnectorReleaseAudit): Promise<void>;
+  /**
+   * Outside connector releases' own records (`OutsideConnectorReleaseRecord`): each one's newest upload
+   * row and newest approval or revoke row, newest decision first, as the filter confines them (K-70).
+   * What the control plane reads a live approval, a provider's current release and the catalog's
+   * providers from, so none of them lapses with the admin log's window. Access-logged (K-24).
+   */
+  outsideConnectorReleases?(actor: PlatformActorId, filter: OutsideConnectorReleaseFilter): Promise<OutsideConnectorReleaseRecord[]>;
   /**
    * A normal revoke of an outside connector release (RFC §3): the same row
    * {@link recordOutsideConnectorRelease} writes, written only while no live connection of that provider
@@ -3921,7 +4001,8 @@ export interface HostAdmin {
    * rows (identities + identity pools, membership tuples, roles, entitlements,
    * orgs) and flip the `tenants` row to `reaped`, KEEPING that row as a tombstone
    * (burned slug + audit history) and `_substrat_admin_log` whole (the compliance
-   * witness — never swept). Irreversible: the PII is gone, so `reaped` never
+   * witness — never swept). It also destroys the tenant's admin archive key and keeps its
+   * tombstone (K-70: the archive lives as long as the tenant). Irreversible: the PII is gone, so `reaped` never
    * returns to `active`, and only a `deleting` tenant may be reaped (an illegal
    * source status fails closed).
    *
@@ -4136,6 +4217,19 @@ export interface HostAdmin {
     actor: PlatformActorId,
     entry: { driver: string; outcome: string; walked: readonly string[]; uploaded: readonly string[]; error?: string; deployFinished?: true; registrationDigest?: string },
   ): Promise<void>;
+  /**
+   * K-70: the newest attestation that the deploy registering `driver` under `registrationDigest` has
+   * finished (`StoreDriverAttestationRecord`), or null. Read from its own record, caught up from the
+   * `rebuildStoreDriver` row in the unit that writes it, never from the admin log, which may keep only a
+   * window: what the first-rollout gate counts. Access-logged (K-24).
+   */
+  storeDriverAttestation?(actor: PlatformActorId, driver: string, registrationDigest: string): Promise<StoreDriverAttestationRecord | null>;
+  /**
+   * K-70: the admin row rollout `seq` of `driver` ended good on, and the registration digest it was
+   * moved under (`StoreDriverGoodRolloutRecord`), or null. Its own record, as above: what the gate judges
+   * the next rollout's basis against. Access-logged (K-24).
+   */
+  storeDriverGoodRollout?(actor: PlatformActorId, driver: string, seq: number): Promise<StoreDriverGoodRolloutRecord | null>;
   /**
    * One scope's directory record. Cross-checks the (tenantId, scopeId) pair and
    * returns undefined on a mismatch rather than another tenant's scope (K-3) —
@@ -5164,13 +5258,16 @@ export interface HostAdmin {
    * that had one was replaced by one that has none), and omitted keeps it.
    *
    * `opts.tenantId` names the connection's tenant, as `ConnectionOfTenant` does (K-68).
+   *
+   * `opts.typedHost` (D-98, #4846): the host of the address its customer typed in, before and after this
+   * write, for the audit entry. The host alone, never the address.
    */
   updateConnectionSecret(
     actor: PlatformActorId,
     id: ConnectionId,
     secret: ConnectionSecret,
     expiresAt?: string | null,
-    opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
+    opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } } & Partial<ConnectionOfTenant>,
   ): Promise<void>;
 
   /**
@@ -5929,8 +6026,8 @@ export interface HostAdmin {
   /**
    * K-70: destroy one owner's archive key (`tenant:<id>` or `platform`) and keep its tombstone, so every
    * sealed whole admin row of that owner in the lake is unreadable for good, and no later row is sealed
-   * readable. Audited (`shredAdminArchive`). Nothing calls it on its own: when an owner's archive is
-   * shredded is a person's decision.
+   * readable. Audited (`shredAdminArchive`). A tenant's key also goes with its `reapTenant`, in the reap's
+   * own transaction (the owner, 2026-12-17: the archive lives as long as the tenant).
    */
   shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 
@@ -6995,6 +7092,12 @@ export interface ScopeHost {
   registerModule(registration: ModuleRegistration): void;
 
   /**
+   * K-82: whether this host's scopes declare their roles their own, so a membership executor may be
+   * mounted at `level: 'scope'` on it. Absent, or false, on a host that does not.
+   */
+  declaresOwnRoles?(): boolean;
+
+  /**
    * Register an executor for an event type (K-22 §4.2). Host code, not module code:
    * `id` names the delivery target in the kernel's at-least-once journal, the same
    * way a module id does for a consumer, so an executor is redelivered until it
@@ -7650,6 +7753,14 @@ export interface ScopeHost {
    * dead-letter is a decision rather than a disappearance.
    */
   executorDeadLetters(tenantId: TenantId, scopeId: ScopeId): Promise<ExecutorDeadLetter[]>;
+
+  /**
+   * The events of `executorId`'s type emitted in this scope that it has not delivered, oldest first,
+   * at most `limit` (`EXECUTOR_OWED_LIMIT`): never attempted, retrying, or terminal without a
+   * delivery. K-82's switch-off read asks it of the membership copy (`membershipCopiesOwed`), and
+   * proceeds only on an empty answer. Throws for an executor this host does not register.
+   */
+  executorOwed(tenantId: TenantId, scopeId: ScopeId, executorId: string, limit?: number): Promise<ExecutorOwed[]>;
 
   /**
    * The scope's PENDING platform intents (platform-intents.md) — rows a vertical enqueued via

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { conceptPage, conceptSections } from '../src/concept.js';
-import { fitToolOutput, shapeForModel } from '../src/ask.js';
+import { fitToolOutput, shapeForModel } from '@substrat-run/contracts/assistant-turn';
 
 describe('published application description', () => {
   it('indexes headings without interpreting fenced examples as sections', () => {

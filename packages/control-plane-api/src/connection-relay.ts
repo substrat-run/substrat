@@ -2,6 +2,10 @@ import { isPrimaryScope, onRequestLandingFor, ulid, type ConnectionLandingOption
 import {
   codeForRefusalStatus,
   instant,
+  typedAddressHost,
+  typedHostFieldOf,
+  verticalConnectorHost,
+  VERTICAL_CONNECTOR_HOST_KEY,
   connectionId,
   connectionRelayRequest,
   isVerticalConnectorProvider,
@@ -65,6 +69,30 @@ export class ConnectionRelayError extends Error {
     this.code = codeForRefusalStatus(this.status);
   }
 }
+
+/** The address typed for the customer's own server may not be reached (D-98, #4846): what to type instead, with nothing stored or sent. */
+export class TypedAddressRefused extends ConnectionRelayError {
+  constructor(message: string) {
+    super(message, 400);
+    this.name = 'TypedAddressRefused';
+  }
+}
+
+/**
+ * What a door a PERSON types into (the dashboard's, the platform's form) hands the relay, so that it may
+ * save the address of a customer's own server (D-98, #4846). A door without it, the app's own server's
+ * among them, is refused for a connector that declares one.
+ */
+export interface TypedHostDoor {
+  /** The platform's own domains (`typedHostRefusal`). None refuses every address. */
+  platformDomains: readonly string[];
+  /** Count one attempt of `tenantId` at an address its connection does not hold yet; false once the hour's are spent. */
+  attempt(tenantId: TenantId): Promise<boolean>;
+}
+
+/** What an app's own server is told when it sends a connection whose customer's address it may not set. */
+export const TYPED_HOST_DOOR_REFUSAL =
+  "this connector reaches the address its customer types in, so it is connected where a person types that in: in the dashboard, or on the platform's form (a `connect-credential` request), never by the app's own server";
 
 /**
  * Check a candidate credential against the provider BEFORE it is written (#605).
@@ -218,6 +246,8 @@ export async function relayConnectionUpsert(
     declarationOf?: VerticalConnectorDeclarationOf;
     /** #2614: the outside connectors' releases. Absent, a provider is never read as one. */
     outsideRelease?: OutsideConnectorReleaseOf;
+    /** D-98 (#4846): given by a door a person types into, and by no other ({@link TypedHostDoor}). */
+    typedHosts?: TypedHostDoor;
     /**
      * #2732: what an `owner: 'scope'` upsert is held to; a host without them refuses one. `proven`
      * is whether the call's caller was established as the scope it names. `scopeOwnable` says a
@@ -328,6 +358,8 @@ export async function relayConnectionUpsert(
   // never what the caller sends (a dashboard door reads the latest push, which may not serve yet).
   // Refused before the probe and the store when that version declares no such connector.
   let grants = input.grants;
+  // D-98 (#4846): the host of the address the customer typed in, judged before anything is sent or stored.
+  let typedHost: string | undefined;
   if (isVerticalConnectorProvider(input.provider)) {
     if (!options.declarationOf) {
       throw new ConnectionRelayError(`'${input.provider}' is a namespaced provider, and this deployment is not configured to run one`, 503);
@@ -338,6 +370,13 @@ export async function relayConnectionUpsert(
       throw new ConnectionRelayError(`${EMPTY_SECRET_REFUSAL}: '${input.provider}' declares a field that is not optional`, 400);
     }
     grants = found.declaration.grants;
+    const addressField = typedHostFieldOf(found.declaration);
+    if (addressField) {
+      if (!options.typedHosts) throw new ConnectionRelayError(TYPED_HOST_DOOR_REFUSAL, 403);
+      const address = typedAddressHost(input.secret[addressField.key] ?? '', options.typedHosts.platformDomains);
+      if ('refused' in address) throw new TypedAddressRefused(`${addressField.label}: ${address.refused}`);
+      typedHost = address.host;
+    }
   }
 
   // D-93 Q4: an environment whose connector calls are answered from recordings sends nothing to the
@@ -486,6 +525,19 @@ export async function relayConnectionUpsert(
       (prepared.expiresAt === undefined || prepared.expiresAt === null ? prepared.expiresAt : instant.parse(prepared.expiresAt));
   }
 
+  // D-98: the check below sends a request to the address, so each one this connection does not hold yet
+  // is counted first, whatever becomes of it. The address it holds may be saved again freely.
+  let heldHost: string | null = null;
+  if (typedHost !== undefined) {
+    if (live.length === 1) {
+      const held = verticalConnectorHost.safeParse(await host.admin.getConnectorState(live[0]!.id, VERTICAL_CONNECTOR_HOST_KEY, { tenantId: input.tenantId }));
+      heldHost = held.success ? held.data.host : null;
+    }
+    if (typedHost !== heldHost && !(await options.typedHosts!.attempt(input.tenantId))) {
+      throw new ConnectionRelayError('this team has tried too many new addresses in the last hour; nothing was sent or stored, try again later', 429);
+    }
+  }
+
   // Ask the provider before touching the store (#605). Deliberately here, ahead of every
   // write below: a refused rotation must leave the live credential exactly as it was. A keyed
   // provider was asked above, before its account was known.
@@ -514,6 +566,7 @@ export async function relayConnectionUpsert(
       // `ctx.check` before the secret ever left the operation.
       createdBy: input.createdBy,
       ...(owner ? { ownerScopeId: owner } : {}),
+      ...(typedHost !== undefined ? { typedHost } : {}),
     });
     created = true;
   } else if (live.length === 1) {
@@ -521,6 +574,7 @@ export async function relayConnectionUpsert(
     await host.admin.updateConnectionSecret(actor, id, secret, expiresAt, {
       rotatedBy: input.createdBy,
       tenantId: input.tenantId,
+      ...(typedHost !== undefined ? { typedHost: { from: heldHost, to: typedHost } } : {}),
     });
     created = false;
   } else {
@@ -531,6 +585,14 @@ export async function relayConnectionUpsert(
       `tenant holds ${live.length} live '${input.provider}' connections for app '${vertical}' — name externalAccountRef to pick one`,
       409,
     );
+  }
+
+  // After the credential, never before it: until both name one host the connection's calls are opened for
+  // none (`callThrough`), so a write that fails here leaves an address nothing reaches.
+  if (typedHost !== undefined && typedHost !== heldHost) {
+    await host.admin.putConnectorState(id, VERTICAL_CONNECTOR_HOST_KEY, verticalConnectorHost.parse({ host: typedHost, typedAt: new Date().toISOString() }), {
+      tenantId: input.tenantId,
+    });
   }
 
   for (const permission of grants) {

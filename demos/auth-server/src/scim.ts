@@ -6,7 +6,8 @@ import { ensureMachineResource, machineCaller, machineTokenVerifier, type Machin
 import { looksLikePersonalNumber, normalizePersonalNumber } from './personal-number.js';
 import { bankidPlaceholderAddress, isPlaceholderAddress } from './placeholder-address.js';
 import { wallClock } from './user-import.js';
-import { eraseUser } from './user-erasure.js';
+import { localPeople, type People } from './people.js';
+import { dryRunStore, peopleScimStore, SCIM_BAN_REASON, ScimConflict, ScimGone, type ScimPerson, type ScimStore, type ScimWrite } from './scim-store.js';
 
 /**
  * A SCIM 2.0 server (RFC 7643, RFC 7644) for provisioning people ahead of their first sign-in
@@ -36,9 +37,10 @@ import { eraseUser } from './user-erasure.js';
  *  - An address set here is stored unverified: the master only claims it.
  *
  * DRY RUN is this server's extension, not SCIM's: `?dryRun=true` on every write and on `/Bulk`
- * runs the request for real inside a transaction that is then rolled back. So the answer is the
- * real run's own — a duplicate on operation 10 and operation 400 of one Bulk seen together, as
- * the real run will see them — and nothing persists. A would-be-created resource carries no `id`,
+ * judges every operation as the real run does, against a store that keeps each write in memory in
+ * front of the real one (`dryRunStore`, `scim-store.ts`). So the answer is the real run's own — a
+ * duplicate on operation 10 and operation 400 of one Bulk seen together, as the real run will see
+ * them — and nothing persists, on an issuer that is one object or one in partitions alike. A would-be-created resource carries no `id`,
  * since the real run mints its own.
  *
  * WHO MAY CALL: a machine client's `client_credentials` token for the audience `{issuer}/scim/v2`
@@ -79,6 +81,8 @@ export interface ScimDeps extends MachineCallerDeps {
   issuer: string;
   /** Run `fn` as one transaction: the DO's `transactionSync`, better-sqlite3's `transaction`. */
   transaction: <T>(fn: () => T) => T;
+  /** Where the people are (K-71): by default the issuer's own SQLite, `sql`. */
+  people?: People;
 }
 
 /* ---- the protocol's vocabulary ---- */
@@ -102,8 +106,6 @@ export const BULK_MAX_OPERATIONS = 1000;
 export const BULK_MAX_PAYLOAD = 1_048_576;
 const MAX_RESULTS = 200;
 
-/** `ban_reason` of a ban SCIM set, which is the only kind `active: true` lifts. */
-const SCIM_BAN_REASON = 'Deactivated by SCIM provisioning';
 
 type ScimType =
   | 'invalidFilter'
@@ -139,58 +141,32 @@ function scim(c: Context, body: unknown, status: ContentfulStatusCode = 200, hea
 
 /* ---- people, as SCIM sees them ---- */
 
-interface UserRow {
-  id: string;
-  email: string;
-  name: string;
-  created_at: number;
-  updated_at: number;
-  banned: number | null;
-  ban_reason: string | null;
-  role: string | null;
-  user_name: string | null;
-  external_id: string | null;
-  given_name: string | null;
-  family_name: string | null;
-  client_id: string | null;
-}
-
-const SELECT_USER = `SELECT u.id, u.email, u.name, u.created_at, u.updated_at, u.banned, u.ban_reason, u.role,
-  s.user_name, s.external_id, s.given_name, s.family_name, s.client_id
-  FROM user u LEFT JOIN scim_user s ON s.user_id = u.id`;
-
-const userById = (sql: SqlExec, id: string): UserRow | undefined =>
-  sql.exec(`${SELECT_USER} WHERE u.id = ?`, id).toArray()[0] as unknown as UserRow | undefined;
-
 /**
  * What SCIM names a person by. A provisioned person keeps the `userName` their master gave them;
  * anyone else is named by their address, or, with none (a BankID sign-in that gave none), by
  * their `sub` — never by anything derived from a personal number.
  */
-const userNameOf = (row: UserRow): string => row.user_name ?? (isPlaceholderAddress(row.email) ? row.id : row.email);
+const userNameOf = (row: ScimPerson): string => row.user_name ?? (isPlaceholderAddress(row.email) ? row.id : row.email);
 
 /** The `sub` of whoever SCIM names `userName`, matched case-insensitively (`caseExact: false`). */
-function idByUserName(sql: SqlExec, userName: string): string | undefined {
+async function idByUserName(store: ScimStore, userName: string): Promise<string | undefined> {
   const lowered = userName.trim().toLowerCase();
-  const provisioned = sql.exec('SELECT user_id FROM scim_user WHERE user_name = ?', lowered).toArray()[0] as { user_id: string } | undefined;
-  if (provisioned) return provisioned.user_id;
-  const unprovisioned = (sql: SqlExec, where: string, value: string) =>
-    sql.exec(`SELECT u.id, u.email FROM user u WHERE ${where} = ? AND NOT EXISTS (SELECT 1 FROM scim_user s WHERE s.user_id = u.id)`, value)
-      .toArray() as { id: string; email: string }[];
-  const byEmail = unprovisioned(sql, 'u.email', lowered).find((r) => !isPlaceholderAddress(r.email));
-  if (byEmail) return byEmail.id;
-  return unprovisioned(sql, 'u.id', userName.trim()).find((r) => isPlaceholderAddress(r.email))?.id;
+  const provisioned = await store.byUserName(lowered);
+  if (provisioned !== undefined) return provisioned;
+  for (const id of await store.byEmail(lowered)) {
+    const row = await store.person(id);
+    if (row && row.user_name === null && !isPlaceholderAddress(row.email)) return id;
+  }
+  const byId = await store.person(userName.trim());
+  return byId && byId.user_name === null && isPlaceholderAddress(byId.email) ? byId.id : undefined;
 }
-
-const hasBankId = (sql: SqlExec, userId: string): boolean =>
-  sql.exec(`SELECT 1 FROM account WHERE user_id = ? AND provider_id = 'bankid'`, userId).toArray().length > 0;
 
 const iso = (ms: number): string => new Date(Number(ms)).toISOString();
 
 /** A person as a SCIM User resource. A BankID placeholder address is never served as an email. */
-function toResource(sql: SqlExec, row: UserRow, base: string): Record<string, unknown> {
+function toResource(row: ScimPerson, base: string): Record<string, unknown> {
   const placeholder = isPlaceholderAddress(row.email);
-  const bankid = hasBankId(sql, row.id);
+  const bankid = row.bankid;
   return {
     schemas: bankid ? [USER_SCHEMA, BANKID_SCHEMA] : [USER_SCHEMA],
     id: row.id,
@@ -249,7 +225,7 @@ const blankDraft = (): Draft => ({
   active: true,
 });
 
-function draftOf(row: UserRow): Draft {
+function draftOf(row: ScimPerson): Draft {
   return {
     userName: userNameOf(row),
     externalId: row.external_id,
@@ -446,12 +422,10 @@ const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const localPart = (email: string): string => email.slice(0, email.indexOf('@'));
 
 /**
- * Judge `draft` as a whole and, only if all of it holds, write it: a create when `existing` is
- * undefined, an update otherwise. Every check comes before the first write, so a refusal leaves
- * nothing behind — which is also what lets a dry run walk a whole Bulk inside one transaction.
- * Returns the person's `sub`.
+ * Judge a write against every rule in this file's header, by reads alone, and answer the state it
+ * leaves. Nothing is written here: the caller applies the answer as one `store.apply`.
  */
-function writeUser(sql: SqlExec, draft: Draft, existing: UserRow | undefined, clientId: string, now: number): string {
+async function judgeWrite(store: ScimStore, draft: Draft, existing: ScimPerson | undefined, clientId: string, now: number): Promise<ScimWrite> {
   const self = existing?.id;
 
   const userName = draft.userName;
@@ -460,7 +434,7 @@ function writeUser(sql: SqlExec, draft: Draft, existing: UserRow | undefined, cl
   if (looksLikePersonalNumber(userName)) {
     throw new ScimError(400, 'userName must not be a personal number: use the master’s own id for the person', 'invalidValue');
   }
-  const named = idByUserName(sql, userName);
+  const named = await idByUserName(store, userName);
   if (named !== undefined && named !== self) throw new ScimError(409, 'userName is already in use', 'uniqueness');
 
   const email = draft.email?.toLowerCase() ?? null;
@@ -468,26 +442,24 @@ function writeUser(sql: SqlExec, draft: Draft, existing: UserRow | undefined, cl
     if (email.length > 320 || !EMAIL_SHAPE.test(email) || isPlaceholderAddress(email)) {
       throw new ScimError(400, 'emails.value is not an email address', 'invalidValue');
     }
-    const holder = sql.exec('SELECT id FROM user WHERE email = ?', email).toArray()[0] as { id: string } | undefined;
-    if (holder && holder.id !== self) throw new ScimError(409, 'That email address belongs to another account', 'uniqueness');
+    const holder = (await store.byEmail(email))[0];
+    if (holder !== undefined && holder !== self) throw new ScimError(409, 'That email address belongs to another account', 'uniqueness');
   }
 
   let personalNumber: string | undefined;
   if (draft.personalNumber !== undefined) {
     const normal = normalizePersonalNumber(draft.personalNumber);
     if ('refused' in normal) throw new ScimError(400, normal.refused, 'invalidValue');
-    const linked = sql
-      .exec(`SELECT user_id FROM account WHERE provider_id = 'bankid' AND account_id = ?`, normal.value)
-      .toArray()[0] as { user_id: string } | undefined;
-    if (linked && linked.user_id !== self) throw new ScimError(409, 'That personal number belongs to another account', 'uniqueness');
-    if (!linked) {
-      if (self && hasBankId(sql, self)) {
+    const linked = await store.byPersonalNumber(normal.value);
+    if (linked !== undefined && linked !== self) throw new ScimError(409, 'That personal number belongs to another account', 'uniqueness');
+    if (linked === undefined) {
+      if (existing?.bankid) {
         throw new ScimError(400, 'This account already has a BankID; only an administrator can change it', 'mutability');
       }
       personalNumber = normal.value;
     }
   }
-  const bankid = personalNumber !== undefined || (self !== undefined && hasBankId(sql, self));
+  const bankid = personalNumber !== undefined || existing?.bankid === true;
   if (email === null && !bankid) {
     throw new ScimError(400, 'A person needs an email address or a personal number to sign in with', 'invalidValue');
   }
@@ -502,83 +474,32 @@ function writeUser(sql: SqlExec, draft: Draft, existing: UserRow | undefined, cl
     ([draft.givenName, draft.familyName].filter((p): p is string => p !== null).join(' ') ||
       (email !== null ? localPart(email) : userName));
 
-  /* every check has passed; from here on, only writes */
-  let id: string;
-  if (!existing) {
-    id = crypto.randomUUID();
-    sql.exec(
-      `INSERT INTO user (id, name, email, email_verified, created_at, updated_at, role) VALUES (?, ?, ?, 0, ?, ?, 'user')`,
-      id,
-      name,
-      email ?? bankidPlaceholderAddress(),
-      now,
-      now,
-    );
-    sql.exec(
-      'INSERT INTO scim_user (user_id, user_name, external_id, given_name, family_name, client_id) VALUES (?, ?, ?, ?, ?, ?)',
-      id,
-      userName.toLowerCase(),
-      draft.externalId,
-      draft.givenName,
-      draft.familyName,
-      clientId,
-    );
-  } else {
-    id = existing.id;
-    const currentEmail = isPlaceholderAddress(existing.email) ? null : existing.email;
-    if (email !== currentEmail) {
-      // A new address is a claim, so it is unverified; dropping the address gives the account a
-      // placeholder, which only a BankID can sign in to (checked above).
-      sql.exec('UPDATE user SET email = ?, email_verified = 0 WHERE id = ?', email ?? bankidPlaceholderAddress(), id);
-    }
-    sql.exec('UPDATE user SET name = ?, updated_at = ? WHERE id = ?', name, now, id);
-    sql.exec(
-      'UPDATE scim_user SET user_name = ?, external_id = ?, given_name = ?, family_name = ? WHERE user_id = ?',
-      userName.toLowerCase(),
-      draft.externalId,
-      draft.givenName,
-      draft.familyName,
-      id,
-    );
-  }
-  if (personalNumber !== undefined) {
-    // The row a BankID sign-in looks the person up by (`bankid-plugin.ts`).
-    sql.exec(
-      `INSERT INTO account (id, account_id, provider_id, user_id, created_at, updated_at) VALUES (?, ?, 'bankid', ?, ?, ?)`,
-      crypto.randomUUID(),
-      personalNumber,
-      id,
-      now,
-      now,
-    );
-  }
-  if (wasActive && !draft.active) {
-    sql.exec('UPDATE user SET banned = 1, ban_reason = ?, ban_expires = NULL WHERE id = ?', SCIM_BAN_REASON, id);
-    endSignIns(sql, id);
-  } else if (!wasActive && draft.active) {
-    sql.exec('UPDATE user SET banned = 0, ban_reason = NULL, ban_expires = NULL WHERE id = ?', id);
-  }
-  return id;
-}
-
-/**
- * End everything a person is signed in with: sessions, and the stored access and refresh tokens
- * the OAuth plugin issued. A JWT access token is not stored, so one already issued lives out its
- * hour; nothing new can be minted for a banned account.
- */
-function endSignIns(sql: SqlExec, userId: string): void {
-  // An access token references its refresh token, so it goes first.
-  for (const table of ['oauth_access_token', 'oauth_refresh_token', 'session']) {
-    sql.exec(`DELETE FROM ${table} WHERE user_id = ?`, userId);
-  }
+  const currentEmail = existing && !isPlaceholderAddress(existing.email) ? existing.email : null;
+  // A new address is a claim, so it is unverified; dropping the address gives the account a
+  // placeholder, which only a BankID can sign in to (checked above).
+  const emailChanged = !existing || email !== currentEmail;
+  return {
+    ...(self !== undefined ? { id: self } : {}),
+    name,
+    email: emailChanged ? (email ?? bankidPlaceholderAddress()) : existing!.email,
+    emailChanged,
+    user_name: userName.toLowerCase(),
+    external_id: draft.externalId,
+    given_name: draft.givenName,
+    family_name: draft.familyName,
+    client_id: clientId,
+    ...(personalNumber !== undefined ? { personalNumber } : {}),
+    active: wasActive && !draft.active ? 'ban' : !wasActive && draft.active ? 'lift' : 'keep',
+    now,
+  };
 }
 
 /**
  * The account a write may change, or why not. SCIM writes only to whom the same client
  * provisioned, and never to an administrator — see the header.
  */
-function writable(sql: SqlExec, id: string, clientId: string): UserRow {
-  const row = userById(sql, id);
+async function writable(store: ScimStore, id: string, clientId: string): Promise<ScimPerson> {
+  const row = await store.person(id);
   if (!row) throw new ScimError(404, `User ${id} not found`);
   if (row.client_id !== clientId) {
     throw new ScimError(403, 'This account was not provisioned by this client, so SCIM cannot change it');
@@ -587,14 +508,7 @@ function writable(sql: SqlExec, id: string, clientId: string): UserRow {
   return row;
 }
 
-/** The console's erasure (`user-erasure.ts`): one list of what identifies a person, for every door. */
-function deleteUser(sql: SqlExec, row: UserRow): void {
-  eraseUser(sql, row.id);
-}
-
 /* ---- operations, shared by the single routes and Bulk ---- */
-
-type Inner = <T>(fn: () => T) => T;
 
 interface OpResult {
   status: 200 | 201 | 204;
@@ -603,57 +517,61 @@ interface OpResult {
 }
 
 interface OpContext {
-  sql: SqlExec;
+  /** The real store, or a dry run's in front of it (`dryRunStore`). */
+  store: ScimStore;
   clientId: string;
   base: string;
   now: number;
-  /** Per-operation atomicity: the real transaction, or a pass-through inside a dry run's. */
-  inner: Inner;
 }
-
-function createOp(ctx: OpContext, body: unknown): OpResult {
-  const draft = draftFromResource(body);
-  return ctx.inner(() => {
-    const id = writeUser(ctx.sql, draft, undefined, ctx.clientId, ctx.now);
-    return { status: 201, id, resource: toResource(ctx.sql, userById(ctx.sql, id)!, ctx.base) };
-  });
-}
-
-function patchOp(ctx: OpContext, id: string, body: unknown): OpResult {
-  return ctx.inner(() => {
-    const row = writable(ctx.sql, id, ctx.clientId);
-    const draft = draftOf(row);
-    applyPatch(draft, body);
-    writeUser(ctx.sql, draft, row, ctx.clientId, ctx.now);
-    return { status: 200, id, resource: toResource(ctx.sql, userById(ctx.sql, id)!, ctx.base) };
-  });
-}
-
-function deleteOp(ctx: OpContext, id: string): OpResult {
-  return ctx.inner(() => {
-    deleteUser(ctx.sql, writable(ctx.sql, id, ctx.clientId));
-    return { status: 204, id };
-  });
-}
-
-const ROLLBACK = Symbol('dry run');
 
 /**
- * Run `fn` for real, or — on a dry run — inside one transaction that is rolled back once `fn` has
- * answered, so the answer is the real run's and nothing persists.
+ * Apply a judged write. Where people are in partitions, a value judged free can be taken by another
+ * request before this one claims it; that is the same conflict, reported the same way.
  */
-function runMaybeDry<T>(transaction: ScimDeps['transaction'], dryRun: boolean, fn: (inner: Inner) => T): T {
-  if (!dryRun) return fn(transaction);
-  let answer: { value: T } | undefined;
+async function applied(ctx: OpContext, write: ScimWrite): Promise<string> {
   try {
-    transaction(() => {
-      answer = { value: fn((f) => f()) };
-      throw ROLLBACK;
-    });
+    return await ctx.store.apply(write);
   } catch (e) {
-    if (e !== ROLLBACK) throw e;
+    if (e instanceof ScimConflict) throw new ScimError(409, 'A value in this request belongs to another account', 'uniqueness');
+    if (e instanceof ScimGone) throw new ScimError(404, `User ${write.id} not found`);
+    throw e;
   }
-  return answer!.value;
+}
+
+/** A person just written, read back as the store now has them. */
+async function written(ctx: OpContext, id: string): Promise<Record<string, unknown>> {
+  return toResource((await ctx.store.person(id))!, ctx.base);
+}
+
+async function createOp(ctx: OpContext, body: unknown): Promise<OpResult> {
+  const draft = draftFromResource(body);
+  const id = await applied(ctx, await judgeWrite(ctx.store, draft, undefined, ctx.clientId, ctx.now));
+  return { status: 201, id, resource: await written(ctx, id) };
+}
+
+/**
+ * A change of one person, from the read it is judged against to the claims it gives back, as the
+ * only write of that person (`ScimStore.exclusive`, which an erasure holds too): another change or
+ * an erasure running between its read and its apply could otherwise leave a value in the row that
+ * no claim holds, or a claim owned by a person who no longer exists.
+ */
+async function patchOp(ctx: OpContext, id: string, body: unknown): Promise<OpResult> {
+  return ctx.store.exclusive(id, async () => {
+    const row = await writable(ctx.store, id, ctx.clientId);
+    const draft = draftOf(row);
+    applyPatch(draft, body);
+    await applied(ctx, await judgeWrite(ctx.store, draft, row, ctx.clientId, ctx.now));
+    return { status: 200, id, resource: await written(ctx, id) };
+  });
+}
+
+/**
+ * The console's erasure (`user-erasure.ts`): one list of what identifies a person, for every door.
+ * It holds the person's lock itself, for the admin API's door as for this one.
+ */
+async function deleteOp(ctx: OpContext, id: string): Promise<OpResult> {
+  await ctx.store.erase((await writable(ctx.store, id, ctx.clientId)).id);
+  return { status: 204, id };
 }
 
 /* ---- filters ---- */
@@ -665,26 +583,24 @@ function runMaybeDry<T>(transaction: ScimDeps['transaction'], dryRun: boolean, f
  */
 const FILTER = /^\s*([A-Za-z][\w.:]*)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*$/i;
 
-function filterIds(sql: SqlExec, filter: string): string[] {
+async function filterIds(store: ScimStore, filter: string): Promise<string[]> {
   const match = FILTER.exec(filter);
   if (!match) throw new ScimError(400, 'Only one eq comparison on userName, emails.value, externalId or id is supported', 'invalidFilter');
   const value = match[2]!.replace(/\\(.)/g, '$1');
   switch (normalPath(match[1]!)) {
     case 'username': {
-      const id = idByUserName(sql, value);
+      const id = await idByUserName(store, value);
       return id ? [id] : [];
     }
     case 'emails.value':
     case 'emails': {
       if (isPlaceholderAddress(value)) return [];
-      return (sql.exec('SELECT id FROM user WHERE email = ?', value.trim().toLowerCase()).toArray() as { id: string }[]).map((r) => r.id);
+      return store.byEmail(value.trim().toLowerCase());
     }
     case 'externalid':
-      return (sql.exec('SELECT user_id FROM scim_user WHERE external_id = ? ORDER BY user_id', value).toArray() as { user_id: string }[]).map(
-        (r) => r.user_id,
-      );
+      return store.byExternalId(value);
     case 'id':
-      return userById(sql, value) ? [value] : [];
+      return (await store.person(value)) ? [value] : [];
     default:
       throw new ScimError(400, 'Only one eq comparison on userName, emails.value, externalId or id is supported', 'invalidFilter');
   }
@@ -823,7 +739,14 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
     await next();
   });
 
-  const opContext = (c: Context<Env>, inner: Inner): OpContext => ({ sql: deps.sql, clientId: c.get('clientId'), base, now: wallClock(), inner });
+  const real = peopleScimStore(deps.people ?? localPeople(deps.sql, deps.transaction), { sql: deps.sql, transaction: deps.transaction });
+  /** A request's operations: on the real store, or a dry run's in front of it, kept for the whole request. */
+  const opContext = (c: Context<Env>, dryRun: boolean): OpContext => ({
+    store: dryRun ? dryRunStore(real) : real,
+    clientId: c.get('clientId'),
+    base,
+    now: wallClock(),
+  });
 
   /** Answer one write, as the real run would, marking a dry run's answer. */
   const answer = (c: Context, result: OpResult, dryRun: boolean): Response => {
@@ -892,7 +815,7 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
     return scim(c, doc);
   });
 
-  api.get('/Users', (c) => {
+  api.get('/Users', async (c) => {
     refuseQuery(c, ['filter', 'startIndex', 'count', 'attributes', 'excludedAttributes']);
     const startIndex = Math.max(1, Number.parseInt(c.req.query('startIndex') ?? '1', 10) || 1);
     const count = Math.min(MAX_RESULTS, Math.max(0, Number.parseInt(c.req.query('count') ?? String(MAX_RESULTS), 10) || 0));
@@ -900,46 +823,45 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
     let total: number;
     let ids: string[];
     if (filter !== undefined) {
-      const all = filterIds(deps.sql, filter);
+      const all = await filterIds(real, filter);
       total = all.length;
       ids = all.slice(startIndex - 1, startIndex - 1 + count);
     } else {
-      total = (deps.sql.exec('SELECT count(*) AS n FROM user').toArray()[0] as { n: number }).n;
-      ids = (
-        deps.sql.exec('SELECT id FROM user ORDER BY created_at, id LIMIT ? OFFSET ?', count, startIndex - 1).toArray() as { id: string }[]
-      ).map((r) => r.id);
+      total = await real.count();
+      ids = await real.page(startIndex - 1, count);
     }
     const project = projectionOf(c) ?? ((r) => r);
-    const resources = ids.map((id) => project(toResource(deps.sql, userById(deps.sql, id)!, base)));
+    const people = await Promise.all(ids.map((id) => real.person(id)));
+    const resources = people.flatMap((row) => (row ? [project(toResource(row, base))] : []));
     return scim(c, { schemas: [LIST_SCHEMA], totalResults: total, startIndex, itemsPerPage: resources.length, Resources: resources });
   });
 
-  api.get('/Users/:id', (c) => {
+  api.get('/Users/:id', async (c) => {
     refuseQuery(c, ['attributes', 'excludedAttributes']);
-    const row = userById(deps.sql, c.req.param('id'));
+    const row = await real.person(c.req.param('id'));
     if (!row) throw new ScimError(404, `User ${c.req.param('id')} not found`);
     const project = projectionOf(c) ?? ((r) => r);
-    return scim(c, project(toResource(deps.sql, row, base)));
+    return scim(c, project(toResource(row, base)));
   });
 
   api.post('/Users', async (c) => {
     refuseQuery(c, ['dryRun']);
     const dryRun = dryRunOf(c);
     const body = await bodyOf(c);
-    return answer(c, runMaybeDry(deps.transaction, dryRun, (inner) => createOp(opContext(c, inner), body)), dryRun);
+    return answer(c, await createOp(opContext(c, dryRun), body), dryRun);
   });
 
   api.patch('/Users/:id', async (c) => {
     refuseQuery(c, ['dryRun']);
     const dryRun = dryRunOf(c);
     const body = await bodyOf(c);
-    return answer(c, runMaybeDry(deps.transaction, dryRun, (inner) => patchOp(opContext(c, inner), c.req.param('id'), body)), dryRun);
+    return answer(c, await patchOp(opContext(c, dryRun), c.req.param('id'), body), dryRun);
   });
 
-  api.delete('/Users/:id', (c) => {
+  api.delete('/Users/:id', async (c) => {
     refuseQuery(c, ['dryRun']);
     const dryRun = dryRunOf(c);
-    return answer(c, runMaybeDry(deps.transaction, dryRun, (inner) => deleteOp(opContext(c, inner), c.req.param('id'))), dryRun);
+    return answer(c, await deleteOp(opContext(c, dryRun), c.req.param('id')), dryRun);
   });
 
   api.post('/Bulk', async (c) => {
@@ -960,8 +882,8 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
       throw new ScimError(400, 'failOnErrors must be a positive integer', 'invalidValue');
     }
     const operations = body.Operations as unknown[];
-    const results = runMaybeDry(deps.transaction, dryRun, (inner) => {
-      const ctx = opContext(c, inner);
+    const results = await (async () => {
+      const ctx = opContext(c, dryRun);
       const created = new Map<string, string>();
       const out: Record<string, unknown>[] = [];
       let errors = 0;
@@ -971,7 +893,7 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
         const bulkId = typeof op.bulkId === 'string' ? op.bulkId : undefined;
         const entry: Record<string, unknown> = { method, ...(bulkId !== undefined ? { bulkId } : {}) };
         try {
-          const result = bulkOperation(ctx, method, op.path, op.data, bulkId, created);
+          const result = await bulkOperation(ctx, method, op.path, op.data, bulkId, created);
           if (result.status === 201 && bulkId !== undefined) created.set(bulkId, result.id!);
           const location = result.id ? `${base}/Users/${encodeURIComponent(result.id)}` : undefined;
           if (!(dryRun && result.status === 201) && location && result.status !== 204) entry.location = location;
@@ -987,7 +909,7 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
         if (failOnErrors !== undefined && errors >= failOnErrors) break;
       }
       return out;
-    });
+    })();
     return scim(c, { schemas: [BULK_RESPONSE_SCHEMA], Operations: results }, 200, dryRun ? { [DRY_RUN_HEADER]: 'true' } : {});
   });
 
@@ -1000,14 +922,14 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
 }
 
 /** One Bulk operation (RFC 7644 §3.7). A path may name a user created earlier in the same request as `bulkId:<id>`. */
-function bulkOperation(
+async function bulkOperation(
   ctx: OpContext,
   method: string,
   path: unknown,
   data: unknown,
   bulkId: string | undefined,
   created: Map<string, string>,
-): OpResult {
+): Promise<OpResult> {
   if (typeof path !== 'string') throw new ScimError(400, 'path must be a string', 'invalidPath');
   if (method === 'POST') {
     if (path !== '/Users') throw new ScimError(400, 'POST is supported on /Users only', 'invalidPath');

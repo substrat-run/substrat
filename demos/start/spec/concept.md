@@ -98,7 +98,7 @@ Det här är det bärande skyddet, och testet i avsnitt 8 bevisar det: en annan 
 
 ## 5. Pengar, gränser och godkännanden
 
-Ingen faktura och inget kvitto kommer ut ur vertikalen. Pengarna som rör sig är **vår modellkostnad**, och den hålls kort av gränser.
+Ingen faktura och inget kvitto kommer ut ur vertikalen. Pengarna som rör sig är **vår modellkostnad**, och den hålls kort av gränser. Varje modellanrop rapporteras också till plattformen, som för andra appar, och hamnar på det team som äger installationen.
 
 Gränserna, i den ordning de kontrolleras:
 
@@ -349,3 +349,4 @@ _No lifecycle is declared: nothing here moves through stages._
 - 2026-12-10: `start/dialog` svarar för ett övertaget utkast bara med att det är övertaget och dess id, så dialognyckeln läser varken utkastet eller samtalet efter övertagandet.
 - 2026-12-10: Ny nyckel `dialog:glomma` hos rollen `besokare`, för den nya operationen `start/glom` (besökaren glömmer sitt samtal; ägarens önskemål 2026-12-10, se avsnitt 7). Ingen migrering: inga tabeller eller kolumner ändrades.
 - 2026-12-11: `start/utga` körs när något har gått ut i stället för varje timme (`due: 'event'`): en ny dialog skriver när dess utkast och dess dygnsräkning går ut, och varje körning skriver nästa tid. Schemat håller samma nyckel som förut, ingen roll ändrades och ingen migrering behövdes. Timtakten gäller kvar där värden saknar scopets alarm.
+- 2026-12-19: Varje modellanrop rapporteras till plattformen med modellvärdens egen rad, i samma transaktion som svaret eller räkningen. Tre operationer under `dialog:assistera` tar emot raden som ett frivilligt fält: `start/assistent-svar`, `start/rakna-anrop` och `start/ga-over-till-guidat`. Ingen nyckel eller roll ändrades, och ingen migrering behövdes. Tidigare anrop rapporteras inte i efterhand.

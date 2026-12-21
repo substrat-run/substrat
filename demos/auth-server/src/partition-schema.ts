@@ -24,8 +24,16 @@ export function tableOf(model: string): string {
   return model.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 }
 
+/**
+ * The issuer's own tables of a person's rows (K-71: memberships and activity), kept beside them.
+ * The issuer's code reaches them through `People` (`src/people.ts`, `src/person-ops.ts`).
+ * `place_member` is a login's places (#1670): the apps that reported this person bound. `scim_user`
+ * is what a SCIM master provisioned them as (`scim-store.ts`).
+ */
+export const ISSUER_PERSON_TABLES: readonly string[] = ['user_activity', 'user_client_activity', 'place_member', 'scim_user'];
+
 /** The tables a partition keeps. */
-export const PERSON_TABLES: ReadonlySet<string> = new Set([...PERSON_MODELS].map(tableOf));
+export const PERSON_TABLES: ReadonlySet<string> = new Set([...[...PERSON_MODELS].map(tableOf), ...ISSUER_PERSON_TABLES]);
 
 const TABLE = /^CREATE TABLE IF NOT EXISTS (\w+) \(/;
 const INDEX = /^CREATE (?:UNIQUE )?INDEX IF NOT EXISTS \w+ ON (\w+) \(/;

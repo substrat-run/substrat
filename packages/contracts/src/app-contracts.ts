@@ -227,7 +227,7 @@ export const emittedContractUse = emittedContractMembers.extend({
 export type EmittedContractUse = z.infer<typeof emittedContractUse>;
 
 /** A contract name as `model.json` carries it: parsed, and in its canonical spelling. */
-const canonicalContractName = z.string().superRefine((text, ctx) => {
+export const canonicalContractName = z.string().superRefine((text, ctx) => {
   const parsed = parseContractName(text);
   if (!parsed) {
     ctx.addIssue({ code: 'custom', message: `'${text}' is not a contract name: write @<owner>/<name>@<major>` });

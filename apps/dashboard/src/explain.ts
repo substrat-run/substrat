@@ -5,6 +5,7 @@ import {
   type OpsFailureEntry,
   type SweepRunEntry,
 } from '@substrat-run/contracts';
+import { redact } from '@substrat-run/contracts/assistant-turn';
 import type { z } from 'zod';
 import type { explanationProvenance, explanationSource } from './rows.js';
 
@@ -46,92 +47,6 @@ export const DEFAULT_EXPLANATION_MODEL = 'cloudflare:@cf/meta/llama-3.3-70b-inst
 /** The disclosure the page shows beside the button, and the model host's `sent`. */
 export const EXPLANATION_SENT =
   'The finding’s or the process map’s counts, codes and versions, and up to three error messages with secrets and contact details removed';
-
-// ---------------------------------------------------------------------------
-// Redaction
-// ---------------------------------------------------------------------------
-
-/** The longest sample sent, after redaction. Error messages past this are rarely more informative. */
-export const SAMPLE_MAX = 240;
-
-/**
- * Rules, applied in order. Each names what it removes, so the marker left in the text tells
- * the model (and a reviewer reading the prompt) that something was there.
- *
- * Ordered most specific first: a PEM block before a bare base64 run, a URL's credentials
- * before an email address (`user:pass@host` would otherwise read as an address).
- */
-const RULES: ReadonlyArray<readonly [RegExp, string | ((match: string) => string)]> = [
-  // A PEM block, whole: private keys, certificates.
-  [/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, '[key]'],
-  // #3281: a PEM block cut off before its END line (a key pasted in part, a message truncated
-  // upstream). Two parts, so a blank line means one thing in each:
-  // - the header part: blank lines and RFC 1421 header lines (`Proc-Type: …`, `DEK-Info: …`),
-  //   however many, since a blank line before the body belongs to the block;
-  // - the body: base64, spaces and line breaks — real or JSON-escaped, LF or CRLF (`\n`, `\r\n`) —
-  //   up to a blank line, again of either kind —
-  //   which after the body is a paragraph that survives.
-  // Each part's alternatives start on disjoint characters and the body can match empty, so the
-  // match never backtracks out of a part: linear whatever follows. A base64 run with `/` in it
-  // would otherwise reach the opaque-run rules below in pieces short enough to pass.
-  [
-    /-----BEGIN [A-Z ]+-----(?:[ \t]*(?:\r?\n|(?:\\r)?\\n)|[A-Za-z-]+:[^\r\n\\]*)*(?:[A-Za-z0-9+/= \t]|(?:\r?\n|(?:\\r)?\\n)(?![ \t]*(?:\r?\n|(?:\\r)?\\n)))*/g,
-    '[key]',
-  ],
-  // Credentials in a URL: the user and password before the `@` become `[credentials]`.
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, '$1[credentials]@'],
-  // An Authorization header's value, whatever scheme it names.
-  [/\b(authorization|proxy-authorization)\s*[:=]\s*(bearer|basic|token)?\s*[^\s,;]+/gi, '$1: [secret]'],
-  [/\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [secret]'],
-  // A JWT: three base64url segments, the first of which decodes to a JSON header.
-  [/\beyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{6,}/g, '[token]'],
-  // Provider token prefixes: OpenAI/Anthropic sk-, GitHub gh?_, Slack xox?-, Stripe sk_/rk_, AWS key ids.
-  [/\b(sk|rk|pk)[-_](live|test|ant|proj)?[-_]?[A-Za-z0-9_-]{12,}/g, '[secret]'],
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[secret]'],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[secret]'],
-  [/\b(AKIA|ASIA)[A-Z0-9]{16}\b/g, '[secret]'],
-  // key=value / "key": "value" where the key says secret.
-  [
-    /\b([A-Za-z0-9_-]*(secret|token|password|passwd|pwd|api[-_]?key|apikey|access[-_]?key|private[-_]?key|client[-_]?secret|signature|cookie|session)[A-Za-z0-9_-]*)("?\s*[:=]\s*"?)[^\s"',;&}]+/gi,
-    '$1$3[secret]',
-  ],
-  // Email addresses.
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, '[email]'],
-  // Phone numbers: a leading + or a grouped run of 8+ digits. ULIDs and ISO timestamps are
-  // left alone — neither matches, and both are what a reader needs to find the occurrence.
-  [/(?<![\w-])\+?\d[\d ().-]{6,}\d(?![\w-])/g, (match) => (looksLikePhone(match) ? '[phone]' : match)],
-  // Long opaque runs: hex of 32+ characters, or a 32+ character run mixing upper case, lower
-  // case and digits, is a hash, a key or a token. None is something the model can reason
-  // about, and some are secrets. A path or an operation name is lower case and dashes, and
-  // a ULID is upper case and digits alone, so neither is taken.
-  [/\b[A-Fa-f0-9]{32,}\b/g, '[opaque]'],
-  [/[A-Za-z0-9+_-]{32,}={0,2}/g, (match) => (/[a-z]/.test(match) && /[A-Z]/.test(match) && /\d/.test(match) ? '[opaque]' : match)],
-];
-
-/**
- * A digit run is a phone number when it has 8–15 digits and is not an ISO date or time. A
- * status code, a count, a port and a version are shorter; a timestamp has its own shape.
- */
-function looksLikePhone(s: string): boolean {
-  if (/^\d{4}-\d{2}-\d{2}/.test(s) || /\d{2}:\d{2}/.test(s)) return false;
-  const digits = s.replace(/\D/g, '').length;
-  return digits >= 8 && digits <= 15;
-}
-
-/** Redact a whole document before paging it, preserving headings and paragraph boundaries. */
-export function redactDocument(text: string): string {
-  let out = text;
-  for (const [pattern, replacement] of RULES) {
-    out = typeof replacement === 'string' ? out.replace(pattern, replacement) : out.replace(pattern, replacement);
-  }
-  return out;
-}
-
-/** Remove what looks like a secret or a person's contact details, then bound the length. */
-export function redact(text: string, max = SAMPLE_MAX): string {
-  const out = redactDocument(text).replace(/\s+/g, ' ').trim();
-  return out.length > max ? `${out.slice(0, max - 1)}…` : out;
-}
 
 // ---------------------------------------------------------------------------
 // Facts: the allowlists
@@ -424,31 +339,6 @@ export const NOTE_FRESH_MS = { '24h': 3_600_000, '7d': 6 * 3_600_000, '30d': 24 
 
 export function noteIsCurrent(period: keyof typeof NOTE_FRESH_MS, writtenAt: string, now: number): boolean {
   return now - Date.parse(writtenAt) < NOTE_FRESH_MS[period];
-}
-
-/** The longest text kept. Three or four sentences fit well inside it; more is the model ignoring the brief. */
-export const TEXT_MAX = 1200;
-
-/**
- * What a model answered, made safe to file and show: headings, code and link targets dropped, list and emphasis marks stripped, whitespace
- * collapsed, bounded. Rendered as text by the page either way; this keeps the stored copy
- * the copy a person reads.
- */
-export function cleanText(text: string): string {
-  const flat = text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    // A heading is a label, not a sentence: dropped whole, or "Summary" runs into the first line.
-    .replace(/^\s*#{1,6}\s+.*$/gm, ' ')
-    .replace(/^\s*([-*•]|\d+\.)\s+/gm, '')
-    // Asterisks and backticks are never prose here, so they go wherever they are. An underscore is
-    // emphasis only when it opens and closes at a word boundary: `upstream_unavailable` and
-    // `deploy_upload` are the codes and operations these paragraphs name, and stay as written.
-    .replace(/[*`]+/g, '')
-    .replace(/(^|[^\w])_{1,3}(?=\S)([^_]*?\S)_{1,3}(?![\w])/g, '$1$2')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return flat.length > TEXT_MAX ? `${flat.slice(0, TEXT_MAX - 1)}…` : flat;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,35 @@
 # create-substrat
 
+## 0.21.13
+
+### Patch Changes
+
+- a7c7fcf: The scaffold's `AGENTS.md` says that an app sends each model call's usage line to the platform in the same transaction as the answer, with an example.
+
+## 0.21.12
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.272.0`
+  - `@substrat-run/contracts`: `^0.266.0`
+  - `@substrat-run/dev-issuer`: `^0.16.1`
+  - `@substrat-run/attachment-extractors`: `^0.2.133`
+  - `@substrat-run/model-emit`: `^0.33.1`
+  - `@substrat-run/cli`: `^0.98.1`
+
+## 0.21.11
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.271.0`
+  - `@substrat-run/contracts`: `^0.265.0`
+  - `@substrat-run/dev-issuer`: `^0.16.0`
+  - `@substrat-run/attachment-extractors`: `^0.2.132`
+  - `@substrat-run/model-emit`: `^0.33.0`
+  - `@substrat-run/cli`: `^0.98.0`
+
 ## 0.21.10
 
 ### Patch Changes

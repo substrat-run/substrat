@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -358,6 +359,27 @@ describe('scope stores in pages through a backup, a restore and a snapshot (D-69
     expect((await reap(false)).status).toBe(200);
     expect(await listed()).toHaveLength(1);
     expect(removed).toEqual([s]);
+  });
+
+  it('a reap deletes the studio workspace of a scope whose admission the admin log no longer holds (D-94, K-70)', async () => {
+    const removed: string[] = [];
+    const w = world(undefined, {
+      sourceBuilds: {
+        scopeWorkspace: { assertIdle: async () => undefined, remove: async (_t: string, s: string) => void removed.push(s) },
+      } as unknown as SourceBuildService,
+    });
+    const s = await install();
+    await host.admin.admitStudioBuilder!(staff, { tenantId: t, scopeId: scopeId.parse(s), vertical: VERTICAL, versionId: 'v1', issuer: 'https://login.example.test', sub: 'person-1' });
+    // The admin log's window has pruned the admission's row; the scope's own record of it stays.
+    const raw = new Database(join(dir, '_directory.sqlite'));
+    expect(raw.prepare("DELETE FROM _substrat_admin_log WHERE scope_id = ? AND action = 'admitStudioBuilder'").run(s).changes).toBe(1);
+    raw.close();
+    await host.admin.archiveScope(staff, t, s);
+    const reaped = await w.app.request(`/tenants/${t}/scopes/${s}/reap`, { method: 'POST', headers: auth, body: JSON.stringify({ backup: false }) });
+    expect(reaped.status, await reaped.clone().text()).toBe(200);
+    expect(removed).toEqual([s]);
+    // The record went with the reap.
+    expect(await host.admin.studioAdmission!(staff, t, scopeId.parse(s))).toBeNull();
   });
 
   it('a reap asked again on a marked scope with no copy taken since its archive names none, and finishes with backup=false (D-71)', async () => {

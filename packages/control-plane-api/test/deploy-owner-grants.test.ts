@@ -38,7 +38,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; registryOffers?: unknown[]; model?: unknown; registryUses?: unknown[]; registryScopeTypes?: unknown[] }, slugged?: (slug: string, tenant: string) => void) => {
+  const push = async (manifest: { ownerGrants?: string[]; marked: boolean; modules?: unknown[]; omitRegistry?: boolean; connectors?: unknown[]; registryConnectors?: unknown[]; registryDelegations?: unknown[]; registryOffers?: unknown[]; model?: unknown; registryUses?: unknown[]; registryScopeTypes?: unknown[]; dependencies?: unknown[]; calls?: string[] }, slugged?: (slug: string, tenant: string) => void) => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string, init?: { method?: string }) => {
@@ -79,6 +79,7 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
         } } : {}),
         ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
         ...(manifest.modules ? { modules: manifest.modules } : {}),
+        ...(manifest.dependencies ? { dependencies: manifest.dependencies, calls: manifest.calls } : {}),
         ...(manifest.connectors ? { connectors: manifest.connectors, outbound: ['box.example'] } : {}),
       }),
     );
@@ -173,6 +174,16 @@ describe('POST /verticals/:slug/deploy holds ownerGrants to the registry’s res
     expect(uploads.length).toBe(before);
     expect((await push({ marked: false, model, registryUses: [row] })).status).toBe(201);
     expect((await push({ marked: false, model: { entities: {}, uses: { [contract]: {} } } })).status).toBe(201);
+  });
+
+  it('refuses a dependency naming a contract the model does not use, before upload (D-89 Q2)', async () => {
+    const pushed = { marked: false, model: { entities: {}, uses: { '@todo/lists@1': {} } }, calls: ['todo'] };
+    const before = uploads.length;
+    const res = await push({ ...pushed, dependencies: [{ app: 'todo', uses: ['@todo/items@1'] }] });
+    expect(res.status).toBe(400);
+    expect(((await res.json()) as { error: string }).error).toMatch(/^manifest dependencies: app 'todo' names @todo\/items@1, which this app's model does not use/);
+    expect(uploads.length).toBe(before);
+    expect((await push({ ...pushed, dependencies: [{ app: 'todo', uses: ['@todo/lists@1'] }] })).status).toBe(201);
   });
 
   it("refuses scope types whose stores the manifest does not declare, before upload (#2993 part 4)", async () => {

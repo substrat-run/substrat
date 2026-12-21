@@ -88,6 +88,9 @@ export const ROLES: RoleDefinition[] = [
   /**
    * The supervised assistant. It may read the knowledge base and write a draft;
    * the draft is an internal message and cannot leave the building.
+   *
+   * `usage:report` is here and in the autonomous twin below, and in no other role: the
+   * assistant is the one whose host ran the model, so it is the one that reports the cost.
    */
   {
     key: 'assistant',
@@ -97,6 +100,7 @@ export const ROLES: RoleDefinition[] = [
       T0_PERM.kbRead,
       METERING_PERM.record,
       METERING_PERM.configure,
+      T0_PERM.usageReport,
     ],
     source: 'vertical',
   },
@@ -113,6 +117,7 @@ export const ROLES: RoleDefinition[] = [
       T0_PERM.kbRead,
       METERING_PERM.record,
       METERING_PERM.configure,
+      T0_PERM.usageReport,
     ],
     source: 'vertical',
   },

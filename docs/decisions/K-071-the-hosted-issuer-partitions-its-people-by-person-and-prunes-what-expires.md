@@ -25,6 +25,19 @@ tracking: []
 > table, is built ([#4762](https://github.com/substrat-run/substrat/pull/4762)).
 > The Durable Object class migration for the partitions does not go into wrangler config until the owner
 > says go. Until then the partitioned adapter ships behind its switch without that migration.
+>
+> **Owner's note, 2026-12-18: the partitioning is paused.** This replaces "built now" in the answer of
+> 2026-12-17; the decision itself stands. What is merged stays, no issuer runs on partitions, and the pull
+> request that binds and migrates the partition class
+> ([#4780](https://github.com/substrat-run/substrat/pull/4780)) stays open on hold.
+>
+> - **What expires is now deleted**, which was the fastest growth this record names.
+> - **One issuer is far from either limit**, 10 GB and about 1,000 requests a second. This is an estimate,
+>   not a measurement.
+> - **Managed tenants can be divided between several auth servers** if one grows too large. The price is
+>   that one person may then have several accounts, and no one list of their places.
+>
+> The work is taken up again if an issuer nears a limit.
 
 **An issuer that serves many tenants' people keeps them in partitions, not in one object.** The
 hosted auth server (`demos/auth-server`) keeps one Durable Object per issuer today, holding every

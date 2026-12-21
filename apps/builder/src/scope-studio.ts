@@ -199,7 +199,9 @@ export function placeContext(place: StudioPlace): string {
 		`- \`spec/model.ts\` passes \`appContracts: appContractsOf(operations, { plugin: true, uses: { … } })\` to \`emitModel\` (both from \`@substrat-run/contracts\`), and \`uses\` names at least one contract from the list below, with the input and output schemas of each member it relies on. Each has to fit the shape listed.`,
 		`- It names no other app: \`substrat.calls\` in package.json is \`["${host}"]\`, written whole, and \`substrat.people.master\`, if there is one, is \`${host}\`.`,
 		'- It takes no event from an app by name (no `imports`).',
-		`An operation the app offers is called from the plugin's own routes as \`peerClient('${host}').invoke('<operation>', input)\` (\`@substrat-run/vertical-host\`), with the \`operation\` the list gives for that member. Never from module code.`,
+		`A member that changes something in \`${host}\` is queued, never called directly (D-90): an operation of the plugin's own module asks for it in its own transaction with \`ctx.requestPlatform({ kind: PEER_INVOKE_KIND, payload: { vertical: '${host}', operation: '<operation>', input } })\` and keeps the id it returns, and reads what came of it with \`peerInvokeAnswerOf\` (both from \`@substrat-run/contracts\`): accepted while it waits, done with the result, or refused with a code.`,
+		`A member that only reads is called from the plugin's own routes as \`peerClient('${host}').invoke('<operation>', input)\` (\`@substrat-run/vertical-host\`), never from module code. A direct call that writes is refused once the platform holds direct calls to reads.`,
+		`In both, \`<operation>\` is the \`operation\` the list gives for that member.`,
 		'',
 		contracts.length === 0
 			? `\`${place.app}\` offers no contract a plugin may use, so no plugin can be built for it yet. Say so, and build nothing.`

@@ -58,6 +58,24 @@ export interface ScopeDeploymentLadder {
 }
 
 /**
+ * The id `vertical` is registered under, for a scope that names it (#417): a BARE slug the registry
+ * does not hold, whose owning tenant registered the prefixed `<tenant>/<slug>`, is that lineage
+ * under its bare spelling. Anything else is returned as named. A registry read keyed by the bare
+ * spelling finds nothing, so a caller reading the registry for a scope reads it under this.
+ */
+export async function registeredSlugOf(
+  ladder: Pick<ScopeDeploymentLadder, 'ownerOf' | 'tenantSlugOf'>,
+  actor: PlatformActorId,
+  tenantId: TenantId | undefined,
+  vertical: string,
+): Promise<string> {
+  if (!tenantId || vertical.includes('/') || (await ladder.ownerOf(actor, vertical)) !== undefined) return vertical;
+  const tenantSlug = await ladder.tenantSlugOf(actor, tenantId);
+  const prefixed = tenantSlug ? `${tenantSlug}/${vertical}` : null;
+  return prefixed && (await ladder.ownerOf(actor, prefixed)) !== undefined ? prefixed : vertical;
+}
+
+/**
  * The deployment serving `scope`, and the rung that chose it — the ONE ladder the API's
  * delegated reads and writes climb.
  *
@@ -87,10 +105,6 @@ export async function scopeDeployment(
   };
   const direct = await bySlug(scope.vertical);
   if (direct) return direct;
-  if (scope.tenantId && !scope.vertical.includes('/') && (await ladder.ownerOf(actor, scope.vertical)) === undefined) {
-    const tenantSlug = await ladder.tenantSlugOf(actor, scope.tenantId);
-    const prefixed = tenantSlug ? `${tenantSlug}/${scope.vertical}` : null;
-    if (prefixed && (await ladder.ownerOf(actor, prefixed)) !== undefined) return bySlug(prefixed);
-  }
-  return undefined;
+  const registered = await registeredSlugOf(ladder, actor, scope.tenantId, scope.vertical);
+  return registered === scope.vertical ? undefined : bySlug(registered);
 }

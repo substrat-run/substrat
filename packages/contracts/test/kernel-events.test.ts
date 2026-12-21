@@ -40,6 +40,7 @@ import {
   ENTITY_HOLDER_UNBOUND,
   ENTITY_LINKED,
   ENTITY_RELINKED,
+  MEMBERSHIP_ROLES_CHANGED,
 } from '../src/permission.js';
 import { ENTITY_ARCHIVED, ENTITY_RESTORED, ENTITY_TRASHED, ENTITY_UNARCHIVED } from '../src/entity-state.js';
 
@@ -112,6 +113,8 @@ describe('kernel-authored event types (#1864)', () => {
         // D-90: what became of a queued call to another app.
         PEER_CALL_DONE,
         PEER_CALL_REFUSED,
+        // K-82: a person's roles given or taken at a scope whose roles are its own, by any door.
+        MEMBERSHIP_ROLES_CHANGED,
       ].sort(),
     );
   });
@@ -149,7 +152,7 @@ describe('kernel-authored event types (#1864)', () => {
         // a frozen array throws in strict mode; either way, nothing may have changed
       }
     }
-    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(40);
+    expect(KERNEL_AUTHORED_EVENT_TYPES).toHaveLength(41);
     for (const type of [ENTITY_RELINKED, ENTITY_LINKED, CAPABILITY_MINTED, ATTACHMENT_ADDED]) {
       expect(codeOf(() => assertModuleEmittableType(type))).toBe('validation_failed');
       expect(isKernelAuthoredEventType(type)).toBe(true);

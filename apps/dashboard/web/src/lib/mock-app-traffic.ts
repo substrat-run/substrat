@@ -54,8 +54,11 @@ export function mockAppTraffic(window?: { since: string; until: string }): Traff
   ].filter((m) => Date.parse(m.at) >= since && Date.parse(m.at) < until);
   return {
     ...(window ? { window } : {}),
+    // Whatever ran when the window opened: the release before 0.0.12, or 0.0.12 itself.
+    liveAtStart: since > T0 - 18 * 3_600_000 ? { version: '0.0.12', versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR03' } : { version: '0.0.11', versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR02' },
     buckets,
     markers,
+    runsProdHead: true,
     bucketMinutes,
     available: true,
   };
