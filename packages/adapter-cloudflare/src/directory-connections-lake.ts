@@ -76,7 +76,7 @@ const STATE_DDL = [
     failures     INTEGER NOT NULL DEFAULT 0,
     last_error   TEXT
   )`,
-  `INSERT OR IGNORE INTO ${CONNECTIONS_LAKE_STATE_TABLE} (id) VALUES (1)`,
+  `INSERT OR IGNORE INTO _substrat_connections_lake (id) VALUES (1)`,
   `CREATE TABLE IF NOT EXISTS ${CONNECTIONS_LAKE_DUE_TABLE} (
     id         TEXT PRIMARY KEY,
     changed_at TEXT NOT NULL,
@@ -136,7 +136,7 @@ export function ensureConnectionsLake(sql: SqlStorage): void {
   if (!hasTable(sql, '_substrat_connections')) return;
   // An upsert, not `OR REPLACE`: a trigger's own conflict clause yields to the outer statement's.
   const note = (ref: 'NEW' | 'OLD') =>
-    `INSERT INTO ${CONNECTIONS_LAKE_DUE_TABLE} (id, changed_at, change_seq) ` +
+    `INSERT INTO _substrat_connections_lake_due (id, changed_at, change_seq) ` +
     `VALUES (${ref}.id, ${NOW_ISO}, (SELECT change_seq FROM ${CONNECTIONS_LAKE_STATE_TABLE} WHERE id = 1)) ` +
     `ON CONFLICT (id) DO UPDATE SET changed_at = excluded.changed_at, change_seq = excluded.change_seq;`;
   const bump = `UPDATE ${CONNECTIONS_LAKE_STATE_TABLE} SET change_seq = change_seq + 1 WHERE id = 1;`;
@@ -145,7 +145,7 @@ export function ensureConnectionsLake(sql: SqlStorage): void {
     sql.exec(`CREATE TRIGGER IF NOT EXISTS "${CONNECTIONS_LAKE_STATE_TABLE}_${op.toLowerCase()}" AFTER ${op} ON "_substrat_connections" BEGIN ${bodies[op]} END`);
   }
   if (first) {
-    sql.exec(`INSERT OR IGNORE INTO ${CONNECTIONS_LAKE_DUE_TABLE} (id, changed_at, change_seq) SELECT id, ${NOW_ISO}, 0 FROM _substrat_connections`);
+    sql.exec(`INSERT OR IGNORE INTO _substrat_connections_lake_due (id, changed_at, change_seq) SELECT id, ${NOW_ISO}, 0 FROM _substrat_connections`);
   }
 }
 
