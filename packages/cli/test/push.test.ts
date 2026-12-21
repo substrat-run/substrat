@@ -19,7 +19,7 @@ import {
   type PermissionKey,
   type PermissionRegistry,
 } from '@substrat-run/contracts';
-import { wranglerConfigFor, readRuntimeNeeds, resolveWranglerConfig, deriveRegistry, permissionDigest, checkPermissionSurface, flattenDeclaredSchedules,
+import { wranglerBuildArgs, wranglerConfigFor, readRuntimeNeeds, resolveWranglerConfig, deriveRegistry, permissionDigest, checkPermissionSurface, flattenDeclaredSchedules,
   flattenDeclaredFreshness, flattenDeclaredEvents, formatPermissionSurface, readVerticalMeta, resolveDeclaredEnvSpec, previewVersion, collectAssets, readAssetsNeed, assertUiIsServed, generatedConfigPath, declaredStoresOf, publicReadField } from '../src/push.js';
 
 describe('previewVersion — a FREE prerelease label, never a registry coordinate (#509 (e))', () => {
@@ -57,6 +57,18 @@ const scratch = (pkg?: unknown): string => {
   if (pkg !== undefined) writeFileSync(join(dir, 'package.json'), JSON.stringify(pkg));
   return dir;
 };
+
+describe('wranglerBuildArgs — the worker bundle is minified', () => {
+  it('minifies by default, for a derived config and a hand-authored one that says nothing', () => {
+    const derived = wranglerConfigFor(runtimeNeeds.parse({ entry: 'src/worker.ts' }));
+    expect(wranglerBuildArgs('/out', derived, '/gen.json')).toEqual(['deploy', '--dry-run', '--outdir', '/out', '--minify', '--config', '/gen.json']);
+    expect(wranglerBuildArgs('/out', { main: 'src/worker.ts' })).toEqual(['deploy', '--dry-run', '--outdir', '/out', '--minify']);
+  });
+
+  it('a hand-authored `minify: false` is honoured', () => {
+    expect(wranglerBuildArgs('/out', { main: 'a.ts', minify: false })).not.toContain('--minify');
+  });
+});
 
 describe('wranglerConfigFor — the Substrat→Cloudflare mapping (D-38)', () => {
   it('maps a full runtimeNeeds to the wrangler shape push extraction reads', () => {

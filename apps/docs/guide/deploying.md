@@ -406,6 +406,10 @@ request. Over 60 MB, the push prints a warning, because Cloudflare may refuse an
 much processor time to start (error 10021). It is only a warning: the version is published. Build
 large schemas and tables on first use instead of at import, and bundle one copy of each library.
 
+The bundle the push builds, and the one measured, is minified. Function and class names are kept, so a
+stack trace still names where it came from. A hand-authored `wrangler.jsonc` with `minify: false`
+turns it off.
+
 The number is the JavaScript heap left after garbage collection. It leaves out what the app allocates
 and lets go of while it loads, and the bytes in an `ArrayBuffer`. So a push without the warning does
 not promise a fast start, and the number is not the app's total memory.

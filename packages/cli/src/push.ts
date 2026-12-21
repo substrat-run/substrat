@@ -2216,6 +2216,22 @@ export function wranglerEnv(dir: string, env: NodeJS.ProcessEnv = process.env): 
   return { ...env, [key]: path };
 }
 
+/**
+ * The arguments of the one wrangler invocation that builds a vertical's worker. The bundle is minified
+ * unless a hand-authored wrangler.jsonc says `minify: false`: it is what the startup-heap measure
+ * imports and what the platform loads, and a minified module leaves less JavaScript on the heap once
+ * it is loaded (one deployed worker's server bundle: about 7 MB less), which is what Cloudflare's
+ * startup limit (error 10021) judges. Wrangler's `keep_names` stays at its default, on, so function
+ * and class names, and so the frames of a stack trace, still read.
+ */
+export function wranglerBuildArgs(out: string, cfg: Record<string, unknown>, generated?: string): string[] {
+  return [
+    'deploy', '--dry-run', '--outdir', out,
+    ...(cfg.minify === false ? [] : ['--minify']),
+    ...(generated ? ['--config', generated] : []),
+  ];
+}
+
 export interface PreparedWorkerBundle {
   root: string;
   cfg: Record<string, unknown>;
@@ -2244,7 +2260,7 @@ export async function prepareWorkerBundle(
       // every OS, so `out` and `generated` may hold spaces or non-ASCII (see resolveWrangler).
       execFileSync(
         process.execPath,
-        [wrangler.bin, 'deploy', '--dry-run', '--outdir', out, ...(generated ? ['--config', generated] : [])],
+        [wrangler.bin, ...wranglerBuildArgs(out, cfg, generated)],
         { cwd: dir, env: wranglerEnv(dir), stdio: output === 'stderr' ? ['inherit', 2, 2] : 'inherit' },
       );
     } finally {
