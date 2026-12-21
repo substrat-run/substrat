@@ -63,8 +63,10 @@
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
-		// CONNECTION_TYPED_HOSTS (`on`) is what sends one, and is set nowhere: see src/typed-hosts.ts.
+		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
+		// 2026-12-21; the `test` env below sets it nowhere, and a probe there switches it on for that probe alone.
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
+		"CONNECTION_TYPED_HOSTS": "on",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
 		// D-91 (#3476): CREDENTIAL_RESOLVER is deliberately NOT stated here: production's is a secret,
@@ -166,6 +168,15 @@
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
+		// D-81 (#3640, owner decision 2026-12-21): a request that would carry one of these connectors' credentials to a
+		// host its connector does not declare is refused before it is sent. A week of production logs showed no
+		// `credential-binding` line over about 16k calls. Bolagsverket stays out, as in TEST: enforcing it stops the hop
+		// comparison. Off again: remove the line, and the guard observes and logs.
+		"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics",
+		// D-81 (#3633, owner decision 2026-12-21): a version pushed before a push refused a connector secret that names
+		// no host is refused when it is served again. The apps that lacked a binding are re-pushed, deleted or not live.
+		// Off again: remove the line.
+		"UNBOUND_CREDENTIAL_SERVE": "refuse",
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
@@ -273,7 +284,10 @@
 			{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" },
 			// #4374, step B: one for the deployment, how many mails went out as the platform in each of the
 			// last 24 hours. Bound and EMPTY unless PLATFORM_MAIL_DAILY_QUOTA is set.
-			{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" }
+			{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" },
+			// K-68 step 3f, part B (owner decision 2026-12-21): one install index per app, which the tenant objects
+			// feed from their alarms when DIRECTORY_INSTALL_INDEX is on. Bound and EMPTY otherwise.
+			{ "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" }
 		]
 	},
 	"migrations": [
@@ -339,6 +353,11 @@
 			// #4374, step B: the mail count. Removing it later needs a `deleted_classes` migration.
 			"tag": "v13",
 			"new_sqlite_classes": ["MailQuotaDO"]
+		},
+		{
+			// K-68 step 3f, part B: the apps' install indexes. Removing it later needs a `deleted_classes` migration.
+			"tag": "v14",
+			"new_sqlite_classes": ["AppInstallIndexDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -613,6 +632,13 @@
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.
 				"DIRECTORY_TENANT_SUMMARY": "on", // differs
+				// K-68 step 3f, part B, TEST only (owner decision 2026-12-21): each tenant's object projects its installs into
+				// each app's install index, at most every four minutes and only after a write. The fleet's lists still read the
+				// directory's copy: DIRECTORY_INSTALL_INDEX_READS turns that over once the backfill
+				// (POST /api/directory-split/install-index/backfill) has run and the comparison
+				// (GET /api/directory-split/install-index/:vertical/compare) finds each app's index level. Production leaves
+				// both unset until TEST has proven them. Off again: remove the line.
+				"DIRECTORY_INSTALL_INDEX": "on", // differs
 				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
 				// its free allowance, its card through the billing app installed on TEST, the refusal past the
 				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
@@ -686,7 +712,8 @@
 					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
 					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 					{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" },
-					{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" }
+					{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" },
+					{ "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" }
 				]
 			},
 			"migrations": [
@@ -702,7 +729,8 @@
 				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] },
 				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] },
 				{ "tag": "v12", "new_sqlite_classes": ["ReconcileWarmupDO"] },
-				{ "tag": "v13", "new_sqlite_classes": ["MailQuotaDO"] }
+				{ "tag": "v13", "new_sqlite_classes": ["MailQuotaDO"] },
+				{ "tag": "v14", "new_sqlite_classes": ["AppInstallIndexDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

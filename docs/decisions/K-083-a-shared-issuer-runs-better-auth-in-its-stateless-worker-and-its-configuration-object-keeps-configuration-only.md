@@ -19,6 +19,12 @@ tracking: []
 > **Owner's note, 2026-12-18.** The partitioning this record builds on is paused
 > ([K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md), the note
 > of the same day). Q7, Q8, Q10 and Q11 need no answer until that work resumes.
+>
+> **Owner's note, 2026-12-21.** The partitioned issuer this builds on runs behind a switch that is off by
+> default, and the owner turns it on when an issuer reaches half of one of its limits
+> ([K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md), the note of the
+> same day). Q7, Q8, Q10 and Q11 are answered when it is turned on.
+
 
 **Better Auth leaves the issuer's Durable Object and runs in the issuer's stateless worker.**
 [K-71](./K-071-the-hosted-issuer-partitions-its-people-by-person-and-prunes-what-expires.md) splits a
