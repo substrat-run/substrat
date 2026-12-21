@@ -317,6 +317,11 @@ _No lifecycle is declared: nothing here moves through stages._
   `list:contribute` alone, on a peer call; an install not bound for it may not. Todo now grants no app
   anything by name, in its `peers` or its `delegations`. PERMISSIONS.md's Delegations row names the
   contract. No key, role or offer changed.
+- 2026-12-16: Todo's `peers` no longer names Notes (D-89). The platform now reads a bound install under
+  the name its binding recorded (#4631), so the name-only entry had nothing left to keep. An install of
+  Notes bound to this Todo for the person contract and `@todo/lists@1` is admitted by that binding
+  alone, under the name it was bound under, and its switch-off is recorded under the same name; one not
+  bound is refused. Todo's `peers` is empty. No key, role or offer changed.
 - 2026-12-17: An install bound to this Todo whose use of the person contract acts as the person may
   read here for the person signed in to it, with the keys Todo's offer holds and within what that
   person holds here, writing only when one owner holds both apps (D-89, row 14 step 3-2; D-96). PERMISSIONS.md's Offers section says so in
