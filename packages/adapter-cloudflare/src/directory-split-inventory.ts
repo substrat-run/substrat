@@ -195,7 +195,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'D-88’s hard cap at the allowance: setServingHold’s write on the pause’s column, onto every tenant the payer pays for, so each D reads its own.'),
   row('setBackgroundPauseApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setBackgroundPause where one of the payer’s tenants keeps its own row (K-68), as setServingHoldApart.'),
-  row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
+  row('setTenantStatusJudged', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy. With `DIRECTORY_TENANT_CLAIMS=registry`, `setTenantStatus` first refuses an un-delete of a tenant the registry removed.'),
   row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first. Behind `DIRECTORY_TENANT_CLAIMS=registry` (off), G tombstones the id and frees the slug before the rows are emptied.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),
 ];

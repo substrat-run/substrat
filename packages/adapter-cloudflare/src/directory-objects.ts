@@ -896,6 +896,7 @@ export function durableTenantClaims(env: unknown): TenantClaimsPort | null {
     confirmClaim: async (input) => (await stub.confirmClaim(input)) as ConfirmOutcome,
     releaseClaim: async (input) => stub.releaseClaim(input),
     retireTenant: async (input) => (await stub.retireTenantClaims(input)) as TenantRetired,
+    tenantRetired: async (tenantId) => (await stub.readClaim('tenant-id', tenantId))?.state === 'tombstone',
   };
 }
 

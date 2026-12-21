@@ -75,6 +75,8 @@ export interface TenantClaimsPort {
   confirmClaim(input: ConfirmInput): Promise<ConfirmOutcome>;
   releaseClaim(input: ReleaseInput): Promise<{ released: boolean }>;
   retireTenant(input: { tenantId: string; slug: string }): Promise<TenantRetired>;
+  /** Whether the registry has removed the tenant: its id claim is a tombstone. */
+  tenantRetired(tenantId: string): Promise<boolean>;
 }
 
 /** The registry keys a tenant holds, under the ids the dual-write's crossings use (header). */

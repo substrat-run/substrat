@@ -4493,6 +4493,9 @@ export class ControlPlaneDO extends DurableObject {
    * refuses rather than decide on the copy: a uniqueness the owner moved to the registry is never quietly
    * judged here again.
    */
+  /** K-68 3f, B2: tenants whose reap is between its judgement and its end, with the registry asked meanwhile. */
+  private readonly retiringTenants = new Set<string>();
+
   private tenantClaims(): TenantClaimsPort | null {
     if (parseTenantClaims(Reflect.get(this.env as object, 'DIRECTORY_TENANT_CLAIMS')) === 'copy') return null;
     const port = durableTenantClaims(this.env);
@@ -4644,6 +4647,28 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Throw if absent; else UPDATE and return the previous status, which `audit`'s `before` records. */
   setTenantStatus(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
+    // K-68 step 3f, part B2: a tenant the registry has removed (its id tombstoned, its slug freed) cannot
+    // leave `deleting`: the registry does not take it back.
+    // Asked of every move but into `deleting`: the copy's row may lag a cut-over tenant's, and the move is rare.
+    const claims = status !== 'deleting' ? this.tenantClaims() : null;
+    if (claims) {
+      return this.refuseRetiredUndelete(claims, tenantId).then(() => this.setTenantStatusJudged(tenantId, status, audit));
+    }
+    return this.setTenantStatusJudged(tenantId, status, audit);
+  }
+
+  /**
+   * Refuse an un-delete of a tenant whose removal the registry has decided, or is deciding now: a reap holds
+   * `retiringTenants` across its call to the registry, so an un-delete crossing that wait is refused too.
+   */
+  private async refuseRetiredUndelete(claims: TenantClaimsPort, tenantId: string): Promise<void> {
+    const refuse = () => substratError('conflict', `tenant ${tenantId} cannot be un-deleted: the registry has removed it, so only its reap can follow`);
+    if (this.retiringTenants.has(tenantId)) throw refuse();
+    if (await claims.tenantRetired(tenantId)) throw refuse();
+    if (this.retiringTenants.has(tenantId)) throw refuse();
+  }
+
+  private setTenantStatusJudged(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
@@ -4737,12 +4762,16 @@ export class ControlPlaneDO extends DurableObject {
       // released); the reap here follows. One refused here is asked again by the reap pass, and the
       // registry's half answers the same the second time.
       const judged = this.judgeTenantReap(tenantId, deletingBy);
-      return claims.retireTenant({ tenantId, slug: judged.slug }).then((retired) => {
-        if (retired.id === 'held' || retired.slug === 'held') {
-          console.error(JSON.stringify({ msg: 'directory: another tenant holds a removed tenant’s claim in the registry', tenantId, retired }));
-        }
-        return this.reapTenantJudged(tenantId, audit, deletingBy);
-      });
+      // Held from the judgement to the end of the reap here: an un-delete crossing the registry's wait is refused.
+      this.retiringTenants.add(tenantId);
+      return claims.retireTenant({ tenantId, slug: judged.slug })
+        .then((retired) => {
+          if (retired.id === 'held' || retired.slug === 'held') {
+            console.error(JSON.stringify({ msg: 'directory: another tenant holds a removed tenant’s claim in the registry', tenantId, retired }));
+          }
+          return this.reapTenantJudged(tenantId, audit, deletingBy);
+        })
+        .finally(() => this.retiringTenants.delete(tenantId));
     }
     return this.reapTenantJudged(tenantId, audit, deletingBy);
   }

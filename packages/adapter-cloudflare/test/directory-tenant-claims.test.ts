@@ -127,6 +127,28 @@ describe('a tenant’s creation and removal, decided in the registry (K-68 3f, B
     expect(await registry().retireTenantClaims({ tenantId: t, slug })).toEqual({ id: 'already', slug: 'absent' });
   });
 
+  it('on: a tenant the registry removed cannot be un-deleted, whether the reap here was refused after or is still waiting on the registry', async () => {
+    const directory = await directoryWith('registry');
+    const { t, slug } = fresh();
+    await directory.createTenant(t, slug, 'Retired', NOW);
+    await directory.setTenantStatus(t, 'deleting');
+    // The registry's half committed and the reap here was then refused (a cut-over tenant not handed back yet).
+    await registry().retireTenantClaims({ tenantId: t, slug });
+    await expect(() => directory.setTenantStatus(t, 'active')).rejects.toThrow(/cannot be un-deleted/);
+    expect(await directory.getTenant(t)).toMatchObject({ status: 'deleting' });
+
+    // An un-delete started while a reap waits on the registry is refused, and the reap ends it.
+    const other = fresh();
+    await directory.createTenant(other.t, other.slug, 'Racing', NOW);
+    await directory.setTenantStatus(other.t, 'deleting');
+    const [reaped, undeleted] = await runInDurableObject(directory, (cp) =>
+      Promise.allSettled([cp.reapTenant(other.t), cp.setTenantStatus(other.t, 'active')]),
+    );
+    expect(reaped).toMatchObject({ status: 'fulfilled' });
+    expect(undeleted).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/cannot be un-deleted/) }) });
+    expect(await directory.getTenant(other.t)).toMatchObject({ status: 'reaped' });
+  });
+
   it('on: a tenant created before the switch, with no claims, is tombstoned at its reap', async () => {
     const directory = await directoryWith(undefined);
     const { t, slug } = fresh();
