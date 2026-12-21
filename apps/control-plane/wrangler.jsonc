@@ -533,6 +533,14 @@
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs
 				"RECONCILE_OWNER": "tenant", // differs
+				// K-69 (#3540), TEST only (owner decision 2026-12-21): a custom domain's issuance steps, the platform-hostname
+				// heal and the orphan-attachment visits run from the tenants' alarms; the pass only hands them over.
+				// Production leaves all three unset (off) until 48 hours here show no missed or doubled work.
+				"HOSTNAME_OWNER": "tenant", // differs
+				"HOSTNAME_HEAL_OWNER": "tenant", // differs
+				"ORPHAN_ATTACHMENT_OWNER": "tenant", // differs
+				// #2314: the visits those alarms make are dry runs here (nothing is deleted); 'delete' needs a dry run first per scope.
+				"ORPHAN_ATTACHMENT_SWEEP": "dry-run", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
