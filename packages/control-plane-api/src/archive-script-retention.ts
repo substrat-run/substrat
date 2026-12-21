@@ -263,7 +263,9 @@ export async function pruneArchiveScripts(
     const chosen = versions.filter((v) => refusal(vertical.slug, v, before) === null);
     pass.candidates += chosen.length;
     if (opts.mode !== 'delete') continue;
-    const batch = chosen.slice(0, room);
+    // Unmarked first: a version an earlier pass marked is only a retry of a delete that may have failed,
+    // and taken oldest-first it would fill every batch for the retry window while new candidates wait.
+    const batch = [...chosen].sort((a, b) => Number(!!a.bundlePrunedAt) - Number(!!b.bundlePrunedAt)).slice(0, room);
     if (!batch.length) continue;
     // The mark is the fence: from here a promote, backout, bind, environment serve or preview of the
     // version is refused (the bind by the directory, in the unit that moves the scope), so nothing new

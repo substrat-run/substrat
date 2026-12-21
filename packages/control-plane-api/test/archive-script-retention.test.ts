@@ -133,6 +133,28 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(retried.deleted).toContain(ref);
   });
 
+  it('takes a new candidate before retrying one an earlier pass marked, so a busy app keeps draining', async () => {
+    for (let i = 0; i < 2; i++) {
+      const id = ulid();
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.admitVersion(staff, id);
+    }
+    const gone = new Set<string>();
+    const once = vi.fn(async (ref: string) => {
+      const deleted = !gone.has(ref);
+      gone.add(ref);
+      return { deleted };
+    });
+    // One `now`, inside the retry window of the first pass's mark.
+    const at = Date.now() + 1000;
+    const run = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: once, now: at }, { mode: 'delete', rotation: 0, graceDays: 0, deletesPerPass: 1 });
+    const first = await run();
+    const second = await run();
+    expect(first.deleted).toHaveLength(1);
+    expect(second.deleted).toHaveLength(1);
+    expect(second.deleted[0]).not.toBe(first.deleted[0]);
+  });
+
   it('keeps the script of a version a scope came onto between the first read and the mark, and takes the mark back', async () => {
     const id = ulid();
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.10', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
