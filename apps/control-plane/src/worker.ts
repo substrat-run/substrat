@@ -6129,6 +6129,7 @@ interface DirectorySplitDirectory {
   requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
   requestInstallProjections(query: { after?: string; limit?: number }): Promise<unknown>;
   compareInstallIndex(vertical: string, query: { after?: string; limit?: number }): Promise<unknown>;
+  reprojectTenantInstalls(tenantId: string, apps: string[]): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
@@ -7995,6 +7996,19 @@ export default {
       return c.json(
         await directorySplit(c.env).compareInstallIndex(c.req.param('vertical'), { ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 200 }),
       );
+    });
+
+    // K-68 step 3f, part B: ask one tenant's object to send every app it knows of again, and each app named
+    // in `apps` (comma-separated: one the comparison shows the index still holding for it). For a rewind or
+    // a restore whose own ask was not taken. Writes only the object's due time. Staff only.
+    app.post('/api/directory-split/install-index/reproject/:tenantId', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const apps = (c.req.query('apps') ?? '').split(',').map((a) => a.trim()).filter((a) => a.length > 0).slice(0, 100);
+      const result = await directorySplit(c.env).reprojectTenantInstalls(c.req.param('tenantId'), apps);
+      if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
+      return c.json(result);
     });
 
     // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last

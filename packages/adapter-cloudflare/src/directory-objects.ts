@@ -149,6 +149,7 @@ import {
   armInstallProjection,
   clearInstallProjectionDue,
   ensureInstallProjection,
+  forceInstallProjectionIn,
   installProjectionConfigOf,
   readInstallProjectionState,
   requestInstallProjectionIn,
@@ -364,6 +365,21 @@ abstract class DirectoryObjectBase extends DurableObject {
     const outcome = requestInstallProjectionIn(this.sql, this.installConfig, Date.now());
     armDirectoryObjectAlarm(this.ctx.storage);
     return { outcome };
+  }
+
+  /**
+   * K-68 step 3f, part B: after a rewind or a restore (D-78), send every app again: those this object
+   * knows of and `apps`, the ones it had sent before (`forceInstallProjectionIn`). `notSession` is the
+   * instance that answered the rewind: still running it, the restore has not landed, and this answers
+   * `restarting` and changes nothing, for the directory to ask again.
+   */
+  reprojectInstalls(apps: readonly string[], notSession?: string): { outcome: DirectorySummaryRequestOutcome | 'restarting' } {
+    if (notSession !== undefined && notSession === this.session) return { outcome: 'restarting' };
+    if (!this.installConfig) return { outcome: 'off' };
+    if (!this.projectsHere()) return { outcome: 'not-projecting' };
+    this.ctx.storage.transactionSync(() => forceInstallProjectionIn(this.sql, apps, Date.now()));
+    armDirectoryObjectAlarm(this.ctx.storage);
+    return { outcome: 'due' };
   }
 
   /** K-68: what this tenant object knows of its summaries, or null where the projection was never on. Reads only. */

@@ -90,6 +90,55 @@ describe('app install index (K-68 step 3f, part B)', () => {
     });
   });
 
+  it('after a rewind takes its record back, a forced re-projection corrects every app, one it no longer knows of included', async () => {
+    const tenantId = `t-${ulid()}`;
+    const [crm, board] = [app(), app()];
+    const [s1, s2] = [`s-${ulid()}`, `s-${ulid()}`];
+    await runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global'), async (instance, state) => {
+      const sql = state.storage.sql;
+      const sent = withInstalls(instance, sql, 0);
+      const at = new Date().toISOString();
+      sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES (?, ?, ?, ?)`, s1, tenantId, crm, at);
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      await instance.alarm();
+      // The bookmark: what a rewind restores, the projection's own record included.
+      const bookmark = {
+        state: sql.exec('SELECT * FROM _substrat_install_projection').one(),
+        projected: sql.exec('SELECT * FROM _substrat_install_projected').toArray(),
+      };
+
+      sql.exec(`UPDATE scopes SET status = 'suspended' WHERE scope_id = ?`, s1);
+      sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES (?, ?, ?, ?)`, s2, tenantId, board, at);
+      instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
+      await instance.alarm();
+      const before = (await instance.installProjectionStatus())!.apps.map((a) => a.vertical);
+      expect(before.sort()).toEqual([crm, board].sort());
+
+      // The rewind, by hand: the rows and the projection's record as they were at the bookmark.
+      sql.exec(`UPDATE scopes SET status = 'active' WHERE scope_id = ?`, s1);
+      sql.exec(`DELETE FROM scopes WHERE scope_id = ?`, s2);
+      sql.exec('DELETE FROM _substrat_install_projected');
+      for (const r of bookmark.projected) {
+        sql.exec('INSERT INTO _substrat_install_projected (vertical, version, digest, installs, sent_at) VALUES (?, ?, ?, ?, ?)', r.vertical, r.version, r.digest, r.installs, r.sent_at);
+      }
+      sql.exec('UPDATE _substrat_install_projection SET change_seq = ?, projected_seq = ?, projected_at = ?, due_at = NULL WHERE id = 1',
+        bookmark.state.change_seq, bookmark.state.projected_seq, bookmark.state.projected_at);
+      sent.length = 0;
+      await instance.alarm();
+      expect(sent).toEqual([]);
+      expect((await index(crm).listScopes({ vertical: crm }))[0]).toMatchObject({ scope_id: s1, status: 'suspended' });
+
+      // Still the instance that answered the rewind: nothing changes, for the directory to ask again.
+      expect(instance.reprojectInstalls(before, (await instance.rewindState()).session)).toEqual({ outcome: 'restarting' });
+      expect(instance.reprojectInstalls(before, 'the-instance-before')).toEqual({ outcome: 'due' });
+      // The object's own alarm, armed for now, may run beside this call in a test; the index takes each version once.
+      await instance.alarm();
+      expect([...new Set(sent.map((s) => s.vertical))].sort()).toEqual([crm, board].sort());
+      expect((await index(crm).listScopes({ vertical: crm }))[0]).toMatchObject({ scope_id: s1, status: 'active' });
+      expect(await index(board).listScopes({ vertical: board })).toEqual([]);
+    });
+  });
+
   it('an index refuses a send for another app and a row of another tenant', async () => {
     const vertical = app();
     const tenantId = `t-${ulid()}`;

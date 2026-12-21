@@ -366,7 +366,23 @@ import {
   type AppInstallIndexDO,
   type InstallIndexComparison,
   type InstallIndexStatus,
+  type InstallProjectionState,
 } from './app-install-index.js';
+
+/** K-68 step 3f, part B: what a rewound or restored tenant object answered when asked to send its apps again. */
+export interface InstallReprojection {
+  outcome: DirectorySummaryRequestOutcome | 'restarting' | 'failed';
+  /** The apps it had sent before, each sent again (empty where it holds none now). */
+  apps: string[];
+  error?: string;
+}
+/** The two calls a rewound or restored tenant object is asked for its installs. */
+type InstallProjectingStub = {
+  installProjectionStatus(): Promise<InstallProjectionState | null>;
+  reprojectInstalls(apps: readonly string[], notSession?: string): Promise<{ outcome: DirectorySummaryRequestOutcome | 'restarting' }>;
+};
+/** How many times a restarting object is asked. */
+const INSTALL_REPROJECT_ATTEMPTS = 10;
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -2913,6 +2929,8 @@ export class ControlPlaneDO extends DurableObject {
           rewindState(): Promise<{ session: string }>;
           exports: TenantDirectoryDO['exports'];
           restoreExport: TenantDirectoryDO['restoreExport'];
+          installProjectionStatus(): Promise<InstallProjectionState | null>;
+          reprojectInstalls(apps: readonly string[], notSession?: string): Promise<{ outcome: DirectorySummaryRequestOutcome | 'restarting' }>;
         };
         tenantId: string | null;
       }
@@ -2942,7 +2960,11 @@ export class ControlPlaneDO extends DurableObject {
    * cut-over flag is not `off` is refused: its object holds writes the directory may not, and a rewind
    * loses them. A refusal crosses the hop as data, as the cut-over's does.
    */
-  async rewindDirectoryObject(target: string, input: DirectoryObjectRewindInput, actor: string): Promise<DirectoryObjectRewound | { refused: string }> {
+  async rewindDirectoryObject(
+    target: string,
+    input: DirectoryObjectRewindInput,
+    actor: string,
+  ): Promise<(DirectoryObjectRewound & { installs?: InstallReprojection }) | { refused: string }> {
     const object = this.directoryObjectOf(target);
     if ('refused' in object) return object;
     if (object.tenantId !== null && !input.force) {
@@ -2962,16 +2984,73 @@ export class ControlPlaneDO extends DurableObject {
     try {
       // K-68 step 3e, the registry deciding: its wants go back with it, so the cut-over is fenced BEFORE the
       // registry can schedule the restore, and reconciles with the registry's view once it has landed.
-      const rewound = object.tenantId === null
-        ? await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage)
-        : await object.stub.rewind(input);
+      if (object.tenantId === null) {
+        const rewound = await rewindRegistryFenced(object.stub, this.directoryCutover, input, this.directoryCutoverStorage);
+        await this.refill(owner);
+        return rewound;
+      }
+      // K-68 step 3f, part B: the apps the object had sent, read before its record of them goes back.
+      const sent = await this.installAppsSent(object.stub);
+      const rewound = await object.stub.rewind(input);
       await this.refill(owner);
-      return rewound;
+      return { ...rewound, installs: await this.reprojectInstalls(object.stub, sent, rewound.session) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
       throw err;
     }
+  }
+
+  /**
+   * K-68 step 3f, part B: the apps a tenant object had sent to their install indexes, read before a rewind
+   * or a restore takes its record of them back. Empty where the projection was never on or the object
+   * cannot answer; the comparison then shows what is left behind.
+   */
+  private async installAppsSent(stub: InstallProjectingStub): Promise<string[]> {
+    try {
+      return ((await stub.installProjectionStatus())?.apps ?? []).map((a) => a.vertical);
+    } catch (err) {
+      console.error('install index: the apps a tenant object sent could not be read before its rewind', err);
+      return [];
+    }
+  }
+
+  /**
+   * K-68 step 3f, part B: ask a rewound or restored tenant object to send every app again
+   * (`reprojectInstalls`). After a rewind the restore lands on the object's restart, so the call is
+   * repeated while the instance that answered the rewind (`notSession`) still runs, or the call fails
+   * across the restart, a few times a second apart. One still not taken is answered as such, for staff to
+   * repeat (`POST /api/directory-split/install-index/reproject/:tenantId`).
+   */
+  private async reprojectInstalls(stub: InstallProjectingStub, apps: string[], notSession?: string): Promise<InstallReprojection> {
+    let last: InstallReprojection = { outcome: 'restarting', apps };
+    for (let attempt = 0; attempt < INSTALL_REPROJECT_ATTEMPTS; attempt++) {
+      if (attempt > 0) await new Promise((r) => setTimeout(r, this.installReprojectGapMs()));
+      try {
+        const { outcome } = await stub.reprojectInstalls(apps, notSession);
+        last = { outcome, apps };
+        if (outcome !== 'restarting') return last;
+      } catch (err) {
+        last = { outcome: 'failed', apps, error: (err instanceof Error ? err.message : String(err)).slice(0, 300) };
+      }
+    }
+    return last;
+  }
+
+  /** The wait between two asks of a restarting object: a second, shorter in a test directory. */
+  protected installReprojectGapMs(): number {
+    return 1_000;
+  }
+
+  /**
+   * Staff: K-68 step 3f, part B: ask one tenant's object to send every app it knows of again, and each
+   * of `apps` (one it may have sent and no longer knows of, as the comparison shows it), empty where it
+   * holds none. For a rewind or a restore whose own ask was not taken.
+   */
+  async reprojectTenantInstalls(tenantId: string, apps: string[] = []): Promise<InstallReprojection | { refused: string }> {
+    const object = this.tenantObjectOf(tenantId);
+    if ('refused' in object) return object;
+    return this.reprojectInstalls(object.stub, [...new Set([...apps, ...(await this.installAppsSent(object.stub))])]);
   }
 
   /** Staff: a tenant's exports in the account, newest first (D-78). Reads only. */
@@ -2987,7 +3066,11 @@ export class ControlPlaneDO extends DurableObject {
    * owed. Its last comparison is forgotten before the object is asked and again after, so no flip rests
    * on what the object held before. A refusal crosses the hop as data.
    */
-  async restoreDirectoryObject(tenantId: string, input: DirectoryObjectRestoreInput, actor: string): Promise<DirectoryObjectRestored | { refused: string }> {
+  async restoreDirectoryObject(
+    tenantId: string,
+    input: DirectoryObjectRestoreInput,
+    actor: string,
+  ): Promise<(DirectoryObjectRestored & { installs?: InstallReprojection }) | { refused: string }> {
     const object = this.tenantObjectOf(tenantId);
     if ('refused' in object) return object;
     const flag = cutoverFlagIn(this.sql, tenantId);
@@ -2999,7 +3082,10 @@ export class ControlPlaneDO extends DurableObject {
       after: { object: 'tenant', key: input.key, force: input.force ?? false }, at: new Date().toISOString(),
     });
     try {
-      return await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
+      const sent = await this.installAppsSent(object.stub);
+      const restored = await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
+      // K-68 step 3f, part B: the restore replaced the object's rows in place; every app it held is sent again.
+      return { ...restored, installs: await this.reprojectInstalls(object.stub, sent) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };
@@ -10801,7 +10887,7 @@ const ROUTE_KICK_EXEMPT = new Set([
   // K-68: the summary backfill writes nothing here and awaits other objects; it must not hold the directory busy.
   'requestTenantSummaries',
   // K-68 step 3f, part B: the install index's backfill and comparison, the same way.
-  'requestInstallProjections', 'compareInstallIndex',
+  'requestInstallProjections', 'compareInstallIndex', 'reprojectTenantInstalls',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',

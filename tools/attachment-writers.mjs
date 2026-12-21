@@ -99,7 +99,7 @@ export const COMPUTED_TARGETS = {
   'packages/adapter-cloudflare/src/control-plane-do.ts':
     { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
-    { sites: 4, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
+    { sites: 5, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
     { sites: 5, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) and its claims-due list, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':

@@ -484,6 +484,23 @@ export function requestInstallProjectionIn(sql: SqlStorage, config: Pick<Install
   return 'due';
 }
 
+/**
+ * Make every app this object knows of, and each of `apps`, due to be sent again whatever it last sent,
+ * and the projection due at once. For an object whose storage was rewound or restored (D-78): its record
+ * of what it sent went back with it, so a digest it holds may match rows the index no longer has, and an
+ * app it sent only after the bookmark is one it no longer knows. `apps` is what it had sent before (read
+ * by the directory's door before the rewind); an app it holds no rows of now is sent empty. The index
+ * takes the resend, since a version is at least the time it was sent.
+ */
+export function forceInstallProjectionIn(sql: SqlStorage, apps: readonly string[], nowMs: number): void {
+  sql.exec(`UPDATE ${INSTALL_PROJECTED_TABLE} SET digest = ''`);
+  for (const vertical of apps) {
+    sql.exec(`INSERT OR IGNORE INTO ${INSTALL_PROJECTED_TABLE} (vertical, version, digest, installs, sent_at) VALUES (?, 0, '', 0, ?)`, vertical, new Date(nowMs).toISOString());
+  }
+  sql.exec(`UPDATE ${INSTALL_PROJECTION_STATE_TABLE} SET projected_at = NULL WHERE id = 1`);
+  setDue(sql, nowMs);
+}
+
 export type InstallProjectionOutcome =
   | { projected: { changeSeq: number; sent: number; applied: number; unchanged: number } }
   | { skipped: 'unchanged' | 'not-due' | 'unbound' | 'jurisdiction' }
