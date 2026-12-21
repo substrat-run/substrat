@@ -835,11 +835,13 @@ export {
 export {
   SUPPORT_GRANTS_DDL,
   SUPPORT_GRANT_LIVE_MAX,
+  appOwnerIn,
   assertSupportGrantWindow,
   giveSupportGrant,
   listSupportGrants,
   openSupportRead,
   revokeSupportGrant,
+  type AppOwnerOf,
   type SupportGrantAudit,
 } from './support-grants.js';
 export { effectiveRoleGrantQuery, seatScopeTuple } from './scope-tuple-seat.js';

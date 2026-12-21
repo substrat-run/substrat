@@ -91,6 +91,19 @@ export interface SupportGrantAudit {
   after: unknown;
 }
 
+/**
+ * The team that develops `vertical` now (`verticals.owner_tenant`), or null for none. A store that
+ * holds the app's row reads it (`appOwnerIn`, the default); one that does not, a tenant's own
+ * directory object (K-68), is handed the answer by the store that does.
+ */
+export type AppOwnerOf = (vertical: string) => string | null;
+
+/** The owner as `sql`'s own `verticals` row names it. */
+export const appOwnerIn =
+  (sql: RedactionSql): AppOwnerOf =>
+  (vertical) =>
+    ((sql('SELECT owner_tenant FROM verticals WHERE slug = ?', [vertical]) as { owner_tenant: string | null }[])[0]?.owner_tenant ?? null);
+
 const dayMs = 86_400_000;
 const shift = (at: string, days: number): string => new Date(Date.parse(at) + days * dayMs).toISOString();
 
@@ -123,6 +136,7 @@ export function giveSupportGrant(
   grantedBy: string,
   at: string,
   audit: (row: SupportGrantAudit) => void,
+  ownerOf: AppOwnerOf = appOwnerIn(sql),
 ): SupportGrantEntry {
   assertSupportGrantWindow(input, at);
   const installed = sql(
@@ -130,8 +144,7 @@ export function giveSupportGrant(
     [tenantId, input.vertical],
   );
   if (installed.length === 0) throw substratError('not_found', `this team has no app '${input.vertical}' to give support access to`);
-  const [app] = sql('SELECT owner_tenant FROM verticals WHERE slug = ?', [input.vertical]) as { owner_tenant: string | null }[];
-  const grantee = app?.owner_tenant ?? null;
+  const grantee = ownerOf(input.vertical);
   if (grantee === null) throw substratError('validation_failed', `the app '${input.vertical}' has no developer team to give support access to`);
   if (grantee === tenantId) throw substratError('validation_failed', 'this team develops the app, and reads its own traces already');
   const [live] = sql(
@@ -217,6 +230,7 @@ export function openSupportRead(
   input: SupportReadInput,
   now: string,
   audit: (row: SupportGrantAudit) => void,
+  ownerOf: AppOwnerOf = appOwnerIn(sql),
 ): SupportReadOpening {
   const [row] = sql(`SELECT ${COLUMNS} FROM _substrat_support_grants WHERE id = ? AND tenant_id = ? AND grantee_tenant_id = ?`, [
     input.grantId,
@@ -226,8 +240,7 @@ export function openSupportRead(
   if (!row) return { ok: false, refusal: 'unknown' };
   if (row.revoked_at !== null) return { ok: false, refusal: 'revoked' };
   if (row.expires_at <= now) return { ok: false, refusal: 'expired' };
-  const [app] = sql('SELECT owner_tenant FROM verticals WHERE slug = ?', [row.vertical]) as { owner_tenant: string | null }[];
-  if ((app?.owner_tenant ?? null) !== row.grantee_tenant_id) return { ok: false, refusal: 'not-the-developer' };
+  if (ownerOf(row.vertical) !== row.grantee_tenant_id) return { ok: false, refusal: 'not-the-developer' };
   if (input.at < row.reads_from || input.at >= row.expires_at) return { ok: false, refusal: 'outside-window' };
   const grant = entryOf(row);
   audit({

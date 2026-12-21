@@ -518,6 +518,8 @@ jobs:
           # scanner is held by its own fixtures first.
           pnpm test:bare-regexp
           pnpm test:version-label
+          # The stop rule for turning on a directory-split switch (K-68 step A1), held by its own tests.
+          pnpm test:switch-watch
           pnpm test:publish-packages
           pnpm lint:tests
           # Every writer of an attachment row checks the orphan sweep's tombstone (#2314): the sweep

@@ -10,6 +10,7 @@
   },
   "homepage": "https://substrat.net/reference/contracts",
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -94,13 +95,15 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/annotate-pure.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run",
     "prepublishOnly": "node ../../tools/publish-guard.mjs"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.18",
     "@types/node": "catalog:",
+    "esbuild": "^0.28.2",
     "typescript": "catalog:",
     "vitest": "catalog:",
     "zod": "catalog:",
