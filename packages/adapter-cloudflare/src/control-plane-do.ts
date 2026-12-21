@@ -391,6 +391,9 @@ type InstallProjectingStub = {
 };
 /** How many times a restarting object is asked. */
 const INSTALL_REPROJECT_ATTEMPTS = 10;
+/** K-68 3f, B3: the largest page of the fleet's scopes one read of the install indexes answers, and how many it reads at once. */
+const FLEET_SCOPES_PAGE_MAX = 200;
+const FLEET_SCOPES_FANOUT = 8;
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -5370,6 +5373,51 @@ export class ControlPlaneDO extends DurableObject {
       console.error(`install index: ${what} of '${vertical}' failed, answered from the directory's copy`, err);
       return fromCopy();
     });
+  }
+
+  /**
+   * K-68 step 3f, part B3: one page of every tenant's scopes, read from the apps' install indexes instead
+   * of this copy, where `DIRECTORY_FLEET_LISTS=registry` and the index reads are on; null otherwise, and
+   * null (logged) where an index could not be read, for the caller to read the copy. The apps are this
+   * registry's; each index answers a page after the cursor, and the pages are merged in scope id order,
+   * so the cursor is a scope id as the copy's is. A scope with no app is in no index, and not here.
+   */
+  async listFleetScopes(filter: { status?: string[]; limit: number; cursor?: string; order?: 'asc' | 'desc' }): Promise<{
+    rows: ScopeRow[];
+    nextCursor: string | null;
+    asOf: string | null;
+    apps: number;
+  } | null> {
+    if (Reflect.get(this.env as object, 'DIRECTORY_FLEET_LISTS') !== 'registry') return null;
+    const ns = installIndexReadsOf(this.env);
+    if (!ns) return null;
+    const limit = Math.max(1, Math.min(filter.limit, FLEET_SCOPES_PAGE_MAX));
+    const desc = filter.order === 'desc';
+    const apps = (this.sql.exec('SELECT slug FROM verticals ORDER BY slug').toArray() as { slug: string }[]).map((r) => r.slug);
+    const page = { limit, ...(filter.cursor ? { cursor: filter.cursor } : {}), ...(filter.order ? { order: filter.order } : {}) };
+    try {
+      const reads: { rows: ScopeRow[]; oldestAsOf: string | null }[] = [];
+      // A few indexes at a time: one RPC each, and an environment holds tens of apps, not thousands.
+      for (let i = 0; i < apps.length; i += FLEET_SCOPES_FANOUT) {
+        reads.push(...(await Promise.all(apps.slice(i, i + FLEET_SCOPES_FANOUT).map(async (vertical) => {
+          const index = appInstallIndexStub(ns, vertical);
+          const [rows, status] = await Promise.all([
+            index.listScopes({ vertical, ...(filter.status ? { status: filter.status } : {}), ...page }) as Promise<ScopeRow[]>,
+            index.status(),
+          ]);
+          return { rows, oldestAsOf: status.oldestAsOf };
+        }))));
+      }
+      const merged = reads.flatMap((r) => r.rows).sort((a, b) => (a.scope_id < b.scope_id ? -1 : a.scope_id > b.scope_id ? 1 : 0) * (desc ? -1 : 1));
+      const rows = merged.slice(0, limit);
+      // More after this page: rows left over, or an index that filled its page and may hold more.
+      const more = merged.length > limit || reads.some((r) => r.rows.length === limit);
+      const asOfs = reads.map((r) => r.oldestAsOf).filter((a): a is string => a !== null).sort();
+      return { rows, nextCursor: more && rows.length > 0 ? rows[rows.length - 1]!.scope_id : null, asOf: asOfs[0] ?? null, apps: apps.length };
+    } catch (err) {
+      console.error('install index: the fleet’s scopes could not be read from the indexes, answered from the directory’s copy', err);
+      return null;
+    }
   }
 
   /**

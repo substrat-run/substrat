@@ -37,7 +37,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'revokeStoreDriverReleaseAndAudit', 'storeDriverState', 'storeDriverDeclarations',
   'storeDriverRolloutPending', 'storeDriverRolloutWalked', 'holdStoreDriver', 'releaseStoreDriverHold',
   'beginStoreDriverRollout', 'finishStoreDriverRollout', 'storeDriverRebuild', 'claimStoreDriverRebuild',
-  'advanceStoreDriverRebuild', 'provisionScope', 'setMigrationState', 'listScopes', 'scopeTypesHeldBy',
+  'advanceStoreDriverRebuild', 'provisionScope', 'setMigrationState', 'listScopes', 'listFleetScopes', 'scopeTypesHeldBy',
   'provisionedVersionsOf', 'getScopeRecord', 'reply', 'validateScopeAccess', 'scopeAccessRefusal',
   'transitionScope', 'transitionScopeOrRefusal', 'archiveScopeFamilyOrRefusal', 'childScopeIds', 'defineRole',
   'defineRoleOrRefusal', 'listRoles', 'getRole', 'writeTenantTuple', 'assignTenantRole',

@@ -58,6 +58,8 @@ export type {
   ScopeAttachments,
   ScopedSql,
   ScopeFilter,
+  FleetScopeFilter,
+  FleetScopePage,
   ScopeHost,
   TenantFilter,
   ScopeListing,
