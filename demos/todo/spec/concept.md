@@ -319,5 +319,5 @@ _No lifecycle is declared: nothing here moves through stages._
   contract. No key, role or offer changed.
 - 2026-12-17: An install bound to this Todo whose use of the person contract acts as the person may
   read here for the person signed in to it, with the keys Todo's offer holds and within what that
-  person holds here, never writing (D-89, row 14 step 3-2). PERMISSIONS.md's Offers section says so in
+  person holds here, writing only when one owner holds both apps (D-89, row 14 step 3-2; D-96). PERMISSIONS.md's Offers section says so in
   three lines; the offer's keys are the ones it already listed. No key, role or offer changed.
