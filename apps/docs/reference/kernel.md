@@ -128,7 +128,7 @@ can never disagree about what a number means.
 
 ### The directory's logs, rollups and lake
 
-The directory keeps nine data sets that grow with tenants times time. These modules are the
+The directory keeps twelve data sets that grow with tenants times time. These modules are the
 statements both adapters run against them, so self-host and production record the same rows.
 
 | Module | Export | What it is |

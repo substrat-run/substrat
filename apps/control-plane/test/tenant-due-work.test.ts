@@ -361,6 +361,26 @@ describe('K-69 tenant due work', () => {
     });
   });
 
+  // K-69 step 6: with STORAGE_PRUNE_ON_WAKE on, the reading is followed by the tenant's storage prune,
+  // which refuses until the lake holds the samples. TEST binds no lake stream, so this is what it logs.
+  it('asks for the tenant’s storage prune after the reading with STORAGE_PRUNE_ON_WAKE=on, and finishes when it is refused', async () => {
+    const lines: unknown[] = [];
+    const spy = vi.spyOn(console, 'log').mockImplementation((line: unknown) => void lines.push(line));
+    try {
+      const { t } = await provision(false);
+      await fire(t, [{ kind: 'tenant', unit: t, dueAt: Date.now() - 1 }], { METER_ON_WAKE: 'on', STORAGE_PRUNE_ON_WAKE: 'on' });
+      const prunes = lines
+        .filter((l): l is string => typeof l === 'string' && l.includes('tenant-storage-prune'))
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      expect(prunes).toEqual([{ event: 'tenant-storage-prune', tenantId: t, pruned: 0, refused: 'not-capturing', dataset: 'scope_storage' }]);
+      await runInDurableObject(ownerOf(t), async (_instance, state) => {
+        expect(await state.storage.get(`row:meter:${t}`)).toBeUndefined();
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('keeps a failed copy claim and arms a retry', async () => {
     const { h, t, s } = await provision(false);
     const move = ulid();

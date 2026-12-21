@@ -9,9 +9,9 @@ import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive } from './directory-lake-arch
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
  * docs/rfc/tenant-scale.md §12), as statements both adapters run against their directory.
  *
- * The directory keeps nine data sets that grow with tenants times time: the admin log, the staff
- * access log, ops failures, sweep runs, model and build usage, and the request, cost and meter
- * days. Each is shipped to the lake the way a scope ships its events: a row is written into an
+ * The directory keeps twelve data sets that grow with tenants times time: the admin log, the staff
+ * access log, ops failures, sweep runs, model and build usage, the request, cost and meter days, and
+ * the storage gauge's three kinds of day sample. Each is shipped to the lake the way a scope ships its events: a row is written into an
  * outbox in the SAME transaction as the row it records, and a drain ships the outbox in batches
  * and deletes what the sink confirmed. Nothing here prunes a source row. What is shipped stays in
  * the directory exactly as long as it did before; pruning to a window is a later, separate switch.

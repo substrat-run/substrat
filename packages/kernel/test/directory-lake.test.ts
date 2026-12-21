@@ -237,7 +237,7 @@ describe('the directory outbox (K-70)', () => {
   it('reads the switch from the environment, refusing a name it does not know', () => {
     expect(parseDirectoryLakeCapture(undefined)).toEqual([]);
     expect(parseDirectoryLakeCapture(' off ')).toEqual([]);
-    expect(parseDirectoryLakeCapture('all')).toHaveLength(9);
+    expect(parseDirectoryLakeCapture('all')).toHaveLength(12);
     expect(parseDirectoryLakeCapture('admin_log, meter_days,admin_log')).toEqual(['admin_log', 'meter_days']);
     expect(() => parseDirectoryLakeCapture('admin_logs')).toThrow(/unknown data set admin_logs/);
     // `+name` adds to the default, so capturing one more cannot drop a default; mixing is refused.
