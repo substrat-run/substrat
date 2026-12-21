@@ -1104,9 +1104,6 @@ export interface GatedCaller {
   hosts: string[] | null;
 }
 
-/** The methods a call through the gate may use (D-91): reads, which cause no effect. */
-const GATED_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
-
 function gatedCallerOf(props: unknown): GatedCaller | null {
   if (typeof props !== 'object' || props === null) return null;
   const { app, version, hosts } = props as Record<string, unknown>;
@@ -1121,26 +1118,23 @@ function gatedCallerOf(props: unknown): GatedCaller | null {
  * gate is an entrypoint of this worker (`EgressGate`, `egress-gate-entry.ts`), so an admitted call is
  * handed here in process and never leaves the platform between the two.
  *
- * The gate's caller is narrower than a dispatch's. A dispatch names its tenant and scope, and whether
- * the scope is the install (`primary`), because the router set them. A call through the gate names
- * only the app, the version and its hosts, set at upload: the script serves every tenant of the app,
- * and a fork of a scope can be served by the same script as the install. So until no code the app
- * wrote runs in the script's isolate (broker RFC §6.4), this path refuses what it cannot judge,
- * before anything is sent:
+ * **Every call through the gate is refused here, and nothing is sent.** A dispatch names its tenant
+ * and scope, and whether the scope is the install (`primary`), because the router set them. A call
+ * through the gate names only the app, the version and its hosts, set at upload. The script serves
+ * every tenant of the app, and a fork of a scope can be served by the same script as the install. So
+ * the fence cannot tell an install's call from a copy's, and a copy causes no outbound effect, reads
+ * included (#2005, the egress row of `docs/architecture/preview-and-snapshots.md`). Until the call can
+ * show it comes from the install (broker RFC §6.4), this path answers every call as a copy's:
  *
- * - a credential reference, whatever `CREDENTIAL_INJECTION` says: injecting one needs a tenant and a
- *   scope the platform set, and the gate's tenant is a claim (`credential` verdict);
- * - a version that declares no outbound surface: the gate admits it, the fence does not;
- * - anything but `GET` and `HEAD`: whether the call comes from the install or a copy is unknown, so it
- *   may cause no effect (#2005);
- * - a host that is not https, not declared, or is the platform's own (the relay, the internal lines).
+ * - a credential reference, whatever `CREDENTIAL_INJECTION` says, as `credential`: injecting one needs
+ *   a tenant and a scope the platform set, and the gate's tenant is a claim;
+ * - anything else as `inert`, metered against the app and no tenant.
  *
- * What passes is sent like any allowed call (`passThrough`: no redirect followed), metered `allowed`
- * against the app and no tenant, as the owner's decision of 2026-12-08 bills a gate's calls.
+ * What the deployed gate gives today is its judgement (the deny list and the declared hosts) and its
+ * log line; a call it admits still ends here.
  */
 export async function fenceGatedCall(request: Request, props: unknown, env: Env): Promise<Response> {
-  const url = new URL(request.url);
-  const hostname = url.hostname;
+  const hostname = new URL(request.url).hostname;
   const caller = gatedCallerOf(props);
   if (caller === null) {
     console.warn(JSON.stringify({ event: 'egress.refused', verdict: 'refused', host: hostname, vertical: null, tenant: null, gate: true }));
@@ -1150,7 +1144,7 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env)
       { error: 'outbound refused', host: hostname, vertical: null },
     );
   }
-  const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: '', hosts: caller.hosts, primary: true } };
+  const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: '', hosts: caller.hosts, primary: false } };
   if (request.headers.has(CREDENTIAL_REF_HEADER)) {
     return credentialRefused(
       gated,
@@ -1158,26 +1152,13 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env)
       byCode('forbidden', 'a call through the egress gate names no tenant the platform set, so no credential is injected into it; a connector call is the way a credential reaches a request (D-91)'),
     );
   }
-  const refuse = (detail: string): Response => outboundRefused(gated, 'refused', hostname, caller.app, detail);
-  if (caller.hosts === null) {
-    return refuse('this version declares no outbound surface, so nothing leaves through the egress gate: declare package.json substrat.outbound and push (D-91)');
-  }
-  if (!GATED_METHODS.has(request.method.toUpperCase())) {
-    return refuse(`a call through the egress gate may only read (GET or HEAD) until the platform can tell an install from a copy there; '${request.method}' is refused (D-91, #2005)`);
-  }
-  if (
-    url.protocol !== 'https:' ||
-    isPeerCallHost(hostname) ||
-    isMcpLineHost(hostname) ||
-    isStoreCallHost(hostname) ||
-    isPublicReadLineHost(hostname) ||
-    isPlatformHost(hostname, publicReadDomains(env)) ||
-    !matchesOutboundHost(hostname, caller.hosts)
-  ) {
-    return refuse(`'${url.protocol}//${hostname}' is not a third-party https host this version declares, so it is not reached through the egress gate (D-91)`);
-  }
-  meter(gated, hostname, 'allowed');
-  return passThrough((r) => fetch(r), request, hostname, gated);
+  return outboundRefused(
+    gated,
+    'inert',
+    hostname,
+    caller.app,
+    'a call through the egress gate cannot yet show whether it comes from the install or from a preview or fork, and those cause no outbound effects, so nothing is sent (D-91, #2005)',
+  );
 }
 
 export default {

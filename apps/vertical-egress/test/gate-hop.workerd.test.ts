@@ -7,8 +7,8 @@ import { CREDENTIAL_REF_HEADER, credentialRefHeader } from '@substrat-run/contra
 /**
  * D-91 on workerd: an app's call through its egress gate binding, the gate being the egress worker's
  * own `EgressGate` and the fence the same worker. The gate judges by the props an upload set; what it
- * admits the fence judges again and sends; nothing it refuses leaves, and the tenant a call claims
- * never does.
+ * admits reaches the fence, which refuses it as a copy's (#2005), since the props cannot tell an install
+ * from a fork. Nothing leaves.
  */
 let mf: Miniflare;
 let sent: Request[] = [];
@@ -58,29 +58,23 @@ async function through(props: unknown, tries: { url: string; method?: string; he
   return (await res.json()) as { status: number; platform: string | null; code: string | null }[];
 }
 
-it('sends a read to a declared host, and the tenant it claims does not leave', async () => {
-  const out = await through(PROPS, [{ url: 'https://api.declared.example/v1', headers: { 'x-substrat-egress-tenant': 't-claimed' } }]);
-
-  expect(out).toEqual([{ status: 200, platform: null, code: null }]);
-  expect(sent.map((r) => r.url)).toEqual(['https://api.declared.example/v1']);
-  expect(sent[0]!.headers.get('x-substrat-egress-tenant')).toBeNull();
-});
-
-it('refuses at the gate or the fence, and sends nothing: an undeclared host, the platform, a write, a credential, no props', async () => {
+it('refuses at the gate what it judges, and at the fence what it admits, and sends nothing', async () => {
   const ref = credentialRefHeader({ provider: 'acme.crm', field: 'apiKey' });
   const refused = await through(PROPS, [
     { url: 'https://elsewhere.example/' },
     { url: 'https://console.substrat.net/internal' },
+    { url: 'https://api.declared.example/v1', headers: { 'x-substrat-egress-tenant': 't-claimed' } },
     { url: 'https://api.declared.example/v1', method: 'POST' },
     { url: 'https://api.declared.example/v1', headers: { [CREDENTIAL_REF_HEADER]: ref } },
   ]);
   const unnamed = await through(undefined, [{ url: 'https://api.declared.example/v1' }]);
 
-  expect(refused.map((r) => [r.status, r.code])).toEqual([
-    [403, 'undeclared'],
-    [403, 'platform-denied'],
-    [403, 'forbidden'],
-    [403, 'forbidden'],
+  expect(refused.map((r) => [r.status, r.platform, r.code])).toEqual([
+    [403, null, 'undeclared'],
+    [403, null, 'platform-denied'],
+    [403, 'refused', 'forbidden'],
+    [403, 'refused', 'forbidden'],
+    [403, 'refused', 'forbidden'],
   ]);
   expect(unnamed.map((r) => [r.status, r.code])).toEqual([[403, 'no-caller']]);
   expect(sent).toEqual([]);
