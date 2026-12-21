@@ -168,6 +168,15 @@
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
+		// D-81 (#3640, owner decision 2026-12-21): a request that would carry one of these connectors' credentials to a
+		// host its connector does not declare is refused before it is sent. A week of production logs showed no
+		// `credential-binding` line over about 16k calls. Bolagsverket stays out, as in TEST: enforcing it stops the hop
+		// comparison. Off again: remove the line, and the guard observes and logs.
+		"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics",
+		// D-81 (#3633, owner decision 2026-12-21): a version pushed before a push refused a connector secret that names
+		// no host is refused when it is served again. The apps that lacked a binding are re-pushed, deleted or not live.
+		// Off again: remove the line.
+		"UNBOUND_CREDENTIAL_SERVE": "refuse",
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
