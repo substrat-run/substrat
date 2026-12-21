@@ -177,6 +177,13 @@ export { jobStartContractSuite } from './job-start-suite.js';
 export { platformContractSuite } from './platform-contract-suite.js';
 export { PLATFORM_CONTRACT_MODULE_ID, platformContractMod } from './platform-contract-module.js';
 export { processContractSuite } from './process-suite.js';
+export {
+  PROCESS_MODULE_ID,
+  PROCESS_START_KEY,
+  PROCESS_WRITE_KEY,
+  QUEUED_PROCESS_PEER,
+  processMod,
+} from './process-module.js';
 export { JOB_START_KEY, JOB_START_MODULE_ID, jobStartMod } from './job-start-module.js';
 export { containerPassContractSuite } from './container-pass-suite.js';
 export { CONTAINER_PASS_MODULE_ID, containerPassMod } from './container-pass-module.js';

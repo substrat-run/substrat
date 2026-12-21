@@ -1,4 +1,4 @@
-import { defineOperations, z } from '@substrat-run/contracts';
+import { defineOperations, modelUsageLine, z } from '@substrat-run/contracts';
 import { guidatSkal, lage, sprak, startEntities } from './entities.js';
 
 // ============================================================================
@@ -47,6 +47,12 @@ export const skiss = z.object({
   roller: z.array(z.string().min(1).max(40)).max(8),
 });
 export type Skiss = z.infer<typeof skiss>;
+
+/**
+ * The platform's own record of the model call, as the model host made it. The operation that takes
+ * it passes it on to the platform in the same transaction as what the call produced.
+ */
+const anvandning = modelUsageLine.optional();
 
 /** The five parts, and the title. What an edit names. */
 export const utkastDel = z.enum(['titel', 'arbetssatt', 'roller', 'regler', 'kopplingar', 'nasta_ar']);
@@ -236,6 +242,7 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
       klar: z.boolean().default(false),
       /** The list price the model host put on the call, in USD. Required: an unpriced call is never counted as free. */
       kostnadUsd: z.string().regex(/^\d+(\.\d+)?$/),
+      usage: anvandning,
     }),
     output: z.object({
       dialog_id: z.string(),
@@ -256,7 +263,12 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
   'start/ga-over-till-guidat': {
     summary: 'Switch an AI dialog to guided mode and ask the next fixed question. Never back',
     permission: 'dialog:assistera',
-    input: z.object({ dialogId: z.string().min(1), skal: z.enum(['dygnstak', 'turer', 'modellfel']) }),
+    input: z.object({
+      dialogId: z.string().min(1),
+      skal: z.enum(['dygnstak', 'turer', 'modellfel']),
+      /** Only for a call that came back without a price: it is not counted toward the cap, but it was made. */
+      usage: anvandning,
+    }),
     output: z.object({
       dialog_id: z.string(),
       guidat_skal: guidatSkal,
@@ -280,6 +292,7 @@ export const startOperations = defineOperations(startEntities, START_PERMISSIONS
       dialogId: z.string().min(1),
       /** The list price the model host put on the call, in USD. Required, as for `start/assistent-svar`. */
       kostnadUsd: z.string().regex(/^\d+(\.\d+)?$/),
+      usage: anvandning,
     }),
     output: z.object({ dialog_id: z.string(), kostnad_usd: z.string() }),
     emits: {
