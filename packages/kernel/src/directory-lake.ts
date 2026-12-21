@@ -103,6 +103,22 @@ export const DIRECTORY_LAKE_DATASETS = {
     table: '_substrat_meter_days', key: ['day', 'tenant_id'], at: 'day', tenant: 'tenant_id', scope: null,
     kind: 'status', actor: null, updates: true, notShipped: [],
   },
+  // The storage gauge's day samples (#1524, #2212, #2501), upserted when a day is read again. Shipped
+  // so a tenant's alarm may prune its own past retention only once the lake holds them (owner decision
+  // 2026-12-21, `pruneTenantScopeStorageRows`). No history reader reads them from the lake, so the
+  // window prune refuses them (`DIRECTORY_LAKE_HISTORY_READ`).
+  scope_storage: {
+    table: '_substrat_scope_storage', key: ['scope_id', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: null, actor: null, updates: true, notShipped: [],
+  },
+  scope_store_storage: {
+    table: '_substrat_scope_store_storage', key: ['scope_id', 'binding', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: 'binding', actor: null, updates: true, notShipped: [],
+  },
+  scope_attachment_storage: {
+    table: '_substrat_scope_attachment_storage', key: ['scope_id', 'day'], at: 'day', tenant: 'tenant_id', scope: 'scope_id',
+    kind: null, actor: null, updates: true, notShipped: [],
+  },
 } as const satisfies Record<string, DirectoryLakeDatasetSpec>;
 
 export type DirectoryLakeDataset = keyof typeof DIRECTORY_LAKE_DATASETS;

@@ -125,6 +125,7 @@ import {
   StorageReadUnsupported,
   takeScopeStorageReading,
   emptyOrphanAttachmentReport,
+  STORAGE_GAUGE_PRUNE_BATCH,
   visitOrphanAttachmentScope,
   type StorageGaugeOwner,
   type OrphanAttachmentOwner,
@@ -1700,6 +1701,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * keeps running. Unset (off) in production until the owner says yes; on in TEST.
    */
   METER_ON_WAKE?: string;
+  /**
+   * K-69 (owner decision 2026-12-21, step 6): `on` makes the same first alarm of the day, once its meter
+   * reading is committed, prune the tenant's storage samples past retention, only where the lake holds
+   * them (`pruneTenantScopeStorageRows`). Needs `METER_ON_WAKE`. The pass's prune stays as the net.
+   * Unset (off) in production until the owner says yes; on in TEST, where no lake stream is bound, so
+   * every such prune is refused there (`not-capturing`) and deletes nothing.
+   */
+  STORAGE_PRUNE_ON_WAKE?: string;
   /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
@@ -4761,6 +4770,17 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
       // so a retry after a lost answer writes nothing twice.
       if (!admin.recordWokenMeterDay) return 'done';
       await admin.recordWokenMeterDay(SWEEP_ACTOR, { tenantId: t, at: now });
+      // Step 6: after the reading has committed, the tenant's storage samples past retention, where the
+      // lake holds them. A failure here is logged and never fails the reading, which stands; the next
+      // day's wake, and the pass's prune, try again.
+      if (env.STORAGE_PRUNE_ON_WAKE === 'on' && admin.pruneTenantScopeStorage) {
+        try {
+          const pruned = await admin.pruneTenantScopeStorage(SWEEP_ACTOR, { tenantId: t, at: now, limit: STORAGE_GAUGE_PRUNE_BATCH });
+          console.log(JSON.stringify({ event: 'tenant-storage-prune', tenantId: t, ...pruned }));
+        } catch (err) {
+          console.error('tenant storage prune failed; the pass prunes as before', { tenantId: t, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
       return 'done';
     }
     if (row.kind === 'hostname') {

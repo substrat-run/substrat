@@ -526,6 +526,10 @@
 				// UTC day, beside the pass's snapshot, which keeps running; GET /meters/days/compare reads the two. Production
 				// leaves it unset (off) until the owner says yes.
 				"METER_ON_WAKE": "on", // differs
+				// Step 6 of the same decision: once that reading has committed, the alarm prunes the tenant's storage samples
+				// past retention where the lake holds them. No lake stream is bound here, so every such prune is refused
+				// (`not-capturing`) and deletes nothing; the pass's prune is the net. Production leaves it unset (off).
+				"STORAGE_PRUNE_ON_WAKE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.

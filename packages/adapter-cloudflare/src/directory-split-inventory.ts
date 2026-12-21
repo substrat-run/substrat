@@ -117,6 +117,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
   row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69).'),
   row('pruneMeterDays', ROLLUPS, 'tenant'),
+  row('pruneTenantScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: one tenant’s storage samples past retention, from its alarm, after its reading of the day and once the lake holds them; pruneScopeStorage stays the net.'),
   row('recordWokenMeterDay', ROLLUPS, 'tenant', 'none', 'K-69 dual run: one tenant’s reading on its object’s first wake of a day, beside recordMeterDay’s, until the comparison retires the pass’s.'),
   row('recordOpsFailure', ROLLUPS, 'both', 'projection',
     'L, with a recent window in D and platform-level rows in G. A cut-over tenant’s row is written in its object first, and the staff row and the grouped issue follow here as its carried write. The second site keeps as the platform’s one a cut-over tenant’s object did not take.', 2),
