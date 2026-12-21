@@ -7,5 +7,5 @@
   ],
   "source": ".claude/skills/substrat/SKILL.md",
   "target": "packages/create-substrat/template/.substrat/playbook.md",
-  "sourceSha256": "cdb6462fdff346c80408d09e08ad1bb579a603c2aaf00471d5f0396d50c03196"
+  "sourceSha256": "f6425f71d3347ff4adeef815bafab6b3721a24d31f0f7f9f6e531419b2c1caff"
 }

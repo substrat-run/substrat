@@ -103,7 +103,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0 |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
-| `demos/*` | The demo verticals — `todo`, `ticket0`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
+| `demos/*` | The demo verticals — `todo`, `ticket0`, `manyfold`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
 | `apps/router` | The environment-wide router — hostname → (tenant, scope, surface), then dispatch | private |
 | `apps/control-plane` | The control plane, and the worker that serves the console | private |
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
@@ -121,6 +121,16 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 A PR adds a `.changeset/*.md` file for every **published** package it changes: `patch` for a
 fix, `minor` for a feature, one short line per package. The `fixed` group bumps together;
 a private package needs none. If `lint:changeset-bump` fails, fix the changeset in the PR.
+
+**Demos keep fixed versions.** `todo`, `ticket0`, `manyfold`, `notes`, `tock`, `start` and `auth-server`
+(and each one's `-app` package) are in `ignore` in `.changeset/config.json`: a kernel or engine release
+no longer gives them a follow-on patch through their workspace dependencies, so the Version PR carries no
+demo noise and no demo is redeployed only because a release happened. A demo's deploy workflow triggers on
+a push to `main` that touches its own directory (or `.github/workflows/**`, the root `package.json` or the
+lockfile), so **to deploy one, change something under `demos/<name>/`** — raising `version` in its
+`package.json` by hand is the usual way, and the Version PR no longer does it. A changeset may not name an
+ignored package together with a non-ignored one (changesets refuses the mix), and one naming only an ignored
+package changes nothing: leave a demo's version to the hand bump. A new demo is added to `ignore`.
 
 - `pnpm install` · `pnpm build` · `pnpm typecheck` · `pnpm test` (builds first) — the root
   scripts, not `pnpm -r …` directly, **in a local checkout**: they exclude
@@ -325,7 +335,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
 - `pnpm todo-demo dev` — run the Todo demo (issuer :8879 + API + web).
   Demo dev ports live in a private `887x`/`527x` block to stay clear of the Vite (5173) and
   Wrangler (8787) defaults; `PORT=… WEB_PORT=… ISSUER_PORT=…` overrides all three. That block
-  is full — `8872`–`8878` are taken (`8871` was the removed Callout demo's) and `8879` is the issuer — so `tock`
+  is full — `8872`–`8878` are taken or retired (`8871` was the removed Callout demo's, `8873` the removed shop demo's) and `8879` is the issuer — so `tock`
   sits just above it at `8880`/`5280`, and `notes` after it at `8881`, with the copy of Todo it is
   a plugin of on `8882` (`substrat serve --peer ../todo` serves both, each on its generated entry). Notes has
   no web app: its dev command runs Todo's own on `5278` against that copy,
@@ -338,7 +348,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   so the object form is the only spelling that keeps Host (#1388, `pnpm lint:vite-proxy`).
   **That block is for demos only.** A project `npm create substrat` hands out is not a demo
   and gets no claim on it: the template's API default is `8891` (#983 — it used to be
-  `8873`, shop's, so a scaffold would not boot beside the demo it was read from). Its
+  `8873`, the since-removed shop demo's, so a scaffold would not boot beside the demo it was read from). Its
   issuer default stays `8879` because that is `@substrat-run/dev-issuer`'s own default and
   the scaffold's `issuer` script passes no `--port` — the two numbers must agree.
 - **Every demo vertical has no dev auth branch.** Their `… dev` scripts
@@ -360,15 +370,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
   the vertical only maps the authenticated `sub` → a scope principal (owner-claim + invites
   in the per-tenant `IdentityDO`). `demos/auth-server` is the full Better Auth issuer for
   exercising real accounts, and is now the ONLY workspace member that runs Better Auth at
-  all. No vertical carries `ALLOW_DEV_HEADER` or an `x-principal` seam any more. Shop keeps
-  an **anonymous** browse principal, which is not a credential store: a storefront must
-  answer "what may someone who has not signed in see". Shop is the one OIDC-only demo
-  that also keeps an **anonymous** principal: a storefront must answer "what may someone who
-  has not signed in see", and a browse-only principal is not a credential store.
-- `pnpm --filter @substrat-run/demo-shop dev` — the shop demo runs **three** processes:
-  API :8873, storefront :5273, back-office :5274 (`ADMIN_PORT=…`). Customer-facing and
-  staff-facing surfaces are separate Vite apps against one API — the split is chrome and
-  audience, never a second source of truth. Four processes now, with the dev issuer first.
+  all. No vertical carries `ALLOW_DEV_HEADER` or an `x-principal` seam any more.
 - One vitest scenario per demo vertical: `pnpm --filter @substrat-run/demo-todo test`
 - `pnpm --filter @substrat-run/docs cf:deploy` — build + ship the docs site to
   [substrat.net](https://substrat.net) (Cloudflare Pages). Every **platform** workspace that

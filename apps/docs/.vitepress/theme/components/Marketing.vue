@@ -86,11 +86,6 @@ const demos = [
     uses: 'kernel only — no published module',
   },
   {
-    name: 'Kallkälla', domain: 'coffee shop', layer: 'engine', href: '/verticals/shop',
-    body: 'Two audiences, one source of truth — a customer storefront and a staff back-office as separate apps over one API. Invoicing reused far outside field service.',
-    uses: 'invoicing · own commerce module',
-  },
-  {
     name: 'ticket0', domain: 'support desk', layer: 'engine', href: '/verticals/ticket0',
     body: 'A public, unauthenticated surface — an embeddable widget held by a session token and an origin allowlist rather than a login. An AI assistant with a principal and a role.',
     uses: 'metering',
@@ -234,7 +229,7 @@ const stack = [
     key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
-      ['Handlebar', 'bike workshop'], ['Kallkälla', 'coffee shop'],
+      ['Handlebar', 'bike workshop'],
       ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
     ],
   },
@@ -930,7 +925,7 @@ h2 {
   background: var(--layer-vertical);
 }
 
-/* Seven demos */
+/* Six demos */
 .grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

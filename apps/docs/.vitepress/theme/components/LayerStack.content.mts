@@ -31,7 +31,6 @@ export const verticals: Layer = {
   owner: 'own vocabulary · screens · pricing · roles',
   chips: [
     ['Handlebar', 'bike workshop'],
-    ['Kallkälla', 'coffee shop'],
     ['Manyfold', 'headless CMS'],
   ],
 };

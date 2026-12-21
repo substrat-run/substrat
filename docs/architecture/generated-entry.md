@@ -28,10 +28,7 @@ own invite flow), and serves the routes its hand-written entry served, in the sa
 three demos that ran a node server with no worker entry at all follow (#3378). `demos/handlebar`
 declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/tock` declares
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
-store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
-service account (`services`) for a visitor who has not signed in, a `/api/me` of its own
-(`src/door.ts`), and open sign-up (`signUp`): a stranger who signs in becomes a shopper with a
-customer record of their own. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
+store instead of on disk. `demos/notes`, a plugin that takes its people from Todo, declares `people` and its
 item-note routes (`src/entry-routes.ts`), and Todo, its master, keeps refresh tokens and calls it as
 the signed-in person (below). The scaffold template runs on one too (below). No app in this repository writes its own entry
 now.
@@ -387,13 +384,13 @@ The scope's attachments land in a local bucket, bound under the name the host re
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
 Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`,
-`demos/ticket0`, `demos/handlebar`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
+`demos/ticket0`, `demos/handlebar`, `demos/tock` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
 seats one scope, so a local run holds what one scope holds: Manyfold's café alone,
 ticket0's own desk without Kestrel, its inbox
 filled by the widget rather than seeded, since the seed acts as service accounts a world does not
-hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
-the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
+hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's. The node
+seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
 suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port, the
 Notes pair's among them.
 
@@ -483,7 +480,7 @@ the first version of the renderer emits it. The rest are follow-ups.
 | Answer any other `/internal/*` with 501, never a 200 fallback | meridian, ticket0 | yes |
 | Unknown `/api/*` as a problem document | manyfold, meridian, the template (until #3524) | yes |
 | The SPA as native assets with `runWorkerFirst` (#340) | meridian, ticket0, manyfold, todo | not needed: native assets need nothing from the entry. Manyfold inlined its app into the worker until it moved (#3524); nothing inlines one now |
-| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json`, the shop's whole route table (#3378) |
+| Routes of the app's own outside its operations (manyfold's `/api/sites`, ticket0's widget, inbound mail, sign-up pages, replies) | manyfold, meridian, ticket0 | yes, with `routes` (todo's list export, manyfold's sites and `/api/op/*`, meridian's `/api/invoke`, `/api/op/*` and docs page); ticket0's widget, sign-up pages, inbound mail, reply sweep, knowledge-base refresh and root `/openapi.json` (#3524); handlebar's repair timeline and protocols, tock's upload, profile, count-all and root `/openapi.json` (#3378) |
 | Service principals minted at provision and kept in the identity directory | ticket0, the shop (its anonymous visitor) | yes, with `services` (#3524): minted by the door's provision hook, told to the host, acted as with `door.service` |
 | A connector the app declares (`declareScriveConnector`), model host and attribution, mail transport | meridian, ticket0 | a declaration on the host, with `host` (#3524); ticket0's model host, attribution and mail transport are its routes module's, over its own bindings and `door.settings` |
 | A person given a declared bootstrap shape when a record links them (meridian's employee, `EMPLOYEE_SELF`) | meridian | with `routes`: `grantDeclaredShape` |
