@@ -1169,6 +1169,8 @@ export const billingAllowanceOut = z.object({
   }),
   // D-88's serving ceiling (#3186): present while the plane runs it and it applies to this team.
   servingCeiling: z.object({ ceilingUsd: z.string(), heldUntil: z.string().nullable() }).optional(),
+  // D-88's pause of a cardless team's background work at its allowance: present while the plane runs it.
+  backgroundPause: z.object({ pausedUntil: z.string().nullable() }).optional(),
 });
 export const billingCardOut = z.object({ hasCard: z.boolean() });
 /** A path on this dashboard to come back to (`/acme-x1y2z3/billing`): never another origin. */
