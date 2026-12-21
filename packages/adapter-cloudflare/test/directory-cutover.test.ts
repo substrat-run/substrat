@@ -2749,7 +2749,9 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
     expect(await actionsOf(directory, t, 'setServingHold')).toEqual([[{ until: null }, { until: HELD, tenants: 2 }]]);
     // D-88's background pause, the hold's write on its own column.
     for (let i = 0; i < 2; i++) {
-      expect(await directory.setBackgroundPause(other, HELD, entry(other, 'setBackgroundPause') as never)).toEqual({ payer: t, tenants: [t, other].sort() });
+      // Only the first changes a tenant's pause, and only a change moves its lifecycle revision.
+      expect(await directory.setBackgroundPause(other, HELD, entry(other, 'setBackgroundPause') as never))
+        .toEqual({ payer: t, tenants: [t, other].sort(), changed: i === 0 ? [t, other].sort() : [] });
     }
     await same({ background_paused_until: HELD });
     expect(await rowIn(directory, other)).toMatchObject({ background_paused_until: HELD });

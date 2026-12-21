@@ -192,7 +192,9 @@ export type LifecycleOp =
   | { kind: 'receipt'; receipt: LifecycleReceiptRecord }
   | { kind: 'failure'; failure: LifecycleFailureRecord }
   /** The tenant's status, judged by the directory in the same exclusive step and counted here; `row`: written here too, else there. */
-  | { kind: 'tenantStatus'; status: TenantStatus; deletingAt: string | null; row?: boolean; audit: LifecycleAdminEntry | null };
+  | { kind: 'tenantStatus'; status: TenantStatus; deletingAt: string | null; row?: boolean; audit: LifecycleAdminEntry | null }
+  /** D-88: the tenant's background pause is about to change, counted as a status change is, so its scopes are delivered it. */
+  | { kind: 'tenantRevision' };
 
 export type LifecycleOpResult = { lifecycle: LifecycleFailureCount | null };
 
@@ -218,6 +220,9 @@ export function runLifecycleOp(store: LifecycleOpStore, tenantId: string, op: Li
       if (op.row) writeTenantStatusIn(store, tenantId, op.status, op.deletingAt);
       else store.carry({ kind: 'tenantStatusSet', tenantId, status: op.status, deletingAt: op.deletingAt });
       if (op.audit) store.admin(op.audit);
+      return { lifecycle: null };
+    case 'tenantRevision':
+      bumpLifecycleRevisionIn(store, `tenant:${tenantId}`);
       return { lifecycle: null };
     default:
       throw new Error(`unknown lifecycle op ${(op as { kind: string }).kind}`);

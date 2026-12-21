@@ -732,6 +732,7 @@ import {
   type RelayScopeDoors,
   INERT_SCOPE_REASON,
   lifecycleReceipt,
+  backgroundPauseRefusal,
   lifecycleRefusal,
   scopeNotHeldRefusal,
   isPrimaryScope,
@@ -994,7 +995,7 @@ export interface ControlPlaneStub {
   claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
-  setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[]; changed?: string[] }>;
   backgroundPauseOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
@@ -3088,6 +3089,17 @@ export interface SystemSwitchDelegation {
 export interface LifecycleDelegation {
   deliver(args: { tenantId: TenantId; scopeId: ScopeId; lifecycle: ScopeLifecycle }): Promise<LifecycleDelivery>;
 }
+
+/**
+ * D-88: the `assertLive` doors no request asked for, which a scope's background pause holds: the
+ * retry driver, the job runner (container passes launch there), a run's start, a routed connector
+ * delivery and a schedule's fire. A pass already running in a container finishes.
+ */
+const BACKGROUND_DOORS: ReadonlySet<string> = new Set(['drainDue', 'runDueJobs', 'startJobRun', 'dispatchConnector', 'runDueSchedules']);
+
+/** Whether a delivered lifecycle holds a scope's background work: held (#1713), or paused now (D-88). */
+const heldForBackground = (lifecycle: StoredScopeLifecycle | null): boolean =>
+  lifecycleRefusal(lifecycle) !== null || backgroundPauseRefusal(lifecycle, new Date()) !== null;
 
 /**
  * How far ahead of the clock a held lifecycle epoch may be and still be learned past (#1713). An
@@ -8833,7 +8845,7 @@ export class CloudflareScopeHost implements ScopeHost {
     if (!this.moduleIds.has(moduleId)) return report;
     if (!this.cpLess) {
       if (await this.cp.scopeAccessRefusal(tenantId, scopeId)) return report;
-    } else if (lifecycleRefusal(await this.validateScopeAccess(tenantId, scopeId, 'checkFreshness')) !== null) {
+    } else if (heldForBackground(await this.validateScopeAccess(tenantId, scopeId, 'checkFreshness'))) {
       // #2016: the pair is held to the scope's own record first, so a sweep roster entry whose
       // tenant disagrees with the scope is refused before the probe reads or writes anything.
       // #1713: a held scope emits nothing, so judging it stale would only raise a false alarm.
@@ -8891,7 +8903,7 @@ export class CloudflareScopeHost implements ScopeHost {
     // tenant disagrees is refused before a grant, a cadence row or a run is read or written.
     if (!this.cpLess) {
       if (await this.cp.scopeAccessRefusal(tenantId, scopeId)) return report;
-    } else if (lifecycleRefusal(await this.validateScopeAccess(tenantId, scopeId, 'runDueSchedules')) !== null) {
+    } else if (heldForBackground(await this.validateScopeAccess(tenantId, scopeId, 'runDueSchedules'))) {
       // #1713: the lifecycle the platform delivered holds the scope. Every schedule is
       // `skipped` and no cadence row moves, as under the kill switch, so a schedule that
       // came due meanwhile fires once on the first pass after the scope is live again.
@@ -12013,6 +12025,10 @@ export class CloudflareScopeHost implements ScopeHost {
         // D-88: as setServingHold, on the pause's column.
         const paused = await this.directory('setBackgroundPause', tenantId, until,
           this.adminEntry(actor, 'setBackgroundPause', { tenantId }, null, { until }));
+        // The scopes of a CP-less app hold the pause in their own storage, as they hold the lifecycle
+        // (#1713): each changed tenant's scopes are delivered it now, and the heal sweep delivers any
+        // this misses, since the write moved the tenant's revision. Never throws, as a transition's push.
+        for (const changed of paused.changed ?? paused.tenants) await this.deliverLifecycles(actor, { tenantId: changed as TenantId });
         return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
       },
       backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
@@ -14251,8 +14267,16 @@ export class CloudflareScopeHost implements ScopeHost {
    * grants) keep `validateScopeAccess` alone: an operator still reads a suspended scope.
    */
   private async assertLive(tenantId: TenantId, scopeId: ScopeId, door: string, held?: ScopeLinkHeld): Promise<void> {
-    const refusal = lifecycleRefusal(await this.validateScopeAccess(tenantId, scopeId, door, held), { tenantId, scopeId });
+    const lifecycle = await this.validateScopeAccess(tenantId, scopeId, door, held);
+    const refusal = lifecycleRefusal(lifecycle, { tenantId, scopeId });
     if (refusal) throw substratError('conflict', refusal, { reason: SCOPE_GATE_REASONS.notActive });
+    // D-88: a paused scope's background doors are held as a suspended scope's are, so the work is
+    // left due and the next pass after the pause runs it. A request's doors stay open: the scope
+    // answers reads, and refuses a write itself (`allowancePauseWriteRefusal`).
+    if (BACKGROUND_DOORS.has(door)) {
+      const paused = backgroundPauseRefusal(lifecycle, new Date(), { tenantId, scopeId });
+      if (paused) throw substratError('conflict', paused, { reason: SCOPE_GATE_REASONS.notActive });
+    }
   }
 
   /**
@@ -14528,6 +14552,8 @@ export class CloudflareScopeHost implements ScopeHost {
       tenant: t.tenant_status,
       at: new Date().toISOString(),
       revision: { epoch: t.epoch, scope: t.scope_rev, tenant: t.tenant_rev },
+      // D-88: the tenant's pause rides its lifecycle; a lapsed one is sent too, and the scope judges it.
+      ...(t.paused_until ? { pausedUntil: t.paused_until } : {}),
     });
     return parsed.success ? parsed.data : null;
   }
@@ -14584,7 +14610,7 @@ export class CloudflareScopeHost implements ScopeHost {
    * points ask the directory themselves.
    */
   async lifecycleHeld(scopeId: ScopeId): Promise<boolean> {
-    return this.cpLess && lifecycleRefusal(await this.scopeStub(scopeId).lifecycle()) !== null;
+    return this.cpLess && heldForBackground(await this.scopeStub(scopeId).lifecycle());
   }
 
   /**

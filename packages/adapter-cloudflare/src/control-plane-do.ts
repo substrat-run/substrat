@@ -773,6 +773,8 @@ interface TupleRow {
 export interface ServingHoldSet {
   payer: string;
   tenants: string[];
+  /** D-88: the tenants whose background pause this write changed (`setBackgroundPause` only). */
+  changed?: string[];
 }
 
 export type ServingCheckClaim = { payer: string } & ServingCheck;
@@ -1399,6 +1401,8 @@ export interface LifecycleTargetRow {
   tenant_recorded: number | null;
   /** #2016: when the scope was last asked for that record, or null when never. */
   asked_at: string | null;
+  /** D-88: the tenant's background pause (`setBackgroundPause`), or null; absent from a directory before it. */
+  paused_until?: string | null;
 }
 
 /**
@@ -4828,12 +4832,19 @@ export class ControlPlaneDO extends DurableObject {
     const tenants = (this.sql.exec(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`, payer).toArray() as { tenant_id: string }[])
       .map((r) => r.tenant_id);
     const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.pausedUntilHere(payer) }, after: { until, tenants: tenants.length } };
-    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setBackgroundPauseApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
-    this.writeAndAudit(
-      () => this.sql.exec(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`, until, payer, until).rowsWritten > 0,
-      entry(),
-    );
-    return { payer, tenants };
+    // A change of a tenant's pause is a change of its lifecycle revision, so its scopes are delivered
+    // the pause as a status change is (#1713). Counted before the write: a count with no change after it
+    // only delivers the same state again, where a change with no count would never reach the scopes.
+    const changed = tenants.filter((t) => this.pausedUntilHere(t) !== until);
+    if (tenants.some((t) => this.tenantRowCutOver(t)) || changed.some((t) => this.lifecycleCutOver(t))) {
+      return this.setBackgroundPauseApart(payer, tenants, until, entry).then((due) => ({ payer, tenants, changed: due }));
+    }
+    if (changed.length === 0) return { payer, tenants, changed };
+    this.writeAndAudit(() => {
+      for (const t of changed) bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      return this.sql.exec(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`, until, payer, until).rowsWritten > 0;
+    }, entry());
+    return { payer, tenants, changed };
   }
 
   private pausedUntilHere(tenantId: string): string | null {
@@ -4841,19 +4852,25 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** `setServingHoldApart`, for the pause. */
-  private async setBackgroundPauseApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+  private async setBackgroundPauseApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<string[]> {
     for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
     const due = tenants.filter((t) => this.pausedUntilHere(t) !== until);
-    if (due.length === 0) return;
+    if (due.length === 0) return due;
     const audit = entry();
     for (const t of [payer, ...due.filter((d) => d !== payer)]) {
       const row = t === payer ? audit : undefined;
+      // Counted first, where the tenant's lifecycle rows are written (see `setBackgroundPause`).
+      if (due.includes(t)) {
+        if (this.lifecycleCutOver(t)) await this.lifecycleFirst(t, { kind: 'tenantRevision' });
+        else bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      }
       if (this.tenantRowCutOver(t)) {
         await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'pause', until, audit: cutoverEntryOf(row) }));
       } else {
         this.writeAndAudit(() => (writeBackgroundPauseIn({ sql: this.sql }, t, until), true), row);
       }
     }
+    return due;
   }
 
   /** The background pause on a tenant's own row (`setBackgroundPause`), or null. */
@@ -10298,7 +10315,7 @@ export class ControlPlaneDO extends DurableObject {
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
                 ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
-                r.tenant_recorded, a.asked_at
+                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

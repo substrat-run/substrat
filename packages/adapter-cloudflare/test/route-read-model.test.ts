@@ -261,7 +261,7 @@ describe('#3395: the routing read model', () => {
     await runInDurableObject(stub(), async (instance, state) => {
       const dir = instance as unknown as Directory & {
         setServingHold(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
-        setBackgroundPause(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[] };
+        setBackgroundPause(tenantId: string, until: string | null, audit?: unknown): { payer: string; tenants: string[]; changed?: string[] };
         createTenant(id: string, slug: string, name: string, createdAt: string, provisionedByTenant?: string | null): unknown;
       };
       const sql = state.storage.sql;
@@ -289,7 +289,16 @@ describe('#3395: the routing read model', () => {
       expect(audited(), 'a repeat audits nothing').toHaveLength(1);
 
       // The allowance's background pause rides the same rows.
-      expect(dir.setBackgroundPause(managed.tenant, HELD, { ...audit(HELD), action: 'setBackgroundPause' }).tenants).toHaveLength(2);
+      // A change of a tenant's pause moves its lifecycle revision, so its scopes are delivered it (#1713); a repeat moves nothing.
+      const revs = () => sql.exec(`SELECT subject, revision FROM lifecycle_revisions WHERE subject IN (?, ?) ORDER BY subject`,
+        `tenant:${root.tenant}`, `tenant:${managed.tenant}`).toArray().map((r) => Number(r['revision']));
+      const before = revs();
+      const pause = () => dir.setBackgroundPause(managed.tenant, HELD, { ...audit(HELD), action: 'setBackgroundPause' });
+      expect(pause()).toMatchObject({ tenants: [root.tenant, managed.tenant].sort(), changed: [root.tenant, managed.tenant].sort() });
+      const after = revs();
+      expect(after).toEqual([1, 1].map((n, i) => (before[i] ?? 0) + n));
+      expect(pause().changed).toEqual([]);
+      expect(revs()).toEqual(after);
 
       const later = ulid();
       dir.createTenant(later, `t-${later.toLowerCase()}`, 'Later', AT, managed.tenant);
