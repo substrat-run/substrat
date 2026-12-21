@@ -2604,9 +2604,15 @@ importers:
 
   packages/contracts:
     devDependencies:
+      '@babel/parser':
+        specifier: ^7.29.18
+        version: 7.29.18
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.7
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
