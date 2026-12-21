@@ -1723,7 +1723,7 @@ export interface ControlPlaneStub {
   directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number, options?: DirectoryLakeCensusReadOptions): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   advanceDirectoryLakeArchiveBackfill(page: DirectoryLakeArchivePage, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
-  pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[] }, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
+  pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[]; cursor?: number }, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
   /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
   readSecretBoxCanary(): Promise<{ keyId: string; ciphertext: string } | undefined>;
@@ -13774,7 +13774,9 @@ export class CloudflareScopeHost implements ScopeHost {
       // the code before it would ignore an extra argument and prune the admin log by the cut alone, but
       // refuses a data set that is not a name, and then deletes nothing.
       pruneDirectoryLakeWindow: async (actor, dataset, before, limit, options) =>
-        this.directory('pruneDirectoryLakeWindow', options?.verified ? { dataset, verified: [...options.verified] } : dataset,
+        this.directory('pruneDirectoryLakeWindow', options?.verified
+          ? { dataset, verified: [...options.verified], ...(options.cursor !== undefined ? { cursor: options.cursor } : {}) }
+          : dataset,
           before, assertRowLimit('limit', limit),
           this.adminEntry(actor, 'pruneDirectoryLake', { tenantId: null }, null, null)),
       auditLog: async (actor, filter?: AuditLogFilter): Promise<AdminLogEntry[]> => {

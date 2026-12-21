@@ -6103,14 +6103,15 @@ export interface HostAdmin {
    * provably holds them (`pruneDirectoryLakeWindow`). One `pruneDirectoryLake` admin row, in the same
    * transaction, when anything was deleted. Called by the pass only for data sets its switch lists.
    * The admin log deletes only the rows `options.verified` names, and nothing without it
-   * (`not-verified`): rowids whose sealed archive the caller has just opened and matched.
+   * (`not-verified`): rowids whose sealed archive the caller has just opened and matched. `cursor`:
+   * where the next pass's verified walk resumes, written in the same transaction.
    */
   pruneDirectoryLakeWindow?(
     actor: PlatformActorId,
     dataset: DirectoryLakeDataset,
     before: string,
     limit: number,
-    options?: { verified?: readonly number[] },
+    options?: { verified?: readonly number[]; cursor?: number },
   ): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
 }
 

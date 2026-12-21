@@ -144,7 +144,29 @@ export const DIRECTORY_LAKE_DDL = `
     backfill_after INTEGER NOT NULL DEFAULT 0,
     backfilled_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS _substrat_directory_prune_cursor (
+    dataset TEXT PRIMARY KEY,
+    after INTEGER NOT NULL DEFAULT 0
+  );
 `;
+
+/**
+ * Where the admin log's verified prune resumes (K-70): the rowid its last page ended at, or 0 once a walk
+ * reached the end. Without it every pass would start at the oldest row, and rows that can never be proven
+ * (a reaped tenant's, whose key is shredded) would take every pass's budget before a provable row is read.
+ */
+function readPruneCursor(sql: RedactionSql, dataset: DirectoryLakeDataset): number {
+  const [row] = sql(`SELECT after FROM _substrat_directory_prune_cursor WHERE dataset = ?`, [dataset]) as { after: number }[];
+  return row?.after ?? 0;
+}
+
+function writePruneCursor(sql: RedactionSql, dataset: DirectoryLakeDataset, after: number): void {
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: a prune cursor is a rowid, got ${after}`);
+  sql(
+    `INSERT INTO _substrat_directory_prune_cursor (dataset, after) VALUES (?, ?) ON CONFLICT (dataset) DO UPDATE SET after = excluded.after`,
+    [dataset, after],
+  );
+}
 
 /** One outbox row, or one backfilled source row in the same shape (`seq` null: it never queued). */
 export interface DirectoryLakeRow {
@@ -706,6 +728,8 @@ export interface DirectoryLakeCensusPage {
   next: number | null;
   /** Whether the walk reached the end of the rows older than the cut with this page. */
   done: boolean;
+  /** With `{ resume: true }`: the rowid the page started after, read from the prune's cursor. ABSENT otherwise. */
+  from?: number;
 }
 
 /** One row of a census page. */
@@ -730,6 +754,11 @@ export interface DirectoryLakeCensusReadOptions {
    * opened and compared with it (`verifyAdminArchive`). Refused for every other data set.
    */
   whole?: boolean;
+  /**
+   * K-70: start where the admin log's verified prune left off (`_substrat_directory_prune_cursor`) instead
+   * of at `after`, and from the first row again when nothing is left after it. Admin log only.
+   */
+  resume?: boolean;
 }
 
 export function readDirectoryLakeCensus(
@@ -744,16 +773,22 @@ export function readDirectoryLakeCensus(
   if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: after must be a whole number, got ${after}`);
   const verdict = directoryLakePruneVerdict(sql, dataset, before);
   const whole = options.whole === true;
-  if (whole && dataset !== DIRECTORY_LAKE_ARCHIVED) throw new Error(`directory lake: only ${DIRECTORY_LAKE_ARCHIVED} has a whole archive, not ${dataset}`);
+  const resume = options.resume === true;
+  if ((whole || resume) && dataset !== DIRECTORY_LAKE_ARCHIVED) throw new Error(`directory lake: only ${DIRECTORY_LAKE_ARCHIVED} has a whole archive, not ${dataset}`);
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
   const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
-  const rows = sql(
+  const read = (from: number) => sql(
     `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at${whole ? `, ${e.tenant} AS tenant_id, ${e.row} AS row` : ''}
        FROM ${quoteIdent(spec.table)} t
       WHERE ${e.at} < ? AND t.rowid > ? ORDER BY t.rowid LIMIT ?`,
-    [verdict.cut, after, limit],
+    [verdict.cut, from, limit],
   ) as { rid: number; row_key: string; at: string; tenant_id?: string | null; row?: string }[];
+  let from = resume ? readPruneCursor(sql, dataset) : after;
+  let rows = read(from);
+  // Nothing left after the cursor: the walk wraps to the first row.
+  if (resume && rows.length === 0 && from > 0) rows = read((from = 0));
   return {
+    ...(resume ? { from } : {}),
     dataset,
     verdict,
     rows: rows.map((r) => ({
@@ -790,14 +825,15 @@ export function readDirectoryLakeCensus(
  * row. So the admin log deletes only the rows named in `verified`: rowids whose sealed copy the caller
  * has just read from the lake, opened with the owner's key and found equal to the directory's own row
  * (`verifyAdminArchive`). Without the list it deletes nothing (`not-verified`). A rowid in the list
- * that is not older than the cut is kept.
+ * that is not older than the cut is kept. `cursor` records where the next pass's walk resumes
+ * (`readDirectoryLakeCensus`'s `resume`): the page's last rowid, or 0 when the page ended the walk.
  */
 export function pruneDirectoryLakeWindow(
   sql: RedactionSql,
   dataset: DirectoryLakeDataset,
   before: string,
   limit: number,
-  options: { verified?: readonly number[] } = {},
+  options: { verified?: readonly number[]; cursor?: number } = {},
 ): { pruned: number; refused: DirectoryLakePruneRefusal | null } {
   assertRowLimit('limit', limit);
   const verdict = directoryLakePruneVerdict(sql, dataset, before);
@@ -807,6 +843,8 @@ export function pruneDirectoryLakeWindow(
   if (dataset === DIRECTORY_LAKE_ARCHIVED) {
     const verified = options.verified;
     if (verified === undefined) return { pruned: 0, refused: 'not-verified' };
+    // Where the next pass resumes, moved in the same transaction as the rows this page proved.
+    if (options.cursor !== undefined) writePruneCursor(sql, dataset, options.cursor);
     if (verified.some((n) => !Number.isSafeInteger(n) || n < 1)) throw new Error('directory lake: a verified row is a rowid');
     if (verified.length === 0) return { pruned: 0, refused: null };
     const where = `${quoteIdent(at)} < ? AND rowid IN (SELECT value FROM json_each(?))`;
@@ -1008,8 +1046,9 @@ export async function sweepDirectoryLake(
 /**
  * The admin log's prune, page by page: read the rows older than the cut whole, prove each archived in the
  * lake (`verifyAdminArchive`), and delete only those (`pruneDirectoryLakeWindow`'s `verified`). A row that
- * does not prove out is kept and counted, and the walk goes past it, so one unprovable row holds back
- * itself and nothing else.
+ * does not prove out is kept and counted, and the walk goes past it. The walk resumes on the next pass
+ * where this one stopped (the prune's cursor) and wraps to the first row at the end, so rows that never
+ * prove out cost each walk one reading, and a provable row after them is reached within a walk.
  */
 async function pruneVerifiedAdminRows(
   admin: HostAdmin,
@@ -1027,7 +1066,9 @@ async function pruneVerifiedAdminRows(
   let refused: DirectoryLakePruneRefusal | null = null;
   let after = 0;
   for (let i = 0; i < pages; i++) {
-    const page = await admin.directoryLakeCensus(actor, DIRECTORY_LAKE_ARCHIVED, before, after, limit, { whole: true });
+    // The first page resumes where the last pass left off, so rows that never prove out are read once a
+    // walk, not first on every pass.
+    const page = await admin.directoryLakeCensus(actor, DIRECTORY_LAKE_ARCHIVED, before, after, limit, { whole: true, ...(i === 0 ? { resume: true } : {}) });
     if (page.verdict.refused !== null) {
       refused = page.verdict.refused;
       break;
@@ -1038,16 +1079,15 @@ async function pruneVerifiedAdminRows(
     const v = await verifyAdminArchive(page.rows, held, (items) => admin.openAdminArchive!(actor, items));
     tally.verified += v.verified.length;
     for (const u of v.unverified) tally.unverified[u.reason] = (tally.unverified[u.reason] ?? 0) + 1;
-    if (v.verified.length > 0) {
-      const r = await admin.pruneDirectoryLakeWindow(actor, DIRECTORY_LAKE_ARCHIVED, before, limit, { verified: v.verified });
-      total += r.pruned;
-      if (r.refused !== null) {
-        refused = r.refused;
-        break;
-      }
+    const ended = page.done || page.next === null;
+    const r = await admin.pruneDirectoryLakeWindow(actor, DIRECTORY_LAKE_ARCHIVED, before, limit, { verified: v.verified, cursor: ended ? 0 : page.next! });
+    total += r.pruned;
+    if (r.refused !== null) {
+      refused = r.refused;
+      break;
     }
-    if (page.done || page.next === null) break;
-    after = page.next;
+    if (ended) break;
+    after = page.next!;
   }
   return total === 0 && refused !== null ? refused : total;
 }

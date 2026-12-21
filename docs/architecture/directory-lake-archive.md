@@ -192,7 +192,10 @@ same window, because the worker hands the pass and the API the same windows.
 the pass proves each row first, the way the census does above, and the kernel deletes only the rowids it
 was handed as proven (`pruneDirectoryLakeWindow`'s `verified`; without the list it refuses
 `not-verified`). Each page is at most 200 rows, one lake query, and a row that does not prove out is kept
-and counted in the pass's report (`archiveVerify`) without holding back the rows after it. The pass reads
+and counted in the pass's report (`archiveVerify`) without holding back the rows after it. Each pass
+resumes where the last one stopped (`_substrat_directory_prune_cursor`, moved in the same transaction as
+the page's prune) and wraps to the first row when the walk reaches the end, so rows that can never prove
+out (a reaped tenant's, whose key is shredded) cost a reading once a walk rather than every pass's budget. The pass reads
 the lake through the control plane's query engine, so a control plane without one prunes no admin row.
 
 What a read of a pruned admin row returns is its **projection**: `before` and `after` without the

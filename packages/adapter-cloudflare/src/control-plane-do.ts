@@ -9689,15 +9689,16 @@ export class ControlPlaneDO extends DurableObject {
 
   /** The admin log's verified rows come inside `target`: see the host's `pruneDirectoryLakeWindow`. */
   pruneDirectoryLakeWindow(
-    target: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[] },
+    target: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[]; cursor?: number },
     before: string,
     limit: number,
     audit: AdminEntryInput,
   ): { pruned: number; refused: DirectoryLakePruneRefusal | null } {
-    const { dataset, verified } = typeof target === 'string' ? { dataset: target, verified: undefined } : target;
+    const { dataset, verified, cursor } = typeof target === 'string' ? { dataset: target, verified: undefined, cursor: undefined } : target;
     let result!: ReturnType<typeof pruneDirectoryLakeWindow>;
     this.writeAndAudit(() => {
-      result = pruneDirectoryLakeWindow(doRedactionSql(this.sql), dataset, before, limit, verified ? { verified } : {});
+      result = pruneDirectoryLakeWindow(doRedactionSql(this.sql), dataset, before, limit,
+        verified ? { verified, ...(cursor !== undefined ? { cursor } : {}) } : {});
       return result.pruned > 0;
     }, () => ({ ...audit, after: { dataset, pruned: result.pruned, before } }));
     return result;

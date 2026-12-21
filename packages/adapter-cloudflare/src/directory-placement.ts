@@ -284,6 +284,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: '(not named; K-70’s record of where the admin archive began)',
     ambiguous: 'Added by K-70’s admin archive. Goes with the capture switch it is dropped with: one record per object.',
   },
+  _substrat_directory_prune_cursor: {
+    to: 'both',
+    rfc: '(not named; K-70’s resume point for the admin log’s verified prune)',
+    ambiguous: 'Added by K-70’s verified prune. Goes with the prune it resumes: one cursor per object, as each object prunes its own log.',
+  },
   _substrat_admin_archive_keys: {
     to: 'both',
     rfc: '(not named; K-70’s admin archive, one key per owner)',

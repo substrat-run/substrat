@@ -259,4 +259,33 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
     // A rowid named as verified that is not older than the cut is kept all the same.
     expect(pruneDirectoryLakeWindow(d.sql, 'admin_log', '2026-01-01T00:00:00.000Z', 10, { verified: [1, 2, 3, 4] })).toEqual({ pruned: 0, refused: null });
   });
+
+  it('resumes its walk where the last pass stopped, so unprovable rows ahead of a provable one cannot take every pass', async () => {
+    const d = directory();
+    await pass(d);
+    // Ten rows that never prove out (the lake lost them), then one that does.
+    for (let n = 1; n <= 10; n++) d.link(`C${String(n).padStart(2, '0')}`, 'T1');
+    d.link('C11', 'T1');
+    await pass(d);
+    for (let n = 1; n <= 10; n++) d.lake.delete(`C${String(n).padStart(2, '0')}`);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 0, done: true }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 0, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
+
+    // A pass reads two pages of two rows: four rows, fewer than the ten ahead of C11.
+    const prunePass = async () => {
+      const out = report();
+      await sweepDirectoryLake(d.admin, actor, {
+        sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'],
+        nowMs: Date.parse(NOW) + 50 * 86_400_000, windows: { admin_log: 40 }, adminArchiveLake: d.lookup, batch: 2, batchesPerPass: 2,
+      }, out);
+      return out.pruned!['admin_log'];
+    };
+    const results = [await prunePass(), await prunePass(), await prunePass()];
+    expect(results).toEqual([0, 0, 1]);
+    expect(d.sql(`SELECT COUNT(*) AS n FROM _substrat_admin_log WHERE id = 'C11'`, [])).toEqual([{ n: 0 }]);
+    // The walk reached the end and wrapped: the next pass starts at the first row again.
+    expect(d.sql(`SELECT after FROM _substrat_directory_prune_cursor`, [])).toEqual([{ after: 0 }]);
+    expect(readDirectoryLakeCensus(d.sql, 'admin_log', new Date(Date.parse(NOW) + 50 * 86_400_000).toISOString(), 0, 2, { resume: true }))
+      .toMatchObject({ from: 0, rows: [{ rowKey: 'C01' }, { rowKey: 'C02' }] });
+  });
 });
