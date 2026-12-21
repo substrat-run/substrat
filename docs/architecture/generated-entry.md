@@ -383,11 +383,11 @@ routed as the upload routes them, so a file an app serves as an asset answers lo
 The scope's attachments land in a local bucket, bound under the name the host reads the dev
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
-Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`,
+Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`,
 `demos/ticket0`, `demos/tock` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
-seats one scope, so a local run holds what one scope holds: Manyfold's café alone, Meridian's
-Swedish office without Spain or the second company, ticket0's own desk without Kestrel, its inbox
+seats one scope, so a local run holds what one scope holds: Manyfold's café alone,
+ticket0's own desk without Kestrel, its inbox
 filled by the widget rather than seeded, since the seed acts as service accounts a world does not
 hold; Tock's publisher without Petra's. The node
 seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario

@@ -1,7 +1,7 @@
 # What is an app?
 
-An **app** is the business: the software a service firm, a workshop, a shop, or an HR
-team actually runs on. It owns everything with a user's fingerprints on it — **vocabulary,
+An **app** is the business: the software a service firm, a workshop, a shop, or a support
+desk actually runs on. It owns everything with a user's fingerprints on it — **vocabulary,
 pricing, roles, screens, workflows** — and it composes the [published modules](/engines/) and the
 kernel underneath.
 
@@ -33,7 +33,6 @@ range, and no two demos teach the same lesson.
 
 | App | Package | The shape it uniquely shows | Published modules composed |
 |---|---|---|---|
-| **[Meridian](/verticals/meridian)** (HR) | `demos/meridian` | The **shape-breaker** — its *core* domain has no published module, so leave, time and expenses are app code on the kernel alone (`protocol` is composed for onboarding only); multi-country scopes diverging from one codebase; one **role-adaptive app** (employee + manager in the same surface) | `protocol` only |
 | **[Manyfold](/verticals/manyfold)** (headless CMS) | `demos/manyfold` | **Content lifecycle on the kernel alone** — a draft → review → publish state machine that can't skip, append-only revisions, freeze-on-publish with a content hash, and references resolved at delivery, all **composing no published module at all**; **multi-scope, "site = scope"** — one tenant runs many sites, each its own scope, the same login a different role in each | *none* — kernel only |
 | **[Todo](/verticals/todo)** (shared lists) | `demos/todo` | **User-initiated sharing on a record app** — sharing one list with one person is `ctx.grant`/`ctx.revoke` on that entity, revocable and transactional with the operation, never an org per row; a **403 wall told apart from an empty list**; and the [walkthrough](/guide/walkthrough-todo) shows every file of it | *none* — kernel only |
 | **[ticket0](/verticals/ticket0)** (support desk) | `demos/ticket0` | **A public, unauthenticated surface** — an embeddable chat widget confined by a session token and an origin allowlist rather than a login; an **AI assistant as a member of staff** with a principal and a granted role, supervised or autonomous per desk; **honest cost** through an append-only meter only the desk admin may read — the desk on [Ask the docs](/guide/support) is this demo | `metering` |

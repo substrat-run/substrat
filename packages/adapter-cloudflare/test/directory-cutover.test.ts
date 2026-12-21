@@ -2959,4 +2959,22 @@ describe('directory cut-over, K-82’s rollback copy and the support grants (K-6
     await compareAgain(directory);
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
+
+  it('with the registry deciding removals (B2), a reap of a cut-over tenant is judged on its object’s row, so one un-deleted there is not removed in the registry', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    expect((await flip(directory, t, 'on')).tables).toContain('tenants');
+    await directory.setTenantStatus(t, 'deleting', entry(t, 'setTenantStatus') as never);
+    await runInDurableObject(directory, (instance) => {
+      const holder = instance as unknown as { env: object };
+      holder.env = { ...holder.env, DIRECTORY_TENANT_CLAIMS: 'registry' };
+    });
+    expect(await directory.setTenantStatus(t, 'active')).toBe('deleting');
+    // The copy's row lags the object's (its fallback has not landed): it still says deleting.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE tenants SET status = 'deleting', deleting_at = ? WHERE tenant_id = ?`, NOW, t));
+    await expect(() => directory.reapTenant(t)).rejects.toThrow(/not deleting/);
+    // The id is not removed in the registry (the dual-write's own claim of it may stand), so the tenant is not stuck.
+    expect((await registryStub(env.DIRECTORY_REGISTRY).readClaim('tenant-id', t))?.state).not.toBe('tombstone');
+    expect(await directory.setTenantStatus(t, 'suspended')).toBe('active');
+  });
 });

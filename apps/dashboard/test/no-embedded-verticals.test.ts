@@ -214,14 +214,12 @@ describe('the privileged worker bundles no vertical module code', () => {
     ]);
   });
 
-  it('declares meridian and absence as TEST-only dependencies', () => {
-    // They are registered by `test/scenario.test.ts`'s single-process host, which stands in
+  it('declares absence as a TEST-only dependency', () => {
+    // It is registered by `test/scenario.test.ts`'s single-process host, which stands in
     // for the separate deployments an app really runs on. A devDependency does not reach
-    // the worker bundle; moving one back to `dependencies` restores the embedded path.
+    // the worker bundle; moving it back to `dependencies` restores the embedded path.
     const pkg = JSON.parse(read('package.json')) as { dependencies: Record<string, string>; devDependencies: Record<string, string> };
-    expect(pkg.dependencies['@substrat-run/demo-meridian']).toBeUndefined();
     expect(pkg.dependencies['@substrat-run/engine-absence']).toBeUndefined();
-    expect(pkg.devDependencies['@substrat-run/demo-meridian']).toBeDefined();
     expect(pkg.devDependencies['@substrat-run/engine-absence']).toBeDefined();
   });
 });

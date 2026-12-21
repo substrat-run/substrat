@@ -20,14 +20,14 @@ name: Deploy Start to Substrat
 # Optional repository variables (Settings → Secrets and variables → Actions → Variables):
 #   SUBSTRAT_PER_BUILD_PREVIEW  set to 1 to also mint a frozen per-build preview URL per push
 #
-# EDITED AFTER GENERATION, copied from meridian-deploy.yml. It lives here, not at the generated
+# EDITED AFTER GENERATION, copied from the (since removed) meridian-deploy.yml. It lives here, not at the generated
 # path: that path is the ticket0 deploy, and the dashboard's one-click setup writes over whatever
 # is there (#2949), so this app is wired by hand. It pushes for the workspace demos/start's
-# package.json pins, with the repository's existing push credential: the same team as ticket0 and
-# meridian. Its jobs share the platform's build queue. start is private, so a push lands admitted
+# package.json pins, with the repository's existing push credential: the same team as ticket0.
+# Its jobs share the platform's build queue. start is private, so a push lands admitted
 # and the same run promotes it; a push that lands pending anyway ends green and says so. There is
 # no test-environment step. The preview jobs skip Dependabot PRs, and the preview comment has its
-# own marker, because ticket0's and meridian's previews comment on the same PRs.
+# own marker, because ticket0's previews comment on the same PRs.
 
 # The default GITHUB_TOKEN, narrowed to what these jobs actually use. A repository whose
 # default is read/write would otherwise hand every job below write access to issues, packages
@@ -70,10 +70,10 @@ jobs:
     # 10 for the deploy, plus the 25 the builder wait below may take for a release racing it (#3503).
     timeout-minutes: 35
     # One build submit at a time across the platform: this group is shared with the ticket0
-    # deploy and previews (substrat-deploy.yml), the meridian ones (meridian-deploy.yml) and the
-    # auth-server deploy, because the builder agent serves ONE build per tenant and answers
-    # `409 project operation already in progress` to a second concurrent submit. A push touching
-    # `.github/workflows/**` matches all four workflows' path filters.
+    # deploy and previews (substrat-deploy.yml) and the auth-server deploy, because the builder
+    # agent serves ONE build per tenant and answers `409 project operation already in progress`
+    # to a second concurrent submit. A push touching `.github/workflows/**` matches all three
+    # workflows' path filters.
     #
     # One promotion at a time, and every merge still gets one. Two merges landing together
     # would otherwise race, and the loser could point prod at the OLDER version — the channel
@@ -399,7 +399,7 @@ jobs:
       - name: Comment the preview URLs
         if: steps.pr-open.outputs.open == 'true'
         # Its own marker: most changes in start's upload closure (the kernel, tools/, a root
-        # file) are in ticket0's and meridian's too and preview all three, and with a shared one
+        # file) are in ticket0's too and preview both, and with a shared one
         # each workflow would overwrite the others' URL.
         env:
           GH_TOKEN: ${{ github.token }}

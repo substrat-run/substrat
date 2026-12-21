@@ -6,6 +6,10 @@ It neither imports old SQLite data nor takes over existing hostnames.
 Use a disposable dashboard tenant with no customer data or connections. The
 first placement pins the tenant. There is no console undo for that pin.
 
+The app half of this procedure is the Meridian demo, which is removed from the
+repo: its region bundle is no longer built (`scripts/build-region-apps.mjs`).
+Until another app has a region build, only the issuer half can be followed.
+
 ## Preflight
 
 * Check clocks, free memory and ports on each node. Confirm private peer
