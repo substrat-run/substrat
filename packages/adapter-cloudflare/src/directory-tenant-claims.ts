@@ -12,8 +12,9 @@
  *   slug (`claimIn`, one transaction each): the lease is the intent, held where the decision is. The
  *   directory then writes the tenant's row, in the same exclusive unit as its own checks, and the
  *   registry confirms both claims. A slug or id the registry refuses refuses the create, and no row is
- *   written. A row the directory cannot write (its own copy still holds the slug, or a create of the same
- *   id got there first) releases what was leased. A crash between the row and the confirm leaves a lease
+ *   written. A row the directory cannot write (its own copy still holds the slug) releases what was leased;
+ *   a create of the same id that wrote its row first keeps the id, and this one releases only its own
+ *   slug, since both leased under the tenant's one claim id. A crash between the row and the confirm leaves a lease
  *   that lapses on its own (`TENANT_CLAIM_LEASE_MS`); the next create of the same id, or the dual-write's
  *   crossing for the row, confirms it, and until then the copy's own check still refuses the slug.
  * - **Remove (reap).** The registry decides the tenant is gone before the directory empties its rows: it

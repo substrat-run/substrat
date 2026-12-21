@@ -363,7 +363,7 @@ import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscrib
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
-import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
+import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, tenantClaimKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
   appInstallIndexNamespaceOf,
   appInstallIndexStub,
@@ -4527,11 +4527,34 @@ export class ControlPlaneDO extends DurableObject {
       // Judged again: other calls ran while the registry answered.
       created = this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
     } catch (err) {
-      await releaseTenantKeys(claims, { tenantId: id, slug });
+      await this.settleLostTenantLease(claims, id, slug);
       throw err;
     }
-    await confirm(); // also when a create of the same id got here first: the claims are its
-    return created;
+    if (created) {
+      await confirm();
+      return created;
+    }
+    // A create of the same id wrote its row while the registry answered (the input gate opens across the call).
+    await this.settleLostTenantLease(claims, id, slug, confirm);
+    return null;
+  }
+
+  /**
+   * What a create whose row was not written does with its leases. Both leases carry the tenant's one claim
+   * id, so a concurrent create of the same id leased the same id claim: once its row is written the id is
+   * its, and only this create's own slug is released. A row with this slug is the same create retried, and
+   * is confirmed. No row at all: nothing holds either lease but this create, and both go.
+   */
+  private async settleLostTenantLease(
+    claims: TenantClaimsPort,
+    id: string,
+    slug: string,
+    confirm?: () => Promise<void>,
+  ): Promise<void> {
+    const row = this.readTenant(id);
+    if (!row) return releaseTenantKeys(claims, { tenantId: id, slug });
+    if (row.slug === slug) return confirm?.();
+    await claims.releaseClaim(tenantClaimKeys(id, slug).slug).catch(() => undefined);
   }
 
   /** #2556: the refusal never names the owner. Another tenant holds it, and the text reaches whoever asked. */

@@ -95,6 +95,21 @@ describe('a tenant’s creation and removal, decided in the registry (K-68 3f, B
     expect(await registry().readClaim('tenant-slug', first.slug)).toMatchObject({ holder: first.t, state: 'confirmed' });
   });
 
+  it('on: two creates of one id with different slugs, interleaved across the registry call, leave only the winner’s slug held', async () => {
+    const directory = await directoryWith('registry');
+    const t = ulid();
+    const [a, b] = [`a-${t.toLowerCase()}`, `b-${t.toLowerCase()}`];
+    // Both start before either has its lease back: the input gate opens across the registry call.
+    await runInDurableObject(directory, (cp) =>
+      Promise.allSettled([cp.createTenant(t, a, 'A', NOW), cp.createTenant(t, b, 'B', NOW)]),
+    );
+    const row = await directory.getTenant(t);
+    const lost = row?.slug === a ? b : a;
+    expect(await registry().readClaim('tenant-slug', row!.slug)).toMatchObject({ holder: t, state: 'confirmed' });
+    expect(await registry().readClaim('tenant-id', t)).toMatchObject({ holder: t, state: 'confirmed' });
+    expect(await registry().readClaim('tenant-slug', lost)).toBeNull();
+  });
+
   it('on: a reap tombstones the id and releases the slug in the registry before the rows are emptied', async () => {
     const directory = await directoryWith('registry');
     const { t, slug } = fresh();
