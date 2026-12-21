@@ -27,6 +27,14 @@ tracking: ["#3324", "#3331", "#3376", "#3388", "#3367", "#3369", "#1653"]
 > longer read ([#4757](https://github.com/substrat-run/substrat/pull/4757)). A scope-owned drain behind that
 > switch is not the path forward. For lake shipments this replaces "a scope kicks its own drain on commit"
 > below. A scope whose lake its broker already owns still ships from its own drain object.
+>
+> **Owner's answer, 2026-12-21: the meter is read at a tenant's first wake, run twice first, and the scope
+> prunes its own storage from its alarm.** `meterSnapshot` moves from the scheduled pass to the tenant's first
+> wake of a day. For a billing period it runs twice, the pass's snapshot and the wake's, and the two are
+> compared before the pass's is removed. `pruneScopeStorage` runs from the scope's own alarm, and only after
+> the metering instant it prunes is committed and an archive copy of what it drops exists. What is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
+
 
 **No scheduled job wakes or writes every tenant's or every scope's state.** Work is started by the
 event that makes it due, and runs in the object that owns the state:
