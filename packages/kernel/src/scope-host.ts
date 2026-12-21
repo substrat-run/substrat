@@ -2813,6 +2813,14 @@ export interface HostAdmin {
    */
   setVersionRetirement(actor: PlatformActorId, verticalSlug: string, versionId: string, retiresAt: string): Promise<void>;
   /**
+   * Record that a version's own archive script was deleted (`VerticalVersion.bundlePrunedAt`), by the
+   * archive-script retention, after the delete landed. Set once: a version already marked keeps its
+   * date and records nothing. `verticalSlug` confines it: a version of another vertical is `not_found`.
+   * Audited (`pruneVersionBundle`). The control plane refuses every upload from a marked version's
+   * archive (promote, backout, an environment's serve, a re-upload of its script).
+   */
+  markVersionBundlePruned(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<void>;
+  /**
    * Publish/unpublish a vertical to the PUBLIC marketplace (marketplace-publish.md §5) — the
    * staff admission of a publish request. Flips the registry `listed` flag; `availableCatalog`
    * then offers it to every tenant (a private vertical shows only to its owner). Staff-only,

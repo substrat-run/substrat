@@ -2456,6 +2456,8 @@ interface VersionRow {
   bundle_digest?: string | null;
   /** #3374 (c): the version's retirement date; null when none is set. */
   retires_at?: string | null;
+  /** When the archive-script retention deleted the version's archive script; null while it is kept. */
+  bundle_pruned_at?: string | null;
   created_at: string;
 }
 
@@ -3566,6 +3568,8 @@ export class SqliteScopeHost implements ScopeHost {
         bundle_digest     TEXT,
         -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
         retires_at        TEXT,
+        -- When the archive-script retention deleted the version's archive script. NULL = kept.
+        bundle_pruned_at  TEXT,
         created_at        TEXT NOT NULL,
         UNIQUE (vertical_slug, version)
       );
@@ -4135,6 +4139,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_extracted', 'migrations_extracted TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'bundle_digest', 'bundle_digest TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'retires_at', 'retires_at TEXT');
+      this.ensureColumn(this.directory, 'vertical_versions', 'bundle_pruned_at', 'bundle_pruned_at TEXT');
     }
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
@@ -11575,6 +11580,7 @@ export class SqliteScopeHost implements ScopeHost {
         calls: callsOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
+        bundlePrunedAt: r.bundle_pruned_at ?? null,
         createdAt: r.created_at,
       });
     // #2339: a version stored before the server derived migration digests is derived on its
@@ -13655,6 +13661,20 @@ export class SqliteScopeHost implements ScopeHost {
           row = { before: { retiresAt: v.retires_at }, after: { versionId, retiresAt: at } };
           return this.directory.prepare('UPDATE vertical_versions SET retires_at = ? WHERE id = ?').run(at, versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'setVersionRetirement', { tenantId: null }, row.before, row.after));
+      },
+      // Set once, in the unit that writes: a version already marked keeps its date and records nothing.
+      markVersionBundlePruned: async (actor, verticalSlug: string, versionId: string) => {
+        let row: { before: unknown; after: unknown } = { before: null, after: null };
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          if (v.bundle_pruned_at !== null) return false;
+          const at = new Date().toISOString();
+          row = { before: { bundlePrunedAt: null }, after: { versionId, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
+          return this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL')
+            .run(at, versionId).changes > 0;
+        }, () => this.recordAdmin(actor, 'pruneVersionBundle', { tenantId: null }, row.before, row.after));
       },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await readVersion(versionId);

@@ -1,0 +1,225 @@
+import type { AppEnvironment, PlatformActorId, Scope, TenantId, Vertical, VerticalVersion } from '@substrat-run/contracts';
+import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
+
+/**
+ * The archive-script retention. Every push uploads a script of its own for the version
+ * (`deploymentRefFor`, `<stem>-<ulid>`), and K-33 keeps it as the bundle store a later serve reads the
+ * version's modules from. Nothing deleted one, so the dispatch namespace grew by every push, and each
+ * script over the namespace's included count is billed. The retention deletes an archive script once
+ * nothing can need it, records it on the version (`bundlePrunedAt`), and every upload from that
+ * version's archive then refuses with `bundlePrunedRefusal` instead of failing on a missing script.
+ *
+ * The owner's rule (2026-12-21): a script is kept for {@link ARCHIVE_SCRIPT_GRACE_DAYS} days after its
+ * push, and the versions of the last {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of each channel
+ * are kept whatever their age, so a backout always has its bundle.
+ */
+export const ARCHIVE_SCRIPT_GRACE_DAYS = 14;
+export const ARCHIVE_SCRIPT_KEEP_PROMOTED = 5;
+/** How many archive scripts one scheduled pass deletes at most. */
+export const ARCHIVE_SCRIPT_DELETES_PER_PASS = 25;
+/** How many apps one scheduled pass visits at most. */
+export const ARCHIVE_SCRIPT_APPS_PER_PASS = 4;
+
+/** What a guard reads of one app. Read once per app, for every candidate version of it. */
+export interface ArchiveScriptHolds {
+  /** The app's serving record: the version production runs, and its earlier majors'. */
+  readonly vertical: Pick<Vertical, 'servingRef' | 'servingVersionId' | 'earlierMajors'>;
+  /** The version ids of the last {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of each channel. */
+  readonly recentlyPromoted: ReadonlySet<string>;
+  /** Every scope of the app, in every tenant and status; a reaped one holds nothing. */
+  readonly scopes: readonly Pick<Scope, 'id' | 'status' | 'servingRef' | 'verticalVersionId' | 'provisionedVersionId'>[];
+  /** The owner tenant's named environments. */
+  readonly environments: readonly Pick<AppEnvironment, 'serving' | 'earlierMajors'>[];
+  /** Every copy-ledger entry of the app's scopes that is not `done`. */
+  readonly copies: readonly Pick<ScopeScriptCopy, 'scopeId' | 'scriptRef' | 'state'>[];
+}
+
+/**
+ * Whether a version's own archive script may be deleted, and the one place that decides it. Deleting a
+ * script deletes every Durable Object class it defines with their storage, and nothing brings that
+ * back, so a script goes only when every condition below holds. Null when it may go; otherwise the
+ * reason it stays.
+ *
+ * - **It is this version's archive script.** Its name is exactly `deploymentRefFor(slug, version.id)`,
+ *   so a serving script (`<stem>`), a major's (`_m<N>`) or an environment's (`_e<ulid>`) is never one.
+ * - **It is not pruned already**, and no admission waits on the version.
+ * - **Production does not run it**: not the serving version, not an earlier major's, and not named by
+ *   either's script.
+ * - **No scope holds it.** No scope of the app in any status but `reaped` is served from it, bound to
+ *   the version or provisioned at it. Archived and suspended scopes keep their data, so they count.
+ * - **No environment names it**, as its serving script or a script it left for a newer major.
+ * - **No copy is left on it.** No copy-ledger entry in any state but `done` names it.
+ * - **It is past its grace**: pushed more than {@link ARCHIVE_SCRIPT_GRACE_DAYS} days ago.
+ * - **It is not a recent rollback point**: its version is not among the last
+ *   {@link ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of any channel.
+ */
+export function archiveScriptDeleteRefusal(input: {
+  readonly slug: string;
+  readonly version: Pick<VerticalVersion, 'id' | 'deploymentRef' | 'admission' | 'createdAt' | 'bundlePrunedAt'>;
+  readonly holds: ArchiveScriptHolds;
+  readonly now: number;
+  readonly graceDays?: number;
+}): string | null {
+  const { slug, version, holds } = input;
+  const ref = version.deploymentRef;
+  if (!ref) return `version ${version.id} has no archive script`;
+  const kept = `the archive script '${ref}' of version ${version.id} is kept`;
+  if (ref !== deploymentRefFor(slug, version.id)) return `${kept}: it is not the script a push of '${slug}' uploads for that version`;
+  if (version.bundlePrunedAt) return `${kept}: it was pruned on ${version.bundlePrunedAt}`;
+  if (version.admission === 'pending') return `${kept}: its admission is pending`;
+  const v = holds.vertical;
+  if (v.servingVersionId === version.id || v.servingRef === ref) return `${kept}: production runs the version`;
+  if ((v.earlierMajors ?? []).some((m) => m.versionId === version.id || m.ref === ref)) return `${kept}: an earlier major runs the version`;
+  const scope = holds.scopes.find((s) => s.status !== 'reaped' &&
+    (s.servingRef === ref || s.verticalVersionId === version.id || s.provisionedVersionId === version.id));
+  if (scope) return `${kept}: the scope ${scope.id} (${scope.status}) is served from it or bound to the version`;
+  if (holds.environments.some((e) => e.serving?.ref === ref || (e.earlierMajors ?? []).some((m) => m.ref === ref))) {
+    return `${kept}: a named environment serves from it`;
+  }
+  const copy = holds.copies.find((c) => c.scriptRef === ref && c.state !== 'done');
+  if (copy) return `${kept}: a ${copy.state} copy of the scope ${copy.scopeId} is still on it`;
+  const graceMs = (input.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
+  if (input.now - Date.parse(version.createdAt) < graceMs) return `${kept}: it was pushed less than ${input.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS} days ago`;
+  if (holds.recentlyPromoted.has(version.id)) return `${kept}: the version is among the last ${ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of a channel`;
+  return null;
+}
+
+/**
+ * The refusal of an upload from a version whose archive script the retention deleted. Promote,
+ * backout, an environment's serve and a re-upload of the version's own script all read the archive,
+ * and say this instead of failing on a script that is gone. Null while the bundle is kept.
+ */
+export function bundlePrunedRefusal(
+  slug: string,
+  version: Pick<VerticalVersion, 'id' | 'version' | 'bundlePrunedAt'>,
+): ControlPlaneError | null {
+  if (!version.bundlePrunedAt) return null;
+  return new ControlPlaneError(
+    409,
+    `version ${version.version} (${version.id}) of '${slug}' cannot be served: its bundle was deleted on ${version.bundlePrunedAt} ` +
+      `by the archive-script retention (a version's archive script is kept ${ARCHIVE_SCRIPT_GRACE_DAYS} days after its push, and while it is among ` +
+      `the last ${ARCHIVE_SCRIPT_KEEP_PROMOTED} promotions of a channel). Nothing was uploaded. Push the version again to serve it`,
+  );
+}
+
+/** The version ids of the last `keep` promotions of each channel, from its history (newest first). */
+export async function recentlyPromotedVersions(
+  admin: HostAdmin, actor: PlatformActorId, slug: string, keep = ARCHIVE_SCRIPT_KEEP_PROMOTED,
+): Promise<Set<string>> {
+  const history = await admin.listChannelHistory(actor, slug);
+  const perChannel = new Map<string, string[]>();
+  for (const entry of [...history].sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))) {
+    const ids = perChannel.get(entry.channel) ?? [];
+    if (ids.length < keep && !ids.includes(entry.versionId)) ids.push(entry.versionId);
+    perChannel.set(entry.channel, ids);
+  }
+  return new Set([...perChannel.values()].flat());
+}
+
+const COPY_STATES_HELD = ['pending', 'eligible', 'retained', 'kept'] as const;
+
+/** Every copy-ledger entry not `done` of the given scopes, read tenant by tenant. */
+async function heldCopies(
+  admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
+): Promise<ScopeScriptCopy[]> {
+  const ids = new Set<string>(scopes.map((s) => s.id));
+  const tenants = new Set<TenantId>(scopes.map((s) => s.tenantId));
+  const out: ScopeScriptCopy[] = [];
+  for (const tenantId of tenants) {
+    for (const state of COPY_STATES_HELD) {
+      let after: { scriptRef: string; moveId: string } | undefined;
+      for (;;) {
+        const page = await admin.listScopeScriptCopies(actor, { tenantId, state, limit: 100, ...(after ? { after } : {}) });
+        out.push(...page.filter((c) => ids.has(c.scopeId)));
+        if (page.length < 100) break;
+        const last = page[page.length - 1]!;
+        after = { scriptRef: last.scriptRef, moveId: last.moveId };
+      }
+    }
+  }
+  return out;
+}
+
+/** Everything the guard reads of one app. */
+export async function archiveScriptHoldsOf(
+  admin: HostAdmin, actor: PlatformActorId, vertical: Vertical,
+): Promise<ArchiveScriptHolds> {
+  const scopes = await admin.listScopes(actor, { vertical: vertical.slug });
+  const environments = vertical.ownerTenant ? await admin.listEnvironments(actor, vertical.ownerTenant, vertical.slug) : [];
+  return {
+    vertical,
+    recentlyPromoted: await recentlyPromotedVersions(admin, actor, vertical.slug),
+    scopes,
+    environments,
+    copies: await heldCopies(admin, actor, scopes.filter((s) => s.status !== 'reaped')),
+  };
+}
+
+/** What one pass of the retention did. */
+export interface ArchiveScriptPass {
+  readonly mode: 'report' | 'delete';
+  /** The apps the pass visited, by slug. */
+  readonly visited: string[];
+  /** The archive scripts the guard let go. In `report` mode none of them is deleted. */
+  candidates: number;
+  /** The scripts deleted and marked, in `delete` mode. */
+  readonly deleted: string[];
+  /** A delete or a mark that failed, left for a later pass. */
+  readonly failed: { ref: string; error: string }[];
+}
+
+/**
+ * One scheduled pass of the retention: a few apps, in an order that turns with `rotation`, so every
+ * app is visited within a few hours, and at most `deletesPerPass` deletes. In `report` mode nothing is
+ * deleted, and the pass only counts what the guard would let go.
+ *
+ * Each script is deleted first and its version marked after, so a mark never names a script that is
+ * still there: a delete that fails leaves the version unmarked and asked again, and a mark that fails
+ * after a delete is made by the next pass (the delete then answers `deleted: false`). The guard's
+ * reads are the pass's own, made seconds before the delete.
+ */
+export async function pruneArchiveScripts(
+  deps: { readonly admin: HostAdmin; readonly actor: PlatformActorId; readonly deleteScript: DeleteVerticalScriptFn; readonly now: number },
+  opts: {
+    readonly mode: 'report' | 'delete';
+    readonly rotation: number;
+    readonly appsPerPass?: number;
+    readonly deletesPerPass?: number;
+    readonly graceDays?: number;
+  },
+): Promise<ArchiveScriptPass> {
+  const { admin, actor } = deps;
+  const appsPerPass = opts.appsPerPass ?? ARCHIVE_SCRIPT_APPS_PER_PASS;
+  const deletesPerPass = opts.deletesPerPass ?? ARCHIVE_SCRIPT_DELETES_PER_PASS;
+  const verticals = [...(await admin.listVerticals(actor))].sort((a, b) => (a.slug < b.slug ? -1 : 1));
+  const pass: ArchiveScriptPass = { mode: opts.mode, visited: [], candidates: 0, deleted: [], failed: [] };
+  if (!verticals.length) return pass;
+  const start = ((opts.rotation % verticals.length) + verticals.length) % verticals.length;
+  const graceMs = (opts.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
+  for (let i = 0; i < Math.min(appsPerPass, verticals.length); i++) {
+    if (pass.deleted.length >= deletesPerPass) break;
+    const vertical = verticals[(start + i) % verticals.length]!;
+    pass.visited.push(vertical.slug);
+    // The cheap filters first: an app whose versions are all young, pending or pruned reads nothing more.
+    const versions = (await admin.listVersions(actor, vertical.slug)).filter((v) =>
+      v.deploymentRef && !v.bundlePrunedAt && v.admission !== 'pending' && deps.now - Date.parse(v.createdAt) >= graceMs);
+    if (!versions.length) continue;
+    const holds = await archiveScriptHoldsOf(admin, actor, vertical);
+    for (const version of versions) {
+      if (archiveScriptDeleteRefusal({ slug: vertical.slug, version, holds, now: deps.now, ...(opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {}) }) !== null) continue;
+      pass.candidates++;
+      if (opts.mode !== 'delete' || pass.deleted.length >= deletesPerPass) continue;
+      const ref = version.deploymentRef!;
+      try {
+        await deps.deleteScript(ref);
+        await admin.markVersionBundlePruned(actor, vertical.slug, version.id);
+        pass.deleted.push(ref);
+      } catch (err) {
+        pass.failed.push({ ref, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+  return pass;
+}

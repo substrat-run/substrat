@@ -371,6 +371,7 @@ import { STORE_REBUILD_REQUEST_SUBREQUESTS, runStoreFleetRebuild, storeRebuildBu
 import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRelease, readStoreDriverApprovals, runStoreDriverRevoke, runStoreDriverRollout, storeDriverDeployVerdict, storeDriverRegistrationDigest, storeDriverRelease, storedReleaseLoader, type CanaryCall, type StoreReleaseBytes } from './store-releases.js';
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
+import { bundlePrunedRefusal } from './archive-script-retention.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
 import {
   MODEL_USAGE_HISTORY,
@@ -15180,6 +15181,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!version?.deploymentRef) {
       throw new ControlPlaneError(502, `version ${versionId} has no archive script to serve from`);
     }
+    // The archive-script retention deleted the bundle this serve would read: said, before anything moves.
+    const pruned = bundlePrunedRefusal(slug, version);
+    if (pruned) throw pruned;
     const archiveRef = version.deploymentRef;
     const manifestJson = await admin.versionManifest(actor, slug, versionId);
     if (!manifestJson) {
@@ -15570,6 +15574,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const version = await admin.getVersion(actor, versionId, slug);
     if (!version) throw new ControlPlaneError(404, `unknown version ${versionId} for app '${slug}'`);
     if (!version.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no archive script to serve from`);
+    const pruned = bundlePrunedRefusal(slug, version);
+    if (pruned) throw pruned;
     // #3638 (D-83): the two checkpoints, judged against what THIS environment serves (its own script's
     // version, or before its first serve its preview's), under the lease and before anything is
     // uploaded. The acknowledgement answers one review, read against that version (#2333), and only
@@ -15825,6 +15831,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const major = majorOf(incoming.version);
     const earlier = served ? majorOf(served.version) : null;
     return major !== null && earlier !== null && major > earlier ? { major, earlier } : null;
+  };
+
+  /**
+   * A push whose registration threw after its upload landed (a store hold that ran out, a label taken
+   * meanwhile, a directory failure): the script it uploaded is named by no version, so no retention
+   * would ever reach it. Deleted here, best-effort, and only when the version is provably not recorded:
+   * a read that fails, or finds the version, keeps the script. Its name was minted for this push from a
+   * fresh ulid, so no scope or other version can be on it.
+   */
+  const dropUnrecordedUpload = async (c: ReqCtx, slug: string, versionId: string, ref: string): Promise<void> => {
+    if (!options.deleteVerticalScript) return;
+    let recorded: boolean;
+    try {
+      recorded = (await c.var.admin.getVersion(c.get('actor'), versionId, slug)) !== undefined;
+    } catch {
+      recorded = true;
+    }
+    let outcome = 'kept';
+    if (!recorded) {
+      try {
+        await options.deleteVerticalScript(ref);
+        outcome = 'deleted';
+      } catch (err) {
+        outcome = `kept: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    }
+    console.log(JSON.stringify({ substrat: 'unrecorded-upload-delete', vertical: slug, ref, outcome }));
   };
 
   /**
@@ -16258,6 +16291,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const incoming = await c.var.admin.getVersion(c.get('actor'), versionId, slug);
     const undigested = incoming && await undigestedListedRefusal(c.var.admin, c.get('actor'), slug, incoming);
     if (undigested) throw undigested;
+    // A version whose archive script the retention deleted has no bundle to serve: a promote, or a backout
+    // to it, is refused before anything moves, rather than moving the channel onto code no upload can carry.
+    const pruned = incoming ? bundlePrunedRefusal(slug, incoming) : null;
+    if (pruned) throw pruned;
     // D-81: a version whose connector binds a credential to no host is refused before anything moves;
     // the upload refuses it again (`serveVersionInPlace`), as it does on a backout or rollback.
     if (options.unboundCredentialServe === 'refuse') {
@@ -17081,72 +17118,79 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // the preserved existing owner for an unpinned staff push. An upload that outlasted the
       // store hold refuses here (409) before the vertical or its version is registered, so the
       // label stays reusable; unlike a failed upload, it lands no ops-failure row.
-      await renew();
-      await c.var.admin.registerVertical(c.get('actor'), {
-        slug,
-        name: manifest.name ?? slug,
-        source: 'cli',
-        ownerTenant,
-        // D-94: the scope a scope builder's first push registers the app for. Written only when the
-        // row is created; a re-registration leaves it as it is.
-        ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : builtForScope ? { builtForScope } : {}),
-        // The vertical's declared config surface rides to the registry, so the dashboard
-        // renders a settings form for a pushed vertical exactly like a builtin.
-        ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
-        // Registry-driven install metadata (marketplace-publish.md §3) — so the dashboard
-        // installs a pushed vertical without a hardcoded catalog entry.
-        ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
-        ...(manifest.entitlements ? { entitlements: manifest.entitlements } : {}),
-        ...(manifest.provides ? { provides: manifest.provides } : {}),
-        ...(manifest.requires ? { requires: manifest.requires } : {}),
-        // The declared vertical-defined connectors (vertical-connectors.md §7.2): what the dashboard's
-        // door renders. The proxy never reads this copy; it reads the running version's manifest.
-        ...(manifest.connectors ? { connectors: manifest.connectors } : {}),
-        // The declared provisioner intent (#455) — a REQUEST the console reviews; the
-        // tenant-provisioner grant itself is never touched by a push. Refreshes on every
-        // re-push like the rest of the install spec, exactly because it grants nothing.
-        ...(manifest.provisions ? { provisions: manifest.provisions } : {}),
-        // The declared email-sender intent (#303) — a REQUEST the console reviews; the
-        // `emailSender` grant itself is never touched by a push. Refreshes on every re-push
-        // like the rest of the install spec, exactly because it grants nothing.
-        ...(manifest.sendsEmail ? { sendsEmail: true } : {}),
-        // Where the scope lifecycle is held (#1713): `'router'` keeps the vertical's scopes out of
-        // the lifecycle delivery. Refreshes on every re-push like the rest of the install spec.
-        ...(manifest.lifecycle ? { lifecycle: manifest.lifecycle } : {}),
-        // The declared surfaces (K-26) ride like envSpec: registry metadata for the
-        // hostname-binding picker, never behavior. Not part of any admission digest.
-        ...(manifest.surfaces ? { surfaces: manifest.surfaces } : {}),
-      });
-      // #3539 (K-65): the three artifacts a listed promote is ranked by are kept only for a vertical
-      // that is listed, the one whose promote is ranked, so a private app's versions — pushed per
-      // tenant, over time — do not grow the directory with them. A vertical listed later has a prod
-      // version without them, and its first promote after the listing is not ranked: the rule starts
-      // at the first version that recorded them (`releaseWithinMajorRefusal`).
-      const { artifacts, ...kept } = manifest;
-      const listed = artifacts ? (await verticalOf(c.var.admin, c.get('actor'), slug))?.listed === true : false;
-      const stored = listed ? manifest : kept;
-      await c.var.admin.publishVersion(c.get('actor'), {
-        id,
-        verticalSlug: slug,
-        version: manifest.version,
-        manifestDigest: manifest.digests.manifest,
-        permissionDigest,
-        migrationDigest: manifest.digests.migration,
-        deploymentRef,
-        bundleDigest,
-        // Owner decision 2026-12-21 (#3612, Q3): with the switch on, a release the platform built from a
-        // revision is admitted on publish, listed or not, and any other waits for staff to approve these
-        // exact bytes, whoever owns the app. Off, the rule before it (a private app self-admits).
-        ...(options.bundleAdmission === 'enforce'
-          ? { admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const }
-          : {}),
-        ...(origin ? { origin } : {}),
-        // Retained for the serving upload (#286): the archive script keeps the module
-        // bytes, this keeps their shape (entry, compat, doClasses, bindings).
-        // #1902: with the sweeper decision the push made, which no later upload re-makes.
-        manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
-          platformBrokerSweepHandOff: sweepHandOff.supply }),
-      });
+      // A registration that throws leaves the script just uploaded with no version naming it, which
+      // nothing would ever delete: it is dropped here, unless the version was recorded after all.
+      try {
+        await renew();
+        await c.var.admin.registerVertical(c.get('actor'), {
+          slug,
+          name: manifest.name ?? slug,
+          source: 'cli',
+          ownerTenant,
+          // D-94: the scope a scope builder's first push registers the app for. Written only when the
+          // row is created; a re-registration leaves it as it is.
+          ...(p.kind === 'builder' && p.scope ? { builtForScope: p.scope.scopeId } : builtForScope ? { builtForScope } : {}),
+          // The vertical's declared config surface rides to the registry, so the dashboard
+          // renders a settings form for a pushed vertical exactly like a builtin.
+          ...(manifest.envSpec ? { envSpec: manifest.envSpec } : {}),
+          // Registry-driven install metadata (marketplace-publish.md §3) — so the dashboard
+          // installs a pushed vertical without a hardcoded catalog entry.
+          ...(manifest.ownerGrants ? { ownerGrants: manifest.ownerGrants } : {}),
+          ...(manifest.entitlements ? { entitlements: manifest.entitlements } : {}),
+          ...(manifest.provides ? { provides: manifest.provides } : {}),
+          ...(manifest.requires ? { requires: manifest.requires } : {}),
+          // The declared vertical-defined connectors (vertical-connectors.md §7.2): what the dashboard's
+          // door renders. The proxy never reads this copy; it reads the running version's manifest.
+          ...(manifest.connectors ? { connectors: manifest.connectors } : {}),
+          // The declared provisioner intent (#455) — a REQUEST the console reviews; the
+          // tenant-provisioner grant itself is never touched by a push. Refreshes on every
+          // re-push like the rest of the install spec, exactly because it grants nothing.
+          ...(manifest.provisions ? { provisions: manifest.provisions } : {}),
+          // The declared email-sender intent (#303) — a REQUEST the console reviews; the
+          // `emailSender` grant itself is never touched by a push. Refreshes on every re-push
+          // like the rest of the install spec, exactly because it grants nothing.
+          ...(manifest.sendsEmail ? { sendsEmail: true } : {}),
+          // Where the scope lifecycle is held (#1713): `'router'` keeps the vertical's scopes out of
+          // the lifecycle delivery. Refreshes on every re-push like the rest of the install spec.
+          ...(manifest.lifecycle ? { lifecycle: manifest.lifecycle } : {}),
+          // The declared surfaces (K-26) ride like envSpec: registry metadata for the
+          // hostname-binding picker, never behavior. Not part of any admission digest.
+          ...(manifest.surfaces ? { surfaces: manifest.surfaces } : {}),
+        });
+        // #3539 (K-65): the three artifacts a listed promote is ranked by are kept only for a vertical
+        // that is listed, the one whose promote is ranked, so a private app's versions — pushed per
+        // tenant, over time — do not grow the directory with them. A vertical listed later has a prod
+        // version without them, and its first promote after the listing is not ranked: the rule starts
+        // at the first version that recorded them (`releaseWithinMajorRefusal`).
+        const { artifacts, ...kept } = manifest;
+        const listed = artifacts ? (await verticalOf(c.var.admin, c.get('actor'), slug))?.listed === true : false;
+        const stored = listed ? manifest : kept;
+        await c.var.admin.publishVersion(c.get('actor'), {
+          id,
+          verticalSlug: slug,
+          version: manifest.version,
+          manifestDigest: manifest.digests.manifest,
+          permissionDigest,
+          migrationDigest: manifest.digests.migration,
+          deploymentRef,
+          bundleDigest,
+          // Owner decision 2026-12-21 (#3612, Q3): with the switch on, a release the platform built from a
+          // revision is admitted on publish, listed or not, and any other waits for staff to approve these
+          // exact bytes, whoever owns the app. Off, the rule before it (a private app self-admits).
+          ...(options.bundleAdmission === 'enforce'
+            ? { admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const }
+            : {}),
+          ...(origin ? { origin } : {}),
+          // Retained for the serving upload (#286): the archive script keeps the module
+          // bytes, this keeps their shape (entry, compat, doClasses, bindings).
+          // #1902: with the sweeper decision the push made, which no later upload re-makes.
+          manifestJson: JSON.stringify({ ...stored, digests: { ...manifest.digests, permission: permissionDigest }, platformSweeper: sweeper.supply, platformBroker: brokerSupply.supply,
+            platformBrokerSweepHandOff: sweepHandOff.supply }),
+        });
+      } catch (e) {
+        await dropUnrecordedUpload(c, slug, id, deploymentRef);
+        throw e;
+      }
       return { wire };
     });
     if (pushed instanceof Response) return pushed;
@@ -22233,6 +22277,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!options.deployVertical || !options.fetchVerticalModules) throw new ControlPlaneError(501, 'this control plane does not upload version scripts again');
     const version = await admin.getVersion(actor, versionId, slug);
     if (!version?.deploymentRef) throw new ControlPlaneError(502, `version ${versionId} has no script of its own`);
+    const pruned = bundlePrunedRefusal(slug, version);
+    if (pruned) throw pruned;
     const ref = version.deploymentRef;
     if (expectedRef !== undefined && ref !== expectedRef) throw new ControlPlaneError(409, `version ${versionId}'s own script is ${ref}, not ${expectedRef}`);
     const manifestJson = await admin.versionManifest(actor, slug, versionId);

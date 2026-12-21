@@ -409,6 +409,20 @@ const CASES: DirectoryCase[] = [
     },
   },
   {
+    action: 'pruneVersionBundle',
+    write: { table: 'vertical_versions', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const version = await publish(host, staff, slug);
+      return {
+        call: () => host.admin.markVersionBundlePruned(staff, slug, version),
+        state: async () => typeof (await host.admin.getVersion(staff, version))?.bundlePrunedAt,
+        changed: 'string',
+        row: { before: { bundlePrunedAt: null }, after: { versionId: version, deploymentRef: null, bundlePrunedAt: expect.any(String) } },
+      };
+    },
+  },
+  {
     action: 'promoteVersion',
     write: { table: 'vertical_channels', verb: 'INSERT' },
     arrange: async (host, staff) => {
@@ -988,6 +1002,21 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
           await host.admin.setVersionRetirement(staff, slug, version, later);
           expect((await host.admin.getVersion(staff, version))?.retiresAt).toBe(later);
           expect(await rowsSince(host, staff, 'setVersionRetirement', since)).toEqual([]);
+        });
+      });
+
+      it('markVersionBundlePruned is set once: a second mark keeps the first date and records nothing', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const version = await publish(host, staff, slug);
+          await host.admin.markVersionBundlePruned(staff, slug, version);
+          const first = (await host.admin.getVersion(staff, version))?.bundlePrunedAt;
+          const since = new Date().toISOString();
+          await host.admin.markVersionBundlePruned(staff, slug, version);
+          expect((await host.admin.getVersion(staff, version))?.bundlePrunedAt).toBe(first);
+          expect(await rowsSince(host, staff, 'pruneVersionBundle', since)).toEqual([]);
+          const refused = await refusalOf(host.admin.markVersionBundlePruned(staff, await newVertical(host, staff), version));
+          expect(errorCodeOf(refused)).toBe('not_found');
         });
       });
 
