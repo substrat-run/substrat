@@ -103,7 +103,7 @@ no row: every one of them is `private`, and ships inside its parent's deploy.
 | `packages/app-client` | Pages that stay current (#4361): an app names the reads it shows with `live` / `useLive`, and the library asks for them together over `POST /api/reads`, refreshes them, and shows a pending write at once (`act`). The core has no dependency; `/query` holds the store on TanStack Query, `/lit` and `/react` the two framework parts. `demos/todo`'s list screen is the reference | Apache-2.0 |
 | `engines/*` | The nine domain engines — `workorder`, `invoicing`, `booking`, `protocol`, `invites`, `metering`, `absence`, `notifications`, `assistant`. `notifications` is published; `assistant` is configured for public publication, first npm release pending | AGPL + commercial |
 | `connectors/*` | Third-party capability connectors (D-18 bucket 3) — host code, never module code. `scrive`, `fortnox` and `planima` are published; `microsoft365`, `bolagsverket`, `woocommerce`, `shopify`, `stripe` and `ics` (a calendar from its secret iCal address) are private until their first release is set up | AGPL + commercial |
-| `demos/*` | Ten directories: the nine demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `handlebar`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
+| `demos/*` | Nine directories: the eight demo verticals — `todo`, `ticket0`, `meridian`, `manyfold`, `shop`, `tock`, `notes` (a plugin of `todo`: it takes its people from it, `docs/rfc/dependent-people.md`), `start` (the dialog on the homepage: a visitor describes how they work and leaves with a draft specification before signing in; static pages in `site/`, no web app) — plus `auth-server` (a Better Auth issuer, not a vertical) | Apache-2.0, private |
 | `apps/router` | The environment-wide router — hostname → (tenant, scope, surface), then dispatch | private |
 | `apps/control-plane` | The control plane, and the worker that serves the console | private |
 | `apps/console` | Control-plane admin console (tenants, fleet, admin log, permissions) | private |
@@ -325,7 +325,7 @@ a private package needs none. If `lint:changeset-bump` fails, fix the changeset 
 - `pnpm todo-demo dev` — run the Todo demo (issuer :8879 + API + web).
   Demo dev ports live in a private `887x`/`527x` block to stay clear of the Vite (5173) and
   Wrangler (8787) defaults; `PORT=… WEB_PORT=… ISSUER_PORT=…` overrides all three. That block
-  is full — `8872`–`8878` are taken (`8871` was the removed Callout demo's) and `8879` is the issuer — so `tock`
+  is full — `8873`–`8878` are taken (`8871` and `8872`, the removed Callout and Handlebar demos', stay retired) and `8879` is the issuer — so `tock`
   sits just above it at `8880`/`5280`, and `notes` after it at `8881`, with the copy of Todo it is
   a plugin of on `8882` (`substrat serve --peer ../todo` serves both, each on its generated entry). Notes has
   no web app: its dev command runs Todo's own on `5278` against that copy,

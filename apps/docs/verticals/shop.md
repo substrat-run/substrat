@@ -6,7 +6,7 @@ beans (whole/ground × 250 g/1 kg) and brewing gear, checkout **mot faktura** (o
 ## Overview
 
 Kallkälla is deliberately the *third* app, doing a different job than the work-order shops
-([Handlebar](/verticals/handlebar), and the field-service demo before it). It proves three
+before it (two field-service demos, both since removed). It proves three
 things they can't:
 
 - **A published module reused across a genuinely different domain.** [`invoicing`](/engines/invoicing/)

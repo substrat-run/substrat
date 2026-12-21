@@ -26,7 +26,7 @@ declares its service accounts (`services`), its sign-in options (`src/door.ts`) 
 (`harness/entry-routes.ts`: the widget, the sign-up pages, mail in and out, the live feeds and its
 own invite flow), and serves the routes its hand-written entry served, in the same order. The
 three demos that ran a node server with no worker entry at all follow (#3378). `demos/handlebar`
-declares its repair timeline and protocol list (`src/entry-routes.ts`). `demos/tock` declares
+declared its repair timeline and protocol list (that demo has since been removed). `demos/tock` declares
 its upload, profile and count-all routes, and keeps a delivered file in the scope's attachment
 store instead of on disk. `demos/shop` declares its whole route table, acting as a `public`
 service account (`services`) for a visitor who has not signed in, a `/api/me` of its own
@@ -387,12 +387,12 @@ The scope's attachments land in a local bucket, bound under the name the host re
 tenant's files by (`ATTACHMENTS__<tenant>`), as the platform binds one per installed tenant.
 
 Every demo on a generated entry runs this way: `demos/todo`, `demos/manyfold`, `demos/meridian`,
-`demos/ticket0`, `demos/handlebar`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
+`demos/ticket0`, `demos/tock`, `demos/shop` and `demos/notes` (#3378), each with
 `substrat serve` as its `server` script, a `world` in its entry, and no `src/server.ts`. A world
 seats one scope, so a local run holds what one scope holds: Manyfold's café alone, Meridian's
 Swedish office without Spain or the second company, ticket0's own desk without Kestrel, its inbox
 filled by the widget rather than seeded, since the seed acts as service accounts a world does not
-hold; Handlebar's workshop without Rutger's, Tock's publisher without Petra's, the shop without
+hold; Tock's publisher without Petra's, the shop without
 the second roastery. The node seeds (`src/seed.ts`) keep the multi-scope worlds for the scenario
 suites. Todo's node app (`src/app.ts`) stays too, for the tests that drive it without a port, the
 Notes pair's among them.

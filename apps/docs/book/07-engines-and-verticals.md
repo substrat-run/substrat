@@ -144,7 +144,7 @@ requests waiting for the drain. So a pass sends to at most the room left, and ke
 reserve for mail that must not wait. A backlog drains across passes instead of meeting the
 cap.
 
-The module is published to npm and used by Handlebar. Email is still its only channel. The
+The module is published to npm. Email is still its only channel. The
 [notifications reference](/engines/notifications/) has the calling shape and prerequisites.
 
 ## Assistant: the conversation record and the run are separate

@@ -37,8 +37,8 @@
  * `entity: 'employee'` was accurate to every caller and narrower than the input.
  * The answer was not a format that can say "the caller names the type": the set
  * of types was never wider than one, so `timelineInput` pins the literal and the
- * declaration is now exact. Callout's and Handlebar's timelines went the same
- * way. What remains open is the ENGINE case, where the type genuinely is the
+ * declaration is now exact. The former Callout and Handlebar demos' timelines
+ * went the same way. What remains open is the ENGINE case, where the type genuinely is the
  * caller's — `engines/absence` narrows to a subject whose noun only the vertical
  * knows — and no `entity` name in absence's own registry can describe it.
  */

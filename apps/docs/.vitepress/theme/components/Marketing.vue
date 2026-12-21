@@ -71,17 +71,12 @@ onMounted(() => {
   }
 });
 
-// The seven demo verticals, in the order they make the argument. `kernel` marks the
+// The six demo verticals, in the order they make the argument. `kernel` marks the
 // four whose CORE domain no engine matched: Manyfold, Todo and Tock compose nothing at
 // all, and Meridian composes `protocol` only for onboarding, at the edge of a domain —
-// leave, time and expenses — that is vertical code on the kernel. Four of seven, which is
+// leave, time and expenses — that is vertical code on the kernel. Four of six, which is
 // the strongest evidence that an engine is an option rather than a tax.
 const demos = [
-  {
-    name: 'Handlebar', domain: 'bike workshop', layer: 'engine', href: '/verticals/handlebar',
-    body: 'Published modules cooperating through events with zero imports between them, the pricing moment where app logic meets a published module transition — and the second shape that forced the protocol module out of app code.',
-    uses: 'workorder · invoicing · protocol',
-  },
   {
     name: 'Meridian', domain: 'HR', layer: 'kernel', href: '/verticals/meridian',
     body: 'The shape-breaker: its core domain has no published module, so leave, time and expenses are app code on the kernel alone. Multi-country scopes from one codebase.',
@@ -188,7 +183,7 @@ const cannots: [string, string, string][] = [
   ],
 ];
 
-// A real operation, lightly trimmed, from demos/handlebar/src/module.ts — the
+// A real operation, lightly trimmed, from the `npm create substrat` starter — the
 // vertical wrapping the work-order engine in its own domain rule. Kept verbatim
 // on purpose: an excerpt with the messy parts cropped is not evidence.
 const sample = `// The vertical's own operation, composing the work-order engine.
@@ -196,7 +191,7 @@ const createRepairOp = async (ctx, input) => {
   assertAllowed(await ctx.check(WO.create));
 
   const bike = ctx.sql.query(
-    'SELECT * FROM bike_shop_bikes WHERE id = ?',
+    'SELECT * FROM shop_bikes WHERE id = ?',
     [input.bikeId],
   )[0];
   if (!bike) throw substratError('not_found', \`bike not found: \${input.bikeId}\`);
@@ -241,7 +236,7 @@ const stack = [
     key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
-      ['Handlebar', 'bike workshop'], ['Meridian', 'HR'], ['Kallkälla', 'coffee shop'],
+      ['Meridian', 'HR'], ['Kallkälla', 'coffee shop'],
       ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
     ],
   },
@@ -388,7 +383,7 @@ const bookTakeaways = [
       </p>
       <div class="split">
         <div class="codewrap">
-          <div class="codetab">demos/handlebar/src/module.ts</div>
+          <div class="codetab">packages/create-substrat/template/src/module.ts</div>
           <pre class="code"><code>{{ sample }}</code></pre>
         </div>
         <ul class="annos">

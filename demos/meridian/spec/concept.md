@@ -23,7 +23,7 @@ Status: draft v0.1 · Last updated: 2026-07-18
 4. **Enforcement is structural, and visceral.** A cross-tenant read of *salaries* fails at
    the boundary. HR data makes the attack demo land harder than order data does.
 5. **Protocol reuse generalizes.** Onboarding checklists are `engine-protocol` — the same
-   engine Handlebar and Callout use — proving reuse across a third, non-field vertical.
+   engine the former Handlebar and Callout demos used — proving reuse across a third, non-field vertical.
 6. **The payroll boundary is respected.** Variable pay leaves as an export, never a rebuilt
    payroll — the invoice basis pattern (§7.9: integrate deep-domain moats, don't rebuild).
 

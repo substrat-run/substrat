@@ -102,8 +102,6 @@ several are installable from the hosted marketplace.
   metered per tenant.
 - **[Kallkälla Kaffe](demos/shop/)** — e-commerce: catalog, cart, stock, discounts,
   orders; a customer storefront and a staff back-office over one API.
-- **[Handlebar](demos/handlebar/)** — a bike workshop: work orders, self-inspection
-  protocols and an invoice basis, composed from three engines; what `npm create substrat` scaffolds is a smaller cousin.
 - **[Tock](demos/tock/)** — measured file loads: a schema the user edits at runtime and data
   that is allowed to disagree with it, so declared-but-absent and observed-but-undeclared are
   both findings. Corrections supersede without destroying. Runs locally, not deployed.

@@ -3,8 +3,8 @@
 Status: draft v0.1 · Last updated: 2026-07-15
 
 > A third vertical whose job is different from the first two. Callout
-> (the first demo, a field-service vertical, since removed) and Handlebar ([demos/handlebar](../../handlebar/spec/concept.md))
-> are both **work-order-shaped** — they prove *same engine, new vocabulary*. This one is
+> and Handlebar (the first two demos, field-service verticals, both since removed)
+> were both **work-order-shaped** — they proved *same engine, new vocabulary*. This one is
 > a **different domain** (retail) that (a) reuses `engine-invoicing` across that domain
 > boundary and (b) introduces a **new class of invariant** the current engines don't have:
 > **stock reservation / no-oversell under concurrency**. It's the honest benchmark: the one

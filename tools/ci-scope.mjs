@@ -309,7 +309,7 @@ export const WEIGHTS = {
   'packages/vertical-host': 35, 'engines/notifications': 17, 'demos/todo': 12, 'packages/builder-workspace': 22,
   'connectors/microsoft365': 17, 'engines/booking': 6, 'packages/vertical-auth': 6, 'packages/contracts': 13,
   'demos/tock': 17, 'engines/invites': 5, 'connectors/scrive': 11, 'demos/shop': 12,
-  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'demos/handlebar': 6, 'engines/workorder': 11,
+  'engines/protocol': 12, 'apps/console': 9, 'apps/builder': 9, 'engines/workorder': 11,
   'engines/invoicing': 8, 'engines/assistant': 8, 'engines/absence': 8, 'apps/router': 6, 'engines/metering': 5,
   'packages/oidc-rp': 6, 'connectors/fortnox': 4, 'connectors/planima': 6, 'packages/model-emit': 3,
   'apps/vertical-egress': 6,

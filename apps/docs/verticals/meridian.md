@@ -54,7 +54,7 @@ kinds**, which makes Meridian the demo that shows the difference.
 **`employee`** `EntityRef`, and the app declares the `protocol → employee` relation so
 the permission walk reaches the employee's own-record grant. A nice twist: onboarding is
 signed by the **employee** themselves (their own acknowledgement), not a supervisor — the
-same published module as Handlebar, where the workshop signs; the app's grant decides who holds
+same published module a workshop app would have its staff sign; the app's grant decides who holds
 `protocol:sign`.
 
 ### A document: the anställningsavtal

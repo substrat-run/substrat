@@ -237,8 +237,8 @@ way to change the local world:
 
 ## Adding another application
 
-A "new application" is a new **app**. None of the eight demo apps
-(`demos/{handlebar,manyfold,meridian,notes,shop,ticket0,todo,tock}`) ships a node dev server: each
+A "new application" is a new **app**. None of the seven demo apps
+(`demos/{manyfold,meridian,notes,shop,ticket0,todo,tock}`) ships a node dev server: each
 `dev` script runs its generated worker entry in workerd with
 [`substrat serve`](/reference/cli#serve), the same entry it deploys, holding one scope and the
 sample world `src/world.ts` names. `demos/notes` is a plugin of Todo that asks Todo about every

@@ -149,7 +149,7 @@ plattformsuppdrag som väntar på tömningen. Så en genomgång skickar till hö
 plats för, och håller en reserv för e-post som inte får vänta. En kö töms över flera genomgångar i
 stället för att slå i taket.
 
-Modulen är publicerad på npm och används av Handlebar. E-post är fortfarande dess enda kanal.
+Modulen är publicerad på npm. E-post är fortfarande dess enda kanal.
 [The notifications reference](/engines/notifications/) (på engelska) har anropsformen och
 förutsättningarna.
 
