@@ -87,6 +87,7 @@ import { connectionGrantsForScope, type VerticalClient } from './vertical-client
 import { installBoundRefusal, retireBlockersOf } from './install-preflight.js';
 import { reconcileThenReassert } from './reconcile.js';
 import { deliverSignIn } from './sign-in-record.js';
+import { staffOnlyConfigKeyOf } from './issuer-config.js';
 import { peopleMasterUnboundFor, peopleMasterUnboundMessage } from './people-master-refusal.js';
 import { runningVersionOf } from './platform-scope-stores.js';
 import { CarriedStateBusy } from './carried-connector-state.js';
@@ -1924,6 +1925,9 @@ export function provisionTenantHandler(deps: ManagedTenantDeps): PlatformRequest
     });
     if (!checked.ok) return checked.refusal;
     const { tenantId, scopeId, scopeInput } = checked.value;
+    // K-71: a managed tenant's config is a tenant's, and a staff-only key is no tenant's to send.
+    const staffOnly = staffOnlyConfigKeyOf(Object.keys(payload.config ?? {}));
+    if (staffOnly) return { status: 'failed', error: `'${staffOnly}' is set by staff only`, failure: INPUT_REFUSED };
     // D-80: a managed tenant may provision tenants of its own, and the root of the chain pays for
     // all of them. `payerOf` and `payerSql` reach the root through `PAYER_ANCESTORS_MAX` ancestors,
     // so a provisioner that already has that many is refused rather than starting a chain they
