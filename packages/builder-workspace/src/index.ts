@@ -70,6 +70,7 @@ export {
 
 export {
 	declaredEntry,
+	type DeclareEntryOptions,
 	declareProjectEntry,
 	deriveEntryDeclaration,
 	emitProjectEntry,
