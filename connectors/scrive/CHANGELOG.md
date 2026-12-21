@@ -1,5 +1,11 @@
 # @substrat-run/connector-scrive
 
+## 0.24.0
+
+### Minor Changes
+
+- 2149658: A failed `reconcile` answers its status and who refused, as every other Scrive call does, instead of throwing. `runScriveCall` and `scriveReturnCalls` no longer take `rethrow`.
+
 ## 0.23.0
 
 ### Minor Changes
