@@ -23,6 +23,12 @@
  * - A build pushed for one scope (D-94) may be started for `ACCEPTED_SCOPE_EXPIRY_MS` only, what a
  *   waited-for build may wait. Its pusher's right to build there was asked when the push arrived and
  *   is not asked again, so accepting the build must not make that answer good for longer.
+ * - A build whose team's changes are paused (D-88: past its month's free allowance with no card on
+ *   file) is not started. It is held as a queue wait is: it stays stored, the hold does not count as
+ *   an attempt, and the alarm asks again every `ACCEPTED_HOLD_RECHECK_MS`, until the build's own
+ *   window closes, when it ends saying it waited out the pause. Accepting the build does not make the
+ *   window longer, for the reason the window above gives. A standing that cannot be read starts the
+ *   build, as the plane's gate lets a change through on a usage read that failed.
  * - A build that built keeps its release (kept-release.ts) and moves to its second stage: the
  *   release is handed to the control plane, which publishes it as the deploy route does and meters
  *   its minutes. A hand-over the control plane did not answer is tried again by the next alarm
@@ -45,6 +51,7 @@ import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
 import { BUILD_WAIT_MS } from './build-queue.js';
+import { STANDING_TTL_MS } from './billing-standing.js';
 
 /** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
 export const ACCEPTED_PREFIX = 'accepted-build:';
@@ -66,6 +73,11 @@ export const ACCEPTED_HEARTBEAT_MS = 30_000;
 export const ACCEPTED_EXPIRY_MS = 2 * 60 * 60_000;
 /** The same for a build pushed for one scope (D-94): a waited-for build's queue wait, and no longer. */
 export const ACCEPTED_SCOPE_EXPIRY_MS = BUILD_WAIT_MS;
+/**
+ * How often the alarm asks again whether a held build's team may make changes (D-88): as long as the
+ * studio holds a team's standing, so a card added in Billing starts the build within about that.
+ */
+export const ACCEPTED_HOLD_RECHECK_MS = STANDING_TTL_MS;
 /** Hand-overs of a kept release, the first included, before the build ends without being published. */
 export const ACCEPTED_DELIVERIES = 5;
 
@@ -101,6 +113,11 @@ export interface AcceptedBuild {
 	deliveries?: number;
 	/** Why the last hand-over was not taken, for the record a build given up keeps. */
 	lastDelivery?: string;
+	/**
+	 * Set while the build is held because its team's changes are paused (D-88): the control plane's
+	 * sentence saying why, for the record of a build that waits out its window. Cleared when it starts.
+	 */
+	held?: string;
 }
 
 /** A build as it is sent to be accepted. */
@@ -116,8 +133,8 @@ export type AcceptedRunOutcome = 'finished' | 'requeue' | 'built';
 /** What a hand-over came to: `finished` with the control plane's answer recorded, or to be tried again, and why. */
 export type DeliveryOutcome = 'finished' | { retry: string };
 
-/** Why an accepted build was given up without an outcome of its own. */
-export type AbandonReason = 'interrupted' | 'expired' | 'undelivered';
+/** Why an accepted build was given up without an outcome of its own. `paused`: it expired held (D-88). */
+export type AbandonReason = 'interrupted' | 'expired' | 'undelivered' | 'paused';
 
 /** How long after its acceptance this build may be started. */
 export function startWindowMs(build: Pick<AcceptedBuild, 'builtForScope'>, expiryMs = ACCEPTED_EXPIRY_MS): number {
@@ -162,9 +179,15 @@ export interface AcceptedBuildsOptions {
 		keep(buildId: string, snapshot: SubmittedSnapshot): Promise<void>;
 		drop(buildId: string): Promise<void>;
 	};
+	/**
+	 * Why the build's team may not make changes now (D-88), as the control plane says it, or null to
+	 * start it. Asked before each start of a build, never before a hand-over. A throw starts the build.
+	 */
+	paused?(build: AcceptedBuild): Promise<string | null>;
 	attempts?: number;
 	deliveries?: number;
 	heartbeatMs?: number;
+	holdRecheckMs?: number;
 	expiryMs?: number;
 	now?: () => number;
 }
@@ -177,6 +200,7 @@ export class AcceptedBuilds {
 	readonly #attempts: number;
 	readonly #deliveries: number;
 	readonly #heartbeatMs: number;
+	readonly #holdRecheckMs: number;
 	readonly #expiryMs: number;
 	readonly #now: () => number;
 
@@ -184,6 +208,7 @@ export class AcceptedBuilds {
 		this.#attempts = opts.attempts ?? ACCEPTED_ATTEMPTS;
 		this.#deliveries = opts.deliveries ?? ACCEPTED_DELIVERIES;
 		this.#heartbeatMs = opts.heartbeatMs ?? ACCEPTED_HEARTBEAT_MS;
+		this.#holdRecheckMs = opts.holdRecheckMs ?? ACCEPTED_HOLD_RECHECK_MS;
 		this.#expiryMs = opts.expiryMs ?? ACCEPTED_EXPIRY_MS;
 		this.#now = opts.now ?? Date.now;
 	}
@@ -264,6 +289,7 @@ export class AcceptedBuilds {
 	async tick(): Promise<void> {
 		const stored = await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX });
 		let left = 0;
+		let holding = 0;
 		for (const build of stored.values()) {
 			if (this.#running.has(build.buildId)) {
 				left++;
@@ -282,20 +308,42 @@ export class AcceptedBuilds {
 				continue;
 			}
 			if (this.#now() - build.acceptedAt >= startWindowMs(build, this.#expiryMs)) {
-				await this.#giveUp(build, 'expired');
+				await this.#giveUp(build, build.held ? 'paused' : 'expired');
 				continue;
 			}
 			if (build.attempts >= this.#attempts) {
 				await this.#giveUp(build, 'interrupted');
 				continue;
 			}
-			const started = { ...build, attempts: build.attempts + 1 };
+			const paused = await this.#paused(build);
+			if (paused) {
+				// Held as a queue wait is: no start is spent, and the alarm asks again.
+				if (paused !== build.held) {
+					console.warn('source.build.accepted.held', { buildId: build.buildId, attempts: build.attempts });
+					await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, { ...build, held: paused });
+				}
+				holding++;
+				continue;
+			}
+			const { held: _held, ...waiting } = build;
+			const started = { ...waiting, attempts: build.attempts + 1 };
 			// Stored before the run starts, so a reset during it is counted.
 			await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, started);
 			this.#start(started);
 			left++;
 		}
-		if (left > 0) await this.storage.setAlarm(this.#now() + this.#heartbeatMs);
+		const back = [...(left > 0 ? [this.#heartbeatMs] : []), ...(holding > 0 ? [this.#holdRecheckMs] : [])];
+		if (back.length) await this.storage.setAlarm(this.#now() + Math.min(...back));
+	}
+
+	/** The pause the build's team is under, or null: a standing that cannot be read starts the build. */
+	async #paused(build: AcceptedBuild): Promise<string | null> {
+		try {
+			return (await this.opts.paused?.(build)) ?? null;
+		} catch (error) {
+			console.error('source.build.accepted.standing_failed', { buildId: build.buildId }, error);
+			return null;
+		}
 	}
 
 	#start(build: AcceptedBuild): void {
@@ -356,6 +404,15 @@ export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBu
 		const sentence = `the build stopped before it finished, ${build.attempts} times; it was not started again`;
 		// A record that already ended is the truer account, and is kept as it is.
 		return interruptedRecord(kept, build.buildId, sentence) ?? kept!;
+	}
+	if (reason === 'paused') {
+		// A lost start may have ended before the build was held: that record is the truer account.
+		if (kept && kept.outcome !== 'building') return kept;
+		return {
+			...(kept ?? { buildId: build.buildId, slug: build.slug, steps: [] }),
+			outcome: 'failed',
+			detail: `the build was held for ${startWindowMs(build, expiryMs) / 60_000} minutes after it was accepted, because its team's changes are paused, and was not started: ${build.held ?? 'changes are paused.'} Push again once changes are allowed (build ${build.buildId})`,
+		};
 	}
 	if (build.builtForScope) {
 		// A lost start may have ended before its build was forgotten: that record is the truer account.

@@ -29,6 +29,14 @@ tracking: ["#3186"]
 > stand. January 2027 is the first month charged: usage before it is never charged, and the charge refuses an
 > earlier month. The charge may be switched on before December's figures are reviewed, since it charges
 > nothing until staff start it.
+>
+> **Amended 2026-12-21, by owner decision: the hard cap is the free allowance.** A team with no card on file
+> stops its background work and its new builds at its 5 USD allowance, where the amendment of 2026-12-09 let it
+> serve on to a ceiling of 50 USD. Its apps keep answering reads, and nothing is deleted, at the cap or after it.
+> A card, or the month's turn, lifts it. This replaces the 50 USD default ceiling and its stop of serving; the
+> gate on changes and the monthly charge stand. What is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
+
 
 **Every team gets 5 USD of usage free each calendar month, counted in UTC.** Usage is what the Billing page
 already meters: requests, CPU, database requests and time, rows read and written, storage, containers

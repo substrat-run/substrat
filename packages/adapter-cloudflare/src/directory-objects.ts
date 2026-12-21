@@ -374,8 +374,9 @@ abstract class DirectoryObjectBase extends DurableObject {
    * `restarting` and changes nothing, for the directory to ask again.
    */
   reprojectInstalls(apps: readonly string[], notSession?: string): { outcome: DirectorySummaryRequestOutcome | 'restarting' } {
-    if (notSession !== undefined && notSession === this.session) return { outcome: 'restarting' };
+    // Off answers first: a deployment that never projects has nothing to wait a restart for.
     if (!this.installConfig) return { outcome: 'off' };
+    if (notSession !== undefined && notSession === this.session) return { outcome: 'restarting' };
     if (!this.projectsHere()) return { outcome: 'not-projecting' };
     this.ctx.storage.transactionSync(() => forceInstallProjectionIn(this.sql, apps, Date.now()));
     armDirectoryObjectAlarm(this.ctx.storage);

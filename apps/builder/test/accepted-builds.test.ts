@@ -194,6 +194,61 @@ describe('a build accepted without a waiting client', () => {
 		expect([...storage.data.keys()].filter((k) => k.startsWith(ACCEPTED_PREFIX))).toEqual([`${ACCEPTED_PREFIX}team`]);
 	});
 
+	describe("while its team's changes are paused (D-88)", () => {
+		const pause = 'this team has used $5.20 of its $5.00 free allowance for 2026-12 and has no card on file, so changes are paused: add a card in Billing to make changes again.';
+
+		it('holds the build without spending a start, asks again later, and starts it once changes are allowed', async () => {
+			const standing: Array<string | null> = [pause, pause, null];
+			const paused = vi.fn<NonNullable<AcceptedBuildsOptions['paused']>>(async () => standing.shift() ?? null);
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const { storage, runs, isolate } = setup({ paused, attempts: 1, holdRecheckMs: 60 });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			expect(paused).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1', tenant: 't1' }));
+			expect(runs.starts).toHaveLength(0);
+			expect(stored(storage)).toMatchObject({ attempts: 0, held: pause });
+			expect(storage.alarms.at(-1)).toBe(1_060);
+			// Held again by a new isolate: still no start spent, so one start is all it needs.
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(0);
+			await isolate().tick();
+			expect(runs.starts.map((s) => s.build.attempts)).toEqual([1]);
+			expect(runs.starts[0]!.build.held).toBeUndefined();
+			expect(stored(storage)?.held).toBeUndefined();
+			expect(warn).toHaveBeenCalledTimes(1);
+			warn.mockRestore();
+		});
+
+		it('starts the build when its standing cannot be read', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const { runs, isolate } = setup({ paused: async () => { throw new Error('unreachable'); } });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(1);
+			log.mockRestore();
+		});
+
+		it('ends a build still held when its window closes as having waited out the pause, and never asks before a hand-over', async () => {
+			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+			const { storage, runs, abandon, deliver, isolate, advance } = setup({ paused: async () => pause, expiryMs: 10_000 });
+			await isolate().accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
+			await isolate().tick();
+			advance(10_000);
+			await isolate().tick();
+			expect(abandon).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b1', attempts: 0, held: pause }), 'paused');
+			expect(stored(storage)).toBeUndefined();
+			expect(runs.starts).toHaveLength(0);
+
+			// A built release is handed over whatever the standing: its push was let in, and its build has run.
+			const built = { buildId: 'b2', tenant: 't1', slug: 'acme/crm', request, acceptedAt: 0, attempts: 1, stage: 'deliver' as const, deliveries: 1 };
+			await storage.put(`${ACCEPTED_PREFIX}b2`, built);
+			await isolate().tick();
+			expect(runs.starts).toHaveLength(0);
+			expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ buildId: 'b2', deliveries: 2 }));
+			warn.mockRestore();
+		});
+	});
+
 	it('keeps a build whose run threw, and counts the throw as a start', async () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
 		const { storage, runs, isolate } = setup();
@@ -412,6 +467,16 @@ describe('the record of an accepted build given up', () => {
 		expect(abandonedRecord(ended, { ...scoped, attempts: 1 }, 'expired')).toEqual(ended);
 	});
 
+	it('tells the person a build held past its window waited out its team\'s pause (D-88), and keeps an outcome it already has', () => {
+		const held = { ...build, attempts: 0, held: 'changes are paused: add a card in Billing to make changes again.' };
+		expect(abandonedRecord(kept, held, 'paused', 60_000)).toEqual({
+			...kept, outcome: 'failed',
+			detail: 'the build was held for 1 minutes after it was accepted, because its team\'s changes are paused, and was not started: changes are paused: add a card in Billing to make changes again. Push again once changes are allowed (build b1)',
+		});
+		const ended = { ...kept, outcome: 'failed' as const, detail: 'install and build failed' };
+		expect(abandonedRecord(ended, held, 'paused')).toEqual(ended);
+	});
+
 	it('ends with the control plane\'s answer to the hand-over: the version it published, or its refusal', () => {
 		vi.spyOn(console, 'log').mockImplementationOnce(() => {}).mockImplementationOnce(() => {});
 		expect(handedOverRecord(kept, build, { published: { versionId: 'v1', admission: 'admitted' } })).toEqual({ ...kept, outcome: 'built', published: { versionId: 'v1', admission: 'admitted' } });
@@ -445,6 +510,10 @@ describe('the record of an accepted build given up', () => {
 
 describe('the agent runs accepted builds from its alarm', () => {
 	const agent = readFileSync(fileURLToPath(new URL('../src/agent.ts', import.meta.url)), 'utf8');
+
+	it("holds a build on its team's standing, asked of the control plane as the platform (D-88)", () => {
+		expect(agent).toMatch(/paused: \(build\) => paymentPause\(\(path, init\) => \{\s*const headers = new Headers\(init\?\.headers\);\s*headers\.set\('x-service-token', this\.env\.CP_SERVICE_TOKEN \?\? ''\);\s*return this\.env\.CONTROL_PLANE_SVC\.fetch\(`https:\/\/control-plane\/api\$\{path\}`, \{ \.\.\.init, headers \}\);\s*\}, build\.tenant\),/);
+	});
 
 	it('queues a build that waited out its vertical again rather than failing it', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired && accepted\?\.requeueOnWait\) throw error;/);

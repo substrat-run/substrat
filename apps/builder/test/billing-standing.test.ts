@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { paymentRefusal, resetStandingCache, STANDING_TTL_MS } from '../src/billing-standing.js';
+import { paymentPause, paymentRefusal, resetStandingCache, STANDING_TTL_MS } from '../src/billing-standing.js';
 
 /**
  * D-88's gate as the studio asks it (#3186): the plane's refusal is handed on as it came, and any
@@ -38,6 +38,12 @@ describe('paymentRefusal', () => {
 		['a failing plane', 500, 'not json'],
 	])('lets the change through for %s', async (_, status, body) => {
 		expect(await paymentRefusal(answering(status, body).cp, 'team-a', 0)).toBeNull();
+	});
+
+	it("names the plane's own sentence for a pause, and nothing for an open team", async () => {
+		expect(await paymentPause(answering(403, refusal).cp, 'team-a', 0)).toBe('add a card in Billing');
+		resetStandingCache();
+		expect(await paymentPause(answering(200, JSON.stringify({ open: true })).cp, 'team-a', 0)).toBeNull();
 	});
 
 	it('lets the change through when the plane cannot be reached', async () => {
