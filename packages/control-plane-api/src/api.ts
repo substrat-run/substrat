@@ -13478,13 +13478,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     const repairPreviewPin = scope?.kind === 'preview' && Boolean(scope.servingRef);
-    // A version whose archive script the retention deleted routes nowhere: refused before any carry,
-    // snapshot or bind, which would otherwise move data onto a script that no longer exists.
-    {
-      const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
-      const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
-      if (pruned) throw pruned;
-    }
     // K-65 (#3539 part 3): a scope pinned to one major's script runs that major whatever it is bound
     // to, so a version of another major would name code it does not run. The move is adopt-major.
     if (scope?.vertical && scope.servingRef && !repairPreviewPin) {
@@ -13504,6 +13497,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // first (a version not admitted) the same way. An unknown scope has no impact to read, and
     // the bind below refuses it as it always has.
     if (scope) await refuseOnBreaks(c.var.admin, actor, tenantId, scopeId, versionId, { acknowledge });
+    // A version whose archive script the retention deleted routes nowhere: refused after the
+    // admission read above and before any carry, snapshot or bind, which would otherwise move data onto a script that no longer exists.
+    {
+      const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
+      const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
+      if (pruned) throw pruned;
+    }
     // A refusal throws a ControlPlaneError, which the app's error boundary relays with its
     // status and records as an ops failure. An unknown scope carries nothing, and the bind
     // below refuses it as it always has.
