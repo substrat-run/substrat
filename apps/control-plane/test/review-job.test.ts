@@ -2,14 +2,14 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import { CloudflareScopeHost } from '@substrat-run/adapter-cloudflare';
-import { marginFactor, mulDecimal, platformActorId, tenantId, type EntitlementGrant, type TenantId } from '@substrat-run/contracts';
+import { MARKUP_SEED, marginFactor, mulDecimal, platformActorId, tenantId, type EntitlementGrant, type MarkupRow, type TenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createModelHost } from '@substrat-run/vertical-host/model';
 import { walkReviewArchive } from '../src/review-archive.js';
 import { diffReview, type ChangedFile } from '../src/review-diff.js';
 import { lineChanges } from '../src/review-lines.js';
 import {
-  REVIEW_DEFAULT_MARGIN_PERCENT, REVIEW_LIST_MAX, REVIEW_MAX_ATTEMPTS, REVIEW_MAX_OUTPUT_TOKENS, REVIEW_RETRY_DELAYS_MS, REVIEW_WRITE_EXPIRY_MARGIN_MS, REVIEW_SENTINEL_SCOPE, REVIEW_WRITE_RETRY_MAX_MS, REVIEW_WRITE_RETRY_MS, reviewAlarm, reviewJobDeps, reviewOnce, runReviewJob, transientModelError,
+  REVIEW_LIST_MAX, REVIEW_MAX_ATTEMPTS, REVIEW_MAX_OUTPUT_TOKENS, REVIEW_RETRY_DELAYS_MS, REVIEW_WRITE_EXPIRY_MARGIN_MS, REVIEW_SENTINEL_SCOPE, REVIEW_WRITE_RETRY_MAX_MS, REVIEW_WRITE_RETRY_MS, reviewAlarm, reviewJobDeps, reviewOnce, runReviewJob, transientModelError,
   type ReviewConfig, type ReviewJobDeps,
 } from '../src/review-job.js';
 import { assemble, parseReply, redact, reviewPrompt, reviewSystem } from '../src/review-reader.js';
@@ -393,7 +393,7 @@ describe('the spend limit (Q1c, decided 2026-11-16)', () => {
     expect(unpriced.calls.n).toBe(0);
   });
 
-  it('counts the day\'s review lines at the billed rate: the next review is refused at the limit, and a staff quota lifts it', async () => {
+  it('counts the day\'s review lines at the markup schedule\'s rate: the next review is refused at the limit, and a staff quota lifts it', async () => {
     const tenant = tenantId.parse(ulid());
     const model = double([{ text: reply({ findings: [] }) }]);
     const limit = { dailySpendLimitUsd: '0.000001' };
@@ -403,9 +403,17 @@ describe('the spend limit (Q1c, decided 2026-11-16)', () => {
     const [line] = (await ledger().listModelUsage(first.actor, { tenantId: tenant, scopeId: REVIEW_SENTINEL_SCOPE }));
     expect(line?.listUsd).not.toBeNull();
 
+    // The tenant's own `model-calls` row from today, as D-88's dated rows are: the limit counts at
+    // 50 %, not at the seed's 30 % nor at any constant of its own.
+    const today = new Date().toISOString().slice(0, 10);
+    const tenantRow: MarkupRow = {
+      id: ulid(), tenantId: tenant, dimension: 'model-calls', kind: null, effectiveFrom: today, percent: 50,
+      reason: 'test', setAt: new Date().toISOString(), setBy: 'test',
+    };
+    const scheduled = { ...reviewJobDeps(testEnv, bucket).spendReads, listMarkup: async () => [...MARKUP_SEED, tenantRow] };
     const second = await builderReview(tenant);
-    await runReviewJob(second.id, 0, deps(model, limit));
-    const spent = mulDecimal(line!.listUsd!, marginFactor(REVIEW_DEFAULT_MARGIN_PERCENT));
+    await runReviewJob(second.id, 0, deps(model, limit, { spendReads: scheduled }));
+    const spent = mulDecimal(line!.listUsd!, marginFactor(50));
     expect(await readReview(bucket, second.actor, second.id)).toMatchObject({
       state: 'skipped',
       reason: `spend limit reached: ${usdLabel(spent)} of $0.000001 for ${new Date().toISOString().slice(0, 10)} (UTC day)`,
@@ -422,7 +430,7 @@ describe('the spend limit (Q1c, decided 2026-11-16)', () => {
   it('retries a ledger it cannot read, then ends incomplete, calling no model', async () => {
     const { id, actor } = await builderReview(tenantId.parse(ulid()));
     const model = double([{ text: reply({ findings: [] }) }]);
-    const unreadable = { listUsage: async () => { throw new Error('directory unavailable'); }, listEntitlements: async () => [] };
+    const unreadable = { listUsage: async () => { throw new Error('directory unavailable'); }, listEntitlements: async () => [], listMarkup: async () => [] };
     const job = deps(model, { dailySpendLimitUsd: '5' }, { spendReads: unreadable });
     expect(await reviewOnce(id, 0, job)).toEqual({ kind: 'retry', retryInMs: REVIEW_RETRY_DELAYS_MS[0] });
     await runReviewJob(id, REVIEW_MAX_ATTEMPTS - 1, job);
