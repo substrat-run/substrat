@@ -12,6 +12,7 @@ import {
   prunableDirectoryDatasets,
   queryDirectoryLake,
   readAdminLogHistory,
+  readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
 } from '../src/directory-lake-reads.js';
@@ -85,6 +86,40 @@ describe('the directory lake query (K-70)', () => {
     expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 }, capturedMs: Date.parse(NEW), seq: 9 }]);
     const leaky = { query: async () => [{ dataset: 'admin_log', row_key: 'Z', tenant_id: 'OTHER', captured_at: NEW, row: '{}' }] };
     await expect(queryDirectoryLake(leaky, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).rejects.toThrow(/outside tenant/);
+  });
+});
+
+describe('the fleet’s connections from the lake (K-68 3f, B3)', () => {
+  const C = ['01JCXNN0000000000000000001', '01JCXNN0000000000000000002', '01JCXNN0000000000000000003'] as const;
+  const conn = (id: string, captured: string, over: Record<string, unknown> = {}, tenant = T1) => {
+    const row = { id, tenant_id: tenant, vertical: 'crm', provider: 'scrive', status: 'active', last_ok_at: null, last_error_at: null, expires_at: null, created_at: OLD, revoked_at: null, owner_scope_id: null, ...over };
+    return { seq: null, dataset: 'connections', row_key: id, tenant_id: T1, scope_id: null, at: captured, kind: 'upsert', actor: null, captured_at: captured, row: JSON.stringify(row) };
+  };
+
+  it('walks every tenant’s keys in pages to the end, the latest version of each, and refuses past its bound or a row naming another tenant', async () => {
+    const lake = lakeOf([], [
+      conn(C[0], OLD, { status: 'expired' }), conn(C[0], NEW),
+      conn(C[1], OLD, { revoked_at: OLD }),
+      conn(C[2], OLD), { ...conn(C[2], NEW), kind: 'delete', row: JSON.stringify({ id: C[2], tenant_id: T1, deleted: true }) },
+    ]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 5 });
+    expect(read).toEqual({ connections: [expect.objectContaining({ id: C[0], status: 'active' })], asOf: NEW });
+    expect(lake.queries[0]).not.toMatch(/tenant_id =/);
+    await expect(readFleetConnectionsLake(lake.engine, { page: 1, pages: 2 })).rejects.toThrow(/refused rather than cut/);
+    const other = lakeOf([], [conn(C[0], NEW, {}, '01JTENANT00000000000000002')]);
+    await expect(readFleetConnectionsLake(other.engine)).rejects.toThrow(/outside connection/);
+  });
+
+  it('asks for each connection’s latest version only, so a busy connection’s many versions neither cut the walk nor lengthen it', async () => {
+    // A busy connection sends a version each interval: far more than twice the page.
+    const many = Array.from({ length: 9 }, (_, i) => conn(C[1], `2026-11-1${i}T00:00:00.000Z`, { status: i === 8 ? 'expired' : 'active' }));
+    const lake = lakeOf([], [conn(C[0], NEW), ...many, conn(C[2], NEW)]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 3 });
+    expect(read.connections.map((c) => [c.id, c.status])).toEqual([[C[0], 'active'], [C[1], 'expired'], [C[2], 'active']]);
+    expect(lake.queries).toHaveLength(3);
+    // An engine that answered every version anyway: a step holding one key alone is refused, not taken as the end.
+    const versions = { query: async () => many.slice(0, 3) };
+    await expect(readFleetConnectionsLake(versions, { page: 1, pages: 3 })).rejects.toThrow(new RegExp(`connection ${C[1]} has more versions`));
   });
 });
 
