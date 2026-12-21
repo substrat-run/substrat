@@ -645,12 +645,14 @@
 				// has proven it. Off again: remove the line.
 				"DIRECTORY_TENANT_SUMMARY": "on", // differs
 				// K-68 step 3f, part B, TEST only (owner decision 2026-12-21): each tenant's object projects its installs into
-				// each app's install index, at most every four minutes and only after a write. The fleet's lists still read the
-				// directory's copy: DIRECTORY_INSTALL_INDEX_READS turns that over once the backfill
-				// (POST /api/directory-split/install-index/backfill) has run and the comparison
-				// (GET /api/directory-split/install-index/:vertical/compare) finds each app's index level. Production leaves
-				// both unset until TEST has proven them. Off again: remove the line.
+				// each app's install index, at most every four minutes and only after a write.
+				// DIRECTORY_INSTALL_INDEX_READS (on in TEST, the backfill having run clean:
+				// POST /api/directory-split/install-index/backfill, then GET /api/directory-split/install-index/:vertical/compare
+				// level for every app) answers one app's fleet list, scope types and a promote's reconcile count from the index,
+				// falling back, logged, to the directory's copy, which is kept. Production leaves both unset until TEST has
+				// proven them. Off again: remove either line (the reads alone fall back to the copy).
 				"DIRECTORY_INSTALL_INDEX": "on", // differs
+				"DIRECTORY_INSTALL_INDEX_READS": "on", // differs
 				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
 				// its free allowance, its card through the billing app installed on TEST, the refusal past the
 				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
