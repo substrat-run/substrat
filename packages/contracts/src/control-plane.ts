@@ -2798,6 +2798,11 @@ export const costRollupReading = z.object({
   until: utcDay,
   rows: z.array(costDay),
   truncated: z.boolean(),
+  /**
+   * When `truncated`, the cursor that continues the read: pass it back as `cursor` with the same
+   * filters and the next page starts after the last row returned. Null when the window is whole.
+   */
+  nextCursor: z.string().min(1).nullable().default(null),
   days: z.array(requestRollupDay),
 });
 export type CostRollupReading = z.infer<typeof costRollupReading>;

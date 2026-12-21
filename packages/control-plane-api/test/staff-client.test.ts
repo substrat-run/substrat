@@ -25,7 +25,7 @@ interface Seen {
   init: RequestInit;
 }
 
-function spy(respond: () => Response = () => Response.json({ ok: true })) {
+function spy(respond: () => Response = () => Response.json({ ok: true, rows: [], nextCursor: null })) {
   const seen: Seen[] = [];
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     seen.push({
@@ -70,6 +70,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
     'GET',
     `/meters/cloudflare-costs?tenantId=${T}&attribution=unmapped&since=2026-09-01`,
   ],
+  readAllCloudflareCosts: [(c) => c.readAllCloudflareCosts({ since: '2026-09-01' }), 'GET', '/meters/cloudflare-costs?since=2026-09-01'],
   readPlatformCosts: [(c) => c.readPlatformCosts({ days: 7, until: '2026-11-20' }), 'GET', '/meters/platform-costs?days=7&until=2026-11-20'],
   readMailQuota: [(c) => c.readMailQuota(), 'GET', '/mail-quota'],
   readStaleScopes: [
@@ -200,6 +201,21 @@ describe('ControlPlaneStaffClient — the wire', () => {
     expect(seen[0]!.method).toBe(method);
     expect(seen[0]!.url).toBe(`${BASE}${path}`);
     expect(seen[0]!.body).toEqual(body);
+  });
+
+  it('walks a cost window page by page with the cursor each page hands on, and returns every row (#3316)', async () => {
+    const pages = [
+      { rows: [{ n: 1 }, { n: 2 }], truncated: true, nextCursor: 'c1', days: [] },
+      { rows: [{ n: 3 }], truncated: false, nextCursor: null, days: [] },
+    ];
+    const { seen, fetch } = spy(() => Response.json(pages.shift()));
+    const all = await make(fetch).readAllCloudflareCosts({ since: '2026-12-11', limit: 2 });
+    expect(seen.map((s) => s.url)).toEqual([
+      `${BASE}/meters/cloudflare-costs?since=2026-12-11&limit=2`,
+      `${BASE}/meters/cloudflare-costs?since=2026-12-11&limit=2&cursor=c1`,
+    ]);
+    expect(all.rows).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }]);
+    expect(all).toMatchObject({ truncated: false, nextCursor: null });
   });
 
   it('sends the one-argument no-body calls with no body at all, not "null"', async () => {

@@ -155,7 +155,32 @@ export interface CostDayFilter {
   since?: string;
   until?: string;
   limit?: number;
+  /**
+   * Resume after this row, as `costDayKeyOf` names it: only rows with a larger key are returned. A
+   * page that returned `limit` rows is continued with its last row's key, so a window larger than
+   * one page is read whole, also when a single day holds more rows than a page.
+   */
+  after?: CostDayKey;
 }
+
+/** A cost row's primary key in key order: day, script, scope, class, object, dimension (absent ones as ''). */
+export type CostDayKey = readonly [string, string, string, string, string, string];
+
+/** The key a cost row is ordered and resumed by. */
+export const costDayKeyOf = (r: Pick<CostDay, 'day' | 'script' | 'scopeId' | 'objectClass' | 'objectId' | 'dimension'>): CostDayKey => [
+  r.day,
+  r.script,
+  r.scopeId ?? '',
+  r.objectClass ?? '',
+  r.objectId ?? '',
+  r.dimension,
+];
+
+/** Whether key `a` sorts after `b`, as the table's own order does (binary, field by field). */
+export const costDayKeyAfter = (a: CostDayKey, b: CostDayKey): boolean => {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
+  return false;
+};
 
 /** Filter for `listCostRollupDays`: inclusive UTC days. */
 export interface CostRollupDayFilter {
@@ -626,6 +651,11 @@ export function listCostDayRows(sql: RedactionSql, filter: CostDayFilter = {}): 
     params.push(value);
   }
   pushDayWindow(filter, where, params);
+  if (filter.after !== undefined) {
+    if (filter.after.length !== 6 || filter.after.some((k) => typeof k !== 'string')) throw new Error('after: a cost row key is six strings');
+    where.push('(day, script, scope_id, object_class, object_id, dimension) > (?, ?, ?, ?, ?, ?)');
+    params.push(...filter.after);
+  }
   params.push(Math.min(assertRowLimit('limit', filter.limit ?? COST_ROLLUP_LIMIT_DEFAULT), COST_ROLLUP_LIMIT_MAX));
   const rows = sql(
     `SELECT day, script, scope_id, object_class, object_id, dimension, attribution, tenant_id, vertical, kind, version_id, preview_tag, quantity, lower, upper
