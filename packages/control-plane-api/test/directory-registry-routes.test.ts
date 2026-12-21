@@ -120,7 +120,11 @@ describe('/directory-registry (K-68)', () => {
 
     // A tenant or an app named, the switch off, or the host not reading the indexes: the copy, undated.
     for (const [which, path] of [['registry', `/scopes?tenantId=${A}`], ['registry', '/scopes?vertical=board'], [undefined, '/scopes'], ['registry', '/scopes?cursor=none']] as const) {
-      const body = (await (await api(which).request(path, { headers: staff })).json()) as { asOf?: string };
+      const res = await api(which).request(path, { headers: staff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = (await res.json()) as { entries: unknown[]; nextCursor: unknown; asOf?: string };
+      expect(body).toMatchObject({ entries: expect.any(Array) });
+      expect(body).toHaveProperty('nextCursor');
       expect(body.asOf).toBeUndefined();
     }
     expect(asked).toHaveLength(2);
