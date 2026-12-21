@@ -221,6 +221,19 @@ describe('/meters/cloudflare-costs (#3316)', () => {
       'substrat-router worker_cpu_us platform 99 null',
     ]);
     expect(body.days).toMatchObject([{ day: '2026-08-24', rows: 3 }]);
+    // A page of one row is continued from its last row until the window is whole: nothing is skipped or repeated.
+    const walked: string[] = [];
+    let cursor: string | null = null;
+    for (let pages = 0; pages < 5; pages++) {
+      const page = await app.request(`/meters/cloudflare-costs?since=2026-08-24&until=2026-08-24&limit=1${cursor ? `&cursor=${cursor}` : ''}`, { headers: asStaff });
+      const read = (await page.json()) as { rows: { script: string; dimension: string }[]; truncated: boolean; nextCursor: string | null };
+      walked.push(...read.rows.map((r) => `${r.script} ${r.dimension}`));
+      expect(read.truncated).toBe(read.nextCursor !== null);
+      if (!(cursor = read.nextCursor)) break;
+    }
+    expect(walked).toEqual(body.rows.map((r) => `${r.script} ${r.dimension}`));
+    expect(cursor).toBeNull();
+    expect((await app.request('/meters/cloudflare-costs?cursor=not-one', { headers: asStaff })).status).toBe(400);
     const unmapped = await app.request('/meters/cloudflare-costs?since=2026-08-24&until=2026-08-24&attribution=platform', { headers: asStaff });
     expect(((await unmapped.json()) as { rows: unknown[] }).rows).toHaveLength(1);
     expect((await app.request('/meters/cloudflare-costs')).status).toBe(401);

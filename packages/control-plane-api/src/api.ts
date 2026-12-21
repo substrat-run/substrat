@@ -294,6 +294,8 @@ import {
   REQUEST_ROLLUP_LIMIT_MAX,
   COST_ROLLUP_LIMIT_DEFAULT,
   COST_ROLLUP_LIMIT_MAX,
+  costDayKeyOf,
+  type CostDayKey,
   STORAGE_HISTORY_LIMIT_MAX,
   STORAGE_GAUGE_RETENTION_MONTHS,
   BUILD_USAGE_RETENTION_DAYS,
@@ -2727,6 +2729,18 @@ export const DEFAULT_MODEL_MARGIN_PERCENT: number = markupPercentFor(MARKUP_SEED
  * The markup schedule a read prices from (#3316): every row, or the rows that can price one
  * tenant. Null from a host that keeps no schedule, whose reads fall back to the fixed rate.
  */
+/** The cursor a cost-row page hands on: its last row's key, as base64url JSON. Opaque to the caller. */
+const costCursorOf = (key: CostDayKey): string => btoa(JSON.stringify(key)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** The key a cursor carries, or null for one this read did not return. */
+function costCursorKey(cursor: string): CostDayKey | null {
+  try {
+    const key: unknown = JSON.parse(atob(cursor.replace(/-/g, '+').replace(/_/g, '/')));
+    return Array.isArray(key) && key.length === 6 && key.every((k) => typeof k === 'string') ? (key as unknown as CostDayKey) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function markupScheduleFor(admin: HostAdmin, actor: PlatformActorId, tenantId?: TenantId): Promise<MarkupRow[] | null> {
   if (!admin.listMarkup) return null;
   return admin.listMarkup(actor, tenantId ? { tenantId } : undefined);
@@ -4905,6 +4919,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         since: utcDay.optional(),
         until: utcDay.default(today),
         limit: z.coerce.number().int().min(1).max(COST_ROLLUP_PAGE_MAX).default(COST_ROLLUP_LIMIT_DEFAULT),
+        cursor: z.string().min(1).optional(),
       })
       .parse({
         tenantId: c.req.query('tenantId') || undefined,
@@ -4914,21 +4929,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         since: c.req.query('since') || undefined,
         until: c.req.query('until') || undefined,
         limit: c.req.query('limit') || undefined,
+        cursor: c.req.query('cursor') || undefined,
       });
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    const after = q.cursor === undefined ? undefined : costCursorKey(q.cursor);
+    if (after === null) return refuse(c, 'validation_failed', '`cursor` is not one this read returned');
     const actor = c.get('actor');
     const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listCostDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
       ...(q.attribution ? { attribution: q.attribution } : {}),
+      ...(after ? { after } : {}),
       since,
       until: q.until,
       limit: q.limit + 1,
     });
     const days = await admin.listCostRollupDays(actor, { since, until: q.until });
-    return c.json(costRollupReading.parse({ since, until: q.until, rows: rows.slice(0, q.limit), truncated: rows.length > q.limit, days }));
+    const page = rows.slice(0, q.limit);
+    const truncated = rows.length > q.limit;
+    return c.json(
+      costRollupReading.parse({
+        since,
+        until: q.until,
+        rows: page,
+        truncated,
+        // The key of the last row returned: the next page is every row after it, so none is skipped or repeated.
+        nextCursor: truncated ? costCursorOf(costDayKeyOf(page[page.length - 1]!)) : null,
+        days,
+      }),
+    );
   });
 
   // K-69 (#3540): what a fixed cadence costs each tenant. The rows its scope objects executed per UTC

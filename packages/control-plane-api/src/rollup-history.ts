@@ -6,11 +6,14 @@ import {
   METER_DAYS_LIMIT_MAX,
   REQUEST_ROLLUP_LIMIT_DEFAULT,
   REQUEST_ROLLUP_LIMIT_MAX,
+  costDayKeyAfter,
+  costDayKeyOf,
   costDayOfRow,
   costDayTotaller,
   directoryLakeWindowStart,
   meterDayOfRow,
   requestDayOfRow,
+  type CostDayKey,
   type CostDayRow,
   type CostDayTotals,
   type CostDayTotalsFilter,
@@ -162,18 +165,24 @@ export function rollupReads(deps: DirectoryHistoryDeps, page = PAGE): RollupRead
     envelope: Pick<DirectoryLakeFilter, 'tenantId' | 'scopeId' | 'kind'>;
     entryOf: (row: Record<string, unknown>) => E;
     keep?: (entry: E) => boolean;
+    /** Resume after this key: `keyOf` names an entry's, and the lake's older rows at or before it are skipped. */
+    after?: { key: CostDayKey; keyOf: (entry: E) => CostDayKey };
   }): Promise<E[]> => {
     const { dataset, actor, filter, limit } = spec;
     const over = past(dataset, filter.since);
     if (!over) return spec.read(filter);
     const { lake, compare, cut } = over;
     const older = async (max: number): Promise<E[]> => {
+      // A resume point inside the directory's window has nothing older left to read.
+      if (spec.after && spec.after.key[0] >= cut) return [];
       const days = await spec.ledger({ ...(filter.since !== undefined ? { since: filter.since } : {}), until: earlierDay(filter.until, dayAfter(cut, -1)) });
       return recorded(actor, dataset, filter, compare, async (count) => {
         const out: E[] = [];
         for await (const row of lakeRows(lake, dataset, days, spec.envelope)) {
           const entry = spec.entryOf(row);
           if (spec.keep && !spec.keep(entry)) continue;
+          // Key order is day first, so the days before the resume point are skipped without a compare.
+          if (spec.after && !costDayKeyAfter(spec.after.keyOf(entry), spec.after.key)) continue;
           count();
           if (out.push(entry) >= max) break;
         }
@@ -282,6 +291,7 @@ export function rollupReads(deps: DirectoryHistoryDeps, page = PAGE): RollupRead
                 ...(filter.scopeId !== undefined ? { scopeId: filter.scopeId } : {}),
               },
               // The envelope's `kind` is a cost row's dimension, so these two are judged on the row.
+              ...(filter.after ? { after: { key: filter.after, keyOf: costDayKeyOf } } : {}),
               keep: (e) => (filter.vertical === undefined || e.vertical === filter.vertical) && (filter.attribution === undefined || e.attribution === filter.attribution),
               entryOf: (row) => costDayOfRow(row as unknown as CostDayRow),
             }),

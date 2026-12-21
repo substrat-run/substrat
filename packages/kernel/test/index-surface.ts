@@ -812,6 +812,8 @@ export const INDEX_VALUE_EXPORTS = [
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
   // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
+  'costDayKeyAfter',
+  'costDayKeyOf',
   'costDayOfRow',
   'costDayTotaller',
   'countChecks',
