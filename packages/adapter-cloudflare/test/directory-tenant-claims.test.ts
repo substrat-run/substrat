@@ -1,9 +1,9 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
-import { registryStub } from '../src/directory-objects.js';
+import { durableTenantClaims, registryStub } from '../src/directory-objects.js';
 import { tenantIdCrossingOf, tenantSlugCrossingOf } from '../src/directory-mirror-claims.js';
-import { parseTenantClaims } from '../src/directory-tenant-claims.js';
+import { confirmTenantKeys, leaseTenantKeys, parseTenantClaims, tenantClaimKeys } from '../src/directory-tenant-claims.js';
 
 /**
  * K-68 step 3f, part B2: with `DIRECTORY_TENANT_CLAIMS=registry`, a tenant's id and slug are decided in the
@@ -161,5 +161,91 @@ describe('a tenant’s creation and removal, decided in the registry (K-68 3f, B
     await runInDurableObject(directory, (cp) => setMode(cp, 'registry'));
     await directory.reapTenant(t);
     expect(await registry().readClaim('tenant-id', t)).toMatchObject({ holder: t, state: 'tombstone' });
+  });
+
+  it('on: an id another holds refuses the create; a lapsed slug another took is not taken back by a retry', async () => {
+    const directory = await directoryWith('registry');
+    const taken = fresh();
+    await registry().claim({ namespace: 'tenant-id', key: taken.t, claimId: ulid(), holder: 'someone-else', jurisdiction: 'global', leaseMs: 60_000 });
+    await expect(() => directory.createTenant(taken.t, taken.slug, 'Taken', NOW)).rejects.toThrow(/already taken/);
+    expect(await directory.getTenant(taken.t)).toBeFalsy();
+    expect(await registry().readClaim('tenant-slug', taken.slug)).toBeNull();
+
+    // A live tenant whose slug lease lapsed and another tenant took it: the retry confirms the id and leaves the slug alone.
+    const { t, slug } = fresh();
+    await directory.createTenant(t, slug, 'Live', NOW);
+    await registry().releaseClaim({ namespace: 'tenant-slug', key: slug, claimId: tenantSlugCrossingOf(t) });
+    const other = ulid();
+    await registry().claim({ namespace: 'tenant-slug', key: slug, claimId: ulid(), holder: other, leaseMs: 60_000 });
+    expect(await directory.createTenant(t, slug, 'Live', NOW)).toBeNull();
+    expect(await registry().readClaim('tenant-slug', slug)).toMatchObject({ holder: other });
+    expect(await registry().readClaim('tenant-id', t)).toMatchObject({ holder: t, state: 'confirmed' });
+  });
+
+  it('on: a retry of a deleting tenant re-confirms its lapsed claims, unless the registry has removed it', async () => {
+    const directory = await directoryWith('registry');
+    const kept = fresh();
+    await directory.createTenant(kept.t, kept.slug, 'Kept', NOW);
+    await directory.setTenantStatus(kept.t, 'deleting');
+    for (const [namespace, key, claimId] of [['tenant-id', kept.t, tenantIdCrossingOf(kept.t)], ['tenant-slug', kept.slug, tenantSlugCrossingOf(kept.t)]] as const) {
+      await registry().releaseClaim({ namespace, key, claimId });
+    }
+    expect(await directory.createTenant(kept.t, kept.slug, 'Kept', NOW)).toBeNull();
+    expect(await registry().readClaim('tenant-slug', kept.slug)).toMatchObject({ holder: kept.t, state: 'confirmed' });
+    // Not removed in the registry, so it can still be un-deleted, and finds its claims held.
+    await directory.setTenantStatus(kept.t, 'active');
+    expect(await directory.getTenant(kept.t)).toMatchObject({ status: 'active' });
+
+    // The registry's half committed and the reap here was refused: a retry takes back nothing.
+    const gone = fresh();
+    await directory.createTenant(gone.t, gone.slug, 'Gone', NOW);
+    await directory.setTenantStatus(gone.t, 'deleting');
+    await registry().retireTenantClaims({ tenantId: gone.t, slug: gone.slug });
+    expect(await directory.createTenant(gone.t, gone.slug, 'Gone', NOW)).toBeNull();
+    expect(await registry().readClaim('tenant-slug', gone.slug)).toBeNull();
+    expect(await registry().readClaim('tenant-id', gone.t)).toMatchObject({ state: 'tombstone' });
+  });
+
+  it('a tombstone on the id stops the confirm: the slug is neither confirmed nor leased again, and a lease of it is released', async () => {
+    const port = durableTenantClaims(env)!;
+    const { t, slug } = fresh();
+    await leaseTenantKeys(port, { tenantId: t, slug, leaseMs: 60_000 });
+    // The tenant was removed while its create waited (the registry tombstones the id under the lease's own id).
+    await registry().releaseClaim({ ...tenantClaimKeys(t, slug).id, tombstone: true });
+    expect(await confirmTenantKeys(port, { tenantId: t, slug })).toEqual({ confirmed: false, refusals: ['tenant-id: superseded'], retired: true });
+    expect(await registry().readClaim('tenant-slug', slug)).toBeNull();
+
+    // A tombstone whose lease had already lapsed (the confirm answers `missing`, the re-claim `tombstone`): the same.
+    const late = fresh();
+    await registry().claim({ namespace: 'tenant-id', key: late.t, claimId: 'removed', holder: late.t, jurisdiction: 'global', leaseMs: 60_000 });
+    await registry().releaseClaim({ namespace: 'tenant-id', key: late.t, claimId: 'removed', tombstone: true });
+    await registry().claim({ ...tenantClaimKeys(late.t, late.slug).slug, holder: late.t, leaseMs: 60_000 });
+    const answered = await confirmTenantKeys(port, { tenantId: late.t, slug: late.slug });
+    expect(answered).toMatchObject({ confirmed: false, retired: true });
+    expect(await registry().readClaim('tenant-slug', late.slug)).toBeNull();
+  });
+
+  it('on: a reap leaves a slug another tenant holds alone, and a removed tenant’s id and slug are not given back by another create', async () => {
+    const directory = await directoryWith('registry');
+    const { t, slug } = fresh();
+    await directory.createTenant(t, slug, 'Reaped', NOW);
+    await registry().releaseClaim({ namespace: 'tenant-slug', key: slug, claimId: tenantSlugCrossingOf(t) });
+    const other = ulid();
+    await registry().claim({ namespace: 'tenant-slug', key: slug, claimId: ulid(), holder: other, leaseMs: 60_000 });
+    await directory.setTenantStatus(t, 'deleting');
+    await directory.reapTenant(t);
+    expect(await registry().readClaim('tenant-slug', slug)).toMatchObject({ holder: other });
+    expect(await registry().readClaim('tenant-id', t)).toMatchObject({ state: 'tombstone' });
+
+    // Recreated in another directory (or after this one's row is gone): the id is never reused.
+    const elsewhere = await directoryWith('registry');
+    await expect(() => elsewhere.createTenant(t, `n-${slug}`, 'Again', NOW)).rejects.toThrow(/never reused/);
+    // A new tenant asking for a freed slug: this copy keeps the reaped row, and its slug, until the copy is dropped (C2).
+    const freed = fresh();
+    await directory.createTenant(freed.t, freed.slug, 'Freed', NOW);
+    await directory.setTenantStatus(freed.t, 'deleting');
+    await directory.reapTenant(freed.t);
+    await expect(() => directory.createTenant(ulid(), freed.slug, 'New', NOW)).rejects.toThrow(/already taken/);
+    expect(await registry().readClaim('tenant-slug', freed.slug)).toBeNull();
   });
 });

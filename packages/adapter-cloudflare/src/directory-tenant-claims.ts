@@ -118,23 +118,43 @@ export async function releaseTenantKeys(port: TenantClaimsPort, input: { tenantI
  * Turn both leases permanent, once the directory holds the row. A refusal (the lease ran out and
  * another tenant took the key meanwhile, or the confirm could not be asked) is not the create's
  * failure: the row is written. It is answered, for the caller to log, and 3d's comparison reports it.
+ *
+ * The id is confirmed first, and it decides: an id the registry has removed (a tombstone, which a confirm
+ * answers `superseded` and a claim `tombstone`) or that another holds stops the whole confirm. The slug is
+ * then neither confirmed nor leased again, and a lease of it this tenant holds is released, so a removed
+ * tenant never holds a slug the registry freed (`retired`).
  */
-export async function confirmTenantKeys(port: TenantClaimsPort, input: { tenantId: string; slug: string }): Promise<{ confirmed: boolean; refusals: string[] }> {
+export async function confirmTenantKeys(
+  port: TenantClaimsPort,
+  input: { tenantId: string; slug: string },
+): Promise<{ confirmed: boolean; refusals: string[]; retired: boolean }> {
   const keys = tenantClaimKeys(input.tenantId, input.slug);
   const refusals: string[] = [];
-  for (const key of [keys.id, keys.slug]) {
-    let outcome = await port.confirmClaim(key).catch((err: unknown) => ({ ok: false as const, reason: String(err) }));
+  const confirmOne = async (key: (typeof keys)['id'] | (typeof keys)['slug']): Promise<{ ok: boolean; reason?: string }> => {
+    let outcome: { ok: boolean; reason?: string } = await port.confirmClaim(key).catch((err: unknown) => ({ ok: false, reason: String(err) }));
     if (!outcome.ok && (outcome.reason === 'expired' || outcome.reason === 'missing')) {
       // The lease ran out before the confirm (a slow row, or a crash before it, whose lease was then
       // superseded by nobody and removed): lease it again under the same id and confirm. A key another
-      // tenant took meanwhile is refused here, and stays refused.
+      // tenant took meanwhile is refused here, and stays refused; a tombstone is refused as one.
       const again = await port.claim({ ...key, holder: input.tenantId, ...(key.namespace === 'tenant-id' ? { jurisdiction: 'global' } : {}), leaseMs: 60_000 })
         .catch(() => null);
-      if (again?.ok) outcome = await port.confirmClaim(key).catch((err: unknown) => ({ ok: false as const, reason: String(err) }));
+      if (again?.ok) outcome = await port.confirmClaim(key).catch((err: unknown) => ({ ok: false, reason: String(err) }));
+      else if (again) outcome = { ok: false, reason: again.reason };
     }
-    if (!outcome.ok) refusals.push(`${key.namespace}: ${outcome.reason}`);
+    return outcome;
+  };
+  const id = await confirmOne(keys.id);
+  if (!id.ok) {
+    refusals.push(`${keys.id.namespace}: ${id.reason}`);
+    // The registry's own answer that the id is not this tenant's (removed, or another's): its slug lease
+    // goes too. A confirm that could not be asked (an error) releases nothing and is answered as a refusal.
+    const notOurs = id.reason === 'superseded' || id.reason === 'tombstone' || id.reason === 'held';
+    if (notOurs) await port.releaseClaim(keys.slug).catch(() => undefined);
+    return { confirmed: false, refusals, retired: notOurs };
   }
-  return { confirmed: refusals.length === 0, refusals };
+  const slug = await confirmOne(keys.slug);
+  if (!slug.ok) refusals.push(`${keys.slug.namespace}: ${slug.reason}`);
+  return { confirmed: refusals.length === 0, refusals, retired: false };
 }
 
 /**

@@ -4525,10 +4525,11 @@ export class ControlPlaneDO extends DurableObject {
     };
     const held = this.readTenant(id);
     if (held) {
-      // A retry confirms what a crash left leased, but only for a live tenant: one the registry removed keeps
-      // its id a tombstone and its slug free (the copy's row can lag a cut-over tenant's, so the registry is asked).
-      const live = held.status !== 'deleting' && held.status !== 'reaped';
-      if (held.slug === slug && live && !(await claims.tenantRetired(id))) await confirm();
+      // A retry confirms what a crash left leased, but never for a tenant the registry removed: its id stays a
+      // tombstone and its slug free. A reaped row says so here; otherwise the registry is asked (the copy's row
+      // can lag a cut-over tenant's), and the confirm itself stops at a removed id. A `deleting` tenant the
+      // registry has not removed keeps its claims, so an un-delete finds them held.
+      if (held.slug === slug && held.status !== 'reaped' && !(await claims.tenantRetired(id))) await confirm();
       return null; // idempotent — nothing created
     }
     // This copy's own refusal first: it keeps its unique slug until it is dropped, and asking it costs no lease.
