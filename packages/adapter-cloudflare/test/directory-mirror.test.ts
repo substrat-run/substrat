@@ -107,6 +107,47 @@ describe('directory dual-write (K-68 step 3b)', () => {
     expect(kept).toEqual([{ row_key: JSON.stringify([fresh]) }]);
   });
 
+  it('reads a page of its parked changes and of its releases per apply, not the whole of either', async () => {
+    const t = ulid();
+    const object = tenantObject(t);
+    const owner = `tenant:${t}`;
+    await object.applyMirror(owner, 'global', { version: 1, changes: [{ table: 'tenants', key: JSON.stringify([t]), row: tenantRow(t) }] });
+    const held = 5_000;
+    const reads = await runInDurableObject(object, (instance, state) => {
+      const sql = state.storage.sql;
+      // Changes no retry can apply (a table not placed here), and releases the registry has not answered.
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at)
+         SELECT 'verticals', json_array('v' || i), i, json_object('table', 'verticals', 'key', json_array('v' || i), 'row', json_object('slug', 'v' || i)), 'not placed', ? FROM n`,
+        held, NOW,
+      );
+      sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO directory_mirror_releases (namespace, claim_key, claim_id, tombstone, recorded_at) SELECT 'slug', 's' || i, 'c' || i, 0, ? FROM n`,
+        held, NOW,
+      );
+      const exec = sql.exec.bind(sql);
+      const cursors: { query: string; cursor: SqlStorageCursor<Record<string, SqlStorageValue>> }[] = [];
+      sql.exec = ((query: string, ...bindings: unknown[]) => {
+        const cursor = exec(query, ...bindings);
+        cursors.push({ query, cursor });
+        return cursor;
+      }) as typeof sql.exec;
+      try {
+        const org = ulid();
+        const result = instance.applyMirror(owner, 'global', { version: 2, changes: [{ table: 'orgs', key: JSON.stringify([org]), row: orgRow(t, org, 'n') }] });
+        expect(result).toMatchObject({ applied: 1, healed: 0 });
+        expect(result.claims?.releases).toHaveLength(20);
+      } finally {
+        sql.exec = exec;
+      }
+      return cursors.map(({ query, cursor }) => ({ query: query.replace(/\s+/g, ' ').slice(0, 80), rowsRead: cursor.rowsRead }));
+    });
+    // A whole-table read of either is at least `held` rows; a page is a few times the page's size.
+    expect(reads.filter((r) => r.rowsRead >= held)).toEqual([]);
+  });
+
   it('parks a change the object refuses, and applies it once the row it needs arrives', async () => {
     const registry = registryStub(env.DIRECTORY_REGISTRY);
     const [provisioner, managed] = [ulid(), ulid()];
