@@ -177,6 +177,12 @@
 		// no host is refused when it is served again. The apps that lacked a binding are re-pushed, deleted or not live.
 		// Off again: remove the line.
 		"UNBOUND_CREDENTIAL_SERVE": "refuse",
+		// D-84 (#3612, owner decision 2026-12-21): a listed app's release is admitted, promoted, uploaded and listed only
+		// on the bytes the control plane took a digest of at its push, and no upload goes out whose bytes read back
+		// differ. A release the platform built from a revision is admitted on publish; any other waits for staff to
+		// approve its exact bytes. A listed release pushed before the digest has to be pushed again. The decision makes it
+		// permanent: the switch is removed once production has had it on. Off again: remove the line.
+		"BUNDLE_ADMISSION": "enforce",
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
