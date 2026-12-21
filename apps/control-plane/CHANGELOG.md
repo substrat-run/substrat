@@ -1,5 +1,67 @@
 # @substrat-run/control-plane
 
+## 0.22.12
+
+### Patch Changes
+
+- e9c85d9: D-88's hard cap at the free allowance, switched off: with `BILLING_ALLOWANCE_PAUSE=on` (`billingAllowancePause`), a team with no card on file whose month reaches its allowance has its background work paused until a card is added, staff clear it or the month turns. `HostAdmin.setBackgroundPause` writes `tenants.background_paused_until` onto every tenant the payer pays for (a directory column on both hosts), and a tenant provisioned under a paused team is paused too. The control plane's connector sweeps, its scheduled runs and inbound mail delivery skip a paused tenant and leave the work due (`backgroundPauseReader`); mail is still accepted and kept. The owners are mailed once (`pause`), and the allowance read carries `backgroundPause`. Apps keep serving and nothing is deleted.
+- 49fc167: A push to a connected GitHub repository starts its build with a credential for that one commit (D-66). The control plane mints it at `POST /build-tokens` for the platform's own services only; it names the team, the app, the commit, the version and the build's id, lasts ten minutes, and reaches nothing but `POST /verticals/:slug/builds`. Used again it answers with the same build, and so does a redelivery after a lost answer: the caller names the build, and the builder accepts an id once. Building on push stays switched off.
+- df42c04: A platform build has a page in the dashboard, and its check runs on GitHub link to it (#2957). It shows the steps, how long each took and how the build ended, and follows a build that is still running. What the build printed is shown to people who can manage the team's apps. The control plane answers it at `GET /tenants/:tenantId/builds/:buildId`.
+- c149ddc: Production enforces bundle admission (D-84): staff admit a version only on the bytes digested at its push, a platform-built release is admitted on publish, and any other upload waits for staff to approve its exact bytes. A version with no digest cannot be approved and is pushed again; for a listed app that also holds at promote, upload and listing, while an already-admitted private version without a digest still passes those.
+- 0f2e02b: `GET /meters/cost-anomalies` (staff, `readCostAnomalies`): a Durable Object class's rows read and written per closed UTC day, and what each class, script and the whole day cost at list price, each against the day before and against a ceiling (`COST_ANOMALY_THRESHOLDS`: 3x the day before from a floor, or over a ceiling in rows or USD). The rollup gains a `dispatch_scripts` cost dimension, one platform row a day holding the dispatch namespace's script count (`CloudflareUsageDay.dispatchScripts`, read when the reader names `dispatchNamespace`), and the reading shows each day's share of Workers for Platforms' script fee beyond the 1 000 included scripts (`wfpScriptFeeOf`).
+
+  The control plane's scheduled pass judges each newly read closed day (`cost.jump`): a class, script or the whole day at 3x the day before or over its USD ceiling is filed once as an ops-failure row, which the staff failure digest mails to `STAFF_ALERT_EMAIL`. The console's Meters page shows the jumps and the dispatch namespace's scripts and script fee per day.
+
+- a7a128f: Production enforces a connector credential's host binding and refuses to serve a version whose connector secret names no host (D-81).
+- 36b724a: A tenant's meter can be read on its due-work object's first alarm of a UTC day (K-69), beside the pass's daily snapshot, and `GET /meters/days/compare` sums the two per day. Behind `METER_ON_WAKE`, on in TEST only.
+- c7695f7: The hosted code-review spend limit counts a tenant's reviews at the markup schedule's model-call rate for the day, the rate the ledger prices them at, instead of a fixed 30 %.
+- 8e67635: Staff can read a scope's whole copy ledger with `GET /tenants/:tenantId/scopes/:scopeId/copies`: every script it names as holding a copy of the scope, with each entry's state and role. Read-only and staff-only, so the scripts a scope may still hold data in can be checked before any of them is deleted.
+- 1ae03c8: A tenant's alarm can prune its own storage samples past retention after its meter reading of the day, and only once the directory lake holds a copy (`pruneTenantScopeStorage`, three new lake data sets for the samples). Behind `STORAGE_PRUNE_ON_WAKE`, on in TEST only.
+- 5ece073: Production hands a connection's typed host to the router (`CONNECTION_TYPED_HOSTS=on`, D-98).
+- 8cac15a: The wire envelope has one version, `substrat-wire/2` (K-66, W9). The router and the control plane sign it whenever they sign, and the platform entry refuses a version 1 envelope as `malformed`. `WIRE_SIGN_VERSION` (both signers), `MCP_LINE_CALLER` (the router) and `WIRE_ENVELOPE_MIN` (the control plane) are no longer read; the MCP line's delivery always names its caller. An app whose entry predates version 2 is held at `dual` until it is pushed again. Removed from contracts' `wire-signing`: `WIRE_ENVELOPE_VERSIONS`, `WireEnvelopeVersion`, `WIRE_SIGNED_VERSION_DEFAULT`, `wireEnvelopeTag`, `wireEnvelopeMinOf`, `WIRE_ENVELOPE_MIN_VAR`, `v` on the claims and the signer's input, an expectation's `minVersion` and the refusal reason `version`; from control-plane-api: `platformWireVersionOf` and the signer's `version` setting. `version2-preflight` also holds on any envelope refused in the cutover window outside client noise, and on counts it cannot judge (absent, unread, sampled or cut short).
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [ac2a81c]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [759f984]
+- Updated dependencies [9519812]
+- Updated dependencies [78e4587]
+- Updated dependencies [0abc9ce]
+- Updated dependencies [9da0245]
+- Updated dependencies [649ae2c]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [ef46290]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [69fd2d9]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [3a60c61]
+- Updated dependencies [8e67635]
+- Updated dependencies [2149658]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/kernel@0.274.0
+  - @substrat-run/adapter-cloudflare@0.274.0
+  - @substrat-run/control-plane-api@0.274.0
+  - @substrat-run/vertical-host@0.274.0
+  - @substrat-run/connector-scrive@0.24.0
+
 ## 0.22.11
 
 ### Patch Changes

@@ -1,5 +1,59 @@
 # @substrat-run/dashboard
 
+## 0.57.0
+
+### Minor Changes
+
+- df42c04: A platform build has a page in the dashboard, and its check runs on GitHub link to it (#2957). It shows the steps, how long each took and how the build ended, and follows a build that is still running. What the build printed is shown to people who can manage the team's apps. The control plane answers it at `GET /tenants/:tenantId/builds/:buildId`.
+- ba1b9f8: The card that connects a GitHub repository has a setting for building pushes on Substrat. The team owner turns it on or off for the branch Substrat builds the app from. The card says so when there is no such branch, and when the environment does not build pushes yet.
+- 3a5d040: The team owner can move an app that Substrat builds from a hosted repository to its connected GitHub repository (#2953, D-66), from the card the repository is set up with. Code that is only in the hosted repository is not copied, studio chats keep their conversations, and a chat with unmerged work stops the move until it is merged or removed. `PUT /tenants/:tenantId/verticals/:slug/repository` takes `replaces`, the id of the hosted project to move, and answers `repointed`.
+
+### Patch Changes
+
+- e9c85d9: D-88's hard cap at the free allowance, switched off: with `BILLING_ALLOWANCE_PAUSE=on` (`billingAllowancePause`), a team with no card on file whose month reaches its allowance has its background work paused until a card is added, staff clear it or the month turns. `HostAdmin.setBackgroundPause` writes `tenants.background_paused_until` onto every tenant the payer pays for (a directory column on both hosts), and a tenant provisioned under a paused team is paused too. The control plane's connector sweeps, its scheduled runs and inbound mail delivery skip a paused tenant and leave the work due (`backgroundPauseReader`); mail is still accepted and kept. The owners are mailed once (`pause`), and the allowance read carries `backgroundPause`. Apps keep serving and nothing is deleted.
+- 1dd8609: Billing shows a team's background pause (D-88): when the control plane reports `backgroundPause` on the allowance read, a notice says that background work and new builds are paused, that apps still answer reads and nothing is deleted, until when, and that adding a card lifts it. Nothing shows when it is not paused or the plane does not report it.
+- 49fc167: A push to a connected GitHub repository starts its build with a credential for that one commit (D-66). The control plane mints it at `POST /build-tokens` for the platform's own services only; it names the team, the app, the commit, the version and the build's id, lasts ten minutes, and reaches nothing but `POST /verticals/:slug/builds`. Used again it answers with the same build, and so does a redelivery after a lost answer: the caller names the build, and the builder accepts an id once. Building on push stays switched off.
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [ac2a81c]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [759f984]
+- Updated dependencies [9519812]
+- Updated dependencies [78e4587]
+- Updated dependencies [0abc9ce]
+- Updated dependencies [9da0245]
+- Updated dependencies [649ae2c]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [ef46290]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [69fd2d9]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [3a60c61]
+- Updated dependencies [8e67635]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/kernel@0.274.0
+  - @substrat-run/adapter-cloudflare@0.274.0
+  - @substrat-run/control-plane-api@0.274.0
+  - @substrat-run/vertical-host@0.274.0
+
 ## 0.56.0
 
 ### Minor Changes

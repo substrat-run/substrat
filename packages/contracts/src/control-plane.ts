@@ -1116,7 +1116,7 @@ export const ACCESS_LOG_METHODS = [
   'getTenant', 'getVersion', 'homeScopeOf', 'importState', 'invocationEvents', 'lakeDirectory', 'lakeEvents',
   'lifecycleFlow', 'listBlobStores', 'listCapabilities', 'listChannelHistory', 'listChannels',
   'listConnectLinks', 'listConnectionGrants', 'listConnections', 'listCostDays',
-  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listSupportGrants',
+  'listCostRollupDays', 'listDenials', 'listEntitlements', 'listEnvironments', 'listFindingRules', 'listFindings', 'listFleetScopes', 'listSupportGrants',
   'listHostnames', 'listIdentityLinks', 'listIdentityMemberships', 'listIdentityTenants',
   'listImpersonations', 'listIssues', 'listMarkup', 'listMembers', 'listMeterDayTakes',
   'listMeterDays', 'listModelUsage', 'listOpsFailures', 'listOrgs', 'listRefusals', 'listRegistryTenants',

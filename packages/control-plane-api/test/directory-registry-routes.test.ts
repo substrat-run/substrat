@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, tenantId } from '@substrat-run/contracts';
-import { applyRegistryTenantSummaryIn, listRegistryTenantsIn, REGISTRY_TENANTS_DDL, ulid, type SwitchSql } from '@substrat-run/kernel';
+import { applyRegistryTenantSummaryIn, listRegistryTenantsIn, REGISTRY_TENANTS_DDL, ulid, type HostAdmin, type SwitchSql } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth, type DirectoryRegistryReads } from '../src/index.js';
 
 /** K-68: the directory registry's two staff reads, over the kernel's list on a real SQLite database. */
@@ -98,6 +98,32 @@ describe('/directory-registry (K-68)', () => {
       expect(body.entries.map((t) => t.id)).toEqual([copy.id]);
       expect(body.asOf).toBeUndefined();
     }
+  });
+
+  it('serves the fleet’s scopes (`GET /scopes`, no tenant, no app) from the host’s install-index read when switched, and the copy otherwise (K-68 3f, B3)', async () => {
+    const asked: unknown[] = [];
+    const fleet: NonNullable<HostAdmin['listFleetScopes']> = async (_actor, filter) => {
+      asked.push(filter);
+      return filter.cursor === 'none' ? null : { entries: [], nextCursor: 'S9', asOf: '2026-12-21T10:00:00.000Z', consistency: 'eventual', apps: 3 };
+    };
+    const admin = new Proxy(host.admin, { get: (t, k) => (k === 'listFleetScopes' ? fleet : Reflect.get(t, k)) });
+    const withFleet = new Proxy(host, { get: (t, k) => (k === 'admin' ? admin : Reflect.get(t, k)) });
+    const api = (fleetListsFrom?: 'registry') => createControlPlaneApi({
+      host: withFleet, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, platformActorId.parse(ulid())),
+      ...(fleetListsFrom ? { fleetListsFrom } : {}),
+    });
+
+    const read = await api('registry').request('/scopes?limit=7&status=active&order=desc', { headers: staff });
+    expect(read.status, await read.clone().text()).toBe(200);
+    expect(await read.json()).toEqual({ entries: [], nextCursor: 'S9', asOf: '2026-12-21T10:00:00.000Z', consistency: 'eventual' });
+    expect(asked).toEqual([{ limit: 7, status: ['active'], order: 'desc' }]);
+
+    // A tenant or an app named, the switch off, or the host not reading the indexes: the copy, undated.
+    for (const [which, path] of [['registry', `/scopes?tenantId=${A}`], ['registry', '/scopes?vertical=board'], [undefined, '/scopes'], ['registry', '/scopes?cursor=none']] as const) {
+      const body = (await (await api(which).request(path, { headers: staff })).json()) as { asOf?: string };
+      expect(body.asOf).toBeUndefined();
+    }
+    expect(asked).toHaveLength(2);
   });
 
   it('answers 501 where the host has no registry', async () => {
