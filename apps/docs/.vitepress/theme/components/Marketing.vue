@@ -3,7 +3,7 @@
 //
 // The page argues one claim — Substrat builds almost any business app, and the
 // foundation arrives with it — and every section is evidence for it, in order:
-// what people built (seven demos), what arrives free (the inventory), how little
+// what people built (six demos), what arrives free (the inventory), how little
 // you write (one operation), how it is layered, the engines you may skip, and
 // only then the guarantees. The older cut led with the five things Substrat
 // fixes, which sold a patch for a gap rather than a way to build the app.
@@ -86,11 +86,6 @@ const demos = [
     name: 'Manyfold', domain: 'headless CMS', layer: 'kernel', href: '/verticals/manyfold',
     body: 'Draft → review → publish that cannot skip, append-only revisions, freeze-on-publish with a content hash. One tenant runs many sites, each its own scope.',
     uses: 'kernel only — no published module',
-  },
-  {
-    name: 'Kallkälla', domain: 'coffee shop', layer: 'engine', href: '/verticals/shop',
-    body: 'Two audiences, one source of truth — a customer storefront and a staff back-office as separate apps over one API. Invoicing reused far outside field service.',
-    uses: 'invoicing · own commerce module',
   },
   {
     name: 'ticket0', domain: 'support desk', layer: 'engine', href: '/verticals/ticket0',
@@ -236,7 +231,7 @@ const stack = [
     key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
-      ['Meridian', 'HR'], ['Kallkälla', 'coffee shop'],
+      ['Meridian', 'HR'],
       ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
     ],
   },
@@ -320,10 +315,10 @@ const bookTakeaways = [
     <!-- The evidence for the claim, first rather than last. -->
     <section class="wrap section">
       <div class="kicker kicker-vertical">What people build</div>
-      <h2>Seven demos. Seven businesses. One foundation.</h2>
+      <h2>Six demos. Six businesses. One foundation.</h2>
       <p class="muted lede-narrow">
         Chosen, not accumulated — each one proves a different way of using the
-        platform. The foundation is identical in all seven; the vocabulary, the
+        platform. The foundation is identical in all six; the vocabulary, the
         screens and the shape are not.
       </p>
       <div class="grid-4">
@@ -474,7 +469,7 @@ const bookTakeaways = [
         <p class="muted lede-narrow">
           They own the invariants that are the same in every business: a state
           machine that can’t skip, an invoice immutable once exported, a booking
-          that can’t double-allocate. <strong>Four of the seven demos above need none
+          that can’t double-allocate. <strong>Four of the six demos above need none
           for their core domain</strong>, and three compose none at all — published modules are
           there when your domain matches one, not a tax when it doesn’t. And no published module talks to a sibling: with <em>N</em>
           published modules talking to the kernel there are <em>N</em> contracts to keep
@@ -932,7 +927,7 @@ h2 {
   background: var(--layer-vertical);
 }
 
-/* Seven demos */
+/* Six demos */
 .grid-4 {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

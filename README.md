@@ -100,8 +100,6 @@ several are installable from the hosted marketplace.
 - **[ticket0](demos/ticket0/)** — an AI-assisted support desk: an embeddable chat widget,
   an inbox that receives real email, an assistant that answers from your docs, tokens
   metered per tenant.
-- **[Kallkälla Kaffe](demos/shop/)** — e-commerce: catalog, cart, stock, discounts,
-  orders; a customer storefront and a staff back-office over one API.
 - **[Tock](demos/tock/)** — measured file loads: a schema the user edits at runtime and data
   that is allowed to disagree with it, so declared-but-absent and observed-but-undeclared are
   both findings. Corrections supersede without destroying. Runs locally, not deployed.

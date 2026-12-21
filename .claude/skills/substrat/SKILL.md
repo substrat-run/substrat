@@ -150,8 +150,8 @@ scope transaction and gets `ctx.connection(provider)`.
 
 Vocabulary, price list, screens, roles, and any domain the engines don't own. If the
 user's core noun isn't a job/inspection, this is most of the app — **and that is a normal,
-supported outcome, not a failure.** `demos/shop` in the Substrat repo is an entire
-e-commerce vertical with zero engine imports.
+supported outcome, not a failure.** `demos/manyfold` in the Substrat repo is an entire
+headless CMS with zero engine imports.
 
 ### Deliver it like this
 

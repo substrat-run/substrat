@@ -315,7 +315,6 @@ export function guideSidebar() {
       text: 'Apps',
       items: [
         { text: 'What is an app?', link: '/verticals/' },
-        { text: 'Kallkälla (coffee shop)', link: '/verticals/shop' },
         { text: 'Meridian (HR)', link: '/verticals/meridian' },
         { text: 'Manyfold (headless CMS)', link: '/verticals/manyfold' },
         { text: 'Todo (shared lists)', link: '/verticals/todo' },

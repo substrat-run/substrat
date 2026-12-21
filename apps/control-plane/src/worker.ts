@@ -208,6 +208,7 @@ import {
   wireCountsCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
+  pruneArchiveScripts,
   assertNoUnreachableScopeCopies,
   claimScopeScriptReap,
   drainScopeScriptCopies,
@@ -1651,6 +1652,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /** #2314: scopes one orphan-attachment pass visits (kernel default 25). `0` pauses. Garbled is the default. */
   ORPHAN_ATTACHMENT_SWEEP_BATCH?: string;
   /**
+   * The archive-script retention (`pruneArchiveScripts`): `off` (the default, and any other value)
+   * runs nothing; `report` logs how many archive scripts the guard would let go and deletes none;
+   * `delete` deletes up to `ARCHIVE_SCRIPT_DELETES_PER_PASS` of them a pass and marks each version.
+   */
+  ARCHIVE_SCRIPT_RETENTION?: string;
+  /**
    * #2309: the subrequests the scheduled pass may spend rebuilding store scripts after the key
    * lists, the store entry or its verifier changed (`STORE_REBUILD_PASS_SUBREQUESTS` by default,
    * `STORE_REBUILD_SUBREQUESTS_PER_SCRIPT` a script). `0` pauses the phase. A garbled value is the
@@ -2763,6 +2770,19 @@ async function rebuildStoreScripts(env: Env, admin: HostAdmin): Promise<void> {
   }
 }
 
+/** One scheduled pass of the archive-script retention, in the mode ARCHIVE_SCRIPT_RETENTION names. */
+async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void> {
+  const mode = env.ARCHIVE_SCRIPT_RETENTION === 'report' || env.ARCHIVE_SCRIPT_RETENTION === 'delete' ? env.ARCHIVE_SCRIPT_RETENTION : null;
+  const deleteScript = deleteVerticalScriptFor(env);
+  if (!mode || !deleteScript) return;
+  const now = Date.now();
+  const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
+  if (pass.candidates || pass.failed.length || pass.held.length || pass.skipped.length) {
+    console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
+      deleted: pass.deleted.length, failed: pass.failed, held: pass.held, skipped: pass.skipped, subrequests: pass.subrequests }));
+  }
+}
+
 /** The list of base domains a PLATFORM hostname is minted under (#305), read once (#973). */
 function platformBaseDomains(env: Env): string[] {
   return parsePlatformBaseDomains(env.PLATFORM_BASE_DOMAINS);
@@ -2854,7 +2874,10 @@ function restorePassApplicationFor(env: Env): ((script: string) => Promise<'crea
   return options ? (script) => restorePassBoxApplication(options, script) : undefined;
 }
 
-/** Deletes a named environment's own script from the namespace (D-83, #3530), past the API's guard. */
+/**
+ * Deletes one script from the namespace, past a guard: a named environment's own (D-83, #3530), an
+ * archive script the retention let go (`archiveScriptDeleteRefusal`), or a push's upload no version names.
+ */
 function deleteVerticalScriptFor(env: Env) {
   if (!env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
   return createWfpScriptDeleter({
@@ -6728,6 +6751,13 @@ export default {
       // script that could not be rebuilt is in this pass's digest. Contained: loud, never sunk.
       await rebuildStoreScripts(env, host.admin).catch((err: unknown) => {
         console.error('store-rebuild failed', err instanceof Error ? err.message : String(err));
+      });
+
+      // The archive-script retention: a few apps a pass, a bounded number of deletes, each past
+      // `archiveScriptDeleteRefusal`. Off unless ARCHIVE_SCRIPT_RETENTION says `report` or `delete`.
+      // Contained like the store rebuild above: loud, never sunk.
+      await pruneArchiveScriptsPass(env, host.admin).catch((err: unknown) => {
+        console.error('archive-script-retention failed', err instanceof Error ? err.message : String(err));
       });
 
       // #2064 — an audited change (owner hand-over, member change) whose intent row has had no

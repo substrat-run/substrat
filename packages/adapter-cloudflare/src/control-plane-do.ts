@@ -347,7 +347,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -1061,6 +1061,8 @@ export interface VersionRow {
   bundle_digest?: string | null;
   /** #3374 (c): the version's retirement date; null when none is set. */
   retires_at?: string | null;
+  /** When the archive-script retention deleted the version's archive script; null while it is kept. */
+  bundle_pruned_at?: string | null;
   created_at: string;
 }
 
@@ -1665,6 +1667,8 @@ const DIRECTORY_DDL = `
     bundle_digest     TEXT,
     -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
     retires_at        TEXT,
+    -- When the archive-script retention deleted the version's archive script. NULL = kept.
+    bundle_pruned_at  TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -2315,6 +2319,10 @@ export const REPLIED_METHODS = [
   // #3374 (c): refuses an unknown version with not_found, an earlier date with conflict, a sooner one
   // with validation_failed. A new name, so a DO from before refuses it rather than writing nothing.
   'setVersionRetirement',
+  // Refuses an unknown version with not_found. A new name, so a DO from before refuses it rather than
+  // writing nothing.
+  'markVersionBundlePruned',
+  'clearVersionBundlePruned',
   'setVerticalServing',
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
@@ -3791,6 +3799,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'bundle_digest TEXT');
     // #3374 (c): the version's retirement date; NULL = none set.
     this.addColumn('vertical_versions', 'retires_at TEXT');
+    // When the archive-script retention deleted the version's archive script; NULL = kept.
+    this.addColumn('vertical_versions', 'bundle_pruned_at TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -7007,6 +7017,8 @@ export class ControlPlaneDO extends DurableObject {
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
+      // The archive-script retention's mark, in the unit that moves what production serves.
+      this.assertNotBundlePruned(s.versionId);
       // K-65 (#3539 part 2): a new major's first serve moves what the row serves to its earlier
       // majors, judged against this row, in the write that moves it.
       const earlier = supersede
@@ -7049,6 +7061,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const r = this.readVertical(slug);
       if (!r) throw substratError('not_found', `unknown app '${slug}'`);
+      this.assertNotBundlePruned(s.versionId);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
       const earlier = releasedEarlierMajorJson({
@@ -7483,7 +7496,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, bundle_pruned_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -7560,6 +7573,50 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({ ...audit, ...row })));
   }
 
+  /**
+   * Record that the archive-script retention deleted a version's archive script. Set once in this unit:
+   * a version already marked keeps its date and records nothing. A version of another vertical is
+   * `not_found`.
+   */
+  markVersionBundlePruned(verticalSlug: string, id: string, audit?: AdminEntryInput): string | null {
+    let row: { before: unknown; after: unknown } = { before: null, after: null };
+    let wrote: string | null = null;
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?', id)
+        .toArray()[0] as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      if (v.bundle_pruned_at !== null) return false;
+      const at = new Date().toISOString();
+      row = { before: { bundlePrunedAt: null }, after: { versionId: id, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
+      const changed = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL', at, id).rowsWritten > 0;
+      if (changed) wrote = at;
+      return changed;
+    }, audit && (() => ({ ...audit, ...row })));
+    return wrote;
+  }
+
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.sql.exec('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?', versionId).toArray()[0] as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
+  /** The retention's undo of its own mark: a compare-and-set on the date the mark wrote. */
+  clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit?: AdminEntryInput): boolean {
+    let cleared = false;
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug FROM vertical_versions WHERE id = ?', id).toArray()[0] as { vertical_slug: string } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      cleared = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?', id, markedAt).rowsWritten > 0;
+      return cleared;
+    }, audit && (() => ({ ...audit, before: { versionId: id, bundlePrunedAt: markedAt }, after: { bundlePrunedAt: null } })));
+    return cleared;
+  }
+
   private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
     const v = this.sql.exec('SELECT admission, admission_note, bundle_digest FROM vertical_versions WHERE id = ?', id)
       .toArray()[0] as { admission: string; admission_note: string | null; bundle_digest: string | null } | undefined;
@@ -7589,6 +7646,9 @@ export class ControlPlaneDO extends DurableObject {
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
     const judge = (tenantId: string | undefined): void | Promise<void> => {
+      // The archive-script retention's mark, read in the unit that moves the scope: a bind and the mark
+      // serialize, so a scope never comes onto a script the retention is about to delete.
+      this.assertNotBundlePruned(versionId);
       if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
         // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
         return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {
@@ -8189,6 +8249,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const now = this.readChannel(history.vertical_slug, history.channel);
       if ((now?.version_id ?? null) !== from) return false;
+      // The archive-script retention's mark, in the unit that moves the channel.
+      this.assertNotBundlePruned(history.version_id);
       const vertical = this.readVertical(history.vertical_slug);
       const listed = vertical?.listed;
       if (listed && unlistedOnly) throw listedPromoteRefusal();

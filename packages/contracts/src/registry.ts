@@ -509,6 +509,13 @@ export const verticalVersion = z.object({
    * or absent = no retirement is set.
    */
   retiresAt: instant.nullish(),
+  /**
+   * When the version's own archive script (`deploymentRef`) was deleted by the archive-script
+   * retention, and with it the only copy of the bundle a serve reads. Set once, never cleared: the
+   * version stays in the record, and promote, backout and every other upload from the archive refuse
+   * it, naming this date. Null or absent = the archive script is kept.
+   */
+  bundlePrunedAt: instant.nullish(),
   createdAt: instant,
 });
 export type VerticalVersion = z.infer<typeof verticalVersion>;

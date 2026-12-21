@@ -148,7 +148,7 @@ async function stub(c: Context): Promise<ScopeStub> {
 mountApi(app, stub);
 
 // 8891, not 8873. The `887x`/`527x` block is reserved for this monorepo's own demos
-// (CLAUDE.md, "Commands"), and 8873 is the shop demo's API — so a scaffolded project used
+// (CLAUDE.md, "Commands"), and 8873 was the shop demo's API — so a scaffolded project used
 // to refuse to boot beside the demo it was read from. A scaffold has no claim on that
 // block; `PORT=…` moves this one.
 const PORT = Number(process.env.PORT ?? 8891);

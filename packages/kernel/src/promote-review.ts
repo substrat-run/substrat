@@ -135,6 +135,18 @@ export function autoAdmittedProdRefusal(vertical: string, versionId: string): Er
   );
 }
 
+/**
+ * The refusal for moving a scope, a channel or the serving record onto a version whose archive script the
+ * archive-script retention marked (`bundle_pruned_at`): judged in the unit that moves it, so the retention's
+ * mark and the move serialize and nothing comes to name a script the retention is about to delete.
+ */
+export function bundlePrunedMoveRefusal(versionId: string, prunedAt: string): Error {
+  return substratError(
+    'conflict',
+    `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${prunedAt}; push the version again to serve it`,
+  );
+}
+
 /** The refusal for a promote that may move only an unlisted vertical's prod (`unlistedOnly`, #2565). */
 export function listedPromoteRefusal(): Error {
   return substratError('forbidden', 'promotion to prod is staff-only for a listed app');
