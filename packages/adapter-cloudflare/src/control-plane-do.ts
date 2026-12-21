@@ -347,7 +347,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -365,7 +365,8 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
-import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
+import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
+import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, tenantClaimKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
   appInstallIndexNamespaceOf,
   appInstallIndexStub,
@@ -1061,6 +1062,8 @@ export interface VersionRow {
   bundle_digest?: string | null;
   /** #3374 (c): the version's retirement date; null when none is set. */
   retires_at?: string | null;
+  /** When the archive-script retention deleted the version's archive script; null while it is kept. */
+  bundle_pruned_at?: string | null;
   created_at: string;
 }
 
@@ -1665,6 +1668,8 @@ const DIRECTORY_DDL = `
     bundle_digest     TEXT,
     -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
     retires_at        TEXT,
+    -- When the archive-script retention deleted the version's archive script. NULL = kept.
+    bundle_pruned_at  TEXT,
     created_at        TEXT NOT NULL,
     UNIQUE (vertical_slug, version)
   );
@@ -2315,6 +2320,10 @@ export const REPLIED_METHODS = [
   // #3374 (c): refuses an unknown version with not_found, an earlier date with conflict, a sooner one
   // with validation_failed. A new name, so a DO from before refuses it rather than writing nothing.
   'setVersionRetirement',
+  // Refuses an unknown version with not_found. A new name, so a DO from before refuses it rather than
+  // writing nothing.
+  'markVersionBundlePruned',
+  'clearVersionBundlePruned',
   'setVerticalServing',
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
@@ -3791,6 +3800,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('vertical_versions', 'bundle_digest TEXT');
     // #3374 (c): the version's retirement date; NULL = none set.
     this.addColumn('vertical_versions', 'retires_at TEXT');
+    // When the archive-script retention deleted the version's archive script; NULL = kept.
+    this.addColumn('vertical_versions', 'bundle_pruned_at TEXT');
     // #33: the SKU flag learns to express a plan. All nullable — a legacy row
     // reads as a perpetual boolean flag, exactly its pre-widening semantics.
     this.addColumn('_substrat_entitlements', 'expires_at TEXT');
@@ -4485,20 +4496,117 @@ export class ControlPlaneDO extends DurableObject {
     createdAt: string,
     provisionedByTenant: string | null = null,
     audit?: AdminEntryInput,
+  ): Tenant | null | Promise<Tenant | null> {
+    const claims = this.tenantClaims();
+    if (claims) return this.createTenantClaimed(claims, id, slug, name, createdAt, provisionedByTenant, audit);
+    return this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+  }
+
+  /**
+   * K-68 step 3f, part B2: the registry the directory asks to decide a tenant's creation and removal, or
+   * null while `DIRECTORY_TENANT_CLAIMS` leaves them to this copy. Switched on with no registry bound, it
+   * refuses rather than decide on the copy: a uniqueness the owner moved to the registry is never quietly
+   * judged here again.
+   */
+  /** K-68 3f, B2: tenants whose reap is between its judgement and its end, with the registry asked meanwhile. */
+  private readonly retiringTenants = new Set<string>();
+
+  private tenantClaims(): TenantClaimsPort | null {
+    if (parseTenantClaims(Reflect.get(this.env as object, 'DIRECTORY_TENANT_CLAIMS')) === 'copy') return null;
+    const port = durableTenantClaims(this.env);
+    if (!port) throw substratError('unavailable', 'DIRECTORY_TENANT_CLAIMS=registry, but no directory registry is bound');
+    return port;
+  }
+
+  /**
+   * K-68 step 3f, part B2 (`directory-tenant-claims.ts`): the registry leases the id and the slug first, the
+   * row is written here, then the registry confirms. A retry of a create that wrote its row confirms what
+   * a crash between the two left leased.
+   */
+  private async createTenantClaimed(
+    claims: TenantClaimsPort,
+    id: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    provisionedByTenant: string | null,
+    audit?: AdminEntryInput,
+  ): Promise<Tenant | null> {
+    const confirm = async (): Promise<void> => {
+      const { confirmed, refusals } = await confirmTenantKeys(claims, { tenantId: id, slug });
+      if (!confirmed) console.error(JSON.stringify({ msg: 'directory: the registry did not confirm a new tenant’s claims', tenantId: id, refusals }));
+    };
+    const held = this.readTenant(id);
+    if (held) {
+      // A retry confirms what a crash left leased, but never for a tenant the registry removed: its id stays a
+      // tombstone and its slug free. A reaped row says so here; otherwise the registry is asked (the copy's row
+      // can lag a cut-over tenant's), and the confirm itself stops at a removed id. A `deleting` tenant the
+      // registry has not removed keeps its claims, so an un-delete finds them held.
+      if (held.slug === slug && held.status !== 'reaped' && !(await claims.tenantRetired(id))) await confirm();
+      return null; // idempotent — nothing created
+    }
+    // This copy's own refusal first: it keeps its unique slug until it is dropped, and asking it costs no lease.
+    this.refuseTakenSlug(slug);
+    await leaseTenantKeys(claims, { tenantId: id, slug, leaseMs: TENANT_CLAIM_LEASE_MS });
+    let created: Tenant | null;
+    try {
+      // Judged again: other calls ran while the registry answered.
+      created = this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+    } catch (err) {
+      await this.settleLostTenantLease(claims, id, slug);
+      throw err;
+    }
+    if (created) {
+      await confirm();
+      return created;
+    }
+    // A create of the same id wrote its row while the registry answered (the input gate opens across the call).
+    await this.settleLostTenantLease(claims, id, slug, confirm);
+    return null;
+  }
+
+  /**
+   * What a create whose row was not written does with its leases. Both leases carry the tenant's one claim
+   * id, so a concurrent create of the same id leased the same id claim: once its row is written the id is
+   * its, and only this create's own slug is released. A row with this slug is the same create retried, and
+   * is confirmed. No row at all: nothing holds either lease but this create, and both go.
+   */
+  private async settleLostTenantLease(
+    claims: TenantClaimsPort,
+    id: string,
+    slug: string,
+    confirm?: () => Promise<void>,
+  ): Promise<void> {
+    const row = this.readTenant(id);
+    if (!row) return releaseTenantKeys(claims, { tenantId: id, slug });
+    if (row.slug === slug) return confirm?.();
+    await claims.releaseClaim(tenantClaimKeys(id, slug).slug).catch(() => undefined);
+  }
+
+  /** #2556: the refusal never names the owner. Another tenant holds it, and the text reaches whoever asked. */
+  private refuseTakenSlug(slug: string): void {
+    const slugOwner = this.sql
+      .exec('SELECT tenant_id FROM tenants WHERE slug = ?', slug)
+      .toArray()[0] as { tenant_id: string } | undefined;
+    if (slugOwner) {
+      throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
+    }
+  }
+
+  private createTenantHere(
+    id: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    provisionedByTenant: string | null = null,
+    audit?: AdminEntryInput,
   ): Tenant | null {
     if (this.readTenant(id)) return null; // idempotent — nothing created
     // Checked explicitly rather than left to `INSERT OR IGNORE` + the
     // `tenants_slug` UNIQUE index: OR IGNORE would swallow a collision from a
     // DIFFERENT id and report the create as idempotent, silently not creating the
     // tenant the caller asked for. Fail closed instead.
-    const slugOwner = this.sql
-      .exec('SELECT tenant_id FROM tenants WHERE slug = ?', slug)
-      .toArray()[0] as { tenant_id: string } | undefined;
-    // #2556: the refusal never names the owner. Another tenant holds it, and the text reaches
-    // whoever asked (a manager vertical's intent journal among them).
-    if (slugOwner) {
-      throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
-    }
+    this.refuseTakenSlug(slug);
     // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes its
     // payer's hold and pause.
     this.writeAndAudit(() => this.sql.exec(
@@ -4558,6 +4666,28 @@ export class ControlPlaneDO extends DurableObject {
 
   /** Throw if absent; else UPDATE and return the previous status, which `audit`'s `before` records. */
   setTenantStatus(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
+    // K-68 step 3f, part B2: a tenant the registry has removed (its id tombstoned, its slug freed) cannot
+    // leave `deleting`: the registry does not take it back.
+    // Asked of every move but into `deleting`: the copy's row may lag a cut-over tenant's, and the move is rare.
+    const claims = status !== 'deleting' ? this.tenantClaims() : null;
+    if (claims) {
+      return this.refuseRetiredUndelete(claims, tenantId).then(() => this.setTenantStatusJudged(tenantId, status, audit));
+    }
+    return this.setTenantStatusJudged(tenantId, status, audit);
+  }
+
+  /**
+   * Refuse an un-delete of a tenant whose removal the registry has decided, or is deciding now: a reap holds
+   * `retiringTenants` across its call to the registry, so an un-delete crossing that wait is refused too.
+   */
+  private async refuseRetiredUndelete(claims: TenantClaimsPort, tenantId: string): Promise<void> {
+    const refuse = () => substratError('conflict', `tenant ${tenantId} cannot be un-deleted: the registry has removed it, so only its reap can follow`);
+    if (this.retiringTenants.has(tenantId)) throw refuse();
+    if (await claims.tenantRetired(tenantId)) throw refuse();
+    if (this.retiringTenants.has(tenantId)) throw refuse();
+  }
+
+  private setTenantStatusJudged(tenantId: string, status: TenantStatus, audit?: AdminEntryInput): string | Promise<string> {
     const armDeleting = (before: string, now: number): string => {
       if (status === 'deleting') {
         const dueAt = this.autoReapAt('TENANT_RETENTION_DAYS', now);
@@ -4571,6 +4701,11 @@ export class ControlPlaneDO extends DurableObject {
     if (this.lifecycleCutOver(tenantId)) {
       // K-68: counted in the tenant's object first, judged here in the same exclusive step; the row is written there too, or rides the write.
       return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f, part B2: a reap judged in this step before this one marks the tenant retiring, and the
+        // registry is removing it: an un-delete that passed its check before then is refused here.
+        if (status !== 'deleting' && this.retiringTenants.has(tenantId)) {
+          throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: the registry has removed it, so only its reap can follow`);
+        }
         // K-68 step 3f: judged on the rows its object holds, where they are its object's.
         const held = await this.tenantJudged(tenantId);
         const fenced = held?.status === 'deleting' && status !== 'deleting' && this.scopesCutOver(tenantId)
@@ -4645,6 +4780,38 @@ export class ControlPlaneDO extends DurableObject {
    * next reap pass finds it handed back.
    */
   reapTenant(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string | Promise<string> {
+    const claims = this.tenantClaims();
+    if (claims) {
+      // K-68 step 3f, part B2: the registry decides the tenant is gone first (its id tombstoned, its slug
+      // released); the reap here follows. One refused here is asked again by the reap pass, and the
+      // registry's half answers the same the second time.
+      // Held from the judgement to the end of the reap here: an un-delete crossing the registry's wait is refused.
+      // A cut-over tenant's status is its object's, and this copy's row can lag it: judged there, inside the
+      // exclusive step an un-delete's write takes too, so the two are ordered (an un-delete's step refuses a
+      // tenant marked here, and a reap judged after it sees it active).
+      const judgedHere = (held?: Tenant): Tenant => {
+        const judged = this.judgeTenantReap(tenantId, deletingBy, held);
+        this.retiringTenants.add(tenantId);
+        return judged;
+      };
+      const judged: Promise<Tenant> = this.lifecycleCutOver(tenantId)
+        ? this.scopeStep(tenantId, async () => judgedHere(await this.tenantJudged(tenantId)))
+        : Promise.resolve(judgedHere()); // judged now, as before the switch: a refusal throws here
+      return judged
+        .then((tenant) => claims.retireTenant({ tenantId, slug: tenant.slug }))
+        .then((retired) => {
+          if (retired.id === 'held' || retired.slug === 'held') {
+            console.error(JSON.stringify({ msg: 'directory: another tenant holds a removed tenant’s claim in the registry', tenantId, retired }));
+          }
+          return this.reapTenantJudged(tenantId, audit, deletingBy);
+        })
+        .finally(() => this.retiringTenants.delete(tenantId));
+    }
+    return this.reapTenantJudged(tenantId, audit, deletingBy);
+  }
+
+  /** The reap once the registry, where it decides, has: a cut-over tenant handed back first, then emptied here. */
+  private reapTenantJudged(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string | Promise<string> {
     if (this.directoryCutover && this.directoryCutover.tablesOf(tenantId) !== null) {
       this.judgeTenantReap(tenantId, deletingBy);
       return this.directoryCutover.cutOver(tenantId, 'off', audit?.actor ?? DIRECTORY_ACTOR).then((row) => {
@@ -4655,8 +4822,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.reapTenantHere(tenantId, audit, deletingBy);
   }
 
-  private judgeTenantReap(tenantId: string, deletingBy?: string): Tenant {
-    const before = this.readTenant(tenantId);
+  private judgeTenantReap(tenantId: string, deletingBy?: string, held: Tenant | undefined = this.readTenant(tenantId)): Tenant {
+    const before = held;
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     if (before.status !== 'deleting') {
       throw substratError('conflict',
@@ -7005,6 +7172,8 @@ export class ControlPlaneDO extends DurableObject {
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
+      // The archive-script retention's mark, in the unit that moves what production serves.
+      this.assertNotBundlePruned(s.versionId);
       // K-65 (#3539 part 2): a new major's first serve moves what the row serves to its earlier
       // majors, judged against this row, in the write that moves it.
       const earlier = supersede
@@ -7047,6 +7216,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const r = this.readVertical(slug);
       if (!r) throw substratError('not_found', `unknown app '${slug}'`);
+      this.assertNotBundlePruned(s.versionId);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
       const earlier = releasedEarlierMajorJson({
@@ -7481,7 +7651,7 @@ export class ControlPlaneDO extends DurableObject {
       this.sql
         .exec(
           `SELECT id, vertical_slug, version, manifest_digest, permission_digest, migration_digest,
-                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, created_at,
+                  migration_digest_derived, deployment_ref, admission, admission_note, origin_json, bundle_digest, retires_at, bundle_pruned_at, created_at,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.outbound' END AS outbound_json,
                   CASE WHEN json_valid(manifest_json) THEN manifest_json -> '$.calls' END AS calls_json
              FROM vertical_versions WHERE ${where.join(' AND ')}${tail}`,
@@ -7558,6 +7728,50 @@ export class ControlPlaneDO extends DurableObject {
     }, audit && (() => ({ ...audit, ...row })));
   }
 
+  /**
+   * Record that the archive-script retention deleted a version's archive script. Set once in this unit:
+   * a version already marked keeps its date and records nothing. A version of another vertical is
+   * `not_found`.
+   */
+  markVersionBundlePruned(verticalSlug: string, id: string, audit?: AdminEntryInput): string | null {
+    let row: { before: unknown; after: unknown } = { before: null, after: null };
+    let wrote: string | null = null;
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?', id)
+        .toArray()[0] as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      if (v.bundle_pruned_at !== null) return false;
+      const at = new Date().toISOString();
+      row = { before: { bundlePrunedAt: null }, after: { versionId: id, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
+      const changed = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL', at, id).rowsWritten > 0;
+      if (changed) wrote = at;
+      return changed;
+    }, audit && (() => ({ ...audit, ...row })));
+    return wrote;
+  }
+
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.sql.exec('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?', versionId).toArray()[0] as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
+  /** The retention's undo of its own mark: a compare-and-set on the date the mark wrote. */
+  clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit?: AdminEntryInput): boolean {
+    let cleared = false;
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug FROM vertical_versions WHERE id = ?', id).toArray()[0] as { vertical_slug: string } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      cleared = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?', id, markedAt).rowsWritten > 0;
+      return cleared;
+    }, audit && (() => ({ ...audit, before: { versionId: id, bundlePrunedAt: markedAt }, after: { bundlePrunedAt: null } })));
+    return cleared;
+  }
+
   private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
     const v = this.sql.exec('SELECT admission, admission_note, bundle_digest FROM vertical_versions WHERE id = ?', id)
       .toArray()[0] as { admission: string; admission_note: string | null; bundle_digest: string | null } | undefined;
@@ -7587,6 +7801,9 @@ export class ControlPlaneDO extends DurableObject {
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
     const judge = (tenantId: string | undefined): void | Promise<void> => {
+      // The archive-script retention's mark, read in the unit that moves the scope: a bind and the mark
+      // serialize, so a scope never comes onto a script the retention is about to delete.
+      this.assertNotBundlePruned(versionId);
       if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
         // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
         return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {
@@ -8187,6 +8404,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const now = this.readChannel(history.vertical_slug, history.channel);
       if ((now?.version_id ?? null) !== from) return false;
+      // The archive-script retention's mark, in the unit that moves the channel.
+      this.assertNotBundlePruned(history.version_id);
       const vertical = this.readVertical(history.vertical_slug);
       const listed = vertical?.listed;
       if (listed && unlistedOnly) throw listedPromoteRefusal();

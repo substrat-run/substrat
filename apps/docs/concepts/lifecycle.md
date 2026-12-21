@@ -184,7 +184,7 @@ export const workorderModel = emitModel(workorderEntities, { lifecycles: workord
 ```
 
 Adopted: `engine-workorder`, `engine-booking`, `engine-protocol`, `engine-invoicing`,
-`demos/manyfold`, `demos/shop`.
+`demos/manyfold`.
 
 Booking is worth reading as the harder example: seven states, three operations that are
 `allow` rather than edges, a state reachable by lapse rather than by transition, and a

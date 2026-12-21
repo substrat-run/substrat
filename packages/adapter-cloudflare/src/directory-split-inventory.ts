@@ -151,7 +151,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
  * The members that call `writeAndAudit`: the 46 rfc §7.2 splits (19 G, 21 D, 2 L, 4 crossing), and the four
  * step 2 added afterwards (#3403's outbox shipping, #3406's window prune), which each object runs over its own,
  * and D-83's six (#3530 steps 3, 4 and 6) and K-63's one (#3624), each in the tenant's object, and K-65's two (#3539),
- * on the vertical's row in the registry, and #3374 (c)'s one, on a version's row there.
+ * on the vertical's row in the registry, and #3374 (c)'s one and the archive-script retention's one, on a version's row there.
  */
 export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordStoreDriverRelease', 'approveStoreDriverReleaseAndAudit', 'revokeStoreDriverReleaseAndAudit', 'beginStoreDriverRollout',
@@ -161,6 +161,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   ...['recordEarlierMajorPromote', 'setEarlierMajorServing'].map((m) =>
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
+  row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
+  row('clearVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention’s undo of its own mark, a compare-and-set on the version’s row in G.'),
   row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',
@@ -183,9 +185,10 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
   row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
     'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
-  row('createTenant', 'writeAndAudit → crossing', 'both', 'intent-first',
+  row('createTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first',
     'Claim id and slug in G, create the tenant object with its record, owner seat and admin row, confirm in G. ' +
-    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
+    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent. ' +
+    'Built behind `DIRECTORY_TENANT_CLAIMS=registry` (off; `directory-tenant-claims.ts`): G leases id and slug, the row is written, G confirms.'),
   row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
     'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
   row('setServingHoldApart', 'writeAndAudit → crossing', 'both', 'projection',
@@ -194,8 +197,8 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     'D-88’s hard cap at the allowance: setServingHold’s write on the pause’s column, onto every tenant the payer pays for, so each D reads its own.'),
   row('setBackgroundPauseApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setBackgroundPause where one of the payer’s tenants keeps its own row (K-68), as setServingHoldApart.'),
-  row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
-  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first.'),
+  row('setTenantStatusJudged', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy. With `DIRECTORY_TENANT_CLAIMS=registry`, `setTenantStatus` first refuses an un-delete of a tenant the registry removed.'),
+  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first. Behind `DIRECTORY_TENANT_CLAIMS=registry` (off), G tombstones the id and frees the slug before the rows are emptied.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),
 ];
 

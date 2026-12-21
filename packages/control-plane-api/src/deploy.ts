@@ -234,7 +234,8 @@ export type FetchVerticalModulesFn = (
  * storage (D-83, #3530). Host-injected like `DeployVerticalFn`. `deleted: false` when the namespace
  * holds no such script, so a retry after a delete that landed answers the same. The caller is the
  * guard: this deletes whatever it is named, so it is reached only through
- * `environmentScriptDeleteRefusal`.
+ * `environmentScriptDeleteRefusal` (an environment's script), `archiveScriptDeleteRefusal` (a version's
+ * archive script, by the retention) and a push whose upload no version records (`dropUnrecordedUpload`).
  */
 export type DeleteVerticalScriptFn = (scriptName: string) => Promise<{ deleted: boolean }>;
 
