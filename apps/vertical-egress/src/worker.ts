@@ -82,6 +82,7 @@
  */
 
 import {
+  CREDENTIAL_REF_HEADER,
   errorCode,
   isMcpLineHost,
   isPeerCallHost,
@@ -1088,6 +1089,76 @@ async function storeCall(request: Request, env: Env): Promise<Response> {
     status: outcome.status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+/**
+ * Who a call through the egress gate is from (D-91, broker RFC §8.1): the gate binding's props, which
+ * only an upload sets (contracts' `egressGateBindingProps`). No tenant and no scope: the tenant a
+ * call through the gate names is a claim (`EGRESS_CLAIMED_TENANT_HEADER`), which the gate keeps for
+ * its own rate limit and log line and removes before the call reaches here.
+ */
+export interface GatedCaller {
+  app: string;
+  version: string;
+  /** The version's declared outbound hosts; `null` for a version pushed before it declared any. */
+  hosts: string[] | null;
+}
+
+function gatedCallerOf(props: unknown): GatedCaller | null {
+  if (typeof props !== 'object' || props === null) return null;
+  const { app, version, hosts } = props as Record<string, unknown>;
+  if (typeof app !== 'string' || app === '' || typeof version !== 'string' || version === '') return null;
+  if (hosts === null) return { app, version, hosts: null };
+  if (!Array.isArray(hosts) || !hosts.every((h) => typeof h === 'string')) return null;
+  return { app, version, hosts: hosts as string[] };
+}
+
+/**
+ * The fence's end of a call the egress gate admitted (D-91, broker RFC §8.1: gate, then fence). The
+ * gate is an entrypoint of this worker (`EgressGate`, `egress-gate-entry.ts`), so an admitted call is
+ * handed here in process and never leaves the platform between the two.
+ *
+ * **Every call through the gate is refused here, and nothing is sent.** A dispatch names its tenant
+ * and scope, and whether the scope is the install (`primary`), because the router set them. A call
+ * through the gate names only the app, the version and its hosts, set at upload. The script serves
+ * every tenant of the app, and a fork of a scope can be served by the same script as the install. So
+ * the fence cannot tell an install's call from a copy's, and a copy causes no outbound effect, reads
+ * included (#2005, the egress row of `docs/architecture/preview-and-snapshots.md`). Until the call can
+ * show it comes from the install (broker RFC §6.4), this path answers every call as a copy's:
+ *
+ * - a credential reference, whatever `CREDENTIAL_INJECTION` says, as `credential`: injecting one needs
+ *   a tenant and a scope the platform set, and the gate's tenant is a claim;
+ * - anything else as `inert`, metered against the app and no tenant.
+ *
+ * What the deployed gate gives today is its judgement (the deny list and the declared hosts) and its
+ * log line; a call it admits still ends here.
+ */
+export async function fenceGatedCall(request: Request, props: unknown, env: Env): Promise<Response> {
+  const hostname = new URL(request.url).hostname;
+  const caller = gatedCallerOf(props);
+  if (caller === null) {
+    console.warn(JSON.stringify({ event: 'egress.refused', verdict: 'refused', host: hostname, vertical: null, tenant: null, gate: true }));
+    return problemResponse(
+      byCode('forbidden', 'the egress gate handed on a call without a caller an upload named, so nothing is sent (D-91)'),
+      { [EGRESS_HEADER]: 'refused' },
+      { error: 'outbound refused', host: hostname, vertical: null },
+    );
+  }
+  const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: '', hosts: caller.hosts, primary: false } };
+  if (request.headers.has(CREDENTIAL_REF_HEADER)) {
+    return credentialRefused(
+      gated,
+      hostname,
+      byCode('forbidden', 'a call through the egress gate names no tenant the platform set, so no credential is injected into it; a connector call is the way a credential reaches a request (D-91)'),
+    );
+  }
+  return outboundRefused(
+    gated,
+    'inert',
+    hostname,
+    caller.app,
+    'a call through the egress gate cannot yet show whether it comes from the install or from a preview or fork, and those cause no outbound effects, so nothing is sent (D-91, #2005)',
+  );
 }
 
 export default {

@@ -149,6 +149,13 @@
 		//   the pass box, so a container pass's public reads count against the (tenant, app) budget.
 		//   Unset is off: a pass-box script is uploaded without the binding and reads unbudgeted.
 		// TEST states both below.
+		// D-91 (broker RFC §8.1, owner decision 2026-12-08): EGRESS_GATE_SERVICE, the egress worker's
+		// service, whose `EgressGate` entrypoint the uploader binds into every pushed script as
+		// `SUBSTRAT_EGRESS_GATE`, with the app, the version and its declared hosts as props. Naming it also
+		// writes `SUBSTRAT_OUTBOUND_HOSTS` on every upload and in-place serve. Not stated here either, so
+		// production's is a secret and its rollback a `secret delete`; unset, no script gets the binding.
+		// The egress worker must export the entrypoint before an upload binds to it, and CI deploys this
+		// worker before that one, so the setting is named only after a deploy that already carries it.
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
