@@ -1353,6 +1353,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
+   * K-68 step 3f, part B3: where the staff fleet lists that name no app read. Unset or `copy` (the
+   * default): the directory's copy. `registry`: the team list (`GET /tenants`) reads the summary each
+   * tenant object projects into the registry, with `asOf`; it needs `DIRECTORY_TENANT_SUMMARY` on and its
+   * backfill run, or tenants at rest are missing. Off in every environment until the owner says go.
+   */
+  DIRECTORY_FLEET_LISTS?: string;
+  /**
    * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
    * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.
    */
@@ -2800,7 +2807,18 @@ function platformRuntimeFor(env: Env): PlatformRuntime | undefined {
 /** K-68: the registry's staff reads that cross tenants, where the deployment binds `DIRECTORY_REGISTRY`. */
 function directoryRegistryFor(env: Env) {
   const reads = durableRegistryReads(env);
-  return reads ? { directoryRegistry: reads } : {};
+  return reads ? { directoryRegistry: reads, ...fleetListsFor(env) } : {};
+}
+
+/**
+ * K-68 step 3f, part B3: `DIRECTORY_FLEET_LISTS=registry` makes the staff fleet lists that name no app read
+ * the registry's summary. Unset or `copy` leave them on the copy; anything else is a typo, and the worker refuses to start on it.
+ */
+function fleetListsFor(env: Env): { fleetListsFrom?: 'registry' } {
+  const value = env.DIRECTORY_FLEET_LISTS;
+  if (value === undefined || value === '' || value === 'copy') return {};
+  if (value === 'registry') return { fleetListsFrom: 'registry' };
+  throw new Error(`DIRECTORY_FLEET_LISTS must be 'copy' or 'registry', not ${JSON.stringify(value)}`);
 }
 
 function lakeQueryFor(env: Env): LakeQueryEngine | undefined {

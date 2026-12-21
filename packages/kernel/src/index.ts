@@ -2172,6 +2172,7 @@ export {
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).
 export {
   REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_COLUMNS,
   REGISTRY_TENANTS_PAGE_MAX,
   REGISTRY_TENANT_DELETED,
   applyRegistryTenantSummaryIn,
