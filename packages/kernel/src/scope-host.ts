@@ -2193,6 +2193,8 @@ export interface ServingCheckClaim {
   notice: string | null;
   /** The payer's serving hold (`setServingHold`), or null. */
   heldUntil: string | null;
+  /** The payer's background pause (`setBackgroundPause`), or null. Absent from a host without the pause. */
+  pausedUntil?: string | null;
 }
 
 /** What `HostAdmin.seatScopeRoleUnlessRemoved` did: seated, or refused at the removal record it read. */
@@ -3995,6 +3997,19 @@ export interface HostAdmin {
    * goes once a month however many checks see it. Not audited: the hold it accompanies is.
    */
   recordServingNotice?(actor: PlatformActorId, payer: TenantId, notice: string): Promise<boolean>;
+  /**
+   * D-88's hard cap at the free allowance (2026-12-21): pause a team's background work until
+   * `until`, or lift the pause (`until` null). Written as `setServingHold` writes the hold: onto every
+   * tenant the PAYER of `tenantId` pays for, in one statement, so each reader reads only its own
+   * tenant's row (K-68); a tenant provisioned later copies its provisioner's pause. A paused tenant's
+   * connector sweeps, scheduled runs and inbound mail delivery wait (each reader skips the work and
+   * leaves it due); its apps keep serving and nothing is deleted. Audited as one admin row naming the
+   * payer, with the pause before and after. Optional: a host without it pauses nobody. Unknown
+   * tenant: `not_found`.
+   */
+  setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
+  backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
   /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory

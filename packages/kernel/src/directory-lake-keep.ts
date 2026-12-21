@@ -112,6 +112,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setTenantName: NONE,
   // D-88: the hold's lapse instant and how many tenants it covers; the payer is the row's subject.
   setServingHold: both(['until'], ['until', 'tenants']),
+  // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
+  setBackgroundPause: both(['until'], ['until', 'tenants']),
   reapTenant: STATUS,
   // Scopes: never the scope's name or slug.
   provisionScope: after('kind', 'vertical', 'storageShape', 'jurisdiction', 'forkedFrom', 'forkedAt', 'expiresAt'),

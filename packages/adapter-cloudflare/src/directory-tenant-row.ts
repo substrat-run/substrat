@@ -1,6 +1,6 @@
 /**
- * The tenant's own row (`tenants`: its name, its status, and D-88's serving hold with the check's
- * bookkeeping) and what its apps are bound to (`peer_bindings`), as the units both stores run: the one
+ * The tenant's own row (`tenants`: its name, its status, and D-88's serving hold and background pause
+ * with the check's bookkeeping) and what its apps are bound to (`peer_bindings`), as the units both stores run: the one
  * directory (`ControlPlaneDO`) and, for a tenant whose directory reads are cut over (K-68 step 3e,
  * `directory-cutover.ts`), the tenant's own `TenantDirectoryDO`. The eighteenth family.
  *
@@ -55,18 +55,25 @@ export const writeTenantNameIn = (store: TouchStore, tenantId: string, name: str
 export const writeServingHoldIn = (store: TouchStore, tenantId: string, until: string | null): boolean =>
   writeRow(store, tenantId, 'serving_held_until = ?', ' AND serving_held_until IS NOT ?', until, tenantId, until);
 
+export const writeBackgroundPauseIn = (store: TouchStore, tenantId: string, until: string | null): boolean =>
+  writeRow(store, tenantId, 'background_paused_until = ?', ' AND background_paused_until IS NOT ?', until, tenantId, until);
+
 export const writeServingNoticeIn = (store: TouchStore, payer: string, notice: string): boolean =>
   writeRow(store, payer, 'serving_notice = ?', ' AND serving_notice IS NOT ?', notice, payer, notice);
 
 export interface ServingCheck {
   notice: string | null;
   heldUntil: string | null;
+  /** D-88's background pause. Absent from a tenant object built before the column. */
+  pausedUntil?: string | null;
 }
 
 /** Claim the payer's serving check unless it ran after `notBefore`; what its row says then, or null. */
 export function claimServingCheckIn(store: TouchStore, payer: string, at: string, notBefore: string): ServingCheck | null {
   if (!writeRow(store, payer, 'serving_checked_at = ?', ' AND (serving_checked_at IS NULL OR serving_checked_at <= ?)', at, payer, notBefore)) return null;
-  return store.sql.exec('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?', payer).one() as unknown as ServingCheck;
+  return store.sql.exec(
+    'SELECT serving_notice AS notice, serving_held_until AS heldUntil, background_paused_until AS pausedUntil FROM tenants WHERE tenant_id = ?', payer,
+  ).one() as unknown as ServingCheck;
 }
 
 /** The rows of one caller a binding's write drops and the one it puts (`setPeerBinding`, judged by the directory). */
@@ -110,6 +117,8 @@ export type TenantRowOp =
   | { kind: 'name'; name: string; audit: CutoverAdminEntry | null }
   /** `audit` is written whether or not this row changed: one of the payer's others may have. */
   | { kind: 'hold'; until: string | null; audit: CutoverAdminEntry | null }
+  /** D-88's background pause, as `hold`. */
+  | { kind: 'pause'; until: string | null; audit: CutoverAdminEntry | null }
   | { kind: 'check'; at: string; notBefore: string }
   | { kind: 'notice'; notice: string }
   | { kind: 'peer'; write: PeerBindingWrite };
@@ -126,6 +135,11 @@ export function runTenantRowOp(store: TenantRowStore, tenantId: string, op: Tena
     }
     case 'hold': {
       const written = writeServingHoldIn(store, tenantId, op.until);
+      if (op.audit) store.admin(op.audit);
+      return { row: written };
+    }
+    case 'pause': {
+      const written = writeBackgroundPauseIn(store, tenantId, op.until);
       if (op.audit) store.admin(op.audit);
       return { row: written };
     }
