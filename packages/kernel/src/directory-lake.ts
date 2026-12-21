@@ -596,15 +596,27 @@ export function readDirectoryLakeBackfill(
  * the walk the mark vouches for has no gap, and refused for a data set not capturing (a row
  * written after the walk passed it would then reach no outbox). `done` records `backfilledAt`.
  * Returns the state after the call; writes nothing when the page was already recorded.
+ *
+ * `since` names the capture the page was read against (`DirectoryLakeCaptureState.since`), and a page
+ * read against another is refused, as the admin archive's walk is (`advanceDirectoryLakeArchiveBackfill`).
+ * Capture switched off and on again while a page was being shipped resets the mark to rowid 0, so the
+ * old page's `after` matches the new walk and would otherwise finish it, leaving the rows written while
+ * capture was off in no outbox and in no backfill, and a prune that trusts the mark free to delete them.
+ * Omitted, nothing is compared, as before.
  */
 export function advanceDirectoryLakeBackfill(
   sql: RedactionSql,
   dataset: DirectoryLakeDataset,
-  page: { after: number; next: number | null; done: boolean },
+  page: { after: number; next: number | null; done: boolean; since?: string },
   now: string,
 ): { state: DirectoryLakeCaptureState; changed: boolean } {
   const held = readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset);
   if (!held) throw new Error(`directory lake: ${dataset} is not capturing, so a backfill of it vouches for nothing`);
+  if (page.since !== undefined && page.since !== held.since) {
+    throw new Error(
+      `directory lake: the page was read against the ${dataset} capture begun ${page.since}, and the capture now is the one begun ${held.since}; read the page again`,
+    );
+  }
   const changed = advanceMark(sql, '_substrat_directory_capture', dataset, dataset, held, page, now);
   return { state: changed ? readDirectoryLakeCapture(sql).find((c) => c.dataset === dataset)! : held, changed };
 }

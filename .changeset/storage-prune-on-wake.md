@@ -3,6 +3,7 @@
 '@substrat-run/adapter-sqlite': minor
 '@substrat-run/adapter-cloudflare': minor
 '@substrat-run/contract-tests': minor
+'@substrat-run/control-plane-api': minor
 '@substrat-run/control-plane': patch
 ---
 

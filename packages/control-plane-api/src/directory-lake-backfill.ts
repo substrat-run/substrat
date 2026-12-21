@@ -138,7 +138,8 @@ export async function backfillDirectoryLake(
   }
   const state = archive
     ? await admin.advanceDirectoryLakeArchiveBackfill!(actor, { after: input.after, next: page.next, done: page.done, archive: page.archive! })
-    : await admin.advanceDirectoryLakeBackfill(actor, input.dataset, { after: input.after, next: page.next, done: page.done });
+    : // The capture read before the page: a capture switched off and on since refuses the page (#4907).
+      await admin.advanceDirectoryLakeBackfill(actor, input.dataset, { after: input.after, next: page.next, done: page.done, since: held!.since });
   answer.resumeAfter = state.backfillAfter;
   answer.backfilledAt = state.backfilledAt;
   return answer;

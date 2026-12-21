@@ -158,6 +158,17 @@ describe('the directory outbox (K-70)', () => {
     expect(advanceDirectoryLakeBackfill(d.sql, 'access_log', { after: 0, next: 9, done: true }, NOW).changed).toBe(false);
   });
 
+  // #4907: a page read before capture went off and on again starts at rowid 0, as the new walk does.
+  it('refuses a backfill page read against an earlier capture of the data set', () => {
+    const d = directory();
+    setDirectoryLakeCapture(d.sql, ['access_log'], NOW);
+    setDirectoryLakeCapture(d.sql, [], NOW);
+    const later = '2026-01-02T00:00:00.000Z';
+    setDirectoryLakeCapture(d.sql, ['access_log'], later);
+    expect(() => advanceDirectoryLakeBackfill(d.sql, 'access_log', { after: 0, next: 2, done: true, since: NOW }, later)).toThrow(/read the page again/);
+    expect(advanceDirectoryLakeBackfill(d.sql, 'access_log', { after: 0, next: 2, done: true, since: later }, later).state).toMatchObject({ backfilledAt: later });
+  });
+
   it('prunes only once the lake provably holds the rows, older than the window, and ships no delete', () => {
     const d = directory();
     d.access('A1'); // at NOW

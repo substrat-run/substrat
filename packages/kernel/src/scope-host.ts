@@ -6125,7 +6125,7 @@ export interface HostAdmin {
   advanceDirectoryLakeBackfill?(
     actor: PlatformActorId,
     dataset: DirectoryLakeDataset,
-    page: { after: number; next: number | null; done: boolean },
+    page: { after: number; next: number | null; done: boolean; since?: string },
   ): Promise<DirectoryLakeCaptureState>;
 
   /**

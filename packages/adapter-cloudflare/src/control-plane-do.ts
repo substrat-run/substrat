@@ -9906,7 +9906,7 @@ export class ControlPlaneDO extends DurableObject {
 
   advanceDirectoryLakeBackfill(
     dataset: DirectoryLakeDataset,
-    page: { after: number; next: number | null; done: boolean },
+    page: { after: number; next: number | null; done: boolean; since?: string },
     audit: AdminEntryInput,
   ): DirectoryLakeCaptureState {
     let result!: ReturnType<typeof advanceDirectoryLakeBackfill>;

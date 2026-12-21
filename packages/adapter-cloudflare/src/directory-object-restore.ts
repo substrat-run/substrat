@@ -29,6 +29,7 @@
  * since stays, and the comparison (step 3d) counts it as extra.
  */
 import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
+import { DIRECTORY_LAKE_DATASETS, STORAGE_SAMPLE_DATASETS } from '@substrat-run/kernel';
 import {
   DIRECTORY_EXPORT_BUCKET_BINDING,
   DIRECTORY_OBJECT_EXPORT_FORMAT,
@@ -51,6 +52,14 @@ const OBJECT_OWN: ReadonlySet<string> = new Set([
   '_substrat_directory_outbox', '_substrat_directory_capture', '_substrat_directory_archive', '_substrat_directory_prune_cursor',
   'directory_mirror_rows', 'directory_mirror_parked', 'directory_mirror_releases', 'directory_mirror_owed', 'directory_mirror_owed_seq',
 ]);
+
+/**
+ * Tables an export carried before they became lake data sets, which no new export carries (D-78): the
+ * storage gauge's samples, since K-69 step 6. A restore still loads them from an export that holds them,
+ * replacing the object's own rows of that table, so an export taken before the change restores whole. An
+ * export without them leaves the object's samples as they are.
+ */
+const FORMERLY_EXPORTED: ReadonlySet<string> = new Set(STORAGE_SAMPLE_DATASETS.map((d) => DIRECTORY_LAKE_DATASETS[d].table));
 
 /** The account's bucket, as a restore reads it. */
 export interface ExportReader {
@@ -155,14 +164,15 @@ export function loadTenantExport(
     const held = tables.find((t) => count(t) > 0);
     if (held) refuse(`this object holds rows (${held}): force to replace everything in it`);
   }
-  const here = new Set([...tables, CROSSINGS]);
+  const formerly = [...FORMERLY_EXPORTED].filter((t) => placed.has(t) && body.tables.some((b) => b.name === t && b.rows.length > 0));
+  const here = new Set([...tables, ...formerly, CROSSINGS]);
   // Parents may load after children; the references are checked when the transaction commits.
   sql.exec('PRAGMA defer_foreign_keys = ON');
   const epochOf = (): number => Number(sql.exec(`SELECT revision FROM lifecycle_revisions WHERE subject = 'directory:epoch'`).toArray()[0]?.revision ?? 0);
   const before = epochOf();
   const tenantId = body.tenantId!;
   const erased = [...options.erased, ...erasedSubjectsIn(sql, tenantId)];
-  for (const table of tables) sql.exec(`DELETE FROM "${table}"`);
+  for (const table of [...tables, ...formerly]) sql.exec(`DELETE FROM "${table}"`);
   // The versions and the parked changes were of the rows just replaced.
   sql.exec('DELETE FROM directory_mirror_rows');
   sql.exec('DELETE FROM directory_mirror_parked');
