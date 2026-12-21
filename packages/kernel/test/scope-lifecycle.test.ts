@@ -2,7 +2,10 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import type { ScopeLifecycle } from '@substrat-run/contracts';
 import {
+  backgroundPauseRefusal,
   isLifecycleWrite,
+  pausedSql,
+  pausedUntilAt,
   lifecycleReceipt,
   lifecycleRefusal,
   readLifecycle,
@@ -181,5 +184,29 @@ describe('scope lifecycle (#1713)', () => {
     expect(lifecycleReceipt(readLater)).toBe(lifecycleReceipt(life('active', 'active', 1)));
     // a row stored before revisions carries none
     expect(lifecycleReceipt({ scope: 'suspended', tenant: 'active' })).toBe('suspended/active');
+  });
+});
+
+describe('the background pause a scope holds (D-88)', () => {
+  const now = new Date('2026-12-21T12:00:00.000Z');
+
+  it('pauses until the lapse, by the clock, and fails open on a value that is no time', () => {
+    const at = (pausedUntil?: string) => pausedUntilAt(pausedUntil === undefined ? {} : { pausedUntil: pausedUntil as ScopeLifecycle['at'] }, now);
+    expect([at(), at('2027-01-01T00:00:00.000Z'), at('2026-12-21T12:00:00.000Z'), at('not a time')])
+      .toEqual([null, '2027-01-01T00:00:00.000Z', null, null]);
+    expect(pausedUntilAt(null, now)).toBeNull();
+    expect(backgroundPauseRefusal({ pausedUntil: '2027-01-01T00:00:00.000Z' as ScopeLifecycle['at'] }, now)).toMatch(/paused until 2027-01-01/);
+  });
+
+  it('lets a paused ctx.sql read, and refuses every statement that can write before it runs', () => {
+    const ran: string[] = [];
+    const sql = pausedSql({ query: (q) => (ran.push(q), []), exec: (q) => (ran.push(q), { changes: 0 }) }, '2027-01-01T00:00:00.000Z');
+    sql.query('SELECT 1');
+    sql.query('WITH x AS (SELECT 1) SELECT * FROM x');
+    for (const write of ['INSERT INTO t VALUES (1)', 'UPDATE t SET a = 1', 'DELETE FROM t', 'CREATE TABLE t2 (a)', 'SELECT 1; DELETE FROM t']) {
+      expect(() => sql.exec(write)).toThrow(expect.objectContaining({ extensions: { reason: 'payment_required' } }));
+    }
+    expect(() => sql.query('INSERT INTO t VALUES (1) RETURNING a')).toThrow(/read-only/);
+    expect(ran).toEqual(['SELECT 1', 'WITH x AS (SELECT 1) SELECT * FROM x']);
   });
 });

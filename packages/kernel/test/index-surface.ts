@@ -18,6 +18,8 @@ export const INDEX_VALUE_EXPORTS = [
   'ADMIN_LOG_INDEX_DDL',
   'ADMIN_LOG_LAKE_KEEP',
   // K-70: the records an admin row is the source of, caught up in the unit that writes it; both adapters run them.
+  // D-88: a paused scope is read-only and runs no background work; both read the delivered pause.
+  'ALLOWANCE_PAUSE_REASON',
   'ALL_ADMIN_RECORD_CATCH_UPS',
   'APP_DECLARATIONS_FORMAT',
   // D-83 (#3530 step 3): an app's environments, one rule both adapters' directories run.
@@ -581,6 +583,7 @@ export const INDEX_VALUE_EXPORTS = [
   'advanceStoreDriverRebuildIn',
   'afterMigration',
   'afterRuntimeDdl',
+  'allowancePauseWriteRefusal',
   'allowedFor',
   'ancestorsWithin',
   // #4361 row 6: a read's token, for the live filter's refusal answers.
@@ -667,6 +670,7 @@ export const INDEX_VALUE_EXPORTS = [
   'autoAdmittedProdRefusal',
   // D-88: the hard cap at the allowance, as the background work that skips a paused tenant reads it.
   'backgroundPauseReader',
+  'backgroundPauseRefusal',
   'backoffAt',
   'becomeMintCheck',
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
@@ -1256,6 +1260,8 @@ export const INDEX_VALUE_EXPORTS = [
   'parseValidationRecords',
   'passDoorRequestOf',
   'pastUnowedEvents',
+  'pausedSql',
+  'pausedUntilAt',
   'payerOf',
   'payerSql',
   // #2252: the peer rule the adapters' doors, the platform's resolvers and the dashboard share.
