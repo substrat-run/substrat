@@ -205,8 +205,12 @@ set a cookie, `sb_signed_out` (`SIGNED_OUT_COOKIE`): ten minutes, `SameSite=Lax`
 While it stands, `GET /api/auth/login` with no `prompt` of its own asks the issuer for
 `prompt=select_account`. An issuer whose discovery lists `prompt_values_supported` without
 `select_account` is asked for `login` instead, and one that lists neither is asked for nothing.
-A first sign-in carries no cookie and asks for nothing, and a `prompt` the link names is sent as
-it is.
+A first sign-in carries no cookie and asks for nothing.
+
+A `prompt` the link names wins over the cookie and is sent as it is, with one exception:
+`prompt=create` goes only to an issuer whose discovery lists it. At any other issuer it is dropped,
+and the cookie does not put `select_account` in its place, so a session the issuer still holds can
+answer an invite link opened right after a sign-out.
 
 The callback clears the cookie, also when the issuer answered with an error: it may be the prompt
 it refused, and the next attempt is then a plain one. `error=access_denied` is the exception. The
