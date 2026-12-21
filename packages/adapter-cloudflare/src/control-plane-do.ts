@@ -362,7 +362,8 @@ import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.j
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
-import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
+import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
+import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
   appInstallIndexNamespaceOf,
   appInstallIndexStub,
@@ -4476,20 +4477,87 @@ export class ControlPlaneDO extends DurableObject {
     createdAt: string,
     provisionedByTenant: string | null = null,
     audit?: AdminEntryInput,
+  ): Tenant | null | Promise<Tenant | null> {
+    const claims = this.tenantClaims();
+    if (claims) return this.createTenantClaimed(claims, id, slug, name, createdAt, provisionedByTenant, audit);
+    return this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+  }
+
+  /**
+   * K-68 step 3f, part B2: the registry the directory asks to decide a tenant's creation and removal, or
+   * null while `DIRECTORY_TENANT_CLAIMS` leaves them to this copy. Switched on with no registry bound, it
+   * refuses rather than decide on the copy: a uniqueness the owner moved to the registry is never quietly
+   * judged here again.
+   */
+  private tenantClaims(): TenantClaimsPort | null {
+    if (parseTenantClaims(Reflect.get(this.env as object, 'DIRECTORY_TENANT_CLAIMS')) === 'copy') return null;
+    const port = durableTenantClaims(this.env);
+    if (!port) throw substratError('unavailable', 'DIRECTORY_TENANT_CLAIMS=registry, but no directory registry is bound');
+    return port;
+  }
+
+  /**
+   * K-68 step 3f, part B2 (`directory-tenant-claims.ts`): the registry leases the id and the slug first, the
+   * row is written here, then the registry confirms. A retry of a create that wrote its row confirms what
+   * a crash between the two left leased.
+   */
+  private async createTenantClaimed(
+    claims: TenantClaimsPort,
+    id: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    provisionedByTenant: string | null,
+    audit?: AdminEntryInput,
+  ): Promise<Tenant | null> {
+    const confirm = async (): Promise<void> => {
+      const { confirmed, refusals } = await confirmTenantKeys(claims, { tenantId: id, slug });
+      if (!confirmed) console.error(JSON.stringify({ msg: 'directory: the registry did not confirm a new tenant’s claims', tenantId: id, refusals }));
+    };
+    const held = this.readTenant(id);
+    if (held) {
+      if (held.slug === slug) await confirm();
+      return null; // idempotent — nothing created
+    }
+    // This copy's own refusal first: it keeps its unique slug until it is dropped, and asking it costs no lease.
+    this.refuseTakenSlug(slug);
+    await leaseTenantKeys(claims, { tenantId: id, slug, leaseMs: TENANT_CLAIM_LEASE_MS });
+    let created: Tenant | null;
+    try {
+      // Judged again: other calls ran while the registry answered.
+      created = this.createTenantHere(id, slug, name, createdAt, provisionedByTenant, audit);
+    } catch (err) {
+      await releaseTenantKeys(claims, { tenantId: id, slug });
+      throw err;
+    }
+    await confirm(); // also when a create of the same id got here first: the claims are its
+    return created;
+  }
+
+  /** #2556: the refusal never names the owner. Another tenant holds it, and the text reaches whoever asked. */
+  private refuseTakenSlug(slug: string): void {
+    const slugOwner = this.sql
+      .exec('SELECT tenant_id FROM tenants WHERE slug = ?', slug)
+      .toArray()[0] as { tenant_id: string } | undefined;
+    if (slugOwner) {
+      throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
+    }
+  }
+
+  private createTenantHere(
+    id: string,
+    slug: string,
+    name: string,
+    createdAt: string,
+    provisionedByTenant: string | null = null,
+    audit?: AdminEntryInput,
   ): Tenant | null {
     if (this.readTenant(id)) return null; // idempotent — nothing created
     // Checked explicitly rather than left to `INSERT OR IGNORE` + the
     // `tenants_slug` UNIQUE index: OR IGNORE would swallow a collision from a
     // DIFFERENT id and report the create as idempotent, silently not creating the
     // tenant the caller asked for. Fail closed instead.
-    const slugOwner = this.sql
-      .exec('SELECT tenant_id FROM tenants WHERE slug = ?', slug)
-      .toArray()[0] as { tenant_id: string } | undefined;
-    // #2556: the refusal never names the owner. Another tenant holds it, and the text reaches
-    // whoever asked (a manager vertical's intent journal among them).
-    if (slugOwner) {
-      throw substratError('conflict', `tenant slug '${slug}' is already taken (slugs are unique)`);
-    }
+    this.refuseTakenSlug(slug);
     // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes its
     // payer's hold and pause.
     this.writeAndAudit(() => this.sql.exec(
@@ -4636,6 +4704,24 @@ export class ControlPlaneDO extends DurableObject {
    * next reap pass finds it handed back.
    */
   reapTenant(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string | Promise<string> {
+    const claims = this.tenantClaims();
+    if (claims) {
+      // K-68 step 3f, part B2: the registry decides the tenant is gone first (its id tombstoned, its slug
+      // released); the reap here follows. One refused here is asked again by the reap pass, and the
+      // registry's half answers the same the second time.
+      const judged = this.judgeTenantReap(tenantId, deletingBy);
+      return claims.retireTenant({ tenantId, slug: judged.slug }).then((retired) => {
+        if (retired.id === 'held' || retired.slug === 'held') {
+          console.error(JSON.stringify({ msg: 'directory: another tenant holds a removed tenant’s claim in the registry', tenantId, retired }));
+        }
+        return this.reapTenantJudged(tenantId, audit, deletingBy);
+      });
+    }
+    return this.reapTenantJudged(tenantId, audit, deletingBy);
+  }
+
+  /** The reap once the registry, where it decides, has: a cut-over tenant handed back first, then emptied here. */
+  private reapTenantJudged(tenantId: string, audit?: AdminEntryInput, deletingBy?: string): string | Promise<string> {
     if (this.directoryCutover && this.directoryCutover.tablesOf(tenantId) !== null) {
       this.judgeTenantReap(tenantId, deletingBy);
       return this.directoryCutover.cutOver(tenantId, 'off', audit?.actor ?? DIRECTORY_ACTOR).then((row) => {

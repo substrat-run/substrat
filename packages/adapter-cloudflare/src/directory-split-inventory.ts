@@ -183,9 +183,10 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('pruneAccessLog', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping.'),
   row('shredAdminArchiveKey', 'writeAndAudit → each object’s archive keys', 'both', 'none',
     'K-70: an owner’s archive key is held where its admin rows are written: a tenant’s in its object, the platform’s in the registry.'),
-  row('createTenant', 'writeAndAudit → crossing', 'both', 'intent-first',
+  row('createTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first',
     'Claim id and slug in G, create the tenant object with its record, owner seat and admin row, confirm in G. ' +
-    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent.'),
+    'A provisioner creating a managed tenant (#412) is the seventh crossing, D → D, through its platform intent. ' +
+    'Built behind `DIRECTORY_TENANT_CLAIMS=registry` (off; `directory-tenant-claims.ts`): G leases id and slug, the row is written, G confirms.'),
   row('setServingHold', 'writeAndAudit → crossing', 'both', 'projection',
     'D-88: decided on the payer’s row in its D, and written onto every tenant it pays for, so each D reads its own; one D each after the split.'),
   row('setServingHoldApart', 'writeAndAudit → crossing', 'both', 'projection',
@@ -195,7 +196,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('setBackgroundPauseApart', 'writeAndAudit → crossing', 'both', 'projection',
     'setBackgroundPause where one of the payer’s tenants keeps its own row (K-68), as setServingHoldApart.'),
   row('setTenantStatus', 'writeAndAudit → crossing', 'both', 'projection', 'Authoritative in D; projected to G, X and the edge read model (D-77). Nothing decides from the copy.'),
-  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first.'),
+  row('reapTenantHere', 'writeAndAudit → crossing', 'both', 'intent-first', 'Driven by the tenant object; hostnames released in G, then the slug; the id kept as a tombstone. `reapTenant` hands a tenant still cut over back to the directory first. Behind `DIRECTORY_TENANT_CLAIMS=registry` (off), G tombstones the id and frees the slug before the rows are emptied.'),
   row('deleteHostname', 'writeAndAudit → crossing', 'both', 'intent-first', 'Unbind in D, then release the claim in G.'),
 ];
 

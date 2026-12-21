@@ -1352,6 +1352,14 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   DIRECTORY_CONNECTION_LOOKUP?: string;
   /**
+   * K-68 step 3f, part B2: who decides a tenant's creation and removal. Unset or `copy` (the default): the
+   * directory, on its own copy, the dual-write copying the claims afterwards. `registry`: the registry
+   * leases the id and slug before the row is written and confirms them after, and tombstones the id and
+   * frees the slug before a reap empties the rows; with no registry bound, a create or reap is refused.
+   * Read by `ControlPlaneDO` itself. Off in every environment until the owner says go.
+   */
+  DIRECTORY_TENANT_CLAIMS?: string;
+  /**
    * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
    * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.
    */
