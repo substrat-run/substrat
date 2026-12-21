@@ -40,14 +40,12 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { directoryLakeDatasetNames } from './lake/directory-datasets.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** `DIRECTORY_LAKE_DATASET_NAMES` in packages/kernel/src/directory-lake.ts. The route refuses any other. */
-const DATASETS = [
-  'admin_log', 'access_log', 'ops_failures', 'sweep_runs', 'model_usage', 'build_usage',
-  'request_days', 'cost_days', 'meter_days',
-];
+/** The kernel's `DIRECTORY_LAKE_DATASETS`, read from its source. The route refuses any other. */
+const DATASETS = directoryLakeDatasetNames();
 
 const argv = process.argv.slice(2);
 const has = (n) => argv.includes(`--${n}`);
