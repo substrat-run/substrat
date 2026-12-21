@@ -1283,7 +1283,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`), which today refuses it always. Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
