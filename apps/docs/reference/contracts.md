@@ -324,8 +324,9 @@ contracts it was made for, and `peerSwitch` cuts a peer off. See
   An entry may also name the contracts it uses with that app, such as `"uses": ["@todo/lists@1"]`.
   Each must be one the app's model uses, and belongs to one entry, or the push is refused
   (`dependencyUseProblems`). It admits nothing: the tenant's binding of the contract does, and that
-  binding then goes only to an install of the app the entry names. A push that names a bound use under
-  another app is refused, so a use moves to another app on its peers panel, never by a push.
+  binding then goes only to an install of the app the entry names. A push that newly names a bound use
+  under another app than the one its install runs is refused, so a use moves to another app on its peers
+  panel, never by a push. A mismatch the running version already names holds up no push.
 - `people.ts` — the person contract (K-63), `@substrat/identity.person@1`: `personResolveInput` →
   `personResolveOutput` (an id, a status and role keys, never a name or an address) and the optional
   `personProfileInput` → `personProfileOutput`. `peopleDeclaration` names the app asked and how long
