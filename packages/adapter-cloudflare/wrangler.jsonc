@@ -171,6 +171,8 @@
       // directory-objects.test.ts and the directory crossing contract suite.
       { "name": "DIRECTORY_REGISTRY", "class_name": "DirectoryRegistryDO" },
       { "name": "TENANT_DIRECTORY", "class_name": "TenantDirectoryDO" },
+      // K-68 step 3f, part B: one install index per app — app-install-index.test.ts.
+      { "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" },
       { "name": "ROUTES_CONTROL_PLANE", "class_name": "RoutesControlPlaneDO" },
       // K-68 step 3b: the directory with the dual-write on — directory-mirror.test.ts.
       { "name": "MIRROR_CONTROL_PLANE", "class_name": "MirrorControlPlaneDO" },
@@ -389,6 +391,10 @@
     {
       "tag": "v51",
       "new_sqlite_classes": ["TenantDueMeterWorkDO"]
+    },
+    {
+      "tag": "v52",
+      "new_sqlite_classes": ["AppInstallIndexDO"]
     }
   ],
   // #3395: the routing read model's namespace, seen by RoutesControlPlaneDO alone (as `ROUTES`).

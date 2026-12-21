@@ -10,6 +10,7 @@ declare namespace Cloudflare {
     /** K-68 (directory split), step 3a: the registry and the per-tenant directory object. */
     DIRECTORY_REGISTRY: DurableObjectNamespace<import('../src/directory-objects.js').DirectoryRegistryDO>;
     TENANT_DIRECTORY: DurableObjectNamespace<import('../src/directory-objects.js').TenantDirectoryDO>;
+    APP_INSTALL_INDEX: DurableObjectNamespace<import('../src/app-install-index.js').AppInstallIndexDO>;
     /** #3395: the directory with the routing read model on, and the KV namespace it publishes to. */
     ROUTES_CONTROL_PLANE: DurableObjectNamespace;
     TEST_ROUTES: KVNamespace;
