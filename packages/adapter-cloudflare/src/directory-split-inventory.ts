@@ -91,7 +91,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('applyMembership', TENANT, 'tenant'),
   row('copyScopeMembership', TENANT, 'tenant', 'none',
     'K-82, after the rfc: the rollback copy of a scope’s own roles into the tenant’s roles, with the position it applied. ' +
-    'Refused for a cut-over tenant until a family carries `_substrat_membership_copies` (see its placement).'),
+    'Run first in a cut-over tenant’s object with the tuples it sets (the nineteenth family); refused for a tenant flipped before it.'),
   row('revokeAndFence', TENANT, 'tenant'),
   row('auditedConnectLink', TENANT, 'tenant', 'none', 'Callers: `AUDITED_CALLERS`.'),
   row('audited', TENANT, 'tenant', 'none', 'Findings. Callers: `AUDITED_CALLERS`.'),

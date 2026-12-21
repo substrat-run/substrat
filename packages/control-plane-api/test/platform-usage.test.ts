@@ -63,6 +63,7 @@ beforeAll(async () => {
       { namespaceId: 'ns-dir', objectId: hex('e'), name: `tenant:${C}`, rowsRead: 0, rowsWritten: 4_000_000, storageWriteUnits: 0, duration: 0 },
     ],
     namespaces: [{ id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' }],
+    scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
   };
   expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
   const at = `${READ}T06:00:00.000Z`;
@@ -174,6 +175,12 @@ describe('/meters/platform-costs (#3316)', () => {
       unknown: '0.5',
       days: [{ day: READ, costUsd: '0.52', unmapped: '0', platform: '0.02', unknown: '0.5' }],
     });
+    // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
+    // Two scripts for a month of DAYS_IN_MONTH days is two scripts-days at $0.02 a month each.
+    const each = (0.02 / DAYS_IN_MONTH).toFixed(6);
+    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: expect.stringMatching(new RegExp(`^${(Number(each) * 2).toFixed(5)}`)) }]);
+    expect(body.unbilled.tenants).toEqual([{ tenantId: null, costUsd: body.unbilled.costUsd }]);
+    expect(body.totals.priceUsd).toBe('10');
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
   });

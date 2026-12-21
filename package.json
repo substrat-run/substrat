@@ -144,6 +144,7 @@
     "test:pass-applications": "node --test tools/pass-applications.test.mjs",
     "test:dispatch-scripts": "node --test tools/dispatch-scripts.test.mjs",
     "test:version-label": "node --test tools/version-label.test.mjs",
+    "test:switch-watch": "node --test tools/switch-watch.test.mjs",
     "test:publish-packages": "node --test tools/publish-packages.test.mjs tools/registry-wait.test.mjs tools/scaffold-check.test.mjs",
     "test:attachment-writers": "node --test tools/attachment-writers.test.mjs",
     "test:review-checklist": "node --test tools/review-checklist.test.mjs",

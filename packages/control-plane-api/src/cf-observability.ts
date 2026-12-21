@@ -3106,12 +3106,14 @@ const COST_USAGE_PAGES_MAX = 50;
 /** Cloudflare's Durable Object namespace list answers at most this many per page. */
 const NAMESPACE_PAGE = 1000;
 const NAMESPACE_PAGES_MAX = 200;
+/** The dispatch namespace's script list: scripts per page (Cloudflare's ceiling) and the pages one read follows. */
+const SCRIPT_PAGE = 1000;
+const SCRIPT_PAGES_MAX = 50;
+/** A day's script count is read from the namespace as it is now, so only a day this recent gets one. */
+const SCRIPT_COUNT_FRESH_DAYS = 2;
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** The dispatch script list's page size, and the pages read before it is called unbounded. */
-const DISPATCH_SCRIPT_PAGE = 100;
-const DISPATCH_SCRIPT_PAGES_MAX = 100;
 
 /**
  * The Cloudflare cost rollup's reader (#3316, #3311): one closed UTC day of the billed Workers and
@@ -3157,9 +3159,10 @@ export function createCloudflareUsageDayReader(opts: {
    */
   observabilityVolume?: boolean;
   /**
-   * The dispatch namespace whose scripts are counted into each day (`dispatchScripts`). Unset: no
-   * count. The count is the namespace as it is when the day is read. A failed list leaves the day
-   * without it and never fails the day.
+   * The dispatch namespace whose scripts are counted into each day (`dispatchScripts`) and, for a day
+   * read within `SCRIPT_COUNT_FRESH_DAYS` of now, listed per script (`scripts`, the per-tenant split,
+   * `wfp_script_days`). Unset: neither. The list is the namespace as it is now. A failed list leaves the
+   * day without them and never fails the day.
    */
   dispatchNamespace?: string;
 }): (day: string) => Promise<CloudflareUsageDay> {
@@ -3232,26 +3235,34 @@ export function createCloudflareUsageDayReader(opts: {
     throw new Error(`Cloudflare Durable Object namespace list holds more than ${NAMESPACE_PAGES_MAX} pages`);
   };
 
-  // The scripts the dispatch namespace holds now: pages of 100 until one is short, or repeats the
-  // page before it (an endpoint that ignores the page would otherwise be counted forever).
-  const countDispatchScripts = async (namespace: string): Promise<number> => {
-    let total = 0;
-    let first: string | null = null;
-    for (let page = 1; page <= DISPATCH_SCRIPT_PAGES_MAX; page += 1) {
+  // The namespace's script names, once per reader: Cloudflare pages them by cursor, 1,000 at a time.
+  let scriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
+  const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> => {
+    const out: NonNullable<CloudflareUsageDay['scripts']> = [];
+    const seen = new Set<string>();
+    let cursor = '';
+    for (let page = 0; page < SCRIPT_PAGES_MAX; page += 1) {
       const res = await send(
-        `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts?per_page=${DISPATCH_SCRIPT_PAGE}&page=${page}`,
+        `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts?per_page=${SCRIPT_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
         { headers: { authorization: headers.authorization } },
       );
       const text = await res.text();
-      if (!res.ok) throw new Error(`Cloudflare dispatch script list failed: HTTP ${res.status} ${text.slice(0, 200)}`);
-      const rows = (JSON.parse(text) as { result?: Array<{ id?: unknown }> }).result ?? [];
-      const head = typeof rows[0]?.id === 'string' ? rows[0].id : null;
-      if (page > 1 && head !== null && head === first) return total;
-      first = head;
-      total += rows.length;
-      if (rows.length < DISPATCH_SCRIPT_PAGE) return total;
+      if (!res.ok) throw new Error(`Cloudflare dispatch namespace script list failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+      const body = JSON.parse(text) as { result?: Array<{ id?: unknown }>; result_info?: { cursor?: unknown } };
+      const rows = body.result ?? [];
+      let added = 0;
+      for (const r of rows) {
+        if (typeof r.id !== 'string' || !r.id || seen.has(r.id)) continue;
+        seen.add(r.id);
+        out.push({ script: r.id });
+        added += 1;
+      }
+      const next = typeof body.result_info?.cursor === 'string' ? body.result_info.cursor : '';
+      // Done on a short page, or one that adds nothing new (a cursor that does not advance).
+      if (rows.length < SCRIPT_PAGE || added === 0 || next === '' || next === cursor) return out;
+      cursor = next;
     }
-    throw new Error(`Cloudflare dispatch script list holds more than ${DISPATCH_SCRIPT_PAGES_MAX} pages`);
+    throw new Error(`Cloudflare dispatch namespace script list holds more than ${SCRIPT_PAGES_MAX} pages`);
   };
 
   const num = (v: unknown): number => {
@@ -3309,18 +3320,21 @@ export function createCloudflareUsageDayReader(opts: {
     if (volume !== null && 'saturated' in volume) {
       console.error(JSON.stringify({ substrat: 'cost-rollup.observability-saturated', day }));
     }
+    const oldestScriptDay = new Date(now() - SCRIPT_COUNT_FRESH_DAYS * 86_400_000).toISOString().slice(0, 10);
+    const scriptsNow = opts.dispatchNamespace
+      ? await (scriptList ??= listScripts(opts.dispatchNamespace)).catch((err: unknown) => {
+          scriptList = undefined;
+          console.warn('cost-rollup: the dispatch script list was not read:', err instanceof Error ? err.message : String(err));
+          return null;
+        })
+      : null;
+    const scripts = scriptsNow !== null && day >= oldestScriptDay ? scriptsNow : null;
     namespaces ??= listNamespaces().catch((err: unknown) => {
       // A failed list is not kept: the next day's read asks again.
       namespaces = undefined;
       throw err;
     });
-    const dispatchScripts =
-      opts.dispatchNamespace !== undefined
-        ? await countDispatchScripts(opts.dispatchNamespace).catch((err: unknown) => {
-            console.warn('cost-rollup: the dispatch script count was not read:', err instanceof Error ? err.message : String(err));
-            return null;
-          })
-        : null;
+    const dispatchScripts = scriptsNow === null ? null : scriptsNow.length;
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
@@ -3359,6 +3373,7 @@ export function createCloudflareUsageDayReader(opts: {
               txBytes: num(at(r, 'sum', 'txBytes')),
             })),
           }),
+      ...(scripts === null ? {} : { scripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
       ...(dispatchScripts !== null ? { dispatchScripts } : {}),
     });

@@ -451,13 +451,22 @@ describe('directory cut-over, memberships and grants (K-68 step 3e)', () => {
       runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE _substrat_tenant_tuples SET revoked_at = NULL WHERE tenant_id = ?`, t)),
     ).rejects.toThrow(/directory cut-over/);
 
-    // K-82's rollback copy is kept in the directory alone, so a tenant whose tuples are its object's refuses it.
+    // A tenant flipped on before K-82's rollback copy moved (the nineteenth family) keeps its copy positions
+    // here while its tuples are its object's, and one unit cannot write both: the copy is refused.
+    const frozen = await runInDurableObject(directory, (_i, state) => {
+      const sql = state.storage.sql;
+      const was = String(sql.exec(`SELECT tables FROM directory_mirror_cutover WHERE tenant_id = ?`, t).one()['tables']);
+      sql.exec(`UPDATE directory_mirror_cutover SET tables = ? WHERE tenant_id = ?`, was.replace('|_substrat_membership_copies|', '|'), t);
+      return was;
+    });
     await expect(() =>
       directory.copyScopeMembership(
         { tenantId: t, scopeId: ulid(), principal: ulid(), roles: [], position: ulid() } as never,
         entry(t, 'copyScopeMembership') as never,
       ),
-    ).rejects.toThrow(/kept in the directory alone/);
+    ).rejects.toThrow(/flipped on before the copy moved/);
+    await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`UPDATE directory_mirror_cutover SET tables = ? WHERE tenant_id = ?`, frozen, t));
 
     // Still verified while on, and off returns the tenant to a directory that answers what the object did.
     await directory.settleDirectoryMirror();
@@ -2834,5 +2843,120 @@ describe('directory cut-over, the tenant’s own row and its apps’ bindings (K
       expect(await rowIn(stub, t)).toMatchObject({ status: 'reaped', deleting_at: null });
     }
     expect(await directory.directoryCutoverStatus({ tenantId: t })).toMatchObject({ tenants: [{ state: 'off' }] });
+  });
+});
+
+describe('directory cut-over, K-82’s rollback copy and the support grants (K-68 step 3e)', () => {
+  const copiesIn = (stub: DurableObjectStub, tenantId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT scope_id, principal, position FROM _substrat_membership_copies WHERE tenant_id = ? ORDER BY scope_id, principal`, tenantId).toArray());
+  const grantsIn = (stub: DurableObjectStub, tenantId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT id, vertical, grantee_tenant_id, expires_at, revoked_at, revoked_by FROM _substrat_support_grants WHERE tenant_id = ? ORDER BY id`, tenantId).toArray());
+  const OLD_GRANT = ulid();
+  const [P_A, P_B] = [ulid(), ulid()];
+  const FAR = '2099-01-01T00:00:00.000Z';
+  /** The tenant's app installed, its developer the other tenant, and one copy and one grant from before the flip. */
+  const withApp = (sql: SqlStorage, w: World): void => {
+    sql.exec(`UPDATE scopes SET vertical = 'todo', status = 'active' WHERE scope_id = ?`, w.scope);
+    insertOf(sql, 'verticals', { slug: 'todo', owner_tenant: w.other });
+    insertOf(sql, '_substrat_membership_copies', { tenant_id: w.t, scope_id: w.scope, principal: P_A, position: '01A' });
+    insertOf(sql, '_substrat_support_grants', {
+      id: OLD_GRANT, tenant_id: w.t, vertical: 'todo', grantee_tenant_id: w.other, reads_from: NOW, expires_at: FAR,
+      reason: 'before', granted_by: 'staff:test', granted_at: NOW, revoked_at: null, revoked_by: null,
+    });
+  };
+
+  it('a verified tenant’s copy positions move with its tuples: written in one unit in its object, refused when stale, and handed back whole', async () => {
+    const { directory, world } = await verified(withApp);
+    const { t, scope } = world;
+    // The rows from before the flip reached the object by the backfill, and the comparison read them.
+    expect(await copiesIn(tenantObject(t), t)).toEqual([{ scope_id: scope, principal: P_A, position: '01A' }]);
+    expect((await flip(directory, t, 'on')).tables).toEqual(expect.arrayContaining(['_substrat_membership_copies', '_substrat_support_grants']));
+    const copy = (principal: string, roles: string[], position: string) =>
+      directory.copyScopeMembership({ tenantId: t, scopeId: scope, principal, roles, position } as never, entry(t, 'copyScopeMembership') as never);
+
+    expect(await copy(P_A, ['viewer'], '01B')).toEqual({ applied: true, granted: ['viewer'], revoked: [] });
+    expect(await copy(P_A, [], '01A')).toEqual({ applied: false, heldAt: '01B' });
+    expect(await copy(P_B, ['viewer'], '01C')).toEqual({ applied: true, granted: ['viewer'], revoked: [] });
+    expect(await copy(P_B, ['nope'], '01D')).toEqual({ applied: false, unknownRole: 'nope' });
+    const positions = [
+      ...[
+        { scope_id: scope, principal: P_A, position: '01B' },
+        { scope_id: scope, principal: P_B, position: '01C' },
+      ].sort((a, b) => a.principal.localeCompare(b.principal)),
+    ];
+    // The fallback: the directory holds the same positions and the tuples they set.
+    for (const stub of [tenantObject(t), directory]) expect(await copiesIn(stub, t)).toEqual(positions);
+    expect(await tuplesIn(directory, t)).toEqual(await tuplesIn(tenantObject(t), t));
+    // Any other directory path that would write the positions first is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`DELETE FROM _substrat_membership_copies WHERE tenant_id = ?`, t)))
+      .rejects.toThrow(/directory cut-over/);
+    // The position judged is the object's, not the copy's: one planted back in the copy is not what decides.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_membership_copies SET position = '01A' WHERE tenant_id = ? AND principal = ?`, t, P_A));
+    expect(await copy(P_A, [], '01B')).toEqual({ applied: false, heldAt: '01B' });
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_membership_copies SET position = '01B' WHERE tenant_id = ? AND principal = ?`, t, P_A));
+
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    // Back in the directory, nothing lost: every position the object wrote decides here.
+    expect(await copiesIn(directory, t)).toEqual(positions);
+    expect(await copy(P_A, [], '01B')).toEqual({ applied: false, heldAt: '01B' });
+    expect(await copy(P_A, [], '01E')).toEqual({ applied: true, granted: [], revoked: ['viewer'] });
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  });
+
+  it('a verified tenant’s support grants are given, revoked, listed and read under in its own object, the app’s developer read here, and handed back whole', async () => {
+    const { directory, world } = await verified(withApp);
+    const { t, other } = world;
+    await flip(directory, t, 'on');
+    const at = new Date().toISOString();
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const give = (vertical: string) =>
+      directory.giveSupportGrant(t as never, { vertical, readsFrom: at, expiresAt: until, reason: 'a bug' } as never, 'staff:test', at, entry(t, 'giveSupportGrant') as never);
+
+    const given = await give('todo');
+    expect(given).toMatchObject({ tenantId: t, vertical: 'todo', granteeTenantId: other, revokedAt: null });
+    // Refusals keep their codes across the hop: one judged here (the window), one judged in the object (no such app).
+    await expect(() =>
+      directory.giveSupportGrant(t as never, { vertical: 'todo', readsFrom: at, expiresAt: at, reason: 'x' } as never, 'staff:test', at, entry(t, 'giveSupportGrant') as never),
+    ).rejects.toThrow(/validation_failed/);
+    await expect(() => give('meridian')).rejects.toThrow(/not_found/);
+
+    const trace = { tenantId: t, grantId: given.id, granteeTenantId: other, traceId: 'a'.repeat(32), at };
+    expect(await directory.openSupportRead(trace as never, at, entry(t, 'readUnderSupportGrant') as never)).toMatchObject({ ok: true, grant: { id: given.id } });
+    expect(await directory.openSupportRead({ ...trace, granteeTenantId: t } as never, at, entry(t, 'readUnderSupportGrant') as never))
+      .toEqual({ ok: false, refusal: 'unknown' });
+    // The developer is the registry's: an app that changed hands refuses the read, as in the directory.
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE verticals SET owner_tenant = ? WHERE slug = 'todo'`, t));
+    expect(await directory.openSupportRead(trace as never, at, entry(t, 'readUnderSupportGrant') as never)).toEqual({ ok: false, refusal: 'not-the-developer' });
+    await runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`UPDATE verticals SET owner_tenant = ? WHERE slug = 'todo'`, other));
+
+    expect(await directory.revokeSupportGrant(t as never, OLD_GRANT, 'staff:test', at, entry(t, 'revokeSupportGrant') as never)).toMatchObject({ revokedAt: at });
+    expect(await directory.revokeSupportGrant(t as never, ulid(), 'staff:test', at, entry(t, 'revokeSupportGrant') as never)).toBeUndefined();
+    // Read from the object, not the copy.
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_support_grants SET revoked_at = NULL WHERE id = ?`, OLD_GRANT));
+    expect((await directory.listSupportGrants(t as never, at, undefined)).map((g) => g.id)).toEqual([given.id]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_support_grants SET revoked_at = ? WHERE id = ?`, at, OLD_GRANT));
+
+    const rows = await grantsIn(tenantObject(t), t);
+    expect(rows).toHaveLength(2);
+    expect(await grantsIn(directory, t)).toEqual(rows);
+    const actions = await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`SELECT action FROM _substrat_admin_log WHERE tenant_id = ? AND action LIKE '%Support%' ORDER BY id`, t).toArray().map((r) => r['action']));
+    expect(actions).toEqual(['giveSupportGrant', 'readUnderSupportGrant', 'revokeSupportGrant']);
+
+    await directory.settleDirectoryMirror();
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    expect(await grantsIn(directory, t)).toEqual(rows);
+    expect((await directory.listSupportGrants(t as never, at, undefined)).map((g) => g.id)).toEqual([given.id]);
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
   });
 });

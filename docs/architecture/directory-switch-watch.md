@@ -1,0 +1,130 @@
+---
+status: building
+layer: plan
+description: The cost guard for turning on the directory split's switches, and the runbook that watches each one — what the plan test and the apply budget hold, and the stop rule applied hour by hour after every switch.
+---
+
+# Turning on a directory-split switch without the bill finding it first
+
+> **Target architecture — this document describes one part of the target.** Whether each part of the
+> directory split is decided, and how much of it is built, is in
+> [target §10](../target-architecture.md#10-the-platforms-own-data-at-scale).
+
+On 2026-12-19 the dual-write ([K-68](../decisions/K-068-the-control-plane-directory-is-a-small-global-registry-and-one-directory-object-per-tenant.md)
+step 3b) was on in production and two `ORDER BY … LIMIT` reads with no index for the order ran on every
+apply. Their cost grew with the table, not the page: about 2.5 billion rows read an hour, 60–70 USD a day,
+unseen for two days (#4927). Rows read cost 0.001 USD per million, so a read of a growing table is the
+cheapest line of code in the repository to get wrong and the last place anyone looks. Step A1 of the
+retirement plan puts three things in front of every switch, so the next one is found by a test, then by a
+budget, then by the first hour of the bill, in that order.
+
+## 1. The plan test (`directory-query-plans.test.ts`)
+
+Runs the dual-write, its claims, the backfill, the comparison, a tenant's summary projection and an app's
+install index against objects that hold rows, records every statement each Durable Object runs, and asks
+SQLite for its `EXPLAIN QUERY PLAN`. A statement fails the test if its plan has a step that
+
+- reads a table whole (`SCAN <table>`, through an index or not) and no `LIMIT` ends it, or
+- sorts rows no index has put in order (`USE TEMP B-TREE FOR ORDER BY`).
+
+What it does not fail: a scan of a recursive CTE, `json_each` or the schema; a keyset page read in index
+order that a `LIMIT` stops (its first page is the first rows); a one-row insert.
+
+Everything else that is allowed is named in `ALLOWED` in the test, each entry with the reason, and of two
+kinds. **`bounded`**: small by construction (a row per owner or per mirrored table, a queue that is empty at
+rest, the one tenant a tenant's object holds). **`finding`**: a read whose cost grows with a table that grows,
+found the day the test was written and kept so that the next one fails instead of joining it. A finding
+leaves the list by getting an index, never by widening an entry; an entry that matches no statement fails
+the test, so the list cannot outlive what it excused.
+
+The statements are the ones the scenario ran. A path the scenario does not reach is not judged, and a
+trigger's own body is not a statement the objects run (a trigger shows up in a plan only as the statement
+that fires it). A new component that talks SQL belongs in the scenario in the PR that adds it.
+
+### What the first run found
+
+The pages the backfill and the comparison read of a tenant's rows, per table (`tenant-pages-sorted`,
+`tenant-pages-filtered`, `tenant-pages-by-connection`). 14 tables are read by `tenant_id` and sorted by the
+key for every page, so a tenant's backfill of one table costs pages × that tenant's rows in it. 9 are walked in
+key order while a filter on `tenant_id` rejects other tenants' rows on the way, so a tenant late in key order
+reads the table up to its rows. 3 look up the tenant's connections once per page with no index on them.
+The fix is an index on `(tenant_id, key)` for each, in the directory, which is a migration and so a
+human checkpoint of its own; until then the one-time cost of step A3 is *not* the 1.6 million rows read once
+that the plan assumed, but that times a factor that grows with how many rows one tenant has in the biggest of
+these tables. Watch the backfill (below) as the leak it is until they are indexed.
+
+Also kept as findings, smaller: `directory_mirror_outbox` has no index on its target and the comparison reads
+it once per page (empty at rest, O(burst) while it drains), and an object's status counts its whole version
+table (staff reads only, never an apply).
+
+## 2. The apply budget (`directory-apply-budget.test.ts`)
+
+One batch applied to a tenant object and to the registry, first with every bookkeeping table at 20 rows
+and then grown to 4 000 (parked changes, releases, version rows with tombstones, crossings). The rows the
+batch **read** (the sum of the cursors' `rowsRead`, which is what Cloudflare bills) must stay inside
+`APPLY_ROWS_READ_BUDGET` (500 plus 30 a change) and must not exceed the small object's by more than the
+bounded pages an apply is allowed (parked retry 50, tombstone prune 100, releases and crossings 20 each).
+Measured when written: 487 rows in a tenant object and 451 in the registry for the grown objects, against 191
+and 132 for the small ones. Remove #4927's index and the same batch reads 8 477 rows: the test fails by naming
+the statement.
+
+The budget moves only with a reason in the PR. A statement added to the apply path that reads a page is
+a change to the base; one that reads a table is the failure.
+
+## 3. Watching a switch (`scripts/directory-switch-watch.mjs`)
+
+The owner's rule (2026-12-21): **STOP when an hour reads more than 10 times the hour before the switch, or
+more than 50 million rows.** STOP has one meaning: turn off the switch you just turned on. Only the owner
+turns a switch on in production, one at a time, and an hour passes between two.
+
+```bash
+# right after the switch, then once an hour for the first day
+node scripts/directory-switch-watch.mjs --switch DIRECTORY_MIRROR --at 2026-12-22T09:20:00Z
+node scripts/directory-switch-watch.mjs --switch DIRECTORY_MIRROR --at 2026-12-22T09:20:00Z --env test
+```
+
+It reads `durableObjectsPeriodicGroups` summed per namespace and hour for `ControlPlaneDO`,
+`TenantDirectoryDO`, `DirectoryRegistryDO` and `AppInstallIndexDO`, from the hour before the switch (the
+baseline) to now, prints each hour with its ratio, and exits **0** within the rule, **3** on STOP, **2** on a
+usage or credential error. `--json` prints the verdict; `--from-file <rows.json>` judges rows you already
+have. Credentials come from the environment or the secrets file, never the command line
+(`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`, else `CF_API_TOKEN` and `CF_ACCOUNT_ID` in
+`secrets/platform.<env>.env`). It only reads.
+
+One thing is added to the rule, and `--floor 0` removes it: a namespace's baseline counts as at least
+5 million rows an hour. A namespace the switch brings to life (a tenant object reads nothing before its mirror
+is on) has a baseline near zero, so any hour of work would be "more than ten times" it. With the floor it is
+held to the 50 million ceiling instead, which is where a leak shows anyway: 5 million rows is half a cent.
+
+Cloudflare's analytics lag: the current hour is partial and marked "so far", and the answer for the last
+complete hour can arrive late. Judge the last complete hour at the top of each hour, and the partial one
+only to see a leak early (a leak of 2.5 billion an hour is over the ceiling in the first minute).
+
+### The sequence per switch
+
+1. Run the watch once **before** the switch (`--at` now): it prints the baseline hour per namespace.
+2. The owner turns the switch on in the environment. Note the time.
+3. Run the watch at once, then every hour for 24 hours. At the first STOP: turn the switch off, say so, and
+   keep the output.
+4. After a clean day, the next switch may be turned on. Their order is the plan's: `DIRECTORY_MIRROR`,
+   `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`, `DIRECTORY_TENANT_SUMMARY` (with its backfill),
+   `DIRECTORY_INSTALL_INDEX` (with `…_READS`), `DIRECTORY_CONNECTION_LOOKUP`, `LOGIN_TEAMS_FROM_KV`,
+   `DIRECTORY_CUTOVER`, `DIRECTORY_CUTOVER_AUTHORITY=registry`.
+
+Two things are never the way out: turning the mirror off while a tenant is cut over or draining, and
+turning it off as a quick fix at all after step A9. Turning it off means a full backfill the next time it is
+on, because a run's signature holds the time the mirror was switched on. Where a tenant is cut over, the way
+back is to flip the tenants back first.
+
+### Calling a control plane
+
+Every `substrat` call in the sequence names its control plane with `--cp <url>`, per call, and none of them
+changes the stored login that is used without `--cp` (`substrat login --use` and a bare `substrat login`
+are not part of it). In the test environment the standing mandate applies; a production control plane takes
+only the reads above.
+
+## Not here
+
+- The indexes the findings need are not built by this; they are the directory's migration, with its own checkpoint.
+- Step 3e's drain and the lake's machinery are not in the plan test's scenario. They are added when each
+  switch's watch is first used in anger.
