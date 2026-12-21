@@ -2059,6 +2059,14 @@ class WriteRevision {
     }
   }
 
+  /**
+   * The scope's lifecycle as this transaction sees it (D-88), read past the recorder and the notes:
+   * the platform's own judgement of an invocation, never a table the module's read depends on.
+   */
+  lifecycleNow(): ReturnType<typeof readLifecycle> {
+    return readLifecycle(switchSqlOver(this.raw));
+  }
+
   /** The durable write revision as this transaction sees it. Never leaves the scope. */
   revisionNow(): number {
     const row = this.raw.exec('SELECT value FROM _substrat_meta WHERE key = ?', WRITE_REVISION_KEY).toArray()[0] as { value?: string } | undefined;
@@ -14559,7 +14567,7 @@ function scopeClass(
       // D-88 (owner, 2026-12-21): while the scope's delivered pause lasts, a caller's writes are refused
       // and its reads answered. The platform's own passes (a consumer's override, a system door) are
       // held at the host's background doors instead, and a provision or reconcile still runs.
-      const pausedUntil = systemActor || systemDoor ? null : pausedUntilAt(readLifecycle(this.switchSql()), new Date(at));
+      const pausedUntil = systemActor || systemDoor ? null : pausedUntilAt(this.revision.lifecycleNow(), new Date(at));
       const assertWrites = (verb: string): void => {
         assertImpersonationWrites(impersonation, verb);
         if (pausedUntil !== null) throw allowancePauseWriteRefusal(verb, pausedUntil);
