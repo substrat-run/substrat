@@ -830,11 +830,11 @@ export interface PlatformSweepReport {
    */
   provisionReconcile: ProvisionReconcileReport | null;
   /**
-   * The migration-reconciliation phase's report (§5.3, #49), or null when the
-   * phase was disabled or the host predates `migrateScope`. Note null vs a
-   * report saying "everything migrated" are different facts — the first is
-   * "nobody looked", which is exactly the unfalsifiable state the sweep exists
-   * to end.
+   * The migration-reconciliation phase's report (§5.3, #49), or null when there
+   * are no figures: the phase was disabled, the host predates `migrateScope`, or
+   * the host's frontier is 0 (the phase still retries recorded failures then).
+   * Note null vs a report saying "everything migrated" are different facts — the
+   * first says nothing about the fleet, and must not be read as the second.
    */
   migrations: MigrationSweepReport | null;
   /**

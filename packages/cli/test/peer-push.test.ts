@@ -180,10 +180,33 @@ it('substrat push refuses a dependency that disagrees with substrat.people, befo
   expect(fetch).not.toHaveBeenCalled();
 });
 
+// D-89 Q2: an entry names contracts the model uses. Refused on the path that uploads source too.
+it.each([
+  ['@todo/items@1', /'todo' names @todo\/items@1, which this app's model does not use/],
+  // Used by the model, so this push is judged on and stops at the next thing it needs.
+  ['@todo/lists@1', /pnpm-lock/],
+])('substrat push judges a dependency naming %s by the model, before uploading anything', async (contract, why) => {
+  const dir = mkdtempSync(join(tmpdir(), 'uses-push-'));
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  try {
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'board', type: 'module' }));
+    const uses = { '@todo/lists@1': { operations: { vouch: { input: { type: 'object' }, output: { type: 'object' } } } } };
+    writeFileSync(join(dir, 'model.json'), JSON.stringify({ entities: {}, uses }));
+    await expect(
+      push({ dir, slug: 'board', version: '1.0.0', controlPlaneUrl: 'https://cp.example/api', authHeader: {}, dependencies: [{ app: 'todo', uses: [contract] }] }),
+    ).rejects.toThrow(why);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // D-89 (row 14 step 7): the old spellings keep working and the push says what replaces them.
 it.each([
   ['calls and people', { calls: ['todo', 'billing'], people: { master: 'todo', ttlSeconds: 30 } }, '`substrat.calls` and `substrat.people` are spellings'],
   ['calls alone, beside a dependency', { calls: ['billing'], dependencies: [{ app: 'todo' }] }, '`substrat.calls` is a spelling'],
+  ['calls, keeping the contracts an entry names', { calls: ['billing'], dependencies: [{ app: 'todo', uses: ['@todo/lists@1'] }] }, '{"app":"todo","uses":["@todo/lists@1"]}'],
   ['calls naming nobody', { calls: [] }, 'Drop `substrat.calls`'],
   ['the dependency alone', { dependencies: [{ app: 'todo' }] }, null],
 ])('substrat push warns on %s, naming a replacement that folds to the same declaration', (_, declared, says) => {

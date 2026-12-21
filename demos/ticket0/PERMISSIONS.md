@@ -5,7 +5,7 @@
 
 # Permission snapshot — @substrat-run/demo-ticket0
 
-28 keys · 2 modules · 9 roles
+29 keys · 2 modules · 9 roles
 
 ## 1. Registry — every key a registered manifest declares
 
@@ -39,6 +39,7 @@
 | `signup:read` | See the waiting list and the newsletter list — real addresses, so it sits with the money rather than with the inbox | `@substrat-run/demo-ticket0` |
 | `signup:submit` | Take a signup from a public form, and spend a confirm or unsubscribe token — held by the desk’s signup service alone; which row is decided by the token, not by this key | `@substrat-run/demo-ticket0` |
 | `usage:read` | See token usage, prices and what the desk has spent | `@substrat-run/demo-ticket0` |
+| `usage:report` | Report to the platform what an assistant answer cost to run — the desk’s assistants only, no human role | `@substrat-run/demo-ticket0` |
 
 ## 2. Roles — as defined by this app's provisioning code
 
@@ -47,8 +48,8 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | Role | Permissions |
 | --- | --- |
 | `agent` | `contact:read`, `conversation:assign`, `conversation:draft`, `conversation:forward`, `conversation:read`, `conversation:reply-public`, `conversation:resolve`, `kb:read`, `notification:read-own`, `saved-reply:manage` |
-| `assistant` | `conversation:draft`, `conversation:read`, `kb:read`, `metering:configure`, `metering:record` |
-| `assistant-autonomous` | `conversation:draft`, `conversation:read`, `conversation:reply-public`, `kb:read`, `metering:configure`, `metering:record` |
+| `assistant` | `conversation:draft`, `conversation:read`, `kb:read`, `metering:configure`, `metering:record`, `usage:report` |
+| `assistant-autonomous` | `conversation:draft`, `conversation:read`, `conversation:reply-public`, `kb:read`, `metering:configure`, `metering:record`, `usage:report` |
 | `customer` | `notification:read-own` |
 | `desk-admin` | `contact:invite`, `contact:read`, `conversation:assign`, `conversation:discard`, `conversation:draft`, `conversation:forward`, `conversation:merge`, `conversation:read`, `conversation:reply-public`, `conversation:resolve`, `desk:configure`, `kb:manage`, `kb:read`, `kb:refresh`, `metering:close`, `metering:configure`, `metering:read`, `metering:record`, `notification:read-own`, `saved-reply:manage`, `signup:read`, `usage:read` |
 | `ingest` | `kb:refresh` |
@@ -88,6 +89,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `signup:read` | `desk-admin` |
 | `signup:submit` | `signup` |
 | `usage:read` | `desk-admin` |
+| `usage:report` | `assistant`, `assistant-autonomous` |
 
 ## 4. Entity-narrowed grant shapes
 

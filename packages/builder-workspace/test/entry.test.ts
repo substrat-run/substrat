@@ -85,4 +85,30 @@ describe('declareProjectEntry', () => {
 		expect(await joinWith('z.object({ displayName: z.string(), teamName: z.string() })')).toBeUndefined();
 		expect(await joinWith('z.object({ teamName: z.string(), displayName: z.string().optional() })')).toBeUndefined();
 	});
+
+	it("writes the environment's default for new scopes into the declaration, once, with the app's slug", async () => {
+		const ws = await project({ 'spec/model.ts': MODEL, 'src/provision.ts': PROVISION });
+		expect(await declareProjectEntry(ws, DIR, { supervisedScopes: true, slug: 'draft-01abc' })).toBe(true);
+		const declared = (await entryOf(ws)) as { slug?: string; entry: { scopes?: string } };
+		expect(declared.entry.scopes).toBe('new-supervised');
+		expect(declared.slug).toBe('draft-01abc');
+
+		// A slug the project declares wins; without any, or with one `substrat entry` refuses, no default.
+		const own = await project({ 'spec/model.ts': MODEL, 'src/provision.ts': PROVISION });
+		await own.writeFile(`${DIR}/package.json`, JSON.stringify({ ...LAID, substrat: { ...LAID.substrat, slug: 'acme' } }));
+		await declareProjectEntry(own, DIR, { supervisedScopes: true, slug: 'draft-01abc' });
+		expect(await entryOf(own)).toMatchObject({ slug: 'acme', entry: { scopes: 'new-supervised' } });
+		for (const slug of [undefined, 'Not A Slug']) {
+			const none = await project({ 'spec/model.ts': MODEL, 'src/provision.ts': PROVISION });
+			expect(await declareProjectEntry(none, DIR, { supervisedScopes: true, ...(slug ? { slug } : {}) })).toBe(true);
+			expect(await entryOf(none)).not.toHaveProperty('entry.scopes');
+			expect(await entryOf(none)).not.toHaveProperty('slug');
+		}
+
+		// An app declared without the default keeps its scopes as objects when the switch turns on later.
+		const before = await project({ 'spec/model.ts': MODEL, 'src/provision.ts': PROVISION });
+		await declareProjectEntry(before, DIR);
+		expect(await declareProjectEntry(before, DIR, { supervisedScopes: true, slug: 'acme' })).toBe(false);
+		expect(await entryOf(before)).not.toHaveProperty('entry.scopes');
+	});
 });

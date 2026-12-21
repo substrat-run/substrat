@@ -2469,6 +2469,40 @@ export function peopleMasterEnforcedIn(env: unknown): boolean {
  */
 const RECONCILE_DUE_AFTER_MS = 2 * 60_000;
 
+/** The getScope gate's refusal, answered as data (#1718). */
+export type ScopeAccessRefusal = { code: ErrorCode | null; message: string; reason?: string };
+type ScopeGateRow = { tenant_id: string; status: string; migration_failed_version: string | null; migration_error: string | null };
+
+/**
+ * The getScope gate (control-plane.md §4.1/§4.2) over the two rows it reads, wherever they are kept: the
+ * scope must be the tenant's, and both active, the tenant judged first. Null means access is allowed.
+ */
+export function scopeAccessRefusalOf(tenantId: string, scopeId: string, scope: ScopeGateRow | undefined, tenantStatus: string | undefined): ScopeAccessRefusal | null {
+  if (!scope || scope.tenant_id !== tenantId) {
+    return { code: 'not_found', message: `unknown scope for tenant: (${tenantId}, ${scopeId})` };
+  }
+  if (tenantStatus === undefined) {
+    return { code: 'not_found', message: `scope has no tenant record: (${tenantId}, ${scopeId})`, reason: SCOPE_GATE_REASONS.unrecorded };
+  }
+  if (tenantStatus !== 'active') {
+    return { code: 'conflict', message: `tenant not active (status: ${tenantStatus}): ${tenantId}`, reason: SCOPE_GATE_REASONS.notActive };
+  }
+  if (scope.status !== 'active') {
+    // A scope stuck in provisioning because its migrations failed must say so. Reporting only "not active" is
+    // true and useless: it sends an operator looking for a missing activation when the cause is a broken
+    // migration, which is already recorded on this very row.
+    if (scope.migration_failed_version) {
+      return {
+        code: null,
+        message: `migration failed for ${scope.migration_failed_version} — scope fails closed: ${scope.migration_error ?? 'unknown error'}`,
+      };
+    }
+    return { code: 'conflict', message: `scope not active (status: ${scope.status}): ${scopeId}`, reason: SCOPE_GATE_REASONS.notActive };
+  }
+  return null;
+}
+
+
 export class ControlPlaneDO extends DurableObject {
   private readonly sql: SqlStorage;
   /** The directory's store as the kernel's SQL handle — the switch record's helpers (#1674). */
@@ -5174,9 +5208,12 @@ export class ControlPlaneDO extends DurableObject {
    * Kept for a coordinator from before #1718, which still calls it. The current one
    * calls `scopeAccessRefusal` instead, because a throw from here reaches it untyped.
    */
-  validateScopeAccess(tenantId: string, scopeId: string): void {
+  validateScopeAccess(tenantId: string, scopeId: string): void | Promise<void> {
+    const settle = (refusal: ScopeAccessRefusal | null): void => {
+      if (refusal) throw new Error(refusal.message);
+    };
     const refusal = this.scopeAccessRefusal(tenantId, scopeId);
-    if (refusal) throw new Error(refusal.message);
+    return refusal instanceof Promise ? refusal.then(settle) : settle(refusal);
   }
 
   /**
@@ -5186,57 +5223,25 @@ export class ControlPlaneDO extends DurableObject {
    * the coordinator throws the refusal itself, typed (#113: every refusal but a failed
    * migration carries its code). Null means access is allowed.
    */
-  scopeAccessRefusal(
-    tenantId: string,
-    scopeId: string,
-  ): { code: ErrorCode | null; message: string; reason?: string } | null {
-    const row = this.sql
-      .exec('SELECT tenant_id, status FROM scopes WHERE scope_id = ?', scopeId)
-      .toArray()[0] as { tenant_id: string; status: string } | undefined;
-    if (!row || row.tenant_id !== tenantId) {
-      return { code: 'not_found', message: `unknown scope for tenant: (${tenantId}, ${scopeId})` };
+  scopeAccessRefusal(tenantId: string, scopeId: string): ScopeAccessRefusal | null | Promise<ScopeAccessRefusal | null> {
+    // K-68 step 3f: a cut-over tenant's scope and its own row are judged where they are written, so the
+    // gate every request to its scopes passes needs nothing of this directory's copy, which 3f drops.
+    const scopes = this.scopesCutOver(tenantId);
+    const row = this.tenantRowCutOver(tenantId);
+    if (!scopes && !row) {
+      const scope = this.sql.exec('SELECT tenant_id, status, migration_failed_version, migration_error FROM scopes WHERE scope_id = ?', scopeId)
+        .toArray()[0] as ScopeGateRow | undefined;
+      return scopeAccessRefusalOf(tenantId, scopeId, scope, this.readTenantStatus(tenantId)?.status);
     }
-    const tenantRow = this.sql
-      .exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId)
-      .toArray()[0] as { status: string } | undefined;
-    if (!tenantRow) {
-      return { code: 'not_found', message: `scope has no tenant record: (${tenantId}, ${scopeId})`, reason: SCOPE_GATE_REASONS.unrecorded };
-    }
-    if (tenantRow.status !== 'active') {
-      return {
-        code: 'conflict',
-        message: `tenant not active (status: ${tenantRow.status}): ${tenantId}`,
-        reason: SCOPE_GATE_REASONS.notActive,
-      };
-    }
-    if (row.status !== 'active') {
-      // A scope stuck in provisioning because its migrations failed must say so.
-      // Reporting only "not active" is true and useless: it sends an operator looking
-      // for a missing activation when the cause is a broken migration, which is
-      // already recorded on this very row.
-      const failure = this.sql
-        .exec(
-          'SELECT migration_failed_version, migration_error FROM scopes WHERE scope_id = ?',
-          scopeId,
-        )
-        .toArray()[0] as
-        | { migration_failed_version: string | null; migration_error: string | null }
-        | undefined;
-      if (failure?.migration_failed_version) {
-        return {
-          code: null,
-          message:
-            `migration failed for ${failure.migration_failed_version} — scope fails closed: ` +
-            `${failure.migration_error ?? 'unknown error'}`,
-        };
-      }
-      return {
-        code: 'conflict',
-        message: `scope not active (status: ${row.status}): ${scopeId}`,
-        reason: SCOPE_GATE_REASONS.notActive,
-      };
-    }
-    return null;
+    return (async () => {
+      const scope = scopes ? ((await this.scopeRead<ScopeRow | null>(tenantId, { kind: 'scope', scopeId })) ?? undefined) : readScopeRecordIn(this.sql, tenantId, scopeId);
+      const tenant = row ? await this.tenantRowRead(tenantId) : this.readTenantStatus(tenantId);
+      return scopeAccessRefusalOf(tenantId, scopeId, scope, tenant?.status);
+    })();
+  }
+
+  private readTenantStatus(tenantId: string): { status: string } | undefined {
+    return this.sql.exec('SELECT status FROM tenants WHERE tenant_id = ?', tenantId).toArray()[0] as { status: string } | undefined;
   }
 
   /**
@@ -7538,12 +7543,16 @@ export class ControlPlaneDO extends DurableObject {
     }));
   }
 
-  scopeErasureEpoch(tenantId: string, scopeId: string): number {
+  scopeErasureEpoch(tenantId: string, scopeId: string): number | Promise<number> {
     // NULL on every row from before the column (#1722): the same 0 every CAS compares against.
-    const row = this.sql.exec('SELECT COALESCE(erasure_epoch, 0) AS erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
-      .toArray()[0] as { erasure_epoch: number } | undefined;
-    if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
-    return row.erasure_epoch;
+    const epochOf = (row: { erasure_epoch: number | null } | null | undefined): number => {
+      if (!row) throw substratError('not_found', `unknown scope ${scopeId} in tenant ${tenantId}`);
+      return row.erasure_epoch ?? 0;
+    };
+    // K-68 step 3f: a cut-over tenant's scope is read where it is written, so the CAS never needs the copy.
+    if (this.scopesCutOver(tenantId)) return this.scopeRead<{ erasure_epoch: number | null } | null>(tenantId, { kind: 'scope', scopeId }).then(epochOf);
+    return epochOf(this.sql.exec('SELECT erasure_epoch FROM scopes WHERE tenant_id = ? AND scope_id = ?', tenantId, scopeId)
+      .toArray()[0] as { erasure_epoch: number | null } | undefined);
   }
 
   /**

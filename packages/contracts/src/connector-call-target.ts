@@ -45,7 +45,8 @@ export type ConnectorCallTransportResult = { status: number; body: unknown };
  * Where the router dispatches one call into a first-party connector script
  * (docs/rfc/connector-scripts.md). `hosts` is the connector's declared egress for this call, which
  * the router passes on as the dispatch's outbound policy, exactly as it does a vertical's.
- * Connection-level only in phase 1: a script call names no scope.
+ * It names no scope: a script call is connection-level, or a `dispatch` carrying everything opened for
+ * it, whose scope is in the call and whose script is handed no door into it.
  */
 export const connectorScriptCallTarget = z
   .object({

@@ -42,7 +42,7 @@ below, and is admitted only while this app is admitted here and switched on (#31
 
 | App | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
-| `edge-ask` | `@fixture/edge-answer` | `answer/give` | `answer:give`, `answer:read` |
+| `edge-ask` | `@fixture/edge-answer` | `answer/give`, `answer/peek` | `answer:give`, `answer:read` |
 
 ## 5. Exported events — what leaves this app
 
@@ -66,6 +66,7 @@ shapes.
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
 | `answer/give` | `answer:give` | the scope | `@fixture/edge-answer` |
+| `answer/peek` | `answer:read` | the scope | `@fixture/edge-answer` |
 | `answer/recent` | `answer:read` | the scope | `@fixture/edge-answer` |
 
 ## 7. Not covered by this artifact
