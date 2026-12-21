@@ -143,6 +143,28 @@ describe('issuer-only config keys need the issuerConfig claim', () => {
     expect(delivered).toEqual([entries]);
   });
 
+  it('refuses the partition switch from every credential but staff, whatever the switch says (K-71)', async () => {
+    const entries = [{ key: 'substrat:partitions', value: '256' }];
+    for (const headers of [claimed, plain]) {
+      delivered.length = 0;
+      const res = await configure('off', headers, entries);
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { detail: string }).detail).toContain("'substrat:partitions' is set by staff only");
+      expect(delivered).toEqual([]);
+    }
+    delivered.length = 0;
+    expect((await configure('off', staffHeaders, entries)).status).toBe(200);
+    expect(delivered).toEqual([entries]);
+    // The install's own config is the other door, and it is closed before anything is provisioned.
+    const res = await planes.off.request('/verticals/demo-vert/instances', {
+      method: 'POST',
+      headers: claimed,
+      body: JSON.stringify({ tenantId: tA, scopeId: ulid(), owner: ulid(), slug: 'auth', name: 'Auth', config: { 'substrat:partitions': '256' } }),
+    });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { detail: string }).detail).toContain("'substrat:partitions' is set by staff only");
+  });
+
   it('carries the claim through the token: minted only when asked, and a forged value fails the token', async () => {
     const with_ = await mintTenantToken(SECRET, { tenantId: tA, issuerConfig: true });
     const without = await mintTenantToken(SECRET, { tenantId: tA, issuerConfig: false });

@@ -1479,6 +1479,14 @@ describe('provisionTenantHandler — a manager vertical creates a NEW customer t
     expect(await host.admin.listHostnames(staff, { scopeId: scopeId.parse(newScope) })).toEqual([]);
   });
 
+  it('refuses a staff-only key in config before the tenant is created (K-71)', async () => {
+    const refusedTenant = ulid();
+    const payload = { ...payloadFor(refusedTenant, ulid()), config: { 'substrat:partitions': '256' } };
+    const outcome = await provisionTenantHandler(deps())(ctx, intent('provision-tenant', { payload }));
+    expect(outcome).toMatchObject({ status: 'failed', error: "'substrat:partitions' is set by staff only", failure: { code: 'validation_failed' } });
+    expect(await host.admin.getTenant(staff, tenantId.parse(refusedTenant))).toBeUndefined();
+  });
+
   it('refuses a provisioner already PAYER_ANCESTORS_MAX levels deep, and lets one a level higher provision (D-80)', async () => {
     // manager → l1 → l2 → l3: l3 has three ancestors, l2 two.
     const chain = [managerTenant];

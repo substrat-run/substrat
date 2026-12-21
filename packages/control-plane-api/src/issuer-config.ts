@@ -31,3 +31,23 @@ export const ISSUER_ONLY_CONFIG_KEYS: readonly string[] = [
 export function issuerOnlyConfigKeyOf(key: string): string | undefined {
   return ISSUER_ONLY_CONFIG_KEYS.find((k) => (k.endsWith(':') ? key.startsWith(k) : key === k));
 }
+
+/**
+ * The delivered-config keys only STAFF may send (K-71, K-83). Narrower than the issuer-only
+ * keys above: no tenant credential sends one, the dashboard's with `issuerConfig` included,
+ * so no team can turn it on for its own auth-server. Refused unconditionally at every door
+ * that hands a caller's keys to an instance: `/configure`, the install's `config`, and a
+ * managed tenant's `config`.
+ *
+ * `substrat:partitions` is the auth-server's partition switch (`demos/auth-server/src/
+ * partition-switch.ts`, which owns the constant; this package does not depend on it). The
+ * issuer itself refuses it once it holds a person, so staff send it to a NEW install: with
+ * the provision's config, or a configure before the first sign-in.
+ */
+export const STAFF_ONLY_CONFIG_KEYS: readonly string[] = ['substrat:partitions'];
+
+/** The first staff-only key among `keys`, or undefined when there is none. */
+export function staffOnlyConfigKeyOf(keys: Iterable<string>): string | undefined {
+  for (const key of keys) if (STAFF_ONLY_CONFIG_KEYS.includes(key)) return key;
+  return undefined;
+}

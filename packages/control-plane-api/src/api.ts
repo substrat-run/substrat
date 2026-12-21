@@ -324,7 +324,7 @@ import { buildIdSchema, mintBuildToken } from './build-token.js';
 import { TenantPlane } from './tenant-plane.js';
 import { PersonInstallRefused, personInstallFor, personUpdateFor } from './person-install.js';
 import { PLATFORM_IDENTITY_PROVIDER as PERSON_IDENTITY_PROVIDER, appInstallRequest, appUpdateRequest } from '@substrat-run/contracts';
-import { issuerOnlyConfigKeyOf } from './issuer-config.js';
+import { issuerOnlyConfigKeyOf, staffOnlyConfigKeyOf } from './issuer-config.js';
 import { TENANT_EXPORT_MAX_BYTES, exportBudget, readScopeForExport } from './held-export.js';
 import { COPY_MAX_BYTES, abandonCopy, assertCopyFits, beginTransfer, connectionGrantsForScope, transferScope, isScopeNotHeld, notHeldIsBenign, type StagedDump, type TransferProgress, type TransferredScope, type VerticalClient } from './vertical-client.js';
 import { ManagedSignInIncomplete, pauseManagedSignIn, removeManagedSignIn, unlistManagedTenant, type ManagedSignInDeps } from './managed-sign-in.js';
@@ -10258,6 +10258,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3177: an issuer applies what it is handed, so a key only the platform writes needs a
     // credential minted to write it. The refusal names the prefix, never the value.
     const p = c.get('principal');
+    // K-71: a staff-only key is refused from every other credential, the dashboard's included.
+    const staffOnly = p.kind === 'staff' ? undefined : staffOnlyConfigKeyOf(input.entries.map((e) => e.key));
+    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
     if (options.requireIssuerConfigClaim && p.kind === 'tenant' && !p.issuerConfig) {
       const held = input.entries.map((e) => issuerOnlyConfigKeyOf(e.key)).find((k) => k !== undefined);
       if (held) return refuse(c, 'forbidden', `forbidden: '${held}' is issuer-only config, and this credential may not deliver it`);
@@ -13682,6 +13685,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       return refuseStatus(c, 501, `no deployment is bound for app '${slug}'`);
     }
     const input = provisionInstanceBody.parse(await c.req.json());
+    // K-71: an install's config is checked as a configure is, before anything is minted or bound.
+    const staffOnly = c.get('principal').kind === 'staff' ? undefined : staffOnlyConfigKeyOf(Object.keys(input.config ?? {}));
+    if (staffOnly) return refuse(c, 'forbidden', `forbidden: '${staffOnly}' is set by staff only`);
     // #310: the platform is the authoritative source of the tenant's entitlements — it
     // gathers them HERE (not from the caller's body) and delivers them WITH provisioning so
     // the CP-less vertical projects them and enforces plan/quota/expiry at request time
