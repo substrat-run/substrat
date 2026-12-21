@@ -150,6 +150,7 @@ import type { PartitionRpc } from './partition-rpc.js';
 import { runPersonOp, type PersonOpName } from './person-ops.js';
 import type { Claim, QueryMethod } from './partition-route.js';
 import { PARTITION_STATEMENTS } from './partition-schema.js';
+import { LimitWatch, raiseFlag, type Reading } from './limit-watch.js';
 
 /**
  * One issuer, as one Durable Object. STANDALONE (own worker, own hostname): a single
@@ -399,6 +400,31 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
 
   /** Its people's locks, while they are in this object (`src/person-locks.ts`). */
   readonly #personLocks = new PersonLocks();
+
+  /** The watch on this object's storage and traffic (K-71, `src/limit-watch.ts`). */
+  readonly #limitWatch = new LimitWatch();
+
+  /**
+   * Count this request, and read the storage when it is due: at half of either limit, a flag in
+   * `config` and a warning in the log. It switches nothing. Never in the way of the request.
+   */
+  private watchLimits(now: number): void {
+    try {
+      const traffic = this.#limitWatch.request(now);
+      if (traffic) this.flagLimit(traffic, now);
+      if (this.#limitWatch.storageDue(now)) {
+        const storage = this.#limitWatch.storage(this.ctx.storage.sql.databaseSize);
+        if (storage) this.flagLimit(storage, now);
+      }
+    } catch (error) {
+      log.error('limit watch failed', { error });
+    }
+  }
+
+  private flagLimit(reading: Reading, now: number): void {
+    if (!raiseFlag(this.ctx.storage.sql, reading, now)) return;
+    log.warn('issuer at half of a limit', { limit: reading.kind, value: reading.value, of: reading.limit, share: Number((reading.value / reading.limit).toFixed(2)) });
+  }
 
   /**
    * How a write removing an app drops its entries (`places.ts`): in the same transaction when the
@@ -1225,6 +1251,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * token, jwks, userinfo), and Better Auth's own admin API.
    */
   override async fetch(request: Request): Promise<Response> {
+    this.watchLimits(Date.now());
     // One mail transport for the whole request, so it can say afterwards whether it wrote.
     const transport = this.transport();
     const response = await this.serve(request, transport);
