@@ -4,7 +4,7 @@
  *
  * **Deployed as an entrypoint of the fence's worker** (`apps/vertical-egress`'s `EgressGate`, reached
  * from this package's `./egress-gate` subpath), whose admitted calls go to the fence in the same
- * isolate. An upload binds a script to it only when the control plane names that worker in
+ * isolate (which refuses them until a call can show it comes from the install, #2005). An upload binds a script to it only when the control plane names that worker in
  * `EGRESS_GATE_SERVICE`. A worker's own calls still reach the fence directly, judged as they are
  * today. Its shape is held in workerd here (`egress-gate/gate.test.ts`) and the deployed chain in
  * the fence's suite (`gate-hop.workerd.test.ts`).

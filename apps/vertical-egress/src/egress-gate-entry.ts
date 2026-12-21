@@ -9,9 +9,9 @@ import { fenceGatedCall, type Env } from './worker.js';
  *
  * The gate judges with adapter-cloudflare's `gateEgress` (the platform's deny list, fed from this
  * worker's `SUBSTRAT_PLATFORM_DOMAINS`, then the declared hosts) and never reads a header, a body or
- * a credential. A call it admits goes to `fenceGatedCall` in this same isolate, which judges it again
- * as the fence and sends it, so a gate and a fence are always the same deployment and nothing travels
- * between them.
+ * a credential. A call it admits goes to `fenceGatedCall` in this same isolate, so a gate and a fence
+ * are always the same deployment and nothing travels between them. The fence refuses it there, as a
+ * copy's call (#2005), until a call through the gate can show it comes from the install.
  */
 export class EgressGate extends EgressGateEntrypoint {
   protected override gateOptions(): EgressGateOptions {
