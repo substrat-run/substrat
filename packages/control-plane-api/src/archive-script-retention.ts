@@ -1,4 +1,4 @@
-import type { AppEnvironment, PlatformActorId, Scope, TenantId, Vertical, VerticalVersion } from '@substrat-run/contracts';
+import type { AppEnvironment, PlatformActorId, Scope, Vertical, VerticalVersion } from '@substrat-run/contracts';
 import type { HostAdmin, ScopeScriptCopy } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import { deploymentRefFor, type DeleteVerticalScriptFn } from './deploy.js';
@@ -124,25 +124,21 @@ export async function recentlyPromotedVersions(
   return new Set([...perChannel.values()].flat());
 }
 
-const COPY_STATES_HELD = ['pending', 'eligible', 'retained', 'kept'] as const;
-
-/** Every copy-ledger entry not `done` of the given scopes, read tenant by tenant. */
+/** Every copy-ledger entry not `done` of the given scopes, read scope by scope. */
 async function heldCopies(
   admin: HostAdmin, actor: PlatformActorId, scopes: readonly Pick<Scope, 'id' | 'tenantId'>[],
 ): Promise<ScopeScriptCopy[]> {
-  const ids = new Set<string>(scopes.map((s) => s.id));
-  const tenants = new Set<TenantId>(scopes.map((s) => s.tenantId));
+  // Paged per scope: the ledger's cursor is only a position within one scope's entries, and both
+  // hosts refuse it without one. Every entry but a done one holds its script.
   const out: ScopeScriptCopy[] = [];
-  for (const tenantId of tenants) {
-    for (const state of COPY_STATES_HELD) {
-      let after: { scriptRef: string; moveId: string } | undefined;
-      for (;;) {
-        const page = await admin.listScopeScriptCopies(actor, { tenantId, state, limit: 100, ...(after ? { after } : {}) });
-        out.push(...page.filter((c) => ids.has(c.scopeId)));
-        if (page.length < 100) break;
-        const last = page[page.length - 1]!;
-        after = { scriptRef: last.scriptRef, moveId: last.moveId };
-      }
+  for (const scope of scopes) {
+    let after: { scriptRef: string; moveId: string } | undefined;
+    for (;;) {
+      const page = await admin.listScopeScriptCopies(actor, { tenantId: scope.tenantId, scopeId: scope.id, limit: 100, ...(after ? { after } : {}) });
+      out.push(...page.filter((c) => c.state !== 'done'));
+      const last = page[page.length - 1];
+      if (page.length < 100 || !last) break;
+      after = { scriptRef: last.scriptRef, moveId: last.moveId };
     }
   }
   return out;

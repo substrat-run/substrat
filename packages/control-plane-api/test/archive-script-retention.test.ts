@@ -153,6 +153,21 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt).toEqual(expect.any(String));
   });
 
+  it('reads the whole copy ledger of a scope, past its first page, and keeps a script an entry on a later page names', async () => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.11', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.admitVersion(staff, id);
+    const t = tenantId.parse(ulid());
+    const s = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: t, slug: 'copies-co', name: 'Copies Co' });
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    // 100 entries on other scripts fill the first page; the one that names this version's script is the 101st.
+    for (let i = 0; i < 100; i++) await host.admin.recordScopeScriptCopy(staff, t, s, `aaa-filler-${String(i).padStart(3, '0')}`, ulid(), { role: 'source' });
+    await host.admin.recordScopeScriptCopy(staff, t, s, deploymentRefFor(slug, id), ulid(), { role: 'source' });
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 2000 }, { mode: 'report', rotation: 0 });
+    expect(pass.candidates).toBe(0);
+  });
+
   it('refuses to promote a pruned version, naming the retention, before anything moves', async () => {
     fetchVerticalModules.mockClear();
     const res = await app.request(`/verticals/${slug}/channels/prod/promote`, {
