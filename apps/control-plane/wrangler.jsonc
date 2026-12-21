@@ -528,6 +528,8 @@
 				"HOSTNAME_OWNER": "tenant", // differs
 				"HOSTNAME_HEAL_OWNER": "tenant", // differs
 				"ORPHAN_ATTACHMENT_OWNER": "tenant", // differs
+				// #2314: the visits those alarms make are dry runs here (nothing is deleted); 'delete' needs a dry run first per scope.
+				"ORPHAN_ATTACHMENT_SWEEP": "dry-run", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
