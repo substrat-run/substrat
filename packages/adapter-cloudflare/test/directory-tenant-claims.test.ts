@@ -125,6 +125,10 @@ describe('a tenant’s creation and removal, decided in the registry (K-68 3f, B
     expect(await registry().readClaim('tenant-slug', slug)).toBeNull();
     // Answered the same a second time (the reap pass asking again after a reap refused here).
     expect(await registry().retireTenantClaims({ tenantId: t, slug })).toEqual({ id: 'already', slug: 'absent' });
+    // A retried create of the removed tenant creates nothing and takes back nothing the registry freed.
+    expect(await directory.createTenant(t, slug, 'Reaped', NOW)).toBeNull();
+    expect(await registry().readClaim('tenant-slug', slug)).toBeNull();
+    expect(await registry().readClaim('tenant-id', t)).toMatchObject({ state: 'tombstone' });
   });
 
   it('on: a tenant the registry removed cannot be un-deleted, whether the reap here was refused after or is still waiting on the registry', async () => {
