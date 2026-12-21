@@ -247,6 +247,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     ambiguous: 'Keyed by scope, so assumed beside the map it fails to fill, in D.',
   },
   _substrat_meter_days: { to: 'tenant', rfc: 'D window + L' },
+  _substrat_meter_days_woken: {
+    to: 'tenant',
+    rfc: '(not named; the K-69 dual run of the meter snapshot)',
+    ambiguous: 'The first wakes’ copy of `_substrat_meter_days`, kept beside the pass’s for one billing period (owner decision 2026-12-21) and dropped with the pass’s path. Placed with the rows it copies.',
+  },
   _substrat_meter_day_takes: {
     to: 'registry',
     rfc: '(not named; the central meter snapshot’s per-day progress)',
@@ -283,6 +288,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     to: 'both',
     rfc: '(not named; K-70’s record of where the admin archive began)',
     ambiguous: 'Added by K-70’s admin archive. Goes with the capture switch it is dropped with: one record per object.',
+  },
+  _substrat_directory_prune_cursor: {
+    to: 'both',
+    rfc: '(not named; K-70’s resume point for the admin log’s verified prune)',
+    ambiguous: 'Added by K-70’s verified prune. Goes with the prune it resumes: one cursor per object, as each object prunes its own log.',
   },
   _substrat_admin_archive_keys: {
     to: 'both',
@@ -341,6 +351,7 @@ export const DIRECTORY_COLUMNS_ADDED: readonly (readonly [table: string, column:
   ['tenants', 'serving_held_until TEXT'],
   ['tenants', 'serving_checked_at TEXT'],
   ['tenants', 'serving_notice TEXT'],
+  ['tenants', 'background_paused_until TEXT'],
   ['hostnames', 'custom_hostname_id TEXT'],
   ['hostnames', 'validation_records TEXT'],
   ['_substrat_tenant_tuples', 'revoked_at TEXT'],

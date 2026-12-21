@@ -392,6 +392,7 @@ import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substr
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
+  DirectoryLakeCensusReadOptions,
   DirectoryLakeArchiveState,
   DirectoryLakeArchivePage,
   DirectoryLakeBackfillReadOptions,
@@ -797,6 +798,8 @@ import {
   type StaleScopeTakeInput,
   type StaleScopeTakeResult,
   type MeterDayTakeResult,
+  type WokenMeterDayResult,
+  type MeterDayComparisonReading,
   verticalOwnerNow,
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
@@ -988,9 +991,11 @@ export interface ControlPlaneStub {
   setTenantName(tenantId: string, name: string, audit: AdminEntry): Promise<string>;
   setServingHold(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
   servingHoldOf(tenantId: string): Promise<string | null>;
-  claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null } | null>;
+  claimServingCheck(tenantId: string, at: string, notBefore: string): Promise<{ payer: string; notice: string | null; heldUntil: string | null; pausedUntil?: string | null } | null>;
   servingPayersDue(tenantIds: readonly string[], notBefore: string): Promise<string[]>;
   recordServingNotice(payer: string, notice: string): Promise<boolean>;
+  setBackgroundPause(tenantId: string, until: string | null, audit: AdminEntry): Promise<{ payer: string; tenants: string[] }>;
+  backgroundPauseOf(tenantId: string): Promise<string | null>;
   reapTenant(tenantId: string, audit: AdminEntry, deletingBy?: string): Promise<string>;
   getTenant(tenantId: string): Promise<Tenant | undefined>;
   listTenants(page?: ListPage & { provisionedByTenant?: string }): Promise<Tenant[]>;
@@ -1491,6 +1496,8 @@ export interface ControlPlaneStub {
   recordScopeObject(input: ScopeObjectReadInput): Promise<void>;
   /** #2501: the daily meter snapshot — kernel `meter-days.ts`, run inside the directory DO. */
   recordMeterDay(input: MeterDayTakeInput): Promise<MeterDayTakeResult>;
+  recordWokenMeterDay(input: { tenantId: TenantId; at: string }): Promise<WokenMeterDayResult>;
+  compareMeterDays(window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
   listMeterDays(filter?: MeterDayFilter): Promise<MeterDay[]>;
   listMeterDayTakes(filter?: MeterDayTakeFilter): Promise<MeterDayTake[]>;
   pruneMeterDays(limit: number, retentionMonths: number | null): Promise<number>;
@@ -1719,10 +1726,10 @@ export interface ControlPlaneStub {
   shredAdminArchiveKey(owner: string, at: string, audit: AdminEntry): Promise<{ existed: boolean }>;
   ackDirectoryOutbox(upTo: number | { upToSeq: number; keep: readonly number[] }, ref: string, audit: AdminEntry): Promise<number>;
   directoryLakeBackfill(dataset: DirectoryLakeDataset, after: number, limit: number, options?: DirectoryLakeBackfillReadOptions): Promise<DirectoryLakeBackfillPage>;
-  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number, options?: DirectoryLakeCensusReadOptions): Promise<DirectoryLakeCensusPage>;
   advanceDirectoryLakeBackfill(dataset: DirectoryLakeDataset, page: { after: number; next: number | null; done: boolean }, audit: AdminEntry): Promise<DirectoryLakeCaptureState>;
   advanceDirectoryLakeArchiveBackfill(page: DirectoryLakeArchivePage, audit: AdminEntry): Promise<DirectoryLakeArchiveState>;
-  pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
+  pruneDirectoryLakeWindow(dataset: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[]; cursor?: number }, before: string, limit: number, audit: AdminEntry): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
   // #37 — the per-subject key store. Storage only; the crypto is the kernel's.
   /** #3464: the directory's SecretBox canary, and the oldest secret it holds sealed (`guardSecretBox`). */
   readSecretBoxCanary(): Promise<{ keyId: string; ciphertext: string } | undefined>;
@@ -12002,6 +12009,13 @@ export class CloudflareScopeHost implements ScopeHost {
       servingPayersDue: async (_actor, tenantIds: readonly TenantId[], notBefore: string) =>
         (await this.cp.servingPayersDue(tenantIds, notBefore)).map((t) => t as TenantId),
       recordServingNotice: async (_actor, payer, notice: string) => this.cp.recordServingNotice(payer, notice),
+      setBackgroundPause: async (actor, tenantId, until: string | null) => {
+        // D-88: as setServingHold, on the pause's column.
+        const paused = await this.directory('setBackgroundPause', tenantId, until,
+          this.adminEntry(actor, 'setBackgroundPause', { tenantId }, null, { until }));
+        return { payer: paused.payer as TenantId, tenants: paused.tenants.map((t) => t as TenantId) };
+      },
+      backgroundPauseOf: async (_actor, tenantId) => this.cp.backgroundPauseOf(tenantId),
       reapTenant: async (actor, tenantId, opts) => {
         // Directory-side terminal reap (§4.8). The caller reaped every scope's storage
         // first (archive-if-needed → reapScope in the vertical deployment); the DO clears
@@ -13727,6 +13741,18 @@ export class CloudflareScopeHost implements ScopeHost {
         await this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
         return { existed };
       },
+      // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      openAdminArchive: async (actor, items) => {
+        const opened = await createSubjectKeys(this.secretBox, {
+          read: (owner) => this.cp.readAdminArchiveKey(owner),
+          readMany: async (owners) => new Map((await this.cp.readAdminArchiveKeys(owners)).map(({ owner, ...row }) => [owner, row])),
+          insert: () => Promise.reject(new Error('opening the admin archive never mints a key')),
+          tombstone: () => Promise.reject(new Error('the archive is shredded through shredAdminArchive, never while opening')),
+        }).openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+        await this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+          opened.filter((o) => o !== null).length);
+        return opened;
+      },
       // Rows to keep travel inside the first argument, never beside it. During a deploy this host can
       // reach a directory object still on the code before it: that ignores an extra argument and would
       // delete the refused rows, but refuses a position that is not a number, and then deletes nothing.
@@ -13741,9 +13767,14 @@ export class CloudflareScopeHost implements ScopeHost {
           { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
-      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
-        const page = await this.cp.directoryLakeCensus(dataset, before, after, assertRowLimit('limit', limit));
-        await this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
+      directoryLakeCensus: async (actor, dataset, before, after, limit, options) => {
+        // The option only where asked: a directory still on the code before it ignores it and hands back
+        // no whole rows, which `verifyAdminArchive` counts as unverified, so the prune keeps them.
+        const page = options
+          ? await this.cp.directoryLakeCensus(dataset, before, after, assertRowLimit('limit', limit), options)
+          : await this.cp.directoryLakeCensus(dataset, before, after, assertRowLimit('limit', limit));
+        await this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null },
+          { dataset, until: before, after, limit, ...(options?.whole ? { whole: true } : {}) }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) =>
@@ -13752,8 +13783,14 @@ export class CloudflareScopeHost implements ScopeHost {
       advanceDirectoryLakeArchiveBackfill: async (actor, page) =>
         this.directory('advanceDirectoryLakeArchiveBackfill', page,
           this.adminEntry(actor, 'backfillAdminArchive', { tenantId: null }, null, null)),
-      pruneDirectoryLakeWindow: async (actor, dataset, before, limit) =>
-        this.directory('pruneDirectoryLakeWindow', dataset, before, assertRowLimit('limit', limit),
+      // The verified rows travel inside the first argument, never beside it: a directory object still on
+      // the code before it would ignore an extra argument and prune the admin log by the cut alone, but
+      // refuses a data set that is not a name, and then deletes nothing.
+      pruneDirectoryLakeWindow: async (actor, dataset, before, limit, options) =>
+        this.directory('pruneDirectoryLakeWindow', options?.verified
+          ? { dataset, verified: [...options.verified], ...(options.cursor !== undefined ? { cursor: options.cursor } : {}) }
+          : dataset,
+          before, assertRowLimit('limit', limit),
           this.adminEntry(actor, 'pruneDirectoryLake', { tenantId: null }, null, null)),
       auditLog: async (actor, filter?: AuditLogFilter): Promise<AdminLogEntry[]> => {
         const rows = await this.cp.auditLog({
@@ -14055,6 +14092,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       pruneMeterDays: async (_actor, limit: number, retentionMonths: number | null) =>
         this.cp.pruneMeterDays(assertRowLimit('limit', limit), retentionMonths),
+      recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) => this.cp.recordWokenMeterDay(input),
+      compareMeterDays: async (actor, window: { since: string; until: string }) => {
+        const reading = await this.cp.compareMeterDays(window);
+        await this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);
+        return reading;
+      },
       recordStaleScopes: async (_actor, input: StaleScopeTakeInput) => this.cp.recordStaleScopes(input),
       listStaleScopes: async (actor, filter?: StaleScopeFilter) => {
         const rows = (await this.cp.listStaleScopes(filter)).map((r) => staleScope.parse(r));

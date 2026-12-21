@@ -120,7 +120,7 @@ import {
   createOrgInput,
   roleKey as roleKeySchema,
   peerSwitch,
-  repositoryAssociation,
+  repositoryAssociationRequest,
   verticalSlug,
   scopeText,
   systemSwitch,
@@ -200,6 +200,8 @@ import {
   previewTag,
   buildPreviewTagPrefix,
   admissionReview,
+  offerDelegations,
+  personUsesOf,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -299,6 +301,7 @@ import {
   BILLING_ROLLUP_RETENTION_MONTHS,
   METER_DAYS_LIMIT_DEFAULT,
   METER_DAYS_LIMIT_MAX,
+  METER_DAY_COMPARE_MAX_DAYS,
   STALE_SCOPES_LIMIT_DEFAULT,
   STALE_SCOPES_LIMIT_MAX,
   SIBLING_OF_HOME_REASON,
@@ -407,7 +410,7 @@ import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
-import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
+import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
@@ -1267,7 +1270,16 @@ export interface ControlPlaneApiOptions {
   billingServingCeiling?: 'on';
   /** The ceiling in USD, a decimal string. Default `SERVING_CEILING_USD_DEFAULT` (50). */
   billingServingCeilingUsd?: string;
-  /** Tells a team's owners of a warning or a stop; absent ⇒ the check holds and tells nobody. */
+  /**
+   * D-88's hard cap at the free allowance (2026-12-21): whether a team with no card on file has its
+   * background work paused once its month reaches the allowance, until a card is added, staff clear it
+   * or the month turns (`HostAdmin.setBackgroundPause`). The serving ceiling's check does it, so the
+   * check runs while either switch is on; its owners are told once (`servingNotify`, kind `pause`).
+   * New builds are refused by `billingGate`, not by this. Absent ⇒ nobody is paused (the default), and
+   * the allowance read carries no `backgroundPause`.
+   */
+  billingAllowancePause?: 'on';
+  /** Tells a team's owners of a warning, a stop or a pause; absent ⇒ the check acts and tells nobody. */
   servingNotify?: (notice: ServingNotice) => Promise<void>;
   /**
    * D-88's gate (#3186): where the gate keeps each team's month for `GATE_ALLOWANCE_TTL_MS`, so a
@@ -2895,16 +2907,21 @@ export async function readTeamAllowanceOf(
 
 /** What the serving ceiling takes from the API's options. */
 export type ServingCeilingApiOptions = AllowanceReadOptions &
-  Pick<ControlPlaneApiOptions, 'billingServingCeiling' | 'billingServingCeilingUsd' | 'servingNotify'>;
+  Pick<ControlPlaneApiOptions, 'billingServingCeiling' | 'billingServingCeilingUsd' | 'billingAllowancePause' | 'servingNotify'>;
 
 /**
  * D-88's serving ceiling check, as the API and every other writer of a team's usage (the drain, a
- * review, the cost rollup) build it from the same options: null while it is switched off.
+ * review, the cost rollup) build it from the same options: null while the ceiling and the pause at
+ * the allowance are both switched off. With one of them on, it does that one's part only.
  */
 export function servingCeilingOf(options: ServingCeilingApiOptions): ServingCeilingCheck | null {
-  if (options.billingServingCeiling !== 'on') return null;
+  const holds = options.billingServingCeiling === 'on';
+  const pauses = options.billingAllowancePause === 'on';
+  if (!holds && !pauses) return null;
   return servingCeilingCheck({
     ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT,
+    holdAtCeiling: holds,
+    pauseAtAllowance: pauses,
     readAllowance: (admin, actor, payer, window, now) => readTeamAllowanceOf(options, admin, actor, payer, window, now, MANAGED_MONTHS_MAX, true),
     ...(options.servingNotify ? { notify: options.servingNotify } : {}),
   });
@@ -3078,6 +3095,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // handler also holds the vertical to the path's tenant: owned by it, or unregistered under its slug.
   { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
+  // #2957: one of the team's builds, for the page a check run links to.
+  { method: 'GET', re: /\/tenants\/[^/]+\/builds\/[^/]+$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
   // D-85: the team's container passes, priced. The handler returns the price only for this credential.
@@ -5090,7 +5109,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     managedMax: number = MANAGED_MONTHS_MAX,
     root = false,
   ): Promise<TeamBillingAllowance | null> => readTeamAllowanceOf(options, admin, actor, tenantId, window, now, managedMax, root);
-  /** D-88's serving ceiling check, or null while it is switched off. */
+  /** D-88's serving ceiling check (the ceiling's and the allowance pause's), or null while both are switched off. */
   const servingCeiling = servingCeilingOf(options);
 
   /**
@@ -5151,7 +5170,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // The hold is written onto every tenant the payer pays for, so the tenant's own row answers it.
     // Shown to a team that pays for itself with no card, which the ceiling applies to, and to any
     // tenant held (a managed one is held by its manager's month, which this reading is not).
-    if (servingCeiling && window.current && c.var.admin.servingHoldOf) {
+    if (options.billingServingCeiling === 'on' && window.current && c.var.admin.servingHoldOf) {
       const actor = c.get('actor');
       const at = now.toISOString();
       const until = await c.var.admin.servingHoldOf(actor, tenantId);
@@ -5162,13 +5181,25 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         allowance.servingCeiling = { ceilingUsd: options.billingServingCeilingUsd ?? SERVING_CEILING_USD_DEFAULT, heldUntil };
       }
     }
+    // D-88's hard cap at the allowance, beside it and read the same way: the pause on the tenant's own
+    // row, shown to a team the pause applies to and to any tenant paused.
+    if (options.billingAllowancePause === 'on' && window.current && c.var.admin.backgroundPauseOf) {
+      const actor = c.get('actor');
+      const at = now.toISOString();
+      const until = await c.var.admin.backgroundPauseOf(actor, tenantId);
+      const pausedUntil = until !== null && until > at ? instant.parse(until) : null;
+      const tenant = pausedUntil === null ? await c.var.admin.getTenant(actor, tenantId) : undefined;
+      const applies = tenant !== undefined && !tenant.provisionedByTenant && !holdsCard(await c.var.admin.listEntitlements(actor, tenantId), at);
+      if (pausedUntil !== null || applies) allowance.backgroundPause = { pausedUntil };
+    }
     return c.json(allowance);
   });
 
   // D-88's serving ceiling: staff release a team's hold. It acts on the team's payer, whichever of
   // its tenants is named, and releases every tenant the payer pays for (audited once, as
-  // `setServingHold`). The month's notice becomes `cleared`, so the check does not hold the team
-  // again before the month turns. Staff only, on neither allowlist.
+  // `setServingHold`), and lifts the team's background pause the same way (`setBackgroundPause`).
+  // The month's notice becomes `cleared`, so the check neither holds nor pauses the team again before
+  // the month turns. Staff only, on neither allowlist.
   app.post('/tenants/:tenantId/billing/serving-hold/clear', async (c) => {
     if (c.get('principal').kind !== 'staff') return refuse(c, 'forbidden', 'forbidden');
     const admin = c.var.admin;
@@ -5177,6 +5208,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     if (!(await admin.getTenant(actor, tenantId))) return refuse(c, 'not_found', 'no such tenant');
     const { payer, tenants } = await admin.setServingHold(actor, tenantId, null);
+    if (admin.setBackgroundPause) await admin.setBackgroundPause(actor, payer, null);
     await admin.recordServingNotice(actor, payer, servingNoticeFor(new Date().toISOString().slice(0, 7), 'cleared'));
     return c.json({ payer, tenants });
   });
@@ -5432,6 +5464,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(
       meterDaysReading.parse({ since, until: q.until, rows: rows.slice(0, q.limit), truncated: rows.length > q.limit, days }),
     );
+  });
+
+  // K-69's dual run of the meter reading (owner decision 2026-12-21): the pass's snapshot beside the
+  // tenants' first-wake readings, summed per day and over the window, and how their tenants line up.
+  // What the owner compares before the pass's snapshot is removed. Staff-only like `/meters/days`.
+  app.get('/meters/days/compare', async (c) => {
+    const admin = c.var.admin;
+    if (!admin.compareMeterDays) return refuseStatus(c, 501, 'this control plane keeps no first-wake meter readings');
+    const today = new Date().toISOString().slice(0, 10);
+    const q = z
+      .object({ since: utcDay.optional(), until: utcDay.default(today) })
+      .parse({ since: c.req.query('since') || undefined, until: c.req.query('until') || undefined });
+    // The default window starts before a far-past `until` can name a day (`-000001-12`), so the
+    // computed start is held to the same format as a given one.
+    const start = utcDay.safeParse(q.since ?? windowSince(q.until));
+    if (!start.success) return refuse(c, 'validation_failed', '`until` leaves no day to start the window on');
+    const since = start.data;
+    if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    const span = (Date.parse(`${q.until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86_400_000 + 1;
+    if (!Number.isFinite(span) || span > METER_DAY_COMPARE_MAX_DAYS) {
+      return refuse(c, 'validation_failed', `a comparison reads at most ${METER_DAY_COMPARE_MAX_DAYS} days`);
+    }
+    return c.json(await admin.compareMeterDays(c.get('actor'), { since, until: q.until }));
   });
 
   // The daily stale-scopes report (#3313): the scopes nothing will clean up, as the latest daily
@@ -14402,6 +14457,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // version cannot say (`delegationsOf`: pushed before the field), which a reader keeps apart
       // from `[]`: it revokes on `[]` and must never revoke on a version that did not say.
       ...(delegations === null ? {} : { delegations }),
+      // D-89 (row 14 step 3-2): the delegations its offers imply (`offerDelegations`): an install bound
+      // here for one of them, whose use is as the person, may read for that person with the offer's keys.
+      // And the contracts THIS version uses as the person (`personUsesOf`), which the dashboard reads off
+      // a calling install. Each `[]` for a version pushed before the field, which grants nothing.
+      ...(parsed === null
+        ? {}
+        : { offerDelegations: offerDelegations(delegations ?? [], parsed.registry?.offers ?? []), personUses: personUsesOf(parsed.registry) }),
     });
   });
 
@@ -16456,8 +16518,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // a `github` project rather than creating a hosted one. The tenant is the path's, which a tenant
   // credential is pinned to; the vertical is that tenant's when the registry says it owns it, or,
   // unregistered, when its slug is under the tenant's own. The builder then checks the repository
-  // is readable through the tenant's GitHub connection before it creates anything, and never
-  // re-points a project that exists. Not on BUILDER_ROUTES: the CLI has no use for it.
+  // is readable through the tenant's GitHub connection before it changes anything. A project that
+  // exists is kept, unless the request names that hosted project as the one it `replaces` (D-66):
+  // whether the caller is the team's owner is the dashboard's to ask, which knows its roles.
+  // Not on BUILDER_ROUTES: the CLI has no use for it.
   const repositoryOf = async (
     c: Context<{ Variables: Vars }>,
   ): Promise<{ tenantId: TenantId; slug: string; repository: NonNullable<SourceBuildService['repository']> } | Response> => {
@@ -16490,7 +16554,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.put('/tenants/:tenantId/verticals/:slug/repository', async (c) => {
     const gate = await repositoryOf(c);
     if (gate instanceof Response) return gate;
-    const association = repositoryAssociation.parse(await c.req.json());
+    const association = repositoryAssociationRequest.parse(await c.req.json());
     return repositoryAnswer(c, () => gate.repository(gate.tenantId, gate.slug, association));
   });
 
@@ -21123,6 +21187,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const named = c.req.query('scopeId');
     const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
+  });
+
+  // The same record as the build's own team reads it (#2957), less what is staff's (`teamBuildOf`).
+  // Only the path's tenant's builder is asked, so another team's build id reads as none.
+  app.get('/tenants/:tenantId/builds/:buildId', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const record = await options.sourceBuilds.record(tenantId, c.req.param('buildId'));
+    return record ? c.json(teamBuildOf(record)) : refuse(c, 'not_found', 'no such build');
   });
 
   // -- following an accepted deploy (#2951) ------------------------------------

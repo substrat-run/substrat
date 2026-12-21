@@ -292,6 +292,8 @@ export const INDEX_VALUE_EXPORTS = [
   'METER_DAYS_DDL',
   'METER_DAYS_LIMIT_DEFAULT',
   'METER_DAYS_LIMIT_MAX',
+  // K-69 (owner 2026-12-21): the meter reading's dual run, compared over a bounded window.
+  'METER_DAY_COMPARE_MAX_DAYS',
   // #2349: the uploader's binding name, and the set digest both sides compute.
   'MIGRATIONS_DIGEST_BINDING',
   'MIGRATION_DIGEST_FENCE_DDL',
@@ -663,6 +665,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2527: both adapters share one directory intent/outcome grammar for scope permission writes.
   'auditedScopePermissionWrite',
   'autoAdmittedProdRefusal',
+  // D-88: the hard cap at the allowance, as the background work that skips a paused tenant reads it.
+  'backgroundPauseReader',
   'backoffAt',
   'becomeMintCheck',
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
@@ -755,6 +759,8 @@ export const INDEX_VALUE_EXPORTS = [
   // App contracts step 5: the union of the registered modules' `offers`; both adapters' doors read it.
   'collectOffers',
   'collectPeers',
+  // K-69: the pass's snapshot beside the first wakes' readings; both adapters run it.
+  'compareMeterDayRows',
   // #3471 (A5): the shadow comparison per (tenant, app); both adapters' brokers.
   // #3471 (A5): one kind of the comparison, recorder against drain.
   // #3684: a comparison's commit-time bound, as both sides store commit times.
@@ -1436,6 +1442,8 @@ export const INDEX_VALUE_EXPORTS = [
   'recordSwitchedOn',
   // #2351: both directories' read and write of the digest of the migrations read from a bundle.
   'recordVersionMigrationsExtracted',
+  // K-69: one tenant's meter reading on its first wake of a day; both adapters run it.
+  'recordWokenMeterDayRows',
   'recordWriteSuperseded',
   // D-93 Q4: the network a recorded connection's connector is handed, the one place a recording answers.
   'recordedConnectorFetch',
@@ -1759,6 +1767,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',
+  // K-70: an admin row's sealed archive opened and compared before the prune takes it.
+  'verifyAdminArchive',
   'versionMigrationsExtractedOf',
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.

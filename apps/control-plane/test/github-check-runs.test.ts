@@ -71,8 +71,10 @@ describe('a build’s check runs on GitHub', () => {
 
   it('on a public repository, what the build printed is left out of the check', async () => {
     const { cfg, seen } = await fakeGithub(github(false));
-    await writeGithubCheckRuns(cfg, input([build]));
+    await writeGithubCheckRuns(cfg, input([build]), 'https://dash.test');
     const created = seen.find((s) => s.method === 'POST' && s.path === '/repos/acme/garden/check-runs')!;
+    // The link opens the build's page, which asks for a sign-in and a seat in the team.
+    expect((created.body as { details_url?: string }).details_url).toBe('https://dash.test/build?team=tenant-a&id=B1');
     expect(created.body).toMatchObject({ output: { title: 'Failed', summary: 'Platform build B1 did not release this commit.' } });
     expect(JSON.stringify(created.body)).not.toContain(LOG);
   });

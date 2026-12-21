@@ -10,6 +10,7 @@ declare namespace Cloudflare {
     /** K-68 (directory split), step 3a: the registry and the per-tenant directory object. */
     DIRECTORY_REGISTRY: DurableObjectNamespace<import('../src/directory-objects.js').DirectoryRegistryDO>;
     TENANT_DIRECTORY: DurableObjectNamespace<import('../src/directory-objects.js').TenantDirectoryDO>;
+    APP_INSTALL_INDEX: DurableObjectNamespace<import('../src/app-install-index.js').AppInstallIndexDO>;
     /** #3395: the directory with the routing read model on, and the KV namespace it publishes to. */
     ROUTES_CONTROL_PLANE: DurableObjectNamespace;
     TEST_ROUTES: KVNamespace;
@@ -75,6 +76,7 @@ declare namespace Cloudflare {
     /** K-69's safety net (#3540): the tenant due index, and due-work objects noting into it (tenant-due-index.test.ts). */
     TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
     TENANT_DUE_INDEXED_WORK: DurableObjectNamespace;
+    TENANT_DUE_METER_WORK: DurableObjectNamespace;
     TENANT_DUE_BROKEN_INDEX_WORK: DurableObjectNamespace;
     /** …and the nudge's two fleets, each noting into an index of its own (tenant-due-nudge.test.ts). */
     TENANT_DUE_NUDGE_FLEET: DurableObjectNamespace;

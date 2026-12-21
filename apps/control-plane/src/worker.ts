@@ -251,6 +251,7 @@ import {
   type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
+  adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
@@ -1093,6 +1094,8 @@ export async function kickCrossVertical(
 export { ControlPlaneDO };
 // K-68 (directory split), step 3a: bound in wrangler.jsonc, addressed by nothing yet.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '@substrat-run/adapter-cloudflare';
+// K-68 step 3f, part B: one install index per app, fed by the tenant objects where DIRECTORY_INSTALL_INDEX is on.
+export { AppInstallIndexDO } from '@substrat-run/adapter-cloudflare';
 export { ObservabilityCacheDO };
 export { PersonaIssuerDO };
 export { MailQuotaDO };
@@ -1153,6 +1156,21 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * nothing. Set in no environment.
    */
   DIRECTORY_TENANT_SUMMARY?: string;
+  /**
+   * K-68 step 3f, part B (owner decision 2026-12-21): `on` makes each tenant's directory object project its
+   * installs into each app's install index (`APP_INSTALL_INDEX`), from its alarm, at most every four
+   * minutes and only after a write (`app-install-index.ts` in adapter-cloudflare). Anything else: off.
+   */
+  DIRECTORY_INSTALL_INDEX?: string;
+  /**
+   * K-68 step 3f, part B: `on` makes the directory answer one app's fleet reads (its installs across
+   * tenants, the scope types they hold, and K-69's count of a promote's reconcile) from the app's install
+   * index instead of its own copy. Turned on only after the comparison
+   * (`GET /api/directory-split/install-index/:vertical/compare`) finds the index level. Anything else: off.
+   */
+  DIRECTORY_INSTALL_INDEX_READS?: string;
+  /** K-68 step 3f, part B: one install index per app. */
+  APP_INSTALL_INDEX?: DurableObjectNamespace;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**
@@ -1281,10 +1299,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
    * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
-   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * The owner chose 13 months (2026-12-21), set by a person as `397`: the longest 13 calendar months can be,
+   * so no row younger than 13 months is ever taken. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Even then the pass
+   * deletes only rows whose sealed copy it has just read back from the lake and opened to the directory's
+   * own row (`adminArchiveLake`), so without the lake's query engine nothing goes. Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
@@ -1695,6 +1716,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ORPHAN_ATTACHMENT_OWNER?: string;
   /**
+   * K-69 (owner decision 2026-12-21): `on` makes each tenant's due-work object read its tenant's meter
+   * on its first alarm of a UTC day (`_substrat_meter_days_woken`), beside the pass's snapshot, which
+   * keeps running. Unset (off) in production until the owner says yes; on in TEST.
+   */
+  METER_ON_WAKE?: string;
+  /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
    */
@@ -1953,6 +1980,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   BILLING_SERVING_CEILING?: string;
   /** D-88: the serving ceiling in USD, a decimal (`50`, `12.50`). Unset or malformed, 50. */
   BILLING_SERVING_CEILING_USD?: string;
+  /**
+   * D-88 (2026-12-21): `on` pauses the background work of a team with no card on file once its month
+   * reaches the free allowance (connector sweeps, this plane's scheduled runs, inbound mail delivery),
+   * until a card is added, staff clear it or the month turns, and tells its owners once
+   * (`billingAllowancePause` in control-plane-api). Its apps keep serving. Unset, nobody is paused.
+   */
+  BILLING_ALLOWANCE_PAUSE?: string;
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
@@ -2911,7 +2945,7 @@ export function modelCostReaderFor(env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_I
  * allowance route reads it, so the margin and the zero-rated reviews are the API's own.
  */
 export function servingCeilingOptionsFor(
-  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
+  env: Pick<Env, 'BILLING_SERVING_CEILING' | 'BILLING_SERVING_CEILING_USD' | 'BILLING_ALLOWANCE_PAUSE' | 'BILLING_NOTICES'> & { MODEL_MARGIN_PERCENT?: string },
 ): ServingCeilingApiOptions {
   const usd = env.BILLING_SERVING_CEILING_USD?.trim();
   const notices = env.BILLING_NOTICES;
@@ -2920,6 +2954,7 @@ export function servingCeilingOptionsFor(
     ...(env.MODEL_MARGIN_PERCENT ? { modelMarginPercent: Number(env.MODEL_MARGIN_PERCENT) } : {}),
     reviewUsage: { scope: REVIEW_SENTINEL_SCOPE, zeroRated: REVIEWS_ZERO_RATED },
     ...(env.BILLING_SERVING_CEILING === 'on' ? { billingServingCeiling: 'on' as const } : {}),
+    ...(env.BILLING_ALLOWANCE_PAUSE === 'on' ? { billingAllowancePause: 'on' as const } : {}),
     ...(usd && /^\d{1,9}(\.\d{1,2})?$/.test(usd) && Number(usd) > 0 ? { billingServingCeilingUsd: usd } : {}),
   };
 }
@@ -4447,6 +4482,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
+  if (kind === 'meter') return env.METER_ON_WAKE === 'on';
   return true;
 }
 
@@ -4742,6 +4778,7 @@ export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
   owned: (env, kind, tenant) => kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind),
+  meterOnWake: (env) => tenantOwnsDueWork(env, 'meter'),
   index: tenantDueIndexFor,
   noteFirstFor: (env, tenant) => noteFirstSelected(env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT, tenant),
   async run(env, tenant, row) {
@@ -4750,6 +4787,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     const admin = host.admin;
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    if (row.kind === 'meter') {
+      // The tenant's meter reading of the day, on its object's first alarm of it. Idempotent per day,
+      // so a retry after a lost answer writes nothing twice.
+      if (!admin.recordWokenMeterDay) return 'done';
+      await admin.recordWokenMeterDay(SWEEP_ACTOR, { tenantId: t, at: now });
+      return 'done';
+    }
     if (row.kind === 'hostname') {
       const provisioner = provisionHostnameFor(env);
       if (!provisioner) return 'done';
@@ -5500,7 +5544,7 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
  * connection, the one a connection-level connector call is made for, or the typed credential a trial
  * carries sealed, of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and the
- * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by the egress worker in TEST only.
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`; the egress worker binds it in every environment.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -6112,6 +6156,9 @@ interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
   requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
+  requestInstallProjections(query: { after?: string; limit?: number }): Promise<unknown>;
+  compareInstallIndex(vertical: string, query: { after?: string; limit?: number }): Promise<unknown>;
+  reprojectTenantInstalls(tenantId: string, apps: string[]): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
@@ -6480,6 +6527,13 @@ export default {
                 capture: directoryLakeCaptureOf(env),
                 ...directoryLakePruneOf(env),
                 archiveAdminLog: directoryLakeAdminArchiveOf(env),
+                // K-70 (the owner, 2026-12-21): the admin log is pruned only row by row, each row's sealed
+                // copy read back from the lake and opened first. Without the lake's query engine there is
+                // no such read, so its prune refuses `not-verified`.
+                ...(() => {
+                  const lake = lakeQueryFor(env);
+                  return lake ? { adminArchiveLake: adminArchiveLakeOf(host.admin, SWEEP_ACTOR, lake) } : {};
+                })(),
               },
             }
           : {}),
@@ -7953,6 +8007,46 @@ export default {
       return c.json(await directorySplit(c.env).requestTenantSummaries({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
     });
 
+    // K-68 step 3f, part B: the apps' install indexes' backfill. A page of the tenants the backfill filled,
+    // each object asked to project its installs if it never has, so a tenant at rest is listed. Run by
+    // staff page by page (`after` = the answer's `next`), never on a schedule (K-69); asking twice changes
+    // nothing. Staff only: the answer pages by tenant.
+    app.post('/api/directory-split/install-index/backfill', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '50');
+      return c.json(await directorySplit(c.env).requestInstallProjections({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
+    });
+
+    // K-68 step 3f, part B: one page of the comparison of an app's install index with the directory's copy
+    // of its scope rows (missing, extra, differing, with the index's time for each tenant named). Reads
+    // only. Staff only: it names tenants and scopes.
+    app.get('/api/directory-split/install-index/:vertical/compare', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '200');
+      return c.json(
+        await directorySplit(c.env).compareInstallIndex(c.req.param('vertical'), { ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 200 }),
+      );
+    });
+
+    // K-68 step 3f, part B: ask one tenant's object to send every app it knows of again, and each app named
+    // in `apps` (comma-separated: one the comparison shows the index still holding for it). For a rewind or
+    // a restore whose own ask was not taken. Writes only the object's due time. Staff only.
+    app.post('/api/directory-split/install-index/reproject/:tenantId', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const apps = (c.req.query('apps') ?? '').split(',').map((a) => a.trim()).filter((a) => a.length > 0).slice(0, 100);
+      const result = await directorySplit(c.env).reprojectTenantInstalls(c.req.param('tenantId'), apps);
+      if (typeof result === 'object' && result !== null && 'refused' in result) return refuse('conflict', String(result.refused));
+      return c.json(result);
+    });
+
     // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last
     // compared, what differs and how, and whether its routes built from its object agree). Staff only,
     // like the backfill's: it lists tenant ids and the keys that differ.
@@ -8201,7 +8295,7 @@ export default {
         githubCheckRuns: async (input) => {
           const cfg = githubConfig(env);
           if (!cfg) throw new ControlPlaneError(503, 'GitHub check runs are not configured');
-          return writeGithubCheckRuns(cfg, input);
+          return writeGithubCheckRuns(cfg, input, env.PLATFORM_CONNECT_URL);
         },
         githubChanges: async ({ owner, repo, installationId }) => {
           const cfg = githubConfig(env);
@@ -8239,11 +8333,12 @@ export default {
         ...(env.BILLING_GATE === 'on' ? { billingGate: 'on' as const, billingGateCache: BILLING_GATE_CACHE } : {}),
         ...(env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingCard: { app: env.BILLING_APP, doors: stripeBillingCardDoors(env) } } : {}),
         ...(env.BILLING_OVERAGE === 'on' && env.BILLING_CARD === 'on' && env.BILLING_APP ? { billingOverage: {} } : {}),
-        // D-88 (#3186): the serving ceiling, off unless switched on; its notices go to the dashboard's
-        // BillingNotices when bound.
-        ...(({ billingServingCeiling, billingServingCeilingUsd, servingNotify }) => ({
+        // D-88 (#3186): the serving ceiling and the pause at the allowance, each off unless switched on;
+        // their notices go to the dashboard's BillingNotices when bound.
+        ...(({ billingServingCeiling, billingServingCeilingUsd, billingAllowancePause, servingNotify }) => ({
           ...(billingServingCeiling ? { billingServingCeiling } : {}),
           ...(billingServingCeilingUsd ? { billingServingCeilingUsd } : {}),
+          ...(billingAllowancePause ? { billingAllowancePause } : {}),
           ...(servingNotify ? { servingNotify } : {}),
         }))(servingCeilingOptionsFor(env)),
         ...(env.VERSION_RETIREMENT === 'on' ? { versionRetirement: 'on' as const } : {}),

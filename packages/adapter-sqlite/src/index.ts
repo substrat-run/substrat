@@ -571,6 +571,8 @@ import {
   listMeterDayRows,
   listMeterDayTakeRows,
   pruneMeterDayRows,
+  recordWokenMeterDayRows,
+  compareMeterDayRows,
   recordMeterDayRows,
   type MeterDayFilter,
   type MeterDayTakeFilter,
@@ -15053,17 +15055,20 @@ export class SqliteScopeHost implements ScopeHost {
         if (slugOwner) {
           throw substratError('conflict', `tenant slug '${parsed.slug}' is already taken (slugs are unique)`);
         }
-        // D-88: a tenant provisioned under a held team is held with it: it takes its payer's hold.
+        // D-88: a tenant provisioned under a held or paused team is held or paused with it: it takes
+        // its payer's hold and pause.
         this.directoryWriteAndAudit(() => this.directory
           .prepare(
-            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until)
-             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
+            `INSERT INTO tenants (tenant_id, slug, name, status, created_at, provisioned_by_tenant, serving_held_until, background_paused_until)
+             VALUES (?, ?, ?, 'active', ?, ?, (SELECT serving_held_until FROM tenants WHERE tenant_id = ${payerSql('?')}),
+                     (SELECT background_paused_until FROM tenants WHERE tenant_id = ${payerSql('?')}))`,
           )
           .run(
             parsed.id,
             parsed.slug,
             parsed.name,
             new Date().toISOString(),
+            parsed.provisionedByTenant ?? null,
             parsed.provisionedByTenant ?? null,
             parsed.provisionedByTenant ?? null,
           ).changes > 0,
@@ -15148,9 +15153,10 @@ export class SqliteScopeHost implements ScopeHost {
           .prepare('UPDATE tenants SET serving_checked_at = ? WHERE tenant_id = ? AND (serving_checked_at IS NULL OR serving_checked_at <= ?)')
           .run(at, payer, notBefore).changes > 0;
         if (!claimed) return null;
-        const row = this.directory.prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil FROM tenants WHERE tenant_id = ?')
-          .get(payer) as { notice: string | null; heldUntil: string | null };
-        return { payer, notice: row.notice, heldUntil: row.heldUntil };
+        const row = this.directory
+          .prepare('SELECT serving_notice AS notice, serving_held_until AS heldUntil, background_paused_until AS pausedUntil FROM tenants WHERE tenant_id = ?')
+          .get(payer) as { notice: string | null; heldUntil: string | null; pausedUntil: string | null };
+        return { payer, notice: row.notice, heldUntil: row.heldUntil, pausedUntil: row.pausedUntil };
       },
       servingPayersDue: async (_actor: PlatformActorId, tenantIds: readonly TenantId[], notBefore: string) =>
         // D-88's serving ceiling: SQLite sorts a NULL, a payer never checked, before any date.
@@ -15162,6 +15168,24 @@ export class SqliteScopeHost implements ScopeHost {
         ).all(JSON.stringify(tenantIds), notBefore) as { tenant_id: TenantId }[]).map((r) => r.tenant_id),
       recordServingNotice: async (_actor: PlatformActorId, payer: TenantId, notice: string) =>
         this.directory.prepare('UPDATE tenants SET serving_notice = ? WHERE tenant_id = ? AND serving_notice IS NOT ?').run(notice, payer, notice).changes > 0,
+      setBackgroundPause: async (actor: PlatformActorId, tenantId: TenantId, until: string | null) => {
+        // D-88's hard cap at the allowance: written as the serving hold is, onto every tenant the payer
+        // of `tenantId` pays for, in one statement. A write that changes nothing is not audited.
+        if (!readTenant(tenantId)) throw substratError('not_found', `unknown tenant: ${tenantId}`);
+        const payer = (this.directory.prepare(`SELECT ${payerSql('?')} AS payer`).get(tenantId) as { payer: TenantId }).payer;
+        const covered = `${payerSql('tenants.tenant_id')} = ?`;
+        const tenants = (this.directory.prepare(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`).all(payer) as { tenant_id: TenantId }[])
+          .map((r) => r.tenant_id);
+        const before = (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(payer) as { until: string | null }).until;
+        this.directoryWriteAndAudit(
+          () => this.directory.prepare(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`)
+            .run(until, payer, until).changes > 0,
+          () => this.recordAdmin(actor, 'setBackgroundPause', { tenantId: payer }, { until: before }, { until, tenants: tenants.length }),
+        );
+        return { payer, tenants };
+      },
+      backgroundPauseOf: async (_actor: PlatformActorId, tenantId: TenantId) =>
+        (this.directory.prepare('SELECT background_paused_until AS until FROM tenants WHERE tenant_id = ?').get(tenantId) as { until: string | null } | undefined)?.until ?? null,
       listTenants: async (actor, filter): Promise<Tenant[]> => {
         const where: string[] = [];
         const params: (string | number)[] = [];
@@ -17219,6 +17243,14 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
         return { existed };
       },
+      // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      openAdminArchive: async (actor, items) => {
+        const opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+          .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+        this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+          opened.filter((o) => o !== null).length);
+        return opened;
+      },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;
         this.directoryWriteAndAudit(() => {
@@ -17233,9 +17265,10 @@ export class SqliteScopeHost implements ScopeHost {
           { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
-      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
-        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
-        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
+      directoryLakeCensus: async (actor, dataset, before, after, limit, options) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit, options);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null },
+          { dataset, until: before, after, limit, ...(options?.whole ? { whole: true } : {}) }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {
@@ -17254,10 +17287,10 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'backfillAdminArchive', { tenantId: null }, null, { ...page }));
         return result.state;
       },
-      pruneDirectoryLakeWindow: async (actor, dataset, before, limit) => {
+      pruneDirectoryLakeWindow: async (actor, dataset, before, limit, options) => {
         let result!: ReturnType<typeof pruneDirectoryLakeWindow>;
         this.directoryWriteAndAudit(() => {
-          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit);
+          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit, options);
           return result.pruned > 0;
         }, () => this.recordAdmin(actor, 'pruneDirectoryLake', { tenantId: null }, null, { dataset, pruned: result.pruned, before }));
         return result;
@@ -17813,6 +17846,14 @@ export class SqliteScopeHost implements ScopeHost {
         this.directory.transaction(() =>
           pruneMeterDayRows(redactionSqlOf(this.directory), Date.now(), limit, retentionMonths),
         )(),
+      // K-69 dual run (owner decision 2026-12-21): one tenant's reading on its first wake of a day.
+      recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) =>
+        this.directory.transaction(() => recordWokenMeterDayRows(redactionSqlOf(this.directory), input))(),
+      compareMeterDays: async (actor, window: { since: string; until: string }) => {
+        const reading = compareMeterDayRows(redactionSqlOf(this.directory), window);
+        this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);
+        return reading;
+      },
       // #3313: the report reads and writes in one transaction, so its findings are one instant's.
       recordStaleScopes: async (_actor, input: StaleScopeTakeInput) =>
         this.directory.transaction(() => recordStaleScopeRows(redactionSqlOf(this.directory), input))(),
@@ -18240,6 +18281,8 @@ export class SqliteScopeHost implements ScopeHost {
     this.ensureColumn(this.directory, 'tenants', 'serving_held_until', 'serving_held_until TEXT');
     this.ensureColumn(this.directory, 'tenants', 'serving_checked_at', 'serving_checked_at TEXT');
     this.ensureColumn(this.directory, 'tenants', 'serving_notice', 'serving_notice TEXT');
+    // D-88's hard cap at the allowance: when the tenant's payer's background pause lapses (NULL = running).
+    this.ensureColumn(this.directory, 'tenants', 'background_paused_until', 'background_paused_until TEXT');
     // §4.7 custom-hostname issuance: CF's hostname id + the DNS records to publish (JSON).
     this.ensureColumn(this.directory, 'hostnames', 'custom_hostname_id', 'custom_hostname_id TEXT');
     this.ensureColumn(this.directory, 'hostnames', 'validation_records', 'validation_records TEXT');

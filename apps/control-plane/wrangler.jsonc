@@ -63,10 +63,18 @@
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
-		// CONNECTION_TYPED_HOSTS (`on`) is what sends one, and is set nowhere: see src/typed-hosts.ts.
+		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
+		// 2026-12-21; the `test` env below sets it nowhere, and a probe there switches it on for that probe alone.
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
+		"CONNECTION_TYPED_HOSTS": "on",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
+		// D-91 (#3476): CREDENTIAL_RESOLVER is deliberately NOT stated here: production's is a secret,
+		// `on` since 2026-12-21 by the owner's decision, so a var of the same name would make the deploy refuse
+		// it. The egress worker asks this worker for the value of a credential an app's request names, and adds
+		// it at the exit, so the app's code never holds it; CREDENTIAL_INJECTION in apps/vertical-egress is the
+		// other side, also a secret in production. Only a connector field that declares `injectAs` uses either.
+		// Off again: `wrangler secret put CREDENTIAL_RESOLVER` with `off` (anything but `on`). TEST states it.
 		"SCRIVE_BASE_URL": "https://scrive.com",
 		// Inbound mail (#2611): Email Routing is enabled on this subdomain ONLY — the apex
 		// keeps its own MX. A subdomain takes no catch-all rule (Cloudflare allows one on the
@@ -149,10 +157,26 @@
 		//   the pass box, so a container pass's public reads count against the (tenant, app) budget.
 		//   Unset is off: a pass-box script is uploaded without the binding and reads unbudgeted.
 		// TEST states both below.
+		// D-91 (broker RFC §8.1, owner decision 2026-12-08): EGRESS_GATE_SERVICE, the egress worker's
+		// service, whose `EgressGate` entrypoint the uploader binds into every pushed script as
+		// `SUBSTRAT_EGRESS_GATE`, with the app, the version and its declared hosts as props. Naming it also
+		// writes `SUBSTRAT_OUTBOUND_HOSTS` on every upload and in-place serve. Not stated here either, so
+		// production's is a secret and its rollback a `secret delete`; unset, no script gets the binding.
+		// The egress worker must export the entrypoint before an upload binds to it, and CI deploys this
+		// worker before that one, so the setting is named only after a deploy that already carries it.
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
 		"DEV_MODEL_ACCESS": "on",
+		// D-81 (#3640, owner decision 2026-12-21): a request that would carry one of these connectors' credentials to a
+		// host its connector does not declare is refused before it is sent. A week of production logs showed no
+		// `credential-binding` line over about 16k calls. Bolagsverket stays out, as in TEST: enforcing it stops the hop
+		// comparison. Off again: remove the line, and the guard observes and logs.
+		"CREDENTIAL_BINDING_ENFORCE": "scrive,fortnox,planima,microsoft365,woocommerce,shopify,stripe,ics",
+		// D-81 (#3633, owner decision 2026-12-21): a version pushed before a push refused a connector secret that names
+		// no host is refused when it is served again. The apps that lacked a binding are re-pushed, deleted or not live.
+		// Off again: remove the line.
+		"UNBOUND_CREDENTIAL_SERVE": "refuse",
 		// The console's assistant (src/assistant.ts): a question from staff, answered by a Workers AI model
 		// that reads this API as the person asking. "on" sends the records a question reads to the model
 		// (apps/docs/privacy.md lists them), so turning it on here moves that page's words in the same change.
@@ -189,6 +213,12 @@
 		// /tenants/:tenantId/billing/serving-hold/clear) or the month turns. Checked when a team's usage
 		// is written, at most once per 15 minutes per team. The same grant rule as BILLING_GATE applies
 		// before setting it: a platform-owned team without the entitlement would stop serving.
+		// Off until set (D-88, 2026-12-21): BILLING_ALLOWANCE_PAUSE=on pauses the background work of every
+		// tenant a payer with no `payment-method` entitlement pays for once the payer's month reaches its free
+		// allowance (5 USD): connector sweeps, this plane's scheduled runs and inbound mail delivery wait,
+		// skipped and left due, until a card is added, staff clear it (the serving-hold clear above lifts
+		// both) or the month turns. Apps keep serving and nothing is deleted. Checked by the serving
+		// ceiling's check, which runs while either switch is on. The same grant rule as BILLING_GATE applies.
 		// Opt-in, off until set (#1416): the scheduled pass mails ONE digest of the failures
 		// recorded since the previous pass (the ops-failure ledger + the pass's own errors)
 		// to these comma-separated staff addresses, through the EMAIL binding below. Unset ⇒
@@ -254,7 +284,10 @@
 			{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" },
 			// #4374, step B: one for the deployment, how many mails went out as the platform in each of the
 			// last 24 hours. Bound and EMPTY unless PLATFORM_MAIL_DAILY_QUOTA is set.
-			{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" }
+			{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" },
+			// K-68 step 3f, part B (owner decision 2026-12-21): one install index per app, which the tenant objects
+			// feed from their alarms when DIRECTORY_INSTALL_INDEX is on. Bound and EMPTY otherwise.
+			{ "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" }
 		]
 	},
 	"migrations": [
@@ -320,6 +353,11 @@
 			// #4374, step B: the mail count. Removing it later needs a `deleted_classes` migration.
 			"tag": "v13",
 			"new_sqlite_classes": ["MailQuotaDO"]
+		},
+		{
+			// K-68 step 3f, part B: the apps' install indexes. Removing it later needs a `deleted_classes` migration.
+			"tag": "v14",
+			"new_sqlite_classes": ["AppInstallIndexDO"]
 		}
 	],
 	// Pushed verticals are reached through the WfP dispatch namespace, not static
@@ -360,7 +398,8 @@
 		{ "binding": "CONNECTOR_CALLS", "service": "substrat-router", "entrypoint": "ConnectorCalls" },
 		{ "binding": "PEER_CALLS", "service": "substrat-router", "entrypoint": "PeerCalls" },
 		// D-88 (#3186): the dashboard mails a team's owners its serving warning or stop from its own
-		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING=on;
+		// roster, so no owner address enters this plane. Used only while BILLING_SERVING_CEILING or
+		// BILLING_ALLOWANCE_PAUSE is on (a pause notice too);
 		// a call that fails (the dashboard deployed without the entrypoint yet) is logged, never retried.
 		{ "binding": "BILLING_NOTICES", "service": "substrat-dashboard", "entrypoint": "BillingNotices" }
 	],
@@ -514,6 +553,10 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #3530 step 5, D-90, TEST only: a named environment's queued peer call (`peer-invoke`) is placed
+				// through the router at the pair of that environment, so the proof on examples/environment-edge
+				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
+				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
 				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
 				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
 				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
@@ -522,6 +565,18 @@
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs
 				"RECONCILE_OWNER": "tenant", // differs
+				// K-69 (#3540), TEST only (owner decision 2026-12-21): a custom domain's issuance steps, the platform-hostname
+				// heal and the orphan-attachment visits run from the tenants' alarms; the pass only hands them over.
+				// Production leaves all three unset (off) until 48 hours here show no missed or doubled work.
+				"HOSTNAME_OWNER": "tenant", // differs
+				"HOSTNAME_HEAL_OWNER": "tenant", // differs
+				"ORPHAN_ATTACHMENT_OWNER": "tenant", // differs
+				// #2314: the visits those alarms make are dry runs here (nothing is deleted); 'delete' needs a dry run first per scope.
+				"ORPHAN_ATTACHMENT_SWEEP": "dry-run", // differs
+				// K-69 (owner decision 2026-12-21): each tenant's due-work object reads its meter on its first alarm of a
+				// UTC day, beside the pass's snapshot, which keeps running; GET /meters/days/compare reads the two. Production
+				// leaves it unset (off) until the owner says yes.
+				"METER_ON_WAKE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -554,6 +609,10 @@
 				// D-86: see the prod entry. TEST's own egress worker (`--env test` suffixes the name), so a
 				// TEST pass box counts its reads against TEST's budget objects, never prod's.
 				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
+				// D-91: see the prod entry. TEST's own egress worker, so a TEST script's gate is TEST's fence. Each
+				// push and in-place serve from here on binds it; a script uploaded before keeps none until then.
+				// Off again: remove the line; a script keeps its binding until its next upload.
+				"EGRESS_GATE_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// See the prod entry. On for TEST, off in production until the owner turns it on.
@@ -573,6 +632,13 @@
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.
 				"DIRECTORY_TENANT_SUMMARY": "on", // differs
+				// K-68 step 3f, part B, TEST only (owner decision 2026-12-21): each tenant's object projects its installs into
+				// each app's install index, at most every four minutes and only after a write. The fleet's lists still read the
+				// directory's copy: DIRECTORY_INSTALL_INDEX_READS turns that over once the backfill
+				// (POST /api/directory-split/install-index/backfill) has run and the comparison
+				// (GET /api/directory-split/install-index/:vertical/compare) finds each app's index level. Production leaves
+				// both unset until TEST has proven them. Off again: remove the line.
+				"DIRECTORY_INSTALL_INDEX": "on", // differs
 				// D-88 (#3186), TEST only: the whole of platform billing, on Stripe test mode. A team's month against
 				// its free allowance, its card through the billing app installed on TEST, the refusal past the
 				// allowance (with the dashboard's BILLING_TEAM_LIMIT), the serving ceiling and the staff-run charge.
@@ -585,6 +651,10 @@
 				"BILLING_GATE": "on", // differs
 				"BILLING_SERVING_CEILING": "on", // differs
 				"BILLING_SERVING_CEILING_USD": "6", // differs
+				// D-88 (2026-12-21), TEST only: the hard cap at the free allowance, pausing a test team's background
+				// work at 5 USD. Production leaves it unset until TEST has proven it. Off again: remove the line, and
+				// clear each paused team (the same serving-hold clear route lifts the pause).
+				"BILLING_ALLOWANCE_PAUSE": "on", // differs
 				"BILLING_OVERAGE": "on", // differs
 				// D-94, TEST only: the studio's hostname, which lets a person build in the studio for one scope with
 				// their sign-in at its issuer. Set together with the builder's STUDIO_TENANT_SIGN_IN. Production leaves
@@ -610,10 +680,7 @@
 				// platform connector's (who refused, and with which status) instead of always being retried. Production
 				// leaves it unset until TEST has proven it. Off again: remove the line.
 				"VERTICAL_CONNECTOR_FAILURE_FACTS": "1", // differs
-				// D-91 (#3476), TEST only: the egress worker asks this worker for the value of a credential an app's
-				// request names, and adds it at the exit, so the app's code never holds it. Both sides are switched:
-				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
-				// it uses either. Production leaves it unset. Off again: remove the line.
+				// D-91 (#3476): see the prod entry; production's is a secret.
 				"CREDENTIAL_RESOLVER": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop
@@ -647,7 +714,8 @@
 					{ "name": "TENANT_DUE_WORK", "class_name": "TenantDueWorkDO" },
 					{ "name": "TENANT_DUE_INDEX", "class_name": "TenantDueIndexDO" },
 					{ "name": "RECONCILE_WARMUP", "class_name": "ReconcileWarmupDO" },
-					{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" }
+					{ "name": "MAIL_QUOTA", "class_name": "MailQuotaDO" },
+					{ "name": "APP_INSTALL_INDEX", "class_name": "AppInstallIndexDO" }
 				]
 			},
 			"migrations": [
@@ -663,7 +731,8 @@
 				{ "tag": "v10", "new_sqlite_classes": ["TenantDueWorkDO"] },
 				{ "tag": "v11", "new_sqlite_classes": ["TenantDueIndexDO"] },
 				{ "tag": "v12", "new_sqlite_classes": ["ReconcileWarmupDO"] },
-				{ "tag": "v13", "new_sqlite_classes": ["MailQuotaDO"] }
+				{ "tag": "v13", "new_sqlite_classes": ["MailQuotaDO"] },
+				{ "tag": "v14", "new_sqlite_classes": ["AppInstallIndexDO"] }
 			],
 			// Own dispatch namespace — a test control plane must never push verticals
 			// into prod's `substrat-verticals`. Create: wrangler dispatch-namespace create substrat-verticals-test

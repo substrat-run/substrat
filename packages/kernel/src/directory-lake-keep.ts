@@ -112,6 +112,8 @@ export const ADMIN_LOG_LAKE_KEEP: { readonly [A in AdminAction]: AdminLakeKeep }
   setTenantName: NONE,
   // D-88: the hold's lapse instant and how many tenants it covers; the payer is the row's subject.
   setServingHold: both(['until'], ['until', 'tenants']),
+  // D-88: the pause's lapse instant and how many tenants it covers; the payer is the row's subject.
+  setBackgroundPause: both(['until'], ['until', 'tenants']),
   reapTenant: STATUS,
   // Scopes: never the scope's name or slug.
   provisionScope: after('kind', 'vertical', 'storageShape', 'jurisdiction', 'forkedFrom', 'forkedAt', 'expiresAt'),
@@ -308,6 +310,7 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   bindingImpact: FILTER,
   brokerDeadLetters: FILTER,
   brokerQueue: FILTER,
+  compareMeterDays: FILTER,
   contractBindingTargets: FILTER,
   fleetEntitlements: FILTER,
   contractBindingsTo: FILTER,
@@ -395,6 +398,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
   // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
+  // K-70: counts only (owners, rows opened); the lake keeps the receipt's method, actor and count.
+  openAdminArchive: FILTER,
   openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,

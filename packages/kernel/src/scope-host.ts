@@ -276,7 +276,14 @@ import type { FindingPruneReport } from './findings.js';
 import type { ScopeStorageAttempt, ScopeStorageFilter, ScopeStorageReadingInput } from './storage-gauge.js';
 import type { RequestDayFilter, RequestDayReadInput, RequestRollupDayFilter, TenantRequestMeterRow, RequestMeterDayRow } from './request-rollup.js';
 import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayReadInput, CostDayTotals, CostDayTotalsFilter, CostRollupDayFilter, ScopeObjectReadInput, ScopeObjectTarget } from './cost-rollup.js';
-import type { MeterDayFilter, MeterDayTakeFilter, MeterDayTakeInput, MeterDayTakeResult } from './meter-days.js';
+import type {
+  MeterDayComparisonReading,
+  MeterDayFilter,
+  MeterDayTakeFilter,
+  MeterDayTakeInput,
+  MeterDayTakeResult,
+  WokenMeterDayResult,
+} from './meter-days.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
 import type { EnvironmentSettingWrite } from './app-environments.js';
@@ -297,6 +304,7 @@ import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
+  DirectoryLakeCensusReadOptions,
   DirectoryLakeArchiveState,
   DirectoryLakeArchivePage,
   DirectoryLakeBackfillReadOptions,
@@ -308,7 +316,7 @@ import type {
   DirectoryLakeRow,
   DirectoryOutboxReadOptions,
 } from './directory-lake.js';
-import type { AdminArchiveSealItem } from './directory-lake-archive.js';
+import type { AdminArchiveOpenItem, AdminArchiveSealItem } from './directory-lake-archive.js';
 // Type-only, and the cycle it completes is therefore not one at runtime: `job-run.ts`
 // imports only types from here.
 import type {
@@ -2193,6 +2201,8 @@ export interface ServingCheckClaim {
   notice: string | null;
   /** The payer's serving hold (`setServingHold`), or null. */
   heldUntil: string | null;
+  /** The payer's background pause (`setBackgroundPause`), or null. Absent from a host without the pause. */
+  pausedUntil?: string | null;
 }
 
 /** What `HostAdmin.seatScopeRoleUnlessRemoved` did: seated, or refused at the removal record it read. */
@@ -4002,6 +4012,19 @@ export interface HostAdmin {
    */
   recordServingNotice?(actor: PlatformActorId, payer: TenantId, notice: string): Promise<boolean>;
   /**
+   * D-88's hard cap at the free allowance (2026-12-21): pause a team's background work until
+   * `until`, or lift the pause (`until` null). Written as `setServingHold` writes the hold: onto every
+   * tenant the PAYER of `tenantId` pays for, in one statement, so each reader reads only its own
+   * tenant's row (K-68); a tenant provisioned later copies its provisioner's pause. A paused tenant's
+   * connector sweeps, scheduled runs and inbound mail delivery wait (each reader skips the work and
+   * leaves it due); its apps keep serving and nothing is deleted. Audited as one admin row naming the
+   * payer, with the pause before and after. Optional: a host without it pauses nobody. Unknown
+   * tenant: `not_found`.
+   */
+  setBackgroundPause?(actor: PlatformActorId, tenantId: TenantId, until: string | null): Promise<{ payer: TenantId; tenants: TenantId[] }>;
+  /** The background pause on a tenant's own row (`setBackgroundPause`): when it lapses, or null for none. Unknown tenant: null. */
+  backgroundPauseOf?(actor: PlatformActorId, tenantId: TenantId): Promise<string | null>;
+  /**
    * deleting → reaped. The terminal tenant reap (control-plane.md §4.8), the
    * tenant-level analogue of `reapScope`: clear the tenant's PII/config directory
    * rows (identities + identity pools, membership tuples, roles, entitlements,
@@ -5692,6 +5715,17 @@ export interface HostAdmin {
    */
   pruneMeterDays?(actor: PlatformActorId, limit: number, retentionMonths: number | null): Promise<number>;
   /**
+   * K-69's meter reading (owner decision 2026-12-21): one tenant's reading of the UTC day of `at`, taken
+   * on its due-work object's first wake of that day, beside the pass's snapshot of the fleet. The first
+   * wake of a day stands. Not audited, like `recordMeterDay`. Optional, as the snapshot methods are.
+   */
+  recordWokenMeterDay?(actor: PlatformActorId, input: { tenantId: TenantId; at: string }): Promise<WokenMeterDayResult>;
+  /**
+   * The dual run of the two readings over a window of UTC days (`compareMeterDayRows`): the sums the
+   * owner compares before the pass's snapshot is removed. Access-logged (K-24).
+   */
+  compareMeterDays?(actor: PlatformActorId, window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
+  /**
    * The daily stale-scopes report (#3313): record one attempt at the report of the UTC day of
    * `input.at`. Without an error it takes the report, in one directory transaction, unless the day
    * already has one: the findings `staleScopeFindingsAt` makes, each kept with when it was first and
@@ -6038,6 +6072,14 @@ export interface HostAdmin {
   shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 
   /**
+   * K-70: open sealed whole admin rows read back from the lake, each with its owner's archive key, so a
+   * census or the prune can compare them with the directory's own rows (`verifyAdminArchive`).
+   * Positional; `null` for a cell no key here opens (the owner's key shredded, or never this
+   * directory's). Never mints a key. Records one access row (K-24): it reads admin records in the clear.
+   */
+  openAdminArchive?(actor: PlatformActorId, items: readonly AdminArchiveOpenItem[]): Promise<(string | null)[]>;
+
+  /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one
    * `drainDirectoryOutbox` admin row with `ref` in the same transaction when anything was deleted.
    * `keep`: the rows among them the sink refused, which stay queued.
@@ -6063,7 +6105,15 @@ export interface HostAdmin {
    * (`readDirectoryLakeCensus`). Read-only: writes nothing but its access row. The caller checks
    * each key against the lake.
    */
-  directoryLakeCensus?(actor: PlatformActorId, dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
+  directoryLakeCensus?(
+    actor: PlatformActorId,
+    dataset: DirectoryLakeDataset,
+    before: string,
+    after: number,
+    limit: number,
+    /** K-70: `{ whole: true }` hands each admin row back whole, with its tenant and rowid, for `verifyAdminArchive`. */
+    options?: DirectoryLakeCensusReadOptions,
+  ): Promise<DirectoryLakeCensusPage>;
 
   /**
    * Record that a real backfill shipped one page of a CAPTURING data set (`after` → `next`),
@@ -6091,12 +6141,16 @@ export interface HostAdmin {
    * K-70's window: delete up to `limit` of a data set's rows older than `before`, only once the lake
    * provably holds them (`pruneDirectoryLakeWindow`). One `pruneDirectoryLake` admin row, in the same
    * transaction, when anything was deleted. Called by the pass only for data sets its switch lists.
+   * The admin log deletes only the rows `options.verified` names, and nothing without it
+   * (`not-verified`): rowids whose sealed archive the caller has just opened and matched. `cursor`:
+   * where the next pass's verified walk resumes, written in the same transaction.
    */
   pruneDirectoryLakeWindow?(
     actor: PlatformActorId,
     dataset: DirectoryLakeDataset,
     before: string,
     limit: number,
+    options?: { verified?: readonly number[]; cursor?: number },
   ): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
 }
 

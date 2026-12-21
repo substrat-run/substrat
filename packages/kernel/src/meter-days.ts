@@ -11,8 +11,8 @@ import {
   type TenantStatus,
 } from '@substrat-run/contracts';
 import type { RedactionSql } from './subject-redaction.js';
-import { assertRowLimit } from './retention.js';
-import { pruneBillingDays, pushDayWindow } from './billing-retention.js';
+import { assertRowLimit, boundedRetentionDelete } from './retention.js';
+import { billingRollupHorizon, pruneBillingDays, pushDayWindow } from './billing-retention.js';
 import {
   countScope,
   emptyScopeCounts,
@@ -43,6 +43,12 @@ import {
  * it belongs to (`failing_since`, `failing_count`), handed on from the attempt before it.
  *
  * The nested lists are JSON, parsed by `meterDay` on the way in and on the way out.
+ *
+ * `_substrat_meter_days_woken` is the same reading taken the K-69 way (owner decision 2026-12-21): by
+ * the tenant's own due-work object on its first wake of a UTC day (`recordWokenMeterDayRows`), one
+ * tenant at a time, while the pass still takes the fleet's. The two run side by side for a billing
+ * period and are compared (`compareMeterDayRows`) before the pass's is removed. Same columns, so the
+ * comparison is row for row; it is not shipped to the lake and is dropped with the pass's path.
  */
 export const METER_DAYS_DDL = `
   CREATE TABLE IF NOT EXISTS _substrat_meter_days (
@@ -65,6 +71,17 @@ export const METER_DAYS_DDL = `
     error TEXT,
     failing_since TEXT,
     failing_count INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS _substrat_meter_days_woken (
+    day TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    read_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    billable INTEGER NOT NULL,
+    scopes TEXT NOT NULL,
+    verticals TEXT NOT NULL,
+    entitlements TEXT NOT NULL,
+    PRIMARY KEY (day, tenant_id)
   );
 `;
 
@@ -348,5 +365,198 @@ export function listMeterDayTakeRows(sql: RedactionSql, filter: MeterDayTakeFilt
  * marked taken. Returns how many snapshot rows went.
  */
 export function pruneMeterDayRows(sql: RedactionSql, nowMs: number, limit: number, months: number | null): number {
-  return pruneBillingDays(sql, { rows: '_substrat_meter_days', records: '_substrat_meter_day_takes' }, nowMs, limit, months);
+  const pruned = pruneBillingDays(sql, { rows: '_substrat_meter_days', records: '_substrat_meter_day_takes' }, nowMs, limit, months);
+  // The woken copy (K-69 dual run) ages out on the same horizon, in the same batch size. It has no
+  // record table, and the pass's records are the pass's to prune, so only its rows go.
+  const horizon = billingRollupHorizon(nowMs, months);
+  if (horizon !== null) sql(boundedRetentionDelete('_substrat_meter_days_woken', 'day'), [horizon, assertRowLimit('limit', limit)]);
+  return pruned;
+}
+
+/** What one first-wake reading did: the UTC day, and whether this call wrote the tenant's row of it. */
+export interface WokenMeterDayResult {
+  day: string;
+  /** False when the day already had the tenant's row, or the tenant is reaped or unknown. */
+  recorded: boolean;
+}
+
+/**
+ * One tenant's reading of the UTC day of `at`, taken on its due-work object's first wake of that day
+ * (K-69, owner decision 2026-12-21), in the caller's transaction. It reads the same three projections
+ * the pass's snapshot does, narrowed to the tenant, and folds them with the same rule
+ * (`meterDayRowsAt`), so a tenant both took on the same instant would read the same. The first wake of
+ * the day stands: a later one writes nothing. A reaped or unknown tenant has no row, as in the pass's.
+ */
+export function recordWokenMeterDayRows(sql: RedactionSql, input: { tenantId: TenantId; at: string }): WokenMeterDayResult {
+  const readAt = new Date(input.at).toISOString() as Instant;
+  const day = readAt.slice(0, 10);
+  if ((sql('SELECT 1 AS x FROM _substrat_meter_days_woken WHERE day = ? AND tenant_id = ?', [day, input.tenantId]) as unknown[]).length) {
+    return { day, recorded: false };
+  }
+  const t = [input.tenantId];
+  const tenants = (sql('SELECT tenant_id, slug, status FROM tenants WHERE tenant_id = ?', t) as {
+    tenant_id: string;
+    slug: string;
+    status: string;
+  }[]).map((r) => ({ tenantId: r.tenant_id as TenantId, slug: r.slug, status: r.status as TenantStatus }));
+  const scopes = (sql('SELECT tenant_id, status, archived_from_status, vertical FROM scopes WHERE tenant_id = ?', t) as {
+    tenant_id: string;
+    status: string;
+    archived_from_status: string | null;
+    vertical: string | null;
+  }[]).map((r) => ({
+    tenantId: r.tenant_id as TenantId,
+    status: r.status as ScopeStatus,
+    archivedFromStatus: r.archived_from_status as ScopeStatus | null,
+    vertical: r.vertical,
+  }));
+  const entitlements = (sql('SELECT tenant_id, entitlement_key, plan, expires_at FROM _substrat_entitlements WHERE tenant_id = ?', t) as {
+    tenant_id: string;
+    entitlement_key: string;
+    plan: string | null;
+    expires_at: string | null;
+  }[]).map((r) => ({ tenantId: r.tenant_id as TenantId, entitlementKey: r.entitlement_key, plan: r.plan, expiresAt: r.expires_at }));
+  const [row] = meterDayRowsAt(readAt, { tenants, scopes, entitlements });
+  if (!row) return { day, recorded: false };
+  sql(
+    `INSERT INTO _substrat_meter_days_woken (day, tenant_id, read_at, status, billable, scopes, verticals, entitlements)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.day,
+      row.tenantId,
+      row.readAt,
+      row.status,
+      row.billable ? 1 : 0,
+      JSON.stringify(row.scopes),
+      JSON.stringify(row.verticals),
+      JSON.stringify(row.entitlements),
+    ],
+  );
+  return { day, recorded: true };
+}
+
+/** One side's sums over a day (or the window): what a bill would be read from. */
+export interface MeterDaySums {
+  /** Tenant rows. */
+  tenants: number;
+  /** Rows whose tenant was billable. */
+  billable: number;
+  /** Effective-active scopes, the billable count. */
+  activeScopes: number;
+  /** Every scope row counted. */
+  totalScopes: number;
+  /** Grants live at the reading. */
+  liveGrants: number;
+}
+
+/** One UTC day of the dual run: the pass's sums, the first wakes' sums, and how their tenants line up. */
+export interface MeterDayComparison {
+  day: string;
+  pass: MeterDaySums;
+  woken: MeterDaySums;
+  /** Tenants with a row on both sides. */
+  both: number;
+  /** Of those, the ones whose billable flag, scope counts or live grants differ. */
+  differing: number;
+  /** Tenants the pass read and no wake did: K-69 reads a day with no wake as no usage. */
+  passOnly: number;
+  /** Tenants a wake read and the pass did not (one created after the pass, say). */
+  wokenOnly: number;
+}
+
+/** The dual run over a window of UTC days: one entry per day either side holds, and the window's totals. */
+export interface MeterDayComparisonReading {
+  since: string;
+  until: string;
+  days: MeterDayComparison[];
+  totals: Omit<MeterDayComparison, 'day'>;
+}
+
+/** The longest window `compareMeterDayRows` reads: a billing period and the one before it. */
+export const METER_DAY_COMPARE_MAX_DAYS = 62;
+
+const emptySums = (): MeterDaySums => ({ tenants: 0, billable: 0, activeScopes: 0, totalScopes: 0, liveGrants: 0 });
+const addSums = (into: MeterDaySums, from: MeterDaySums): void => {
+  into.tenants += from.tenants;
+  into.billable += from.billable;
+  into.activeScopes += from.activeScopes;
+  into.totalScopes += from.totalScopes;
+  into.liveGrants += from.liveGrants;
+};
+
+/**
+ * Compare the pass's snapshot with the first wakes' over `since`..`until` (inclusive UTC days, at most
+ * {@link METER_DAY_COMPARE_MAX_DAYS}): the sums the owner reads before the pass's path is removed, and,
+ * per day, how many tenants each side read and how many read differently. Summed in SQL from the stored
+ * JSON, so the window is read without one row crossing into the caller. A tenant read on both sides at
+ * different instants of the day may differ for a real reason (a scope archived between them), so
+ * `differing` is a count to explain, not an error.
+ */
+export function compareMeterDayRows(sql: RedactionSql, window: { since: string; until: string }): MeterDayComparisonReading {
+  const { since, until } = window;
+  const span = (Date.parse(`${until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86_400_000;
+  if (!(span >= 0)) throw new Error(`since ${since} is after until ${until}, or not a UTC day`);
+  if (span + 1 > METER_DAY_COMPARE_MAX_DAYS) throw new Error(`a comparison reads at most ${METER_DAY_COMPARE_MAX_DAYS} days`);
+  const live = (table: string) => `(SELECT COUNT(*) FROM json_each(${table}.entitlements) g WHERE json_extract(g.value, '$.live') = 1)`;
+  const sumsOf = (table: string) =>
+    sql(
+      `SELECT day, COUNT(*) AS tenants, SUM(billable) AS billable,
+              SUM(json_extract(scopes, '$.active')) AS active_scopes, SUM(json_extract(scopes, '$.total')) AS total_scopes,
+              SUM(${live(table)}) AS live_grants
+         FROM ${table} WHERE day >= ? AND day <= ? GROUP BY day`,
+      [since, until],
+    ) as { day: string; tenants: number; billable: number; active_scopes: number; total_scopes: number; live_grants: number }[];
+  const lineUp = sql(
+    `SELECT day, SUM(side = 3) AS both_sides, SUM(side = 1) AS pass_only, SUM(side = 2) AS woken_only, SUM(differs) AS differing
+       FROM (
+         SELECT p.day AS day, 3 AS side,
+                (p.billable != w.billable OR p.scopes != w.scopes
+                 OR ${live('p')} != ${live('w')}) AS differs
+           FROM _substrat_meter_days p JOIN _substrat_meter_days_woken w ON w.day = p.day AND w.tenant_id = p.tenant_id
+          WHERE p.day >= ? AND p.day <= ?
+         UNION ALL
+         SELECT p.day, 1, 0 FROM _substrat_meter_days p
+          WHERE p.day >= ? AND p.day <= ?
+            AND NOT EXISTS (SELECT 1 FROM _substrat_meter_days_woken w WHERE w.day = p.day AND w.tenant_id = p.tenant_id)
+         UNION ALL
+         SELECT w.day, 2, 0 FROM _substrat_meter_days_woken w
+          WHERE w.day >= ? AND w.day <= ?
+            AND NOT EXISTS (SELECT 1 FROM _substrat_meter_days p WHERE p.day = w.day AND p.tenant_id = w.tenant_id)
+       ) GROUP BY day`,
+    [since, until, since, until, since, until],
+  ) as { day: string; both_sides: number; pass_only: number; woken_only: number; differing: number }[];
+
+  const byDay = new Map<string, MeterDayComparison>();
+  const entry = (day: string): MeterDayComparison => {
+    let e = byDay.get(day);
+    if (!e) byDay.set(day, (e = { day, pass: emptySums(), woken: emptySums(), both: 0, differing: 0, passOnly: 0, wokenOnly: 0 }));
+    return e;
+  };
+  const toSums = (r: { tenants: number; billable: number; active_scopes: number; total_scopes: number; live_grants: number }): MeterDaySums => ({
+    tenants: Number(r.tenants),
+    billable: Number(r.billable ?? 0),
+    activeScopes: Number(r.active_scopes ?? 0),
+    totalScopes: Number(r.total_scopes ?? 0),
+    liveGrants: Number(r.live_grants ?? 0),
+  });
+  for (const r of sumsOf('_substrat_meter_days')) entry(r.day).pass = toSums(r);
+  for (const r of sumsOf('_substrat_meter_days_woken')) entry(r.day).woken = toSums(r);
+  for (const r of lineUp) {
+    const e = entry(r.day);
+    e.both = Number(r.both_sides ?? 0);
+    e.passOnly = Number(r.pass_only ?? 0);
+    e.wokenOnly = Number(r.woken_only ?? 0);
+    e.differing = Number(r.differing ?? 0);
+  }
+  const days = [...byDay.values()].sort((a, b) => (a.day < b.day ? -1 : 1));
+  const totals: Omit<MeterDayComparison, 'day'> = { pass: emptySums(), woken: emptySums(), both: 0, differing: 0, passOnly: 0, wokenOnly: 0 };
+  for (const d of days) {
+    addSums(totals.pass, d.pass);
+    addSums(totals.woken, d.woken);
+    totals.both += d.both;
+    totals.differing += d.differing;
+    totals.passOnly += d.passOnly;
+    totals.wokenOnly += d.wokenOnly;
+  }
+  return { since, until, days, totals };
 }

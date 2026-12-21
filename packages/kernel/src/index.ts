@@ -121,6 +121,7 @@ export {
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
+export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
@@ -1981,6 +1982,13 @@ export {
   listMeterDayTakeRows,
   pruneMeterDayRows,
   recordMeterDayRows,
+  recordWokenMeterDayRows,
+  compareMeterDayRows,
+  METER_DAY_COMPARE_MAX_DAYS,
+  type WokenMeterDayResult,
+  type MeterDaySums,
+  type MeterDayComparison,
+  type MeterDayComparisonReading,
   type MeterDayFilter,
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
@@ -2125,6 +2133,8 @@ export {
   type DirectoryLakeBackfillPage,
   type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeCensusReadOptions,
+  type DirectoryLakeCensusRow,
   type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
@@ -2146,8 +2156,13 @@ export {
   adminArchiveOwnerOf,
   isAdminArchiveOwner,
   sealAdminArchive,
+  verifyAdminArchive,
+  type AdminArchiveCandidate,
   type AdminArchiveKeyRecords,
+  type AdminArchiveOpenItem,
   type AdminArchiveSealItem,
+  type AdminArchiveUnverified,
+  type AdminArchiveVerification,
   type DirectoryLakeArchiveCell,
 } from './directory-lake-archive.js';
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).

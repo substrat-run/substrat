@@ -25,12 +25,12 @@ import type { HostnameReader, PeerCallReader } from './route-resolver.js';
  */
 export const CONTROL_PLANE_RPC_METHODS = [
   'kickDirectoryMirror', 'settleDirectoryMirror', 'directoryMirrorStatus', 'settleDirectoryBackfill',
-  'directoryBackfillStatus', 'requestTenantSummaries', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
+  'directoryBackfillStatus', 'requestTenantSummaries', 'requestInstallProjections', 'compareInstallIndex', 'reprojectTenantInstalls', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
   'directoryCutoverStatus', 'directoryCutoverPreflight', 'settleDirectoryCutover', 'directoryCutoverParity',
   'directoryTenantCutoverParity', 'directoryObjectBookmarks', 'rewindDirectoryObject', 'directoryObjectExports', 'restoreDirectoryObject', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',
   'publishRouteReadModel', 'reconcileRouteReadModel', 'alarm', 'exportDump', 'exportDumpPage', 'importDump',
   'stageRestorePage', 'commitStagedRestore', 'discardStagedRestore', 'createTenant', 'setTenantStatus',
-  'reapTenant', 'setTenantName', 'setServingHold', 'servingHoldOf', 'claimServingCheck', 'servingPayersDue', 'recordServingNotice', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
+  'reapTenant', 'setTenantName', 'setServingHold', 'servingHoldOf', 'claimServingCheck', 'servingPayersDue', 'recordServingNotice', 'setBackgroundPause', 'backgroundPauseOf', 'getTenant', 'listTenants', 'directoryInventory', 'getTenantStore',
   'putTenantStore', 'listTenantStores', 'getBlobStore', 'putBlobStore', 'listBlobStores',
   'recordStoreDriverRelease', 'getStoreDriverRelease', 'storeDriverApprovals', 'liveStoreDriverApproval',
   'approveStoreDriverReleaseAndAudit', 'storeDriverRevokeWalk', 'recordStoreDriverRevokeWalk',
@@ -76,7 +76,7 @@ export const CONTROL_PLANE_RPC_METHODS = [
   'listScopeStorage', 'listScopeStorageAttempts', 'pruneScopeStorage', 'recordRequestDay', 'listRequestDays',
   'listRequestRollupDays', 'listTenantRequestMeter', 'listRequestMeterDays', 'pruneRequestDays',
   'recordCostDay', 'recordCostContainers', 'listCostDays', 'sumCostDays', 'listCostRollupDays',
-  'pruneCostDays', 'listScopeObjectsDue', 'recordScopeObject', 'recordMeterDay', 'listMeterDays',
+  'pruneCostDays', 'listScopeObjectsDue', 'recordScopeObject', 'recordMeterDay', 'recordWokenMeterDay', 'compareMeterDays', 'listMeterDays',
   'listMeterDayTakes', 'pruneMeterDays', 'recordStaleScopes', 'listStaleScopes', 'listStaleScopeTakes',
   'readPool', 'registerIdentityPool', 'identityTenants', 'identityTenantPage', 'identityMemberships', 'insertConnection',
   'readConnectionKeys', 'insertConnectionKey', 'listConnections', 'connectionTenant', 'readConnection', 'readLiveConnection',

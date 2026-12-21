@@ -81,7 +81,11 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
   let association: Response | (() => Response);
   /** What the app's project builds from, as the plane answers it, or the status it fails with. */
   let projectStatus: object | number;
+  /** The files the fake repo holds, as `<path>@<branch>`, besides the workflow. */
+  let repoFiles: string[];
   let githubWrites: string[];
+  /** The builds team A's builder keeps, as the plane answers them to the team. */
+  let teamBuilds: Record<string, object>;
   /** Whether the fake repo already carries the deploy workflow on its branch. */
   let workflowContent: string | null;
   /** The repo's stored link, as the link DO's `getLink` answers it. */
@@ -130,14 +134,16 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     links = [];
     associations = [];
     githubWrites = [];
+    teamBuilds = {};
     projectStatus = { state: 'github', projectId: 'P1', owner: 'Acme', repo: 'helpdesk', branch: 'main', directory: '.' };
     association = () => Response.json({ outcome: 'created', status: { state: 'github', projectId: 'P1', owner: 'acme', repo: 'helpdesk', branch: 'main', directory: '.' } });
+    repoFiles = [];
     workflowContent = null;
     storedLink = null;
     afterLinkRead = null;
 
     vi.stubGlobal('fetch', async (url: string | URL | Request, init?: RequestInit) => {
-      const path = new URL(String(url)).pathname;
+      const { pathname: path, searchParams } = new URL(String(url));
       const token = /^\/app\/installations\/([^/]+)\/access_tokens$/.exec(path);
       if (token) {
         installations.push(token[1]!);
@@ -149,6 +155,9 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
       if (path.includes('/actions/secrets/')) {
         githubWrites.push(path);
         return new Response(null, { status: 201 });
+      }
+      if (path.endsWith('/package.json')) {
+        return new Response(null, { status: repoFiles.includes(`${path.split('/contents/')[1]}@${searchParams.get('ref')}`) ? 200 : 404 });
       }
       if (path.includes('/contents/')) {
         if (init?.method === 'PUT') {
@@ -187,7 +196,12 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
             associations.push({ path, body: JSON.parse(String(init.body)) });
             return typeof association === 'function' ? association() : association;
           }
-          if (path === `/tenants/${teamA}/verticals/team-a%2Fhelpdesk/repository`) {
+          const asked = /^\/tenants\/([^/]+)\/builds\/([^/]+)$/.exec(path);
+          if (asked) {
+            const held = asked[1] === teamA ? teamBuilds[asked[2]!] : undefined;
+            return held ? Response.json(held) : Response.json({ type: 'about:blank', status: 404, detail: 'no such build' }, { status: 404 });
+          }
+          if (/\/verticals\/[^/]+\/repository$/.test(path)) {
             return typeof projectStatus === 'number'
               ? Response.json({ type: 'about:blank', status: projectStatus, detail: 'down' }, { status: projectStatus })
               : Response.json({ outcome: 'unchanged', status: projectStatus });
@@ -338,6 +352,38 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(storedLink?.pushBuilds ?? null).toBeNull();
   });
 
+  it('the team owner moves an app from its hosted project to the linked repository, naming the project they were shown (D-66, #2953)', async () => {
+    await seedRoster();
+    projectStatus = { state: 'artifacts', projectId: 'P2', branch: 'main' };
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/tools', path: 'apps/helpdesk' };
+    const card = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`);
+    expect(await card.json()).toEqual({ vertical: 'team-a/helpdesk', state: 'artifacts', projectId: 'P2', directory: 'apps/helpdesk', canRepoint: true });
+
+    association = () => Response.json({ outcome: 'repointed', status: { state: 'github', projectId: 'P2', owner: 'acme', repo: 'tools', branch: 'release', directory: 'apps/helpdesk' } });
+    const move = () => fromTab(teamB, 'POST', `/api/teams/${teamA}/github/project`, { repo: 'acme/tools', branch: 'release', projectId: 'P2' });
+    // The app is on another branch than the one the card names: every later build would fail on it.
+    repoFiles = ['apps/helpdesk/package.json@main'];
+    const absent = await move();
+    expect(absent.status).toBe(409);
+    expect(await absent.json()).toMatchObject({ detail: expect.stringContaining('no apps/helpdesk/package.json on release') });
+    expect(associations).toEqual([]);
+
+    repoFiles = ['apps/helpdesk/package.json@release'];
+    expect(await (await move()).json()).toEqual({ outcome: 'repointed' });
+    expect(associations).toEqual([{
+      path: `/tenants/${teamA}/verticals/team-a%2Fhelpdesk/repository`,
+      body: { owner: 'acme', repo: 'tools', branch: 'release', directory: 'apps/helpdesk', replaces: 'P2' },
+    }]);
+
+    // Linked before setup kept the directory: which package to build is not guessed.
+    storedLink = { tenantId: teamA, slug: 'helpdesk', repo: 'acme/tools' };
+    expect((await move()).status).toBe(409);
+    storedLink = { tenantId: teamB, slug: 'helpdesk', repo: 'acme/tools', path: null };
+    expect((await move()).status).toBe(404);
+    expect((await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/project?repo=acme/tools`)).status).toBe(404);
+    expect(associations).toHaveLength(1);
+  });
+
   it('building on push is offered and taken only for the branch the app’s project builds from this repository (D-66)', async () => {
     await seedRoster();
     const given = { branch: 'release', by: 'p', at: '2026-12-20T10:00:00.000Z' };
@@ -383,6 +429,18 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     );
     expect(byViewer.status).toBe(403);
     expect(await byViewer.json()).toMatchObject({ detail: expect.stringContaining('team owner') });
+
+    // Nor may they move the app to the repository (#2953), which the card tells them.
+    const asViewer = { cookie: `sb_session=${viewer}; sb_team=${teamA}`, 'content-type': 'application/json' };
+    const moved = await app.request(
+      `/api/teams/${teamA}/github/project`,
+      { method: 'POST', headers: asViewer, body: JSON.stringify({ repo: 'acme/helpdesk', branch: 'main', projectId: 'P2' }) },
+      env,
+    );
+    expect(moved.status).toBe(403);
+    expect(associations).toEqual([]);
+    const card = await app.request(`/api/teams/${teamA}/github/project?repo=acme/helpdesk`, { headers: asViewer }, env);
+    expect(await card.json()).toMatchObject({ canRepoint: false, directory: null });
 
     for (const link of [null, { tenantId: teamB, slug: 'helpdesk', repo: 'acme/helpdesk' }]) {
       storedLink = link;
@@ -443,6 +501,27 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     );
     expect(res.status).toBe(403);
     untouched();
+  });
+
+  it('a build\'s page shows every member how it went, and what it printed only to who may manage the apps (#2957)', async () => {
+    const viewer = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: viewer, roleKey: 'viewer', node: { tenantId: teamA, scopeId: null } });
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-viewer', principal: viewer, tenantId: teamA, scopeId: dashA });
+    const printed = 'expected 3, got 4';
+    const step = { step: "run the project's checks", startedAt: '2026-12-20T10:00:00.000Z', ms: 40, failed: true, commands: [{ command: 'pnpm run test', exitCode: 1, ms: 40, output: printed }] };
+    teamBuilds = { 'build-1': { buildId: 'build-1', slug: 'team-a/helpdesk', outcome: 'failed', startedAt: step.startedAt, steps: [step], detail: `tests failed: ${printed}`, version: null } };
+    const read = async (sub: string, id = 'build-1', team = teamA) => {
+      const res = await app.request(`/api/teams/${team}/builds/${id}`, { headers: { cookie: `sb_session=${sub}` } }, env);
+      return { status: res.status, text: await res.text() };
+    };
+
+    const owner = await read(OWNER);
+    expect([owner.status, JSON.parse(owner.text)]).toEqual([200, { ...teamBuilds['build-1'], outputHidden: false }]);
+    const seen = await read('sub-viewer');
+    expect(JSON.parse(seen.text)).toMatchObject({ outcome: 'failed', outputHidden: true, detail: null, steps: [{ failed: true, commands: [{ command: 'pnpm run test', exitCode: 1, output: null }] }] });
+    expect(seen.text).not.toContain(printed);
+    expect((await read(OWNER, 'build-2')).status).toBe(404);
+    expect((await read('sub-viewer', 'build-1', teamB)).status).toBe(404);
   });
 
   it('the install callback connects the team its signed state names, and points the cookie back at it', async () => {

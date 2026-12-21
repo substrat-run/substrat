@@ -83,8 +83,12 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const [first, second] = await host.admin.sealAdminArchive!(staff, [{ owner, plaintext: row!.whole! }, { owner, plaintext: '{}' }]);
         expect(first!.ciphertext).not.toContain(t);
         expect(second!.keyId).toBe(first!.keyId);
+        // K-70: what was sealed opens back with the directory's key, the way a prune proves a row before it goes.
+        const cell = { owner, keyId: first!.keyId, ciphertext: first!.ciphertext };
+        expect(await host.admin.openAdminArchive!(staff, [cell, { ...cell, owner: 'platform' }])).toEqual([row!.whole!, null]);
 
         expect(await host.admin.shredAdminArchive!(staff, owner)).toEqual({ existed: true });
+        expect(await host.admin.openAdminArchive!(staff, [cell])).toEqual([null]);
         // A shredded owner is never minted a key again.
         expect(await host.admin.sealAdminArchive!(staff, [{ owner, plaintext: '{}' }])).toEqual([null]);
         const receipts = await host.admin.auditLog(staff, { action: 'shredAdminArchive', actor: staff });
@@ -135,7 +139,9 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const walked = await host.admin.advanceDirectoryLakeArchiveBackfill!(staff, { after: 0, next: archive.backfillUntil, done: true, archive: walk });
         expect(walked.backfilledAt).not.toBeNull();
         expect((await host.admin.directoryLakeCapture!(staff))[0]).toMatchObject({ backfillAfter: state!.backfillUntil, archive: { backfillAfter: archive.backfillUntil } });
-        expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: null });
+        // K-70 (the owner, 2026-12-21): with every guard met, the admin log still goes only row by row, as verified.
+        expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10)).toEqual({ pruned: 0, refused: 'not-verified' });
+        expect(await host.admin.pruneDirectoryLakeWindow!(staff, 'admin_log', before, 10, { verified: [1] })).toEqual({ pruned: 0, refused: null });
 
         const switched = await host.admin.auditLog(staff, { action: 'setDirectoryLakeCapture', actor: staff });
         expect(switched.map((r) => (r.after as { archive?: string }).archive)).toContain('enabled');
@@ -156,7 +162,7 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
         const t = await newTenant(host, staff);
         const [created] = await host.admin.auditLog(staff, { tenantId: t, action: 'createTenant' });
         const cut = new Date(Date.parse(created!.at) + 1).toISOString();
-        let found: { rowKey: string; at: string } | undefined;
+        let found: { seq?: number; rowKey: string; at: string } | undefined;
         let first: Awaited<ReturnType<NonNullable<typeof host.admin.directoryLakeCensus>>> | undefined;
         for (let after = 0; ;) {
           const page = await host.admin.directoryLakeCensus!(staff, 'admin_log', cut, after, 500);
@@ -166,11 +172,17 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
           if (page.done || page.next === null) break;
           after = page.next;
         }
-        expect(found).toEqual({ rowKey: created!.id, at: created!.at });
+        expect(found).toEqual({ seq: expect.any(Number), rowKey: created!.id, at: created!.at });
+        // K-70: asked whole, each admin row comes with its tenant and the row its archive seals.
+        const whole = await host.admin.directoryLakeCensus!(staff, 'admin_log', cut, found!.seq! - 1, 1, { whole: true });
+        expect(whole.rows[0]).toMatchObject({ seq: found!.seq, rowKey: created!.id, tenantId: t });
+        expect(JSON.parse(whole.rows[0]!.whole!)).toMatchObject({ id: created!.id, action: 'createTenant', tenant_id: t });
+        await expect(() => host.admin.directoryLakeCensus!(staff, 'access_log', cut, 0, 1, { whole: true })).rejects.toThrow('only admin_log');
         expect(first!.verdict).toMatchObject({ dataset: 'admin_log', cut, capturing: false, refused: 'not-capturing' });
-        const [read] = await host.admin.accessLog(staff, { actor: staff, method: 'directoryLakeCensus' });
-        const params = typeof read?.params === 'string' ? JSON.parse(read.params) : read?.params;
-        expect(params).toEqual({ dataset: 'admin_log', until: cut, after: 0, limit: 500 });
+        const reads = (await host.admin.accessLog(staff, { actor: staff, method: 'directoryLakeCensus' }))
+          .map((r) => (typeof r.params === 'string' ? JSON.parse(r.params) : r.params));
+        expect(reads).toContainEqual({ dataset: 'admin_log', until: cut, after: 0, limit: 500 });
+        expect(reads).toContainEqual({ dataset: 'admin_log', until: cut, after: found!.seq! - 1, limit: 1, whole: true });
       } finally {
         await cleanup();
       }

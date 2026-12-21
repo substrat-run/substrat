@@ -82,7 +82,15 @@ import { businessGrid, businessRows, lifecycleMovesOf, type BusinessVolumesAnswe
 import { adoptStudioInstalls, approveStudioPlugin, recoverFinishedInstall, studioApprovals } from './studio-installs.js';
 import { placesReconcile, reconcilePlaces, type PlacesAppAuth } from './places.js';
 import { reconcileClientRedirects, redirectsReconcile, settleClientRedirects } from './client-redirects.js';
-import { delegationsReconcile, logDelegations, reconcileDelegations, runningDelegationsReader, type DelegationsReconcile } from './delegations.js';
+import {
+  delegationsReconcile,
+  logDelegations,
+  reconcileDelegations,
+  runningDelegationsReader,
+  runningPersonCallsReader,
+  runningVersionReader,
+  type DelegationsReconcile,
+} from './delegations.js';
 import { deriveOperationHealth } from './operation-health.js';
 import { deriveConnectionSweep, sweepWindowCutoff, type SweepSighting } from './connection-sweep.js';
 import { deriveFleetHealth, followUpUnsweptApps, resolveSweepable, type UnmetSetup } from './fleet-health.js';
@@ -105,7 +113,7 @@ import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
 import { sendServingNotice } from './billing-notices.js';
 import { ControlPlaneError, TenantNarrowedControlPlane, problemReasonOf, type ListRead, type PreviewRecord, type SweepRunRead } from './authority.js';
 import { transportFor, senderFor, teamInviteEmail } from './email.js';
-import { deployWorkflowYaml, getPullRequest, githubConfig, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
+import { deployWorkflowYaml, getPullRequest, githubConfig, hasPackageJson, installUrl, installationAccount, labelPullRequest, listInstallationRepos, listPullRequestFiles, listRepoBranches, normalizeWorkflowDir, setupRepoCi, upsertPrComment } from './github.js';
 import { acceptPushBuild } from './push-build-accept.js';
 import { changedConsent, ConsentRefused, linkKeepingConsent, mayChangeConsent, storedConsent, type PushBuildConsent } from './push-build-consent.js';
 import { buildDeliveryEvent, deliveryRepo, deliveryStatus, deliveryTarget, platformActorsOf, pushBuildsOn } from './github-build-deliveries.js';
@@ -1173,14 +1181,17 @@ async function delegationsPassFor(
   // The tenant slug is not caught: without it a pinned install of an actor reads as absent,
   // and the pass would revoke its grant over a failed read.
   const [apps, slugs, tenant] = await Promise.all([allApps(dash), oidcProviderSlugsFor(host, cp), cp.getTenant()]);
+  const running = runningVersionReader(cp);
   return reconcileDelegations({
     apps,
     isIssuer: (a) => slugs.has(a.vertical_slug),
     issuerOf: async (appScopeId) =>
       ((await dash.invoke('dashboard/get-app-auth', { appScopeId })) as { issuer?: string } | null)?.issuer ?? null,
-    declaredOf: runningDelegationsReader(cp),
+    declaredOf: runningDelegationsReader(cp, running),
     // D-89 (row 14): a host delegating through a contract delegates to the installs bound to it for it.
     boundTo: (hostScopeId) => cp.contractBindingsTo(hostScopeId),
+    // D-89 (row 14 step 3-2): and an offer's keys to an install bound for it that uses it as the person.
+    personCallsOf: runningPersonCallsReader(cp, running),
     tenantSlug: tenant?.slug ?? null,
     controlPlane: cp,
   });
@@ -7198,7 +7209,10 @@ const routeHandlers = {
   'dashboard/github-workflow-preview': async (ctx, input) => workflowPreviewIn(ctx, input),
   'dashboard/github-repo-link': async (ctx, input) => githubRepoLinkIn(ctx, input),
   'dashboard/set-github-push-builds': async (ctx, body) => setGithubPushBuildsIn(ctx, body),
+  'dashboard/github-project': async (ctx, query) => githubProjectIn(ctx, query),
+  'dashboard/repoint-github-project': async (ctx, body) => repointGithubProjectIn(ctx, body),
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
+  'dashboard/team-build': async (ctx, input) => teamBuildIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
 
@@ -7860,6 +7874,59 @@ async function setGithubPushBuildsIn(
   return { pushBuilds: stored.pushBuilds ?? null };
 }
 
+/** The linked app's slug on the plane, and the plane to ask about it; 404 for a repo this team has not linked. */
+async function linkedProject(ctx: TeamContext, repo: string) {
+  const link = await teamRepoLink(ctx, repo);
+  if (!link) throw new HTTPException(404, { message: 'This repository is not linked to this team. Set up deployment first.' });
+  const plane = teamPlane(ctx);
+  const tenant = await plane.getTenant();
+  if (!tenant) throw new HTTPException(502, { message: 'The control plane does not know this team.' });
+  return { link, plane, vertical: `${tenant.slug}/${link.slug}` };
+}
+
+/** Which repository a linked repo's app builds from (#2953), for the setup card. Changes nothing. */
+async function githubProjectIn(ctx: TeamContext, { repo }: { repo: string }) {
+  const { link, plane, vertical } = await linkedProject(ctx, repo);
+  const status = await plane.projectRepository(vertical);
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  return {
+    vertical,
+    state: status.state,
+    projectId: 'projectId' in status ? status.projectId : null,
+    directory: link.path === undefined ? null : link.path ?? '.',
+    canRepoint: mayChangeConsent(role),
+  };
+}
+
+/**
+ * Re-point a linked app's hosted project at its GitHub repository (D-66, #2953): the team owner's
+ * explicit act, never a side effect of setup. The branch is the one the card shows and the directory
+ * the one setup linked; the app has to be there, since every later build starts from it. The builder
+ * then checks the rest and answers what became of the project.
+ */
+async function repointGithubProjectIn(
+  ctx: TeamContext,
+  body: z.infer<(typeof dashboardRoutes)['dashboard/repoint-github-project']['input']>,
+) {
+  const role = await (await teamScope(ctx)).invoke<string | null>('dashboard/my-role', {});
+  if (!mayChangeConsent(role)) throw new HTTPException(403, { message: 'Only the team owner can change which repository the app builds from.' });
+  const { link, plane, vertical } = await linkedProject(ctx, body.repo);
+  if (link.path === undefined) {
+    throw new HTTPException(409, { message: 'This repository was linked before its directory was kept. Update the deployment first.' });
+  }
+  const cfg = githubOrThrow(ctx.c.env);
+  const installationId = await githubInstallationForRepo(ctx.host, ctx.node.tenantId, link.repo);
+  if (!installationId) throw new HTTPException(409, { message: 'GitHub is not connected' });
+  const directory = link.path ?? '.';
+  if (!await hasPackageJson(cfg, installationId, link.repo, body.branch, link.path)) {
+    throw new HTTPException(409, { message: `${link.repo} has no ${link.path ? `${link.path}/` : ''}package.json on ${body.branch} that Substrat can read, so nothing was changed.` });
+  }
+  const [owner, repo] = link.repo.split('/') as [string, string];
+  const result = await plane.associateRepository(vertical, { owner, repo, branch: body.branch, directory, replaces: body.projectId });
+  console.log(JSON.stringify({ event: 'dashboard.github-project.repoint', tenantId: ctx.node.tenantId, slug: link.slug, principal: ctx.node.principal, outcome: result.outcome }));
+  return { outcome: result.outcome, ...(result.reason ? { reason: result.reason } : {}) };
+}
+
 /** The repo's link, its installation and the PR — or the 4xx a Build preview page reads as a message. */
 async function linkedPullRequest(ctx: TeamContext, repo: string, pr: number) {
   const cfg = githubOrThrow(ctx.c.env);
@@ -7892,6 +7959,23 @@ async function githubPreviewRequestIn(ctx: TeamContext, { repo, pr }: { repo: st
     requested: pull.labels.includes(PREVIEW_LABEL),
     previewUrl: row?.url ?? null,
     canRequest: await assertMayManageApps(ctx.host, ctx.node).then(() => true, () => false),
+  };
+}
+
+/**
+ * One build of the team's, for the page its check runs link to (#2957). Every member reads how far it
+ * got and how it ended; what the team's code printed, which a failure's sentence can quote, is for
+ * whoever may manage the apps, as the push that started it was told it.
+ */
+async function teamBuildIn(ctx: TeamContext, { buildId }: { buildId: string }) {
+  const build = await teamPlane(ctx).teamBuild(buildId);
+  if (!build) throw new HTTPException(404, { message: 'This team has no such build, or it is too old: the latest 50 builds are kept.' });
+  if (await assertMayManageApps(ctx.host, ctx.node).then(() => true, () => false)) return { ...build, outputHidden: false };
+  return {
+    ...build,
+    detail: null,
+    steps: build.steps.map((s) => ({ ...s, commands: s.commands.map((c) => ({ ...c, output: null })) })),
+    outputHidden: true,
   };
 }
 

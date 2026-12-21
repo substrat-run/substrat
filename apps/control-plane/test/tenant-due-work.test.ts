@@ -340,6 +340,27 @@ describe('K-69 tenant due work', () => {
     }
   });
 
+  // K-69's meter reading (owner decision 2026-12-21): the first alarm of the day reads the tenant's meter
+  // into the directory beside the pass's snapshot; without the switch it reads nothing.
+  it('reads the tenant’s meter on its first alarm of the day with METER_ON_WAKE=on, and not without it', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    const compare = () => host().admin.compareMeterDays!(actor, { since: day, until: day });
+    const before = (await compare()).totals.woken.tenants;
+    const off = await provision(false);
+    await fire(off.t, [{ kind: 'tenant', unit: off.t, dueAt: Date.now() - 1 }], {});
+    expect((await compare()).totals.woken.tenants).toBe(before);
+
+    const on = await provision(false);
+    await fire(on.t, [{ kind: 'tenant', unit: on.t, dueAt: Date.now() - 1 }], { METER_ON_WAKE: 'on' });
+    const reading = await compare();
+    expect(reading.totals.woken).toMatchObject({ tenants: before + 1 });
+    // The day is marked read, so the row is gone and the next alarm of the day reads nothing more.
+    await runInDurableObject(ownerOf(on.t), async (_instance, state) => {
+      expect(await state.storage.get('metered')).toBe(day);
+      expect(await state.storage.get(`row:meter:${on.t}`)).toBeUndefined();
+    });
+  });
+
   it('keeps a failed copy claim and arms a retry', async () => {
     const { h, t, s } = await provision(false);
     const move = ulid();

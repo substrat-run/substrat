@@ -12,12 +12,16 @@ import type { DashboardMemberRow } from './module.js';
  */
 export const servingNotice = z.object({
   payer: tenantIdSchema,
-  kind: z.enum(['warn', 'stop']),
+  kind: z.enum(['warn', 'stop', 'pause']),
   month: z.string().regex(/^\d{4}-\d{2}$/),
   usedUsd: z.string().regex(/^\d+(\.\d+)?$/),
   ceilingUsd: z.string().regex(/^\d+(\.\d+)?$/),
+  /** D-88's free allowance, on a pause only. */
+  allowanceUsd: z.string().regex(/^\d+(\.\d+)?$/).optional(),
   heldUntil: z.string().datetime().nullable(),
-}).refine((n) => (n.kind === 'stop') === (n.heldUntil !== null), { message: 'a stop carries heldUntil, a warning does not' });
+})
+  .refine((n) => (n.kind !== 'warn') === (n.heldUntil !== null), { message: 'a stop or a pause carries heldUntil, a warning does not' })
+  .refine((n) => (n.kind === 'pause') === (n.allowanceUsd !== undefined), { message: 'a pause carries allowanceUsd, a warning or a stop does not' });
 export type ServingNoticeInput = z.infer<typeof servingNotice>;
 
 /** How many of a team's linked people are tried before its roster is given up on. */

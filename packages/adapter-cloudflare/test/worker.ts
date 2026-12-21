@@ -1104,6 +1104,7 @@ export { ControlPlaneDO };
 export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
+export { AppInstallIndexDO } from '../src/app-install-index.js';
 
 /**
  * #1899: a directory per harness that counts. Two bindings to ONE class share one namespace,
@@ -1661,6 +1662,21 @@ export const TenantDueIndexedWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
   owned: () => true,
   run: async (_env, _tenant, row) => (row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 }),
   index: dueIndexOf,
+});
+
+/**
+ * K-69's meter reading (owner decision 2026-12-21): an object that reads its tenant's meter on its first
+ * alarm of a day. Its run counts the readings per tenant in its own storage, and fails while the tenant's
+ * unit is named `fail-meter`, so the back-off is seen.
+ */
+export const TenantDueMeterWorkDO = defineTenantDueWorkDO<DueIndexEnv>({
+  owned: () => true,
+  meterOnWake: () => true,
+  run: async (_env, tenant, row) => {
+    if (row.kind !== 'meter') return row.unit.startsWith('done') ? 'done' : { at: Date.now() + 60 * 60_000 };
+    if (tenant.startsWith('FAIL')) throw new Error('the directory is busy');
+    return 'done';
+  },
 });
 
 /** The same, over an index that refuses every note: the fallback. */
