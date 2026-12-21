@@ -79,7 +79,7 @@ Field by field:
 | `entitlementKey` | the SKU flag that gates loading this module for a tenant | entitlements / billing |
 | `ownerGrants` | permissions a fresh install's owner holds on day one (marketplace install); scope-provisioning apps only | dashboard install, registry |
 | `entitlements` | the full entitlement set an install grants (own + composed); absent ⇒ derive from `entitlementKey` | entitlements, registry |
-| `provides` / `requires` | named capabilities this app offers (`oidc-issuer`) or delegates to — wired tenant-side via the connection store | capability wiring, registry |
+| `provides` / `requires` | named capabilities this app offers or delegates to, such as a connector (`scrive`), wired tenant-side via the connection store. The sign-in issuer is written in `package.json` as `substrat.offers` / `substrat.uses: ["@substrat/oidc-issuer@1"]`, which push carries here as `oidc-issuer`; writing `oidc-issuer` directly still works, with a warning | capability wiring, registry |
 | `envSpec` | declared environment variables (label, description, placeholder, `required`, `secret`) a deployment must provide | host/console config forms — carried on the registry (see below) |
 | `guards` | manifest-declared operation pre-conditions: a named predicate the kernel runs inside the operation's transaction, before the handler (a throw blocks it) | kernel |
 | `schedules` | recurring work — operations the platform invokes on every live scope of this app, on a cadence, under a system actor (a date-triggered business rule) | the platform sweep ([recurring work](#recurring-work-schedules)) |
