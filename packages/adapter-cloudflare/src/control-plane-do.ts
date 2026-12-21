@@ -2315,6 +2315,7 @@ export const REPLIED_METHODS = [
   // Refuses an unknown version with not_found. A new name, so a DO from before refuses it rather than
   // writing nothing.
   'markVersionBundlePruned',
+  'clearVersionBundlePruned',
   'setVerticalServing',
   // #2565: refuses a listed vertical's prod with forbidden (`unlistedOnly`) or conflict (an
   // auto-admitted version). A DO from before lists it not, so the current coordinator fails closed.
@@ -7520,8 +7521,9 @@ export class ControlPlaneDO extends DurableObject {
    * a version already marked keeps its date and records nothing. A version of another vertical is
    * `not_found`.
    */
-  markVersionBundlePruned(verticalSlug: string, id: string, audit?: AdminEntryInput): void {
+  markVersionBundlePruned(verticalSlug: string, id: string, audit?: AdminEntryInput): string | null {
     let row: { before: unknown; after: unknown } = { before: null, after: null };
+    let wrote: string | null = null;
     this.writeAndAudit(() => {
       const v = this.sql.exec('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?', id)
         .toArray()[0] as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
@@ -7529,8 +7531,23 @@ export class ControlPlaneDO extends DurableObject {
       if (v.bundle_pruned_at !== null) return false;
       const at = new Date().toISOString();
       row = { before: { bundlePrunedAt: null }, after: { versionId: id, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
-      return this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL', at, id).rowsWritten > 0;
+      const changed = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL', at, id).rowsWritten > 0;
+      if (changed) wrote = at;
+      return changed;
     }, audit && (() => ({ ...audit, ...row })));
+    return wrote;
+  }
+
+  /** The retention's undo of its own mark: a compare-and-set on the date the mark wrote. */
+  clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit?: AdminEntryInput): boolean {
+    let cleared = false;
+    this.writeAndAudit(() => {
+      const v = this.sql.exec('SELECT vertical_slug FROM vertical_versions WHERE id = ?', id).toArray()[0] as { vertical_slug: string } | undefined;
+      if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${id} for app '${verticalSlug}'`);
+      cleared = this.sql.exec('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?', id, markedAt).rowsWritten > 0;
+      return cleared;
+    }, audit && (() => ({ ...audit, before: { versionId: id, bundlePrunedAt: markedAt }, after: { bundlePrunedAt: null } })));
+    return cleared;
   }
 
   private versionAdmission(id: string): { admission: string; admission_note: string | null; bundle_digest: string | null } {
@@ -7562,6 +7579,11 @@ export class ControlPlaneDO extends DurableObject {
     // serves, in this write, so a push carried onto it before its first own-script serve is held to the
     // checkpoints too. Every bind is judged, whatever the caller sent: an older coordinator's sends none.
     const judge = (tenantId: string | undefined): void | Promise<void> => {
+      // The archive-script retention's mark, read in the unit that moves the scope: a bind and the mark
+      // serialize, so a scope never comes onto a script the retention is about to delete.
+      const pruned = (this.sql.exec('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?', versionId).toArray()[0] as
+        { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+      if (pruned) throw substratError('conflict', `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${pruned}; push the version again to serve it`);
       if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
         // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
         return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {

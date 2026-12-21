@@ -2817,9 +2817,19 @@ export interface HostAdmin {
    * archive-script retention, after the delete landed. Set once: a version already marked keeps its
    * date and records nothing. `verticalSlug` confines it: a version of another vertical is `not_found`.
    * Audited (`pruneVersionBundle`). The control plane refuses every upload from a marked version's
-   * archive (promote, backout, an environment's serve, a re-upload of its script).
+   * archive (promote, backout, an environment's serve, a re-upload of its script), and the directory
+   * refuses a bind of a scope onto it in the unit that moves the scope, so a mark and a bind serialize.
+   * The retention marks BEFORE it deletes: the mark is its fence. Answers the date it wrote, or null
+   * when the version was already marked.
    */
-  markVersionBundlePruned(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<void>;
+  markVersionBundlePruned(actor: PlatformActorId, verticalSlug: string, versionId: string): Promise<string | null>;
+  /**
+   * Take a mark back (`bundlePrunedAt` to null), only if it still holds the date `markedAt` that
+   * {@link markVersionBundlePruned} answered: the retention's undo for a version a hold read after its mark
+   * still needed, whose script it then kept. Answers whether it cleared. Audited
+   * (`unpruneVersionBundle`); `verticalSlug` confines it as the mark's does.
+   */
+  clearVersionBundlePruned(actor: PlatformActorId, verticalSlug: string, versionId: string, markedAt: string): Promise<boolean>;
   /**
    * Publish/unpublish a vertical to the PUBLIC marketplace (marketplace-publish.md §5) — the
    * staff admission of a publish request. Flips the registry `listed` flag; `availableCatalog`

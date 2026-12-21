@@ -13665,6 +13665,7 @@ export class SqliteScopeHost implements ScopeHost {
       // Set once, in the unit that writes: a version already marked keeps its date and records nothing.
       markVersionBundlePruned: async (actor, verticalSlug: string, versionId: string) => {
         let row: { before: unknown; after: unknown } = { before: null, after: null };
+        let wrote: string | null = null;
         this.directoryWriteAndAudit(() => {
           const v = this.directory.prepare('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?')
             .get(versionId) as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
@@ -13672,9 +13673,26 @@ export class SqliteScopeHost implements ScopeHost {
           if (v.bundle_pruned_at !== null) return false;
           const at = new Date().toISOString();
           row = { before: { bundlePrunedAt: null }, after: { versionId, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
-          return this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL')
+          const changed = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL')
             .run(at, versionId).changes > 0;
+          if (changed) wrote = at;
+          return changed;
         }, () => this.recordAdmin(actor, 'pruneVersionBundle', { tenantId: null }, row.before, row.after));
+        return wrote;
+      },
+      // A compare-and-set on the mark's own date, in the unit that writes.
+      clearVersionBundlePruned: async (actor, verticalSlug: string, versionId: string, markedAt: string) => {
+        let cleared = false;
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          cleared = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?')
+            .run(versionId, markedAt).changes > 0;
+          return cleared;
+        }, () => this.recordAdmin(actor, 'unpruneVersionBundle', { tenantId: null },
+          { versionId, bundlePrunedAt: markedAt }, { bundlePrunedAt: null }));
+        return cleared;
       },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await readVersion(versionId);
@@ -14063,6 +14081,11 @@ export class SqliteScopeHost implements ScopeHost {
         // serves, in the write that moves it, so a push carried onto it before its first own-script serve
         // is held to the checkpoints too.
         const judge = () => {
+          // The archive-script retention's mark, read in the unit that moves the scope: a bind and the
+          // mark serialize, so a scope never comes onto a script the retention is about to delete.
+          const pruned = (this.directory.prepare('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?').get(versionId) as
+            { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+          if (pruned) throw substratError('conflict', `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${pruned}; push the version again to serve it`);
           const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
           if (refusal) throw refusal;
         };

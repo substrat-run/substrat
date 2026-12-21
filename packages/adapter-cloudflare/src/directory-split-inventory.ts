@@ -162,6 +162,7 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
     row(m, 'writeAndAudit → G', 'registry', 'none', 'K-65 (#3539): a release into an earlier major, judged and recorded on the app’s row in G.')),
   row('setVersionRetirement', 'writeAndAudit → G', 'registry', 'none', '#3374 (c): a version’s retirement date, judged and recorded on the version’s row in G.'),
   row('markVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention: that a version’s archive script was deleted, recorded once on the version’s row in G.'),
+  row('clearVersionBundlePruned', 'writeAndAudit → G', 'registry', 'none', 'The archive-script retention’s undo of its own mark, a compare-and-set on the version’s row in G.'),
   row('revokeOutsideReleaseUnlessSelected', 'writeAndAudit → G', 'registry', 'none', '#2614: a release’s revoke in G, judged over every tenant’s connections, which it reads from G’s copy.'),
   ...['setTenantName', 'writeTenantTuple', 'writeOrgTenantTuple', 'writeTenantSystemGrant',
     'setScopeExpiresAt', 'keepAlivePendingScopeCopy', 'moveScopeRow', 'markScopeStoresFenced', 'markScopeProvisioned', 'insertOrg',

@@ -133,7 +133,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(retried.deleted).toContain(ref);
   });
 
-  it('keeps the script of a version a scope came onto between the first read and the mark', async () => {
+  it('keeps the script of a version a scope came onto between the first read and the mark, and takes the mark back', async () => {
     const id = ulid();
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.10', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
     await host.admin.admitVersion(staff, id);
@@ -150,7 +150,13 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     spy.mockRestore();
     expect(pass.held.map((h) => h.ref)).toEqual([ref]);
     expect(deleteScript).not.toHaveBeenCalledWith(ref);
-    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt).toEqual(expect.any(String));
+    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt ?? null).toBeNull();
+  });
+
+  it('skips an app whose holds would not fit the pass budget, and spends nothing more on it', async () => {
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 3000 }, { mode: 'report', rotation: 0, subrequests: 3 });
+    expect([pass.skipped, pass.candidates]).toEqual([[slug], 0]);
+    expect(pass.subrequests).toBeLessThanOrEqual(3);
   });
 
   it('reads the whole copy ledger of a scope, past its first page, and keeps a script an entry on a later page names', async () => {
@@ -161,11 +167,12 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     const s = scopeId.parse(ulid());
     await host.admin.createTenant(staff, { id: t, slug: 'copies-co', name: 'Copies Co' });
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: slug });
+    const report = () => pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 2000 }, { mode: 'report', rotation: 0 });
+    const without = (await report()).candidates;
     // 100 entries on other scripts fill the first page; the one that names this version's script is the 101st.
     for (let i = 0; i < 100; i++) await host.admin.recordScopeScriptCopy(staff, t, s, `aaa-filler-${String(i).padStart(3, '0')}`, ulid(), { role: 'source' });
     await host.admin.recordScopeScriptCopy(staff, t, s, deploymentRefFor(slug, id), ulid(), { role: 'source' });
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 2000 }, { mode: 'report', rotation: 0 });
-    expect(pass.candidates).toBe(0);
+    expect((await report()).candidates).toBe(without - 1);
   });
 
   it('refuses to promote a pruned version, naming the retention, before anything moves', async () => {

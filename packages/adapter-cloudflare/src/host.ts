@@ -1350,7 +1350,8 @@ export interface ControlPlaneStub {
   /** #3374 (c): judged in the DO's unit, which fills the row's `before` and `after`. */
   setVersionRetirement(verticalSlug: string, id: string, retiresAt: string, audit: AdminEntry): Promise<void>;
   /** Set once in the DO's unit, which fills the row's `before` and `after`. */
-  markVersionBundlePruned(verticalSlug: string, id: string, audit: AdminEntry): Promise<void>;
+  markVersionBundlePruned(verticalSlug: string, id: string, audit: AdminEntry): Promise<string | null>;
+  clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit: AdminEntry): Promise<boolean>;
   bindScopeVersion(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
   /** #3638: the same bind, called through `reply`, so a named environment's checkpoint refusal arrives typed. */
   bindScopeVersionJudged(scopeId: string, versionId: string, verticalSlug: string, expectedVersionId?: string | null, expectedErasureEpoch?: number, confirmMove?: ScopeCopyMoveConfirmation, servingRef?: string, expectedServing?: ExpectedServing, audit?: AdminEntry, environmentAcknowledge?: EnvironmentServeAcknowledgement): Promise<boolean>;
@@ -11214,9 +11215,13 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       markVersionBundlePruned: async (actor, verticalSlug: string, versionId: string) => {
         // Set once in the DO's unit, which fills the row.
-        await this.directory('markVersionBundlePruned', verticalSlug, versionId,
+        return await this.directory('markVersionBundlePruned', verticalSlug, versionId,
           this.adminEntry(actor, 'pruneVersionBundle', { tenantId: null }, null, null));
       },
+      clearVersionBundlePruned: async (actor, verticalSlug: string, versionId: string, markedAt: string) =>
+        // A compare-and-set on the mark's date in the DO's unit, which fills the row.
+        await this.directory('clearVersionBundlePruned', verticalSlug, versionId, markedAt,
+          this.adminEntry(actor, 'unpruneVersionBundle', { tenantId: null }, null, null)),
       promoteVersion: async (
         actor,
         verticalSlug: string,
