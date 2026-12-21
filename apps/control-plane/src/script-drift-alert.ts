@@ -21,7 +21,8 @@ export const SCRIPT_DRIFT_MIN_SHARE_PERCENT = 5;
 
 /** The difference, in scripts, a namespace of `namespaceScripts` may hold against the catalog before it is reported. */
 export function scriptDriftThreshold(namespaceScripts: number): number {
-  return Math.max(SCRIPT_DRIFT_MIN_SCRIPTS, Math.ceil((namespaceScripts * SCRIPT_DRIFT_MIN_SHARE_PERCENT) / 100));
+  // Not rounded: a difference is compared strictly against it, so rounding up would let one script over 5 % go unreported.
+  return Math.max(SCRIPT_DRIFT_MIN_SCRIPTS, (namespaceScripts * SCRIPT_DRIFT_MIN_SHARE_PERCENT) / 100);
 }
 
 export interface ScriptDrift {
@@ -54,7 +55,7 @@ export function scriptDriftMessageOf(d: ScriptDrift, day: string): string {
   const parts: string[] = [];
   if (d.unknownToCatalog > d.threshold) parts.push(`the dispatch namespace holds ${d.unknownToCatalog} scripts the catalog does not know of (${monthly} a month at list price if all are billed)`);
   if (d.missingFromNamespace > d.threshold) parts.push(`the catalog names ${d.missingFromNamespace} scripts the namespace does not hold`);
-  return `${day}: ${parts.join('; ')}. The namespace holds ${d.namespace}, the catalog ${d.catalog}; reported over ${d.threshold} scripts. See Script count in the cost view.`;
+  return `${day}: ${parts.join('; ')}. The namespace holds ${d.namespace}, the catalog ${d.catalog}; reported over ${Math.floor(d.threshold)} scripts. See Script count in the cost view.`;
 }
 
 export interface ScriptDriftAlertOptions {

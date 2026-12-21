@@ -83,8 +83,8 @@ export function catalogScriptsOnDay(catalog: CatalogScripts, day: string, nowMs:
 
 /**
  * A reader of the catalog's scripts per day for one scheduled pass: the catalog is read once and
- * every day of the pass is cut from it. A failed read answers null (the day is recorded without the
- * count, and never fails) and is asked again by the next day's read.
+ * every day of the pass is cut from it. A failed read answers null (the caller fails the day, which is
+ * then read again) and is asked again by the next day's read.
  */
 export function createCatalogScriptReader(opts: {
   admin: HostAdmin;
@@ -96,7 +96,9 @@ export function createCatalogScriptReader(opts: {
   return async (day) => {
     read ??= readCatalogScripts(opts.admin, opts.actor);
     try {
-      return catalogScriptsOnDay(await read, day, now()).map((script) => ({ script }));
+      const catalog = await read;
+      if (catalog.truncated) console.warn(`cost-rollup: the copy ledger held more unfinished entries than one page; the catalog's count for ${day} is a lower bound`);
+      return catalogScriptsOnDay(catalog, day, now()).map((script) => ({ script }));
     } catch (err) {
       read = undefined;
       console.warn('cost-rollup: the catalog scripts were not read:', err instanceof Error ? err.message : String(err));

@@ -134,14 +134,14 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
     : 'Reading…';
   const scriptColumns: TableColumn<NonNullable<StaffPlatformCosts['scripts']>['days'][number]>[] = [
     { header: 'Day', key: 'day', mono: true },
-    { header: 'Catalog', align: 'right', render: (r) => <span style={mono}>{r.catalog.toLocaleString()}</span> },
-    { header: 'Over plan', align: 'right', render: (r) => <span style={mono}>{Math.max(0, r.catalog - (reading?.scripts?.included ?? 0)).toLocaleString()}</span> },
+    { header: 'Catalog', align: 'right', render: (r) => <span style={mono}>{r.catalog === null ? 'not counted' : r.catalog.toLocaleString()}</span> },
+    { header: 'Over plan', align: 'right', render: (r) => <span style={mono}>{r.catalog === null ? '—' : Math.max(0, r.catalog - (reading?.scripts?.included ?? 0)).toLocaleString()}</span> },
     { header: 'Fee that day', align: 'right', render: (r) => <span style={{ ...mono, fontWeight: 600 }}>{usd(r.feeUsd)}</span> },
     { header: 'Cloudflare', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{r.cloudflare === null ? 'not read' : r.cloudflare.toLocaleString()}</span> },
     {
       header: 'Difference',
       align: 'right',
-      render: (r) => <span style={{ ...mono, ...muted }}>{r.cloudflare === null ? '—' : (r.cloudflare - r.catalog).toLocaleString()}</span>,
+      render: (r) => <span style={{ ...mono, ...muted }}>{r.cloudflare === null || r.catalog === null ? '—' : (r.cloudflare - r.catalog).toLocaleString()}</span>,
     },
   ];
   const failing = reading?.days.filter((d) => !d.read && d.error) ?? [];

@@ -285,7 +285,7 @@ describe('the Cloudflare cost rollup', () => {
   it("counts the catalog's scripts the same way, under its own dimension and key (wfp_catalog_script_days)", () => {
     const { sql } = directory();
     const rows = attributeCostDay(
-      { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }, { script: PER_VERSION }, { script: PER_VERSION }, { script: 'unknown-app' }] },
+      { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }, { script: PER_VERSION }, { script: PER_VERSION }, { script: 'unknown-app' }, { script: `${STABLE}_e01kq00000000000000000000v2` }] },
       readCostDirectory(sql, DAY),
     )
       .map((r) => [r.script, r.dimension, r.tenantId ?? '-', r.kind, r.quantity].join(' '))
@@ -294,6 +294,7 @@ describe('the Cloudflare cost rollup', () => {
     expect(rows).toEqual([
       `catalog-count:${STABLE}:live wfp_catalog_script_days ${OWNER} live 1`,
       `catalog-count:${STABLE}:preview wfp_catalog_script_days ${OWNER} preview 1`,
+      `catalog-count:${STABLE}_e01kq00000000000000000000v2:live wfp_catalog_script_days ${OWNER} live 1`,
       'catalog-count:unknown-app:live wfp_catalog_script_days - live 1',
     ]);
   });

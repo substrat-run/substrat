@@ -181,8 +181,8 @@ describe('/meters/platform-costs (#3316)', () => {
     });
     // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
     // Two scripts for a month of DAYS_IN_MONTH days is two scripts-days at $0.02 a month each.
-    const each = (0.02 / DAYS_IN_MONTH).toFixed(6);
-    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_catalog_script_days', costUsd: expect.stringMatching(new RegExp(`^${(Number(each) * 2).toFixed(5)}`)) }]);
+    // 1,002 scripts leave two to pay for, charged once on the day whatever the grouping.
+    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_catalog_script_days', costUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(body.unbilled.tenants).toEqual([{ tenantId: null, costUsd: body.unbilled.costUsd }]);
     // The catalog's count, Cloudflare's beside it, and the day's fee on what is over the plan.
     expect(body.scripts).toEqual({ included: 1_000, days: [{ day: READ, catalog: 1_002, cloudflare: 1_010, feeUsd: wfpScriptFeeOf(1_002, READ) }] });

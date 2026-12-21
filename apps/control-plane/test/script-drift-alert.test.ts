@@ -8,6 +8,7 @@ import { platformActorId } from '@substrat-run/contracts';
 import {
   SCRIPT_DRIFT_OPERATION,
   fileScriptDriftAlert,
+  isScriptDrift,
   scriptDriftMessageOf,
   scriptDriftOf,
   scriptDriftThreshold,
@@ -31,7 +32,9 @@ describe('the threshold', () => {
   it('is 50 scripts on a small namespace and 5 % of Cloudflare\'s count on a large one', () => {
     expect(scriptDriftThreshold(300)).toBe(50);
     expect(scriptDriftThreshold(1_000)).toBe(50);
-    expect(scriptDriftThreshold(8_258)).toBe(413);
+    expect(scriptDriftThreshold(8_258)).toBeCloseTo(412.9, 5);
+    // 413 unknown of 8,258 is over 5 %, which a rounded-up threshold would have let pass.
+    expect(isScriptDrift({ unknownToCatalog: 413, missingFromNamespace: 0, namespace: 8_258, catalog: 7_845, threshold: scriptDriftThreshold(8_258) })).toBe(true);
   });
 });
 

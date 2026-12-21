@@ -290,7 +290,9 @@ function scriptInfoOf(script: string, dir: CostDirectory): ScriptInfo {
       tenantId: dir.ownerBySlug.get(version.slug) ?? null,
     };
   }
-  const slug = dir.slugByScript.get(script);
+  // An environment's serving script (`<stem>_e<ulid>`) and a major's (`<stem>_m<N>`) belong to the stem's app.
+  const suffixed = /^(.+)(?:_e[0-9a-hjkmnp-tv-z]{26}|_m\d+)$/.exec(script);
+  const slug = dir.slugByScript.get(script) ?? (suffixed ? dir.slugByScript.get(suffixed[1]!) : undefined);
   if (slug !== undefined) {
     return { attribution: 'script', vertical: slug, versionId: null, kind: 'live', tenantId: dir.ownerBySlug.get(slug) ?? null };
   }

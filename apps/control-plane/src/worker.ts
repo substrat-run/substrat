@@ -3055,6 +3055,8 @@ export function cloudflareCostsFor(
       // Without a credential a day holds no analytics: the catalog's count is all of it.
       const usage: CloudflareUsageDay = cloudflare ? await cloudflare(day) : { day, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
       const scripts = catalogScripts ? await catalogScripts(day) : null;
+      // A day whose catalog could not be read is not recorded as read: it is asked again, not kept without its count.
+      if (catalogScripts && scripts === null) throw new Error('the catalog scripts could not be read');
       return scripts === null ? usage : { ...usage, catalogScripts: scripts };
     },
   };
