@@ -155,6 +155,13 @@
 		//   the pass box, so a container pass's public reads count against the (tenant, app) budget.
 		//   Unset is off: a pass-box script is uploaded without the binding and reads unbudgeted.
 		// TEST states both below.
+		// D-91 (broker RFC §8.1, owner decision 2026-12-08): EGRESS_GATE_SERVICE, the egress worker's
+		// service, whose `EgressGate` entrypoint the uploader binds into every pushed script as
+		// `SUBSTRAT_EGRESS_GATE`, with the app, the version and its declared hosts as props. Naming it also
+		// writes `SUBSTRAT_OUTBOUND_HOSTS` on every upload and in-place serve. Not stated here either, so
+		// production's is a secret and its rollback a `secret delete`; unset, no script gets the binding.
+		// The egress worker must export the entrypoint before an upload binds to it, and CI deploys this
+		// worker before that one, so the setting is named only after a deploy that already carries it.
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -520,6 +527,10 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #3530 step 5, D-90, TEST only: a named environment's queued peer call (`peer-invoke`) is placed
+				// through the router at the pair of that environment, so the proof on examples/environment-edge
+				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
+				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
 				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
 				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
 				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
@@ -570,6 +581,11 @@
 				"DIRECTORY_MIRROR": "all",
 				"DIRECTORY_BACKFILL": "all",
 				"DIRECTORY_VERIFY": "on",
+				// K-68 step 3e/3f, TEST only: staff may flip one TEST tenant at a time onto its own object
+				// (POST /api/directory-split/cutover/:tenantId), so the copy-gone paths can be proven on TEST. It
+				// flips no tenant by itself. Production leaves it unset. Off again: remove the line, and every
+				// tenant on is drained back to the directory by its alarm.
+				"DIRECTORY_CUTOVER": "on", // differs
 				// K-68, TEST only: a tenant's object projects its summary into the registry, the staff team list, at most
 				// every four minutes and only after a write. No list reads it yet. Production leaves it unset until TEST
 				// has proven it. Off again: remove the line.

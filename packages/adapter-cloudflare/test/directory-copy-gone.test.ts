@@ -38,16 +38,9 @@ const auditOf = (tenantId: string, action: string) => ({
  * The seeded tenant, backfilled, compared and cut over with every family, and the drop of its copy: every row
  * of the tenant in every cut-over table, as the owner's step deletes them.
  */
-async function cutOver() {
+async function cutOver<W extends { t: string; scope: string }>(build: (directory: Directory) => Promise<W>) {
   const directory = directoryOf();
-  const w = await runInDurableObject(directory, (_i, state) => {
-    const sql = state.storage.sql;
-    const w = seed(sql);
-    insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'viewer', permissions: '["x:read"]', source: 'vertical', holder: 'person' });
-    insertOf(sql, '_substrat_entitlements', { tenant_id: w.t, entitlement_key: 'basic' });
-    sql.exec(`DELETE FROM directory_mirror_outbox`);
-    return w;
-  });
+  const w = await build(directory);
   await verified(directory);
   const flipped = await directory.cutOverTenantDirectory(w.t, 'on', 'staff:test');
   if ('refused' in flipped) throw new Error(flipped.refused);
@@ -87,9 +80,28 @@ async function cutOver() {
   return { directory, w, dropCopy };
 }
 
+/** The seeded world: rows from before the mirror, every family's, backfilled. */
+const seeded = (directory: Directory) => runInDurableObject(directory, (_i, state) => {
+  const sql = state.storage.sql;
+  const w = seed(sql);
+  insertOf(sql, '_substrat_roles', { tenant_id: w.t, role_key: 'viewer', permissions: '["x:read"]', source: 'vertical', holder: 'person' });
+  insertOf(sql, '_substrat_entitlements', { tenant_id: w.t, entitlement_key: 'basic' });
+  sql.exec(`DELETE FROM directory_mirror_outbox`);
+  return w;
+});
+
+const scopeRecord = (slug: string, kind: string, vertical: string) =>
+  ({ slug, kind, name: slug, vertical, storageShape: 'sqlite', jurisdiction: null, forkedFrom: null, forkedAt: null, expiresAt: null }) as never;
+
+/** A scope provisioned and activated through the directory's own doors. */
+async function activeScope(directory: Directory, tenantId: string, scopeId: string, slug: string, vertical = 'meridian'): Promise<void> {
+  expect(await directory.provisionScope(tenantId, scopeId, scopeRecord(slug, 'app', vertical), new Date().toISOString())).toBe(true);
+  expect(await directory.transitionScopeOrRefusal(tenantId, scopeId, ['provisioning'], 'active' as never, 'activate')).toMatchObject({ ok: true });
+}
+
 describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
   it('a tenant cut over with every family reads and writes the same once the directory’s copy of it is gone', async () => {
-    const { directory, w, dropCopy } = await cutOver();
+    const { directory, w, dropCopy } = await cutOver(seeded);
 
     const reads = () => Promise.all([
       directory.getTenant(w.t),
@@ -113,6 +125,8 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
       directory.listScopeScriptCopies({ tenantId: w.t }),
       directory.listSystemSwitches({ tenantId: w.t } as never),
       directory.readTenantStorageGauge(w.t as never, 10),
+      directory.scopeAccessRefusal(w.t, w.scope),
+      directory.scopeErasureEpoch(w.t, w.scope),
     ]);
     const before = await reads();
     const route = `h:${w.hostname}`;
@@ -185,7 +199,7 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     expect(await directory.beginScopeScriptReap(w.t, w.scope)).toBe('pending');
   });
   it('a cut-over tenant’s peers, environments, names and copy moves are judged on its object once the copy is gone', async () => {
-    const { directory, w, dropCopy } = await cutOver();
+    const { directory, w, dropCopy } = await cutOver(seeded);
     const [v1, v2] = [ulid(), ulid()];
     // The versions an environment's serve is judged on are the directory's own, never a tenant's.
     await runInDurableObject(directory, (_i, state) => {
@@ -193,8 +207,7 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
         insertOf(state.storage.sql, 'vertical_versions', { id, vertical_slug: 'meridian', version: id, permission_digest: 'p1', migration_digest: migrations });
       }
     });
-    const record = (slug: string, kind: string, vertical: string) =>
-      ({ slug, kind, name: slug, vertical, storageShape: 'sqlite', jurisdiction: null, forkedFrom: null, forkedAt: null, expiresAt: null }) as never;
+    const record = scopeRecord;
     const [caller, target, preview, other] = [ulid(), ulid(), ulid(), ulid()];
     for (const [id, slug, kind, vertical] of [
       [caller, 'caller', 'app', 'meridian'], [target, 'target', 'app', 'todo'], [preview, 'meridian--staging', 'preview', 'meridian'], [other, 'other', 'app', 'meridian'],
@@ -240,5 +253,60 @@ describe('directory cut-over, the copy dropped (K-68 step 3f)', () => {
     await dropCopy();
     expect(await directory.bindScopeVersion(other, 'v-2', 'meridian', undefined, undefined, { moveId: 'move-1', source: 'eligible' } as never, undefined, undefined, auditOf(w.t, 'bindScopeVersion') as never)).toBe(true);
     expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+  });
+  it('a tenant created after the mirror, cut over with its copy gone, is admitted, written and fenced on its own object', async () => {
+    // Created through the directory's own doors with the mirror on: the dual-write, not the backfill, filled
+    // its object, and the comparison counts it filled for being younger than the mirror (#4630).
+    const { directory, w, dropCopy } = await cutOver(async (d) => {
+      const [t, scope] = [ulid(), ulid()];
+      // Strictly after the mirror was switched on, at this directory's construction: workerd's clock moves only across I/O.
+      await d.settleDirectoryMirror();
+      await new Promise((r) => setTimeout(r, 5));
+      expect(await d.createTenant(t, `fresh-${t.toLowerCase()}`, 'Fresh', new Date().toISOString())).toMatchObject({ id: t, status: 'active' });
+      await activeScope(d, t, scope, 'fresh');
+      return { t, scope };
+    });
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+
+    // The gate every request to its scopes passes, and the erasure epoch a CAS compares, read its object.
+    expect(await directory.scopeAccessRefusal(w.t, w.scope)).toBeNull();
+    expect(await directory.scopeErasureEpoch(w.t, w.scope)).toBe(0);
+    expect(await directory.scopeAccessRefusal(w.t, ulid())).toMatchObject({ code: 'not_found' });
+    await expect(() => directory.scopeErasureEpoch(w.t, ulid())).rejects.toThrow(/unknown scope/);
+
+    // A scope provisioned after the drop is admitted on what its object holds alone.
+    const later = ulid();
+    await dropCopy();
+    await activeScope(directory, w.t, later, 'later');
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+    expect(await directory.scopeAccessRefusal(w.t, later)).toBeNull();
+
+    // Each family's first write lands in the object with nothing of the tenant here.
+    const [org, connection] = [ulid(), `conn-${ulid()}`];
+    await dropCopy();
+    expect(await directory.createOrg(org, w.t, `o-${org.toLowerCase()}`, 'O', NOW)).toBe(true);
+    await dropCopy();
+    expect(await directory.defineRoleOrRefusal(w.t, { key: 'viewer', permissions: ['x:read'] } as never)).toEqual({ before: null });
+    await dropCopy();
+    expect(await directory.grantEntitlement(w.t, 'basic', {} as never, 'staff:test', auditOf(w.t, 'grantEntitlement') as never)).toMatchObject({ changed: true });
+    await dropCopy();
+    await directory.insertConnection({
+      id: connection, tenantId: w.t, vertical: 'meridian', provider: 'p', label: 'L', externalAccountRef: null, scopes: '', expiresAt: null,
+      createdBy: 'staff:test', createdAt: NOW, keyId: 'k1', ciphertext: 'c', ownerScopeId: null,
+    });
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+    expect(await directory.readOrg(w.t, org)).toMatchObject({ org_id: org });
+    expect(await directory.getRole(w.t, 'viewer')).toMatchObject({ key: 'viewer' });
+    expect(await directory.tenantHoldsEntitlement(w.t, 'basic')).toBe(true);
+    expect(await directory.readConnection(connection, w.t)).toMatchObject({ id: connection, tenant_id: w.t });
+
+    // A suspended tenant and a suspended scope are refused at the gate, judged on the object's rows.
+    await dropCopy();
+    expect(await directory.transitionScopeOrRefusal(w.t, later, ['active'], 'suspended' as never, 'suspend')).toMatchObject({ ok: true });
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+    expect(await directory.scopeAccessRefusal(w.t, later)).toMatchObject({ code: 'conflict', message: expect.stringMatching(/scope not active/) });
+    expect(await directory.setTenantStatus(w.t, 'suspended', auditOf(w.t, 'setTenantStatus') as never)).toBe('active');
+    expect(await dropCopy()).toEqual({ tenant: 0, scope: 0 });
+    expect(await directory.scopeAccessRefusal(w.t, w.scope)).toMatchObject({ code: 'conflict', message: expect.stringMatching(/tenant not active/) });
   });
 });

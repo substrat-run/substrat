@@ -40,7 +40,7 @@
  * The storage, the run and the clock are passed in, so the rules above are tested in node; the
  * agent wires them to its Durable Object storage and to `#build`.
  */
-import { problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
+import { BUILD_ID_REUSE_MS, problemCodeOf, sourceBuildPublished, sourceDataLossCheck, type SourceBuildPublished, type SourceBuildRequest } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { BuildRecord } from './build-log.js';
 import { interruptedRecord } from './build-log.js';
@@ -48,6 +48,16 @@ import { BUILD_WAIT_MS } from './build-queue.js';
 
 /** Storage key of one accepted build. Listed by prefix: entries never hold a snapshot, which is kept apart. */
 export const ACCEPTED_PREFIX = 'accepted-build:';
+
+/**
+ * Storage key of the mark that an id was accepted, holding when (D-66). Written with the build and
+ * kept after it ends, apart from the build records: those are counted, so a busy tenant's newer
+ * builds could push one out while the credential naming it still works.
+ */
+export const ACCEPTED_ID_PREFIX = 'accepted-id:';
+
+/** How long a mark is kept: a day past the time an id may still be sent in. */
+export const ACCEPTED_ID_KEPT_MS = BUILD_ID_REUSE_MS + 24 * 60 * 60_000;
 /** Starts of one accepted build, the first included, before it ends `interrupted`. */
 export const ACCEPTED_ATTEMPTS = 3;
 /** How often the alarm comes back while an accepted build is stored. */
@@ -93,6 +103,9 @@ export interface AcceptedBuild {
 	lastDelivery?: string;
 }
 
+/** A build as it is sent to be accepted. */
+export type BuildToAccept = Pick<AcceptedBuild, 'buildId' | 'tenant' | 'slug' | 'builtForScope' | 'pushedBy' | 'request'>;
+
 /**
  * What a run of an accepted build came to. `finished`: it ended with an outcome on its record (a
  * failed build). `requeue`: it waited out its vertical's queue. `built`: it built and kept its
@@ -120,8 +133,11 @@ export function queueWaitMs(startBy: number, now: number): number {
 export interface AcceptedStorage {
 	get<T>(key: string): Promise<T | undefined>;
 	put(key: string, value: unknown): Promise<void>;
+	/** Several keys in one write: all of them, or none. */
+	put(entries: Record<string, unknown>): Promise<void>;
 	delete(key: string): Promise<boolean>;
 	list<T>(options: { prefix: string }): Promise<Map<string, T>>;
+	getAlarm(): Promise<number | null>;
 	setAlarm(scheduledTime: number): Promise<void>;
 }
 
@@ -156,6 +172,8 @@ export interface AcceptedBuildsOptions {
 export class AcceptedBuilds {
 	/** The builds this isolate is running. A reset empties it, which is how the alarm tells. */
 	readonly #running = new Set<string>();
+	/** The accept of each id under way, which the next one of the same id waits for. */
+	readonly #accepting = new Map<string, Promise<boolean>>();
 	readonly #attempts: number;
 	readonly #deliveries: number;
 	readonly #heartbeatMs: number;
@@ -174,28 +192,67 @@ export class AcceptedBuilds {
 	 * Stores the build and sets the alarm to now. Nothing runs before the caller has its answer. A
 	 * submitted snapshot is kept before the build is stored, so a stored build always has its source:
 	 * the request's own, or `streamed`, its JSON as it arrives, which is kept to its end first.
+	 *
+	 * An id is accepted once (D-66): false says it was before, and nothing new is stored. A repeat of
+	 * a build still stored sees to it that an alarm is set, since the accept it repeats may have failed
+	 * between the two. Accepts of one id run one at a time.
 	 */
-	async accept(build: { buildId: string; tenant: string; slug: string; builtForScope?: string; pushedBy?: string; request: SourceBuildRequest }, streamed?: AsyncIterable<string>): Promise<void> {
+	async accept(build: BuildToAccept, streamed?: AsyncIterable<string>): Promise<boolean> {
+		const { buildId } = build;
+		const before = this.#accepting.get(buildId)?.catch(() => false);
+		const turn = (async () => {
+			await before;
+			return await this.#known(buildId) ? false : await this.#acceptNew(build, streamed);
+		})();
+		this.#accepting.set(buildId, turn);
+		try {
+			return await turn;
+		} finally {
+			if (this.#accepting.get(buildId) === turn) this.#accepting.delete(buildId);
+		}
+	}
+
+	/** Whether the id was accepted before; one whose build is still stored is left with an alarm set. */
+	async #known(buildId: string): Promise<boolean> {
+		if (await this.storage.get(`${ACCEPTED_PREFIX}${buildId}`)) {
+			if (await this.storage.getAlarm() === null) await this.storage.setAlarm(this.#now());
+			return true;
+		}
+		return await this.storage.get(`${ACCEPTED_ID_PREFIX}${buildId}`) !== undefined;
+	}
+
+	/** Stores the build and the mark of its id in one write, so a mark never stands for a build that was not stored. */
+	async #store(build: AcceptedBuild): Promise<void> {
+		await this.storage.put({
+			[`${ACCEPTED_PREFIX}${build.buildId}`]: build,
+			[`${ACCEPTED_ID_PREFIX}${build.buildId}`]: build.acceptedAt,
+		});
+	}
+
+	async #acceptNew(build: BuildToAccept, streamed?: AsyncIterable<string>): Promise<boolean> {
 		const { snapshot: parsed, ...request } = build.request;
 		const snapshot = streamed ?? parsed;
-		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		if (snapshot) {
 			if (!this.opts.source) throw new Error('an accepted build pins a revision');
 			// Until the entry is stored, nothing owns the kept snapshot: a failure up to then drops it.
 			try {
 				await this.opts.source.keep(build.buildId, snapshot);
 				// Accepted once the source is here: the time it took to arrive is not the build's to lose.
-				await this.storage.put(key, { ...build, request, submitted: { directory: streamed ? undefined : parsed?.directory }, acceptedAt: this.#now(), attempts: 0 } satisfies AcceptedBuild);
+				await this.#store({ ...build, request, submitted: { directory: streamed ? undefined : parsed?.directory }, acceptedAt: this.#now(), attempts: 0 });
 			} catch (error) {
 				await this.opts.source.drop(build.buildId);
 				throw error;
 			}
 		} else {
 			if (!request.revision) throw new Error('an accepted build pins a revision or submits source');
-			await this.storage.put(key, { ...build, request, acceptedAt: this.#now(), attempts: 0 } satisfies AcceptedBuild);
+			await this.#store({ ...build, request, acceptedAt: this.#now(), attempts: 0 });
 		}
 		// Outside the try: a stored entry keeps its snapshot even if setting the alarm fails.
 		await this.storage.setAlarm(this.#now());
+		for (const [mark, at] of await this.storage.list<number>({ prefix: ACCEPTED_ID_PREFIX })) {
+			if (this.#now() - at > ACCEPTED_ID_KEPT_MS) await this.storage.delete(mark);
+		}
+		return true;
 	}
 
 	/** An accepted build that has not ended, whether it waits, builds or is being handed over. */

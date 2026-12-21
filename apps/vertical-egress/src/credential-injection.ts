@@ -14,9 +14,9 @@
  * sent bare.
  *
  * The resolver is the control plane's `CredentialResolverCalls` entrypoint (control-plane-api's
- * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; no environment binds it
- * here yet. The scheme is the connector field's own `injectAs`. Pending, and not here: the gate in
- * front of this worker (Track B), and the write-only door that sets a credential from inside an app.
+ * `resolveInjectedCredential`), behind its own `CREDENTIAL_RESOLVER` switch; every environment binds it
+ * here as `CREDENTIALS` (wrangler.jsonc). The scheme is the connector field's own `injectAs`. Never on a call through the egress
+ * gate (`fenceGatedCall`): its tenant is a claim until broker RFC §6.4 holds.
  */
 import {
   CREDENTIAL_REF_HEADER,

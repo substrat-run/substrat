@@ -8,6 +8,7 @@
  * over the apps it serves: an app's use to the first one served that offers the contract with a
  * fitting shape, a plugin to the first one, not itself a plugin, that fits every use. A use nothing
  * served fits is no refusal here, only said: the app starts, and a call to it is refused at the door.
+ * A use the app's `dependencies` name for one app (D-89 Q2) is bound to that app alone, as hosted.
  *
  * Declarations are read off each project's checked-in `model.json`, as a push reads them, once per
  * run: after re-emitting one, restart `serve`.
@@ -18,6 +19,8 @@ import { contractUseMisfits, type contractBindingTo, type EmittedAppContracts, t
 export interface ServedContracts {
   slug: string;
   contracts: EmittedAppContracts;
+  /** The app each use its `dependencies` entries name is for (`usedWithOf`); absent, none is named. */
+  usedWith?: Readonly<Record<string, string>>;
 }
 
 /** A binding as the offering app's provision takes it. */
@@ -40,8 +43,10 @@ export function localContractBindings(served: readonly ServedContracts[], scopeI
     const plugin = caller.contracts.plugin === true;
     // A plugin depends on an app, never on another plugin (D-84).
     const others = served.filter((s) => s !== caller && !(plugin && s.contracts.plugin));
+    const namedFor = (contract: string) => (caller.usedWith && Object.hasOwn(caller.usedWith, contract) ? caller.usedWith[contract] : undefined);
     const misfitsOf = (contract: string, offering: ServedContracts) => {
-      const offer = offering.contracts.offers?.[contract];
+      const named = namedFor(contract);
+      const offer = named === undefined || named === offering.slug ? offering.contracts.offers?.[contract] : undefined;
       return offer && contractUseMisfits(caller.contracts.uses![contract]!, offer);
     };
     const fits = (contract: string, offering: ServedContracts) => misfitsOf(contract, offering)?.length === 0;
@@ -66,7 +71,9 @@ export function localContractBindings(served: readonly ServedContracts[], scopeI
           const near = others.flatMap((o) => (misfitsOf(contract, o) ?? []).map((m) => `${o.slug}: ${m.path}: ${m.reason}`));
           notes.push(
             `${caller.slug}: not bound for ${contract}: ` +
-              (near.length > 0 ? `its shape does not fit (${near.join('; ')})` : `no ${plugin ? 'app that can be its host' : 'other app'} served here offers it`),
+              (near.length > 0 ? `its shape does not fit (${near.join('; ')})` : namedFor(contract) !== undefined
+                  ? `its dependency uses it with ${namedFor(contract)}, which is not served here or does not offer it`
+                  : `no ${plugin ? 'app that can be its host' : 'other app'} served here offers it`),
           );
         }
       }

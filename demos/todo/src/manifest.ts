@@ -17,7 +17,6 @@ import {
   manifestOperations,
   moduleManifest,
   offersDeclaredBy,
-  peersDeclaredBy,
   permissionKey,
   purgeSchedulesOf,
   type EntityGrantShape,
@@ -125,11 +124,6 @@ export const todoManifest = moduleManifest.parse({
   // #119: the 30-day purge horizon on lists, as the schedule that runs `delete-list` — derived,
   // so the operation, the key the system principal is seated with and the horizon are one fact.
   schedules: purgeSchedulesOf(todoOperations, todoEntities),
-  // Notes by name only: it may invoke nothing and holds no key here, so an install of it is admitted
-  // only by its contract binding below. The entry keeps the name (D-89): a Notes pushed pinned to its
-  // tenant (`<tenantSlug>/notes`) is still read as `notes`, which its bound markers and any switch-off
-  // were recorded under. It goes once the kernel names a bound install by its binding (#4631).
-  ...peersDeclaredBy(todoOperations, { notes: { operations: [], permissions: [] } }),
   // The contracts this app offers: an install bound to one of its installs is admitted to their
   // operations, holding the keys they check, on that install only (app-contracts §6). Todo names no
   // plugin: Notes, which takes its people from here (`identity.person@1`) and asks whether a person

@@ -28,7 +28,7 @@ import {
 } from './gates.js';
 import { emitProjectModel, type ModelEmitResult } from './model.js';
 import { declareProjectClient, emitProjectClient } from './client.js';
-import { declareProjectEntry, emitProjectEntry } from './entry.js';
+import { type DeclareEntryOptions, declareProjectEntry, emitProjectEntry } from './entry.js';
 import { emitProjectMigrations } from './migrations.js';
 import { isDependencyPath } from './snapshot.js';
 import type { Workspace } from './workspace.js';
@@ -181,6 +181,8 @@ export interface RunTurnOptions {
 	 */
 	readonly commitOnRed?: boolean;
 	readonly onGateResult?: Parameters<typeof runGates>[3];
+	/** What the host's environment decides for the entry it declares (`declareProjectEntry`). */
+	readonly entry?: DeclareEntryOptions;
 }
 
 const PERMISSIONS_ARTIFACT = 'PERMISSIONS.md';
@@ -249,7 +251,7 @@ export async function runTurn(ws: Workspace, opts: RunTurnOptions): Promise<Turn
 	// The worker entry, generated (#3591): declared once the turn has left the model and the
 	// provision module it names, then re-emitted from the declaration after every turn, so the
 	// entry follows whatever the build changed there. The `entry` gate is the same call, `--check`.
-	const declared = await declareProjectEntry(ws, opts.verticalDir);
+	const declared = await declareProjectEntry(ws, opts.verticalDir, opts.entry);
 	const entry = await emitProjectEntry(ws, opts.verticalDir);
 	// The app's browser client, generated the same way (#4361 step 6): declared once the model and
 	// app/ exist, re-emitted after every turn so the screens call what the model declares. The

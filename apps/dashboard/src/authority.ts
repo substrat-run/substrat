@@ -100,7 +100,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -1914,6 +1914,16 @@ export class TenantNarrowedControlPlane extends TenantPlane {
   async projectRepository(slug: string): Promise<ProjectRepositoryStatus> {
     const answer = await this.call<RepositoryAssociationResult>(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`);
     return answer.status;
+  }
+
+  /** One of the team's builds, for the page a check run links to (#2957); null when its builder keeps none by that id. */
+  async teamBuild(buildId: string): Promise<TeamBuild | null> {
+    try {
+      return await this.call<TeamBuild>(`/tenants/${this.tenantId}/builds/${encodeURIComponent(buildId)}`);
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.status === 404) return null;
+      throw e;
+    }
   }
 
   /**
