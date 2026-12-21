@@ -201,6 +201,15 @@ sqlite3 ./data/_directory.sqlite 'SELECT * FROM scopes;'
   same thread can interleave but a writer on another thread or in another process could. Opening
   the files read-only
   with a SQLite tool, as above, is unaffected.
+- **Contract bindings converge like a deployed scope's.** When a tenant binds an install of one
+  app to an install of another for a contract (`host.admin.setPeerBinding`), the host reads the
+  binding list for the target from its own directory and writes the target's markers in the
+  scope's own turn. It reads the list together with the contracts each caller's *running* version
+  uses with personal data or as the person. A use as the person gets a `bound-person:` mark
+  beside the bound marker. The offer's keys are then not seated for the calling app, and the door
+  admits that app to the contract's operations only on a call it makes for a person (D-89). A
+  local test that binds two apps this way needs the caller's version published, admitted and bound
+  in the same directory, or the use is read as the app's own.
 - The directory schema is re-applied on every open **and after a restore**, because a dump
   taken before a directory migration carries the old shape and replaying it verbatim would
   roll the schema backwards.
