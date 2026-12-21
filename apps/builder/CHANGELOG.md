@@ -1,5 +1,66 @@
 # @substrat-run/builder
 
+## 0.20.0
+
+### Minor Changes
+
+- 3a5d040: The team owner can move an app that Substrat builds from a hosted repository to its connected GitHub repository (#2953, D-66), from the card the repository is set up with. Code that is only in the hosted repository is not copied, studio chats keep their conversations, and a chat with unmerged work stops the move until it is merged or removed. `PUT /tenants/:tenantId/verticals/:slug/repository` takes `replaces`, the id of the hosted project to move, and answers `repointed`.
+
+### Patch Changes
+
+- 49fc167: A push to a connected GitHub repository starts its build with a credential for that one commit (D-66). The control plane mints it at `POST /build-tokens` for the platform's own services only; it names the team, the app, the commit, the version and the build's id, lasts ten minutes, and reaches nothing but `POST /verticals/:slug/builds`. Used again it answers with the same build, and so does a redelivery after a lost answer: the caller names the build, and the builder accepts an id once. Building on push stays switched off.
+- c20174e: An accepted build waits while its team's changes are paused at the free allowance (D-88), and says so if it waits out its window.
+- 76bdc0d: The studio's default for a new app's scopes is its own switch, `STUDIO_SUPERVISED_SCOPES`; `SCOPE_FACETS` alone only lets the builder build a supervised release.
+- 69fd2d9: A write in another app is queued (D-90). contract-tests exports its process module (`processMod`, `PROCESS_MODULE_ID`, `PROCESS_START_KEY`, `PROCESS_WRITE_KEY`, `QUEUED_PROCESS_PEER`) for a suite outside the package. control-plane-api's tests hold a queued write end to end on the pure host: a receipt when the caller commits, done or refused afterwards with the outcome event in the calling scope, and a revoked grant refusing the next call and stopping a started process before its next step. The builder studio tells a plugin to queue a change in its app from module code and to call the app directly only to read.
+- 1dacbf5: The studio's **Build release**, Run and production-data preview ask for an accepted build and follow it in production too: `STUDIO_ASYNC_BUILD` is set on in the builder's production config, as it has been on TEST since 11 December. Removing the variable returns to a build the page waits for.
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [ac2a81c]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [759f984]
+- Updated dependencies [9519812]
+- Updated dependencies [78e4587]
+- Updated dependencies [0abc9ce]
+- Updated dependencies [9da0245]
+- Updated dependencies [649ae2c]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [ef46290]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [69fd2d9]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [3a60c61]
+- Updated dependencies [d162fac]
+- Updated dependencies [8e67635]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/kernel@0.274.0
+  - @substrat-run/adapter-cloudflare@0.274.0
+  - @substrat-run/control-plane-api@0.274.0
+  - @substrat-run/cli@0.100.0
+  - create-substrat@0.21.14
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.49
+  - @substrat-run/model-providers@0.6.53
+  - @substrat-run/builder-generator@0.12.85
+
 ## 0.19.11
 
 ### Patch Changes

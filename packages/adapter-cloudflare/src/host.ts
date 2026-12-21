@@ -566,6 +566,8 @@ import {
   type ScheduleTick,
   type ScheduleStateKind,
   type ScopeFilter,
+  type FleetScopeFilter,
+  type FleetScopePage,
   type ScopeListing,
   type ScopeHost,
   type ScopeStub,
@@ -1143,6 +1145,13 @@ export interface ControlPlaneStub {
     filter: { tenantId?: string; status?: string[]; vertical?: string; parentScopeId?: string } & ListPage,
   ): Promise<ScopeRow[]>;
   getScopeRecord(tenantId: string, scopeId: string): Promise<ScopeRow | undefined>;
+  /** K-68 3f, B3: one page of every tenant's scopes from the install indexes; null where they are not read. */
+  listFleetScopes(filter: { status?: string[]; limit: number; cursor?: string; order?: 'asc' | 'desc' }): Promise<{
+    rows: ScopeRow[];
+    nextCursor: string | null;
+    asOf: string | null;
+    apps: number;
+  } | null>;
   /** #2178: `PROVISIONED_VERSIONS_SQL` — the versions the scopes a promote or a serve moves last reconciled. */
   provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): Promise<InstallsReconciled[]>;
   /** #2993 part 4: the types other than `home` the vertical's unreaped scopes hold. */
@@ -12058,6 +12067,18 @@ export class CloudflareScopeHost implements ScopeHost {
         const rows = await scopeRows(filter);
         await this.recordAccess(actor, 'listScopes', { tenantId: filter?.tenantId ?? null }, filter, rows.length);
         return rows.map(mapScope);
+      },
+      listFleetScopes: async (actor, filter: FleetScopeFilter): Promise<FleetScopePage | null> => {
+        const status = filter.status ? (Array.isArray(filter.status) ? filter.status : [filter.status]) : undefined;
+        const page = await this.cp.listFleetScopes({
+          limit: filter.limit,
+          ...(status ? { status } : {}),
+          ...(filter.cursor ? { cursor: filter.cursor } : {}),
+          ...(filter.order ? { order: filter.order } : {}),
+        });
+        if (!page) return null;
+        await this.recordAccess(actor, 'listFleetScopes', { tenantId: null }, filter, page.rows.length);
+        return { entries: page.rows.map(mapScope), nextCursor: page.nextCursor, asOf: page.asOf, consistency: 'eventual', apps: page.apps };
       },
       listScopesReadable: async (actor, filter?: ScopeFilter): Promise<ScopeListing> => {
         const rows = await scopeRows(filter);
