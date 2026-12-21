@@ -1291,6 +1291,7 @@ import {
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
@@ -13883,6 +13884,8 @@ export class SqliteScopeHost implements ScopeHost {
             .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
             .get(verticalSlug, channel) as { version_id: string } | undefined;
           if ((now?.version_id ?? null) !== (outgoing?.id ?? null)) return false;
+          // The archive-script retention's mark, in the unit that moves the channel.
+          this.assertNotBundlePruned(versionId);
           // #2565: the listing's rule and the builder's door, read where the listing could land.
           const listed = readVertical(verticalSlug)?.listed;
           if (listed && options?.unlistedOnly) throw listedPromoteRefusal();
@@ -14083,9 +14086,7 @@ export class SqliteScopeHost implements ScopeHost {
         const judge = () => {
           // The archive-script retention's mark, read in the unit that moves the scope: a bind and the
           // mark serialize, so a scope never comes onto a script the retention is about to delete.
-          const pruned = (this.directory.prepare('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?').get(versionId) as
-            { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
-          if (pruned) throw substratError('conflict', `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${pruned}; push the version again to serve it`);
+          this.assertNotBundlePruned(versionId);
           const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
           if (refusal) throw refusal;
         };
@@ -14308,6 +14309,7 @@ export class SqliteScopeHost implements ScopeHost {
           this.directoryWriteAndAudit(() => {
             const now = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
               .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+            this.assertNotBundlePruned(parsed.versionId);
             const held = earlierMajorsOf(now?.earlier_majors).find((m) => m.major === major);
             was = held ? { ref: held.ref, versionId: held.versionId } : null;
             const earlier = releasedEarlierMajorJson({
@@ -14356,6 +14358,8 @@ export class SqliteScopeHost implements ScopeHost {
           before = now.serving_ref ? { ref: now.serving_ref, versionId: now.serving_version_id } : null;
           raced = !servesAsFrom(now, servedFromRow(r));
           if (raced) return false;
+          // The archive-script retention's mark, in the unit that moves what production serves.
+          this.assertNotBundlePruned(parsed.versionId);
           const earlier = supersede
             ? supersededMajorsJson({
                 vertical: verticalSlug,
@@ -18057,6 +18061,16 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.directory.prepare('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?').get(versionId) as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
   private servesNow(expected: ExpectedServing): boolean {
     return this.directory.prepare(`SELECT 1 FROM verticals WHERE ${SERVES_NOW_CONDITION}`).get(...servesNowParams(expected)) !== undefined;
   }

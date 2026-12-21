@@ -250,10 +250,11 @@ export async function pruneArchiveScripts(
     const scopes = await admin.listScopes(actor, { vertical: vertical.slug });
     const room = Math.min(deletesPerPass - pass.deleted.length - pass.failed.length, versions.length);
     // One read of the holds is the environments, the promotions and one ledger page per live scope; a
-    // delete pass reads them twice and spends up to three calls a version (mark, delete, undo).
+    // delete pass reads them twice (the second with the app and its scopes again) and spends up to three
+    // calls a version (mark, delete, undo).
     const live = scopes.filter((s) => s.status !== 'reaped').length;
     const read = live + 3;
-    const cost = opts.mode === 'delete' ? read + (read + 1) + 3 * room : read;
+    const cost = opts.mode === 'delete' ? read + (read + 2) + 3 * room : read;
     if (pass.subrequests + cost > budget) {
       pass.skipped.push(vertical.slug);
       continue;
@@ -275,7 +276,10 @@ export async function pruneArchiveScripts(
     }
     // What landed between the first read and the mark is seen now: it keeps its script, and the
     // version its mark, taken back on the date this pass wrote.
-    const after = await archiveScriptHoldsOf(admin, actor, vertical);
+    // The app's serving record is read again too: a promote or serve that moved it before the mark is
+    // held, and one after the mark is refused by the directory in the unit that moves it.
+    const fresh = (await admin.listVerticals(actor)).find((v) => v.slug === vertical.slug) ?? vertical;
+    const after = await archiveScriptHoldsOf(admin, actor, fresh);
     for (const version of batch) {
       const ref = version.deploymentRef!;
       const kept = refusal(vertical.slug, version, after);

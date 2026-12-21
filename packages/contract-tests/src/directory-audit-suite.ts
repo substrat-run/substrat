@@ -1076,6 +1076,25 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
         });
       });
 
+      it('promoteVersion and setVerticalServing refuse a version the retention marked, and move nothing', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const first = await publish(host, staff, slug);
+          const pruned = await publish(host, staff, slug);
+          await host.admin.admitVersion(staff, first);
+          await host.admin.admitVersion(staff, pruned);
+          await host.admin.promoteVersion(staff, slug, 'prod', first);
+          const serving = { ref: `serving-${ulid().toLowerCase()}`, versionId: first, doClasses: [], migrationTag: 'g' };
+          await host.admin.setVerticalServing(staff, slug, serving);
+          await host.admin.markVersionBundlePruned(staff, slug, pruned);
+          expect(errorCodeOf(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', pruned)))).toBe('conflict');
+          expect((await host.admin.listChannels(staff, slug))[0]?.versionId).toBe(first);
+          const refused = await refusalOf(host.admin.setVerticalServing(staff, slug, { ...serving, versionId: pruned }, serving));
+          expect(errorCodeOf(refused)).toBe('conflict');
+          expect((await host.admin.verticalServing(staff, slug))?.versionId).toBe(first);
+        });
+      });
+
       it('setVersionRetirement refuses a version of another vertical as unknown', async () => {
         await withFixture(async (_fixture, host, staff) => {
           const version = await publish(host, staff, await newVertical(host, staff));

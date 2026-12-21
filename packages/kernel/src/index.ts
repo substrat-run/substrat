@@ -1779,6 +1779,7 @@ export {
   promoteRaceRefusal,
   servingRaceRefusal,
   autoAdmittedProdRefusal,
+  bundlePrunedMoveRefusal,
   listedPromoteRefusal,
   rebindReviewDigest,
   assertRebindReviewCurrent,

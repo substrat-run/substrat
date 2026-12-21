@@ -153,6 +153,26 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt ?? null).toBeNull();
   });
 
+  it('keeps the script of a version production came onto between the first read and the mark', async () => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.admitVersion(staff, id);
+    const ref = deploymentRefFor(slug, id);
+    const real = host.admin.listVerticals.bind(host.admin);
+    let reads = 0;
+    const spy = vi.spyOn(host.admin, 'listVerticals').mockImplementation(async (...args: Parameters<typeof real>) => {
+      const verticals = await real(...args);
+      // The second read is the app's own, after the mark: a serve that landed before the mark shows up there.
+      return ++reads === 2 ? verticals.map((v) => (v.slug === slug ? { ...v, servingVersionId: id } : v)) : verticals;
+    });
+    deleteScript.mockClear();
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
+    spy.mockRestore();
+    expect(pass.held).toContainEqual({ ref, reason: expect.stringContaining('production runs the version') });
+    expect(deleteScript).not.toHaveBeenCalledWith(ref);
+    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt ?? null).toBeNull();
+  });
+
   it('skips an app whose holds would not fit the pass budget, and spends nothing more on it', async () => {
     const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 3000 }, { mode: 'report', rotation: 0, subrequests: 3 });
     expect([pass.skipped, pass.candidates]).toEqual([[slug], 0]);

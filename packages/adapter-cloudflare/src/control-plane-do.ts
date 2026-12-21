@@ -344,7 +344,7 @@ import {
   type ScopeCopyMoveConfirmation, type ScopeCopyRole, type ScopeScriptCopyRow,
 } from '@substrat-run/kernel';
 import type { ConnectionNamedBy } from '@substrat-run/kernel';
-import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
+import { autoAdmittedProdRefusal, breakingWithinMajorRefusal, bundlePrunedMoveRefusal, earlierMajorsOf, listedPromoteRefusal, ON_EARLIER_MAJOR_SQL, opsFailureReferenceWhere, releasedEarlierMajorJson, SCRIPT_SERVING_VERSION_SQL, supersededMajorsJson, type SupersedeMajor } from '@substrat-run/kernel';
 import { canonicalInstant, payerSql, provisionedParent } from '@substrat-run/kernel';
 import { doBuiltColumnsOf, doRedactionSql } from './sql.js';
 import {
@@ -6963,6 +6963,8 @@ export class ControlPlaneDO extends DurableObject {
       before = r.serving_ref ? { ref: r.serving_ref, versionId: r.serving_version_id } : null;
       raced = expected !== undefined && !servesAsFrom(r, expected);
       if (raced) return false;
+      // The archive-script retention's mark, in the unit that moves what production serves.
+      this.assertNotBundlePruned(s.versionId);
       // K-65 (#3539 part 2): a new major's first serve moves what the row serves to its earlier
       // majors, judged against this row, in the write that moves it.
       const earlier = supersede
@@ -7005,6 +7007,7 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const r = this.readVertical(slug);
       if (!r) throw substratError('not_found', `unknown app '${slug}'`);
+      this.assertNotBundlePruned(s.versionId);
       const held = earlierMajorsOf(r.earlier_majors).find((m) => m.major === major);
       before = held ? { ref: held.ref, versionId: held.versionId } : null;
       const earlier = releasedEarlierMajorJson({
@@ -7538,6 +7541,16 @@ export class ControlPlaneDO extends DurableObject {
     return wrote;
   }
 
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.sql.exec('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?', versionId).toArray()[0] as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
   /** The retention's undo of its own mark: a compare-and-set on the date the mark wrote. */
   clearVersionBundlePruned(verticalSlug: string, id: string, markedAt: string, audit?: AdminEntryInput): boolean {
     let cleared = false;
@@ -7581,9 +7594,7 @@ export class ControlPlaneDO extends DurableObject {
     const judge = (tenantId: string | undefined): void | Promise<void> => {
       // The archive-script retention's mark, read in the unit that moves the scope: a bind and the mark
       // serialize, so a scope never comes onto a script the retention is about to delete.
-      const pruned = (this.sql.exec('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?', versionId).toArray()[0] as
-        { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
-      if (pruned) throw substratError('conflict', `refused: version ${versionId}'s archive script was deleted by the archive-script retention on ${pruned}; push the version again to serve it`);
+      this.assertNotBundlePruned(versionId);
       if (tenantId && this.scopesCutOver(tenantId) && this.environmentsCutOver(tenantId)) {
         // K-68 step 3f: the environment the scope previews, and what it serves, are read in the tenant's object.
         return this.environmentRead<PreviewServed | null>(tenantId, { kind: 'previewServed', scopeId }).then((preview) => {
@@ -8184,6 +8195,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.writeAndAudit(() => {
       const now = this.readChannel(history.vertical_slug, history.channel);
       if ((now?.version_id ?? null) !== from) return false;
+      // The archive-script retention's mark, in the unit that moves the channel.
+      this.assertNotBundlePruned(history.version_id);
       const vertical = this.readVertical(history.vertical_slug);
       const listed = vertical?.listed;
       if (listed && unlistedOnly) throw listedPromoteRefusal();
