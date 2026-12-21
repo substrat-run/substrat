@@ -61,6 +61,7 @@ import { applyMirrorBatch, MIRROR_TARGET_DDL, mirrorTargetStatus, type MirrorTar
 import type { MirrorApplyResult, MirrorBatch, MirrorClaimReport, MirrorSender } from './directory-mirror.js';
 import { CLAIMING_TABLES, MIRROR_CLAIMS_DDL, mirrorClaimWork, recordMirrorClaims, settleMirrorReleaseIn, type MirrorClaimWork, type MirrorRelease } from './directory-mirror-claims.js';
 import { switchSqlOver } from './scope-do.js';
+import { retireTenantIn, type TenantClaimsPort, type TenantRetired } from './directory-tenant-claims.js';
 import { compareMirrorRange, type MirrorCompareRequest, type MirrorCompareResult } from './directory-mirror-verify.js';
 import { computeRouteReadModelEntry, readRouteSourceOfTenant, VERSION_POLICY_SQL, type RouteSourceRead } from './route-read-model-publisher.js';
 import { stampFirstWrite } from './directory-mirror-apply.js';
@@ -541,6 +542,14 @@ export class DirectoryRegistryDO extends DirectoryObjectBase {
   }
 
   /**
+   * K-68 step 3f, part B2 (`DIRECTORY_TENANT_CLAIMS=registry`): a tenant's removal, decided here before the
+   * directory empties its rows. Tombstones its id and releases its slug in one transaction.
+   */
+  retireTenantClaims(input: { tenantId: string; slug: string }): TenantRetired {
+    return this.tx(() => retireTenantIn(this.kernelSql, { ...input, nowMs: Date.now() }));
+  }
+
+  /**
    * K-68: take one tenant's summary for the staff team list, as its directory object sends it. An older
    * or repeated one changes nothing (`applyRegistryTenantSummaryIn`).
    */
@@ -876,6 +885,23 @@ const isNamespace = (value: unknown): value is DurableObjectNamespace =>
  * tenant object projects; a hostname's tenant is the registry's own claim, live only (confirmed, or
  * leased and not run out): a released name, or a lease that ran out, answers null.
  */
+/**
+ * K-68 step 3f, part B2: the registry as the directory asks it to decide a tenant's creation and removal
+ * (`directory-tenant-claims.ts`), over the deployment's `DIRECTORY_REGISTRY`, or null where it binds none.
+ */
+export function durableTenantClaims(env: unknown): TenantClaimsPort | null {
+  const registry = Reflect.get(env as object, 'DIRECTORY_REGISTRY');
+  if (!isNamespace(registry)) return null;
+  const stub = registryStub(registry as DurableObjectNamespace<DirectoryRegistryDO>);
+  return {
+    claim: async (input) => (await stub.claim(input)) as ClaimOutcome,
+    confirmClaim: async (input) => (await stub.confirmClaim(input)) as ConfirmOutcome,
+    releaseClaim: async (input) => stub.releaseClaim(input),
+    retireTenant: async (input) => (await stub.retireTenantClaims(input)) as TenantRetired,
+    tenantRetired: async (tenantId) => (await stub.readClaim('tenant-id', tenantId))?.state === 'tombstone',
+  };
+}
+
 export function durableRegistryReads(env: unknown): {
   listTenants(query: RegistryTenantQuery): Promise<RegistryTenantPage>;
   hostnameClaim(hostname: string): Promise<{ hostname: string; tenantId: string; scopeId: string | null; state: 'leased' | 'confirmed'; claimedAt: string; confirmedAt: string | null } | null>;
