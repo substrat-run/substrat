@@ -137,6 +137,9 @@ export interface OAuthClientAdminApi {
   adminUpdateOAuthClient(input: { headers: Headers; body: Record<string, unknown> }): Promise<unknown>;
 }
 
+/** The refusal of what is not built for an issuer whose people are in partitions (K-71): it writes this object's SQLite alone. */
+const NOT_ACROSS_PARTITIONS = 'not available on an issuer whose people are in partitions';
+
 export interface AdminApiDeps {
   /** This issuer's SQLite. */
   sql: SqlExec;
@@ -1361,6 +1364,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.post('/users/:userId/merge', async (c) => {
     const parsed = z.object({ from: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HTTPException(400, { message: 'body must be { from: <user id> }' });
+    if (!people.inOneObject) throw new HTTPException(409, { message: NOT_ACROSS_PARTITIONS });
     const outcome = deps.transaction(() => adminMergeAccounts(deps.sql, c.req.param('userId'), parsed.data.from, wallClock()));
     if ('refused' in outcome) throw new HTTPException(outcome.refused === 'unknown user' ? 404 : 409, { message: outcome.refused });
     return c.json({ merged: parsed.data.from, into: outcome.survivor });
@@ -1393,6 +1397,7 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
    */
   app.post('/users/import', async (c) => {
     const body = parsedBody(importBody, await c.req.json().catch(() => null));
+    if (!people.inOneObject) throw new HTTPException(409, { message: NOT_ACROSS_PARTITIONS });
     return c.json(importUsers(deps.sql, body, (fn) => deps.transaction(fn)));
   });
 

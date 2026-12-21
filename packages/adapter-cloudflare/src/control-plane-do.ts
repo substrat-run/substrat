@@ -366,6 +366,7 @@ import {
   appInstallIndexStub,
   compareInstallPage,
   installIndexReadsOf,
+  installProjectionConfigOf,
   scopeTypesHeldIn,
   scopesBetweenIn,
   type AppInstallIndexDO,
@@ -3000,7 +3001,7 @@ export class ControlPlaneDO extends DurableObject {
       const sent = await this.installAppsSent(object.stub);
       const rewound = await object.stub.rewind(input);
       await this.refill(owner);
-      return { ...rewound, installs: await this.reprojectInstalls(object.stub, sent, rewound.session) };
+      return { ...rewound, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
@@ -3026,15 +3027,18 @@ export class ControlPlaneDO extends DurableObject {
    * K-68 step 3f, part B: ask a rewound or restored tenant object to send every app again
    * (`reprojectInstalls`). After a rewind the restore lands on the object's restart, so the call is
    * repeated while the instance that answered the rewind (`notSession`) still runs, or the call fails
-   * across the restart, a few times a second apart. One still not taken is answered as such, for staff to
+   * across the restart, a few times a second apart, each time through a new stub (`stubOf`): one that
+   * has thrown may be broken for good. One still not taken is answered as such, for staff to
    * repeat (`POST /api/directory-split/install-index/reproject/:tenantId`).
    */
-  private async reprojectInstalls(stub: InstallProjectingStub, apps: string[], notSession?: string): Promise<InstallReprojection> {
+  private async reprojectInstalls(stubOf: () => InstallProjectingStub, apps: string[], notSession?: string): Promise<InstallReprojection> {
+    // A deployment that does not project, for an object that never sent: nothing to ask, nothing to wait for.
+    if (apps.length === 0 && !installProjectionConfigOf(this.env)) return { outcome: 'off', apps };
     let last: InstallReprojection = { outcome: 'restarting', apps };
     for (let attempt = 0; attempt < INSTALL_REPROJECT_ATTEMPTS; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, this.installReprojectGapMs()));
       try {
-        const { outcome } = await stub.reprojectInstalls(apps, notSession);
+        const { outcome } = await stubOf().reprojectInstalls(apps, notSession);
         last = { outcome, apps };
         if (outcome !== 'restarting') return last;
       } catch (err) {
@@ -3042,6 +3046,12 @@ export class ControlPlaneDO extends DurableObject {
       }
     }
     return last;
+  }
+
+  /** A new stub of one tenant's directory object: never one held across its restart. */
+  private tenantObjectStub(tenantId: string): InstallProjectingStub {
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO>;
+    return tenantDirectoryStub(tenants, tenantId, 'global') as unknown as InstallProjectingStub;
   }
 
   /** The wait between two asks of a restarting object: a second, shorter in a test directory. */
@@ -3057,7 +3067,7 @@ export class ControlPlaneDO extends DurableObject {
   async reprojectTenantInstalls(tenantId: string, apps: string[] = []): Promise<InstallReprojection | { refused: string }> {
     const object = this.tenantObjectOf(tenantId);
     if ('refused' in object) return object;
-    return this.reprojectInstalls(object.stub, [...new Set([...apps, ...(await this.installAppsSent(object.stub))])]);
+    return this.reprojectInstalls(() => this.tenantObjectStub(tenantId), [...new Set([...apps, ...(await this.installAppsSent(object.stub))])]);
   }
 
   /** Staff: a tenant's exports in the account, newest first (D-78). Reads only. */
@@ -3092,7 +3102,7 @@ export class ControlPlaneDO extends DurableObject {
       const sent = await this.installAppsSent(object.stub);
       const restored = await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
       // K-68 step 3f, part B: the restore replaced the object's rows in place; every app it held is sent again.
-      return { ...restored, installs: await this.reprojectInstalls(object.stub, sent) };
+      return { ...restored, installs: await this.reprojectInstalls(() => this.tenantObjectStub(tenantId), sent) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };

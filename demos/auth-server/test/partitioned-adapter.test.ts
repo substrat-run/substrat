@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
@@ -118,7 +118,7 @@ async function authorizeAndIssue(person: { email: string; password: string }, cl
     });
   const first = await token({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier });
   expect(first.status).toBe(200);
-  return { token, issued: (await first.json()) as { refresh_token: string } };
+  return { token, cookie, issued: (await first.json()) as { refresh_token: string } };
 }
 
 /** Better Auth over a configuration store and `partitions.length` partition stores. */
@@ -250,6 +250,19 @@ describe('a partitioned issuer', () => {
     const refreshed = await token({ grant_type: 'refresh_token', refresh_token: issued.refresh_token });
     expect(refreshed.status).toBe(200);
     expect(((await refreshed.json()) as { refresh_token: string }).refresh_token).not.toBe(issued.refresh_token);
+  });
+
+  it("revokes a session's access tokens in its person's partition when they sign out", async () => {
+    const person = PEOPLE[1]!;
+    const client = await registerClient('Partition sign-out RP');
+    const { cookie } = await authorizeAndIssue(person, client);
+    const home = await partitionDbOf(person.email);
+    const revoked = () => home.prepare('SELECT revoked FROM oauth_access_token WHERE client_id = ?').all(client.client_id) as { revoked: unknown }[];
+    expect(revoked().map((r) => r.revoked)).toEqual([null]);
+
+    const out = await call('/api/auth/sign-out', { method: 'POST', headers: { ...json, origin: ORIGIN, cookie }, body: '{}' });
+    expect(out.status).toBe(200);
+    await vi.waitFor(() => expect(revoked()[0]!.revoked).not.toBeNull());
   });
 
   it('deletes a client\u2019s tokens and consents in every partition with the client', async () => {
