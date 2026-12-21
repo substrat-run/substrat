@@ -1343,6 +1343,8 @@ export const INDEX_VALUE_EXPORTS = [
   'pruneCostDayRows',
   // K-70: the window prune both adapters run.
   'pruneDirectoryLakeWindow',
+  // K-69: the pass's net over the directory's samples, asking the lake while a data set captures; both adapters run it.
+  'pruneDirectoryScopeStorageRows',
   'pruneDrainedOutbox',
   'pruneFindings',
   'pruneInputOf',

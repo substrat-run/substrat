@@ -232,6 +232,81 @@ export function directoryLakeContractSuite(adapterName: string, makeFixture: () 
       }
     });
 
+    // #4907's review: a sample written after capture began reaches the lake only through the outbox, so
+    // until the sink confirms it the wake's prune refuses, and the pass's net (K-69) leaves its tables whole.
+    it('keeps a past-retention sample queued after capture began, on the wake and in the pass\'s net, until the sink confirms it', async () => {
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      const datasets = ['scope_storage', 'scope_store_storage', 'scope_attachment_storage'] as const;
+      try {
+        const t = await newTenant(host, staff);
+        const s = scopeId.parse(ulid());
+        await host.provisionScope(staff, { tenantId: t, scopeId: s });
+        await host.admin.activateScope(staff, t, s);
+        await host.admin.setDirectoryLakeCapture!(staff, [...datasets]);
+        for (const state of await host.admin.directoryLakeCapture!(staff)) {
+          await host.admin.advanceDirectoryLakeBackfill!(staff, state.dataset, { after: 0, next: state.backfillUntil, done: true });
+        }
+        const old = new Date();
+        old.setUTCMonth(old.getUTCMonth() - 14);
+        await host.admin.recordScopeStorage!(staff, [{
+          tenantId: t, scopeId: s, bytes: 1, readAt: old.toISOString(), stores: [{ binding: 'GRAPH', bytes: 2 }], attachments: 3,
+        }]);
+        // Queued under the sample's own day, which the verdict compares with the horizon's.
+        const mine = (await queued(host, staff)).filter((r) => r.tenantId === t);
+        expect([...new Set(mine.map((r) => r.dataset))].sort()).toEqual([...datasets].sort());
+        for (const r of mine) expect(r.at).toBe(old.toISOString().slice(0, 10));
+
+        const samples = async () => (await host.admin.listScopeStorage!(staff, { tenantId: t, since: '2000-01-01' })).length;
+        const now = new Date().toISOString();
+        await host.admin.recordWokenMeterDay!(staff, { tenantId: t, at: now });
+        const prune = () => host.admin.pruneTenantScopeStorage!(staff, { tenantId: t, at: now, limit: 500 });
+        expect(await prune()).toEqual({ pruned: 0, refused: 'queued-before-window', dataset: 'scope_storage' });
+        await host.admin.pruneScopeStorage!(staff, 500);
+        expect(await samples()).toBe(1);
+
+        await host.admin.ackDirectoryOutbox!(staff, mine.at(-1)!.seq!, 'test:samples');
+        await host.admin.pruneScopeStorage!(staff, 500);
+        expect(await samples()).toBe(0);
+        expect(await prune()).toEqual({ pruned: 0, refused: null });
+      } finally {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
+    // #4907's review: the kernel refuses a backfill page read under an earlier capture of its data set; this
+    // holds each adapter's pass-through of the page's `since`, which a page destructured to
+    // `{ after, next, done }` would drop without a test going red.
+    it('records a backfill page only against the capture it was read under', async () => {
+      const { host, cleanup } = await makeFixture();
+      const staff = platformActorId.parse(ulid());
+      const capture = async () => (await host.admin.directoryLakeCapture!(staff)).find((c) => c.dataset === 'sweep_runs')!;
+      // `since` is the switch's instant: a later switch must fall in a later millisecond.
+      const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        await host.admin.setDirectoryLakeCapture!(staff, ['sweep_runs']);
+        const read = await capture();
+        await tick();
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await tick();
+        await host.admin.setDirectoryLakeCapture!(staff, ['sweep_runs']);
+        const now = await capture();
+        expect(now.since).not.toBe(read.since);
+        const page = { after: 0, next: now.backfillUntil, done: true };
+        await expect(() => host.admin.advanceDirectoryLakeBackfill!(staff, 'sweep_runs', { ...page, since: read.since })).rejects.toThrow(
+          /read the page again/,
+        );
+        expect((await capture()).backfilledAt).toBeNull();
+        expect(await host.admin.advanceDirectoryLakeBackfill!(staff, 'sweep_runs', { ...page, since: now.since })).toMatchObject({
+          backfilledAt: expect.any(String),
+        });
+      } finally {
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await cleanup();
+      }
+    });
+
     it('builds every data set\'s capture against the tables this adapter creates, and backfills each in the outbox\'s shape', async () => {
       // The backfill and the capture of a data set both read its table as built, so a data set
       // whose table this adapter lacks, or spells differently, fails here and not on a real run.

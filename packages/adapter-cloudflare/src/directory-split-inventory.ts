@@ -117,6 +117,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
   row('recordScopeObject', ROLLUPS, 'tenant', 'none', 'The object-id map: D, projected to X.'),
   row('recordMeterDay', ROLLUPS, 'tenant', 'none', 'A window in D, shipped to L; written on the tenant object’s first wake of a day (K-69).'),
   row('pruneMeterDays', ROLLUPS, 'tenant'),
+  row('pruneScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: the pass’s net over the directory’s samples, its lake verdict read in the same transaction as the delete; a cut-over tenant’s object prunes its own.'),
   row('pruneTenantScopeStorage', ROLLUPS, 'tenant', 'none', 'K-69: one tenant’s storage samples past retention, from its alarm, after its reading of the day and once the lake holds them; pruneScopeStorage stays the net.'),
   row('recordWokenMeterDay', ROLLUPS, 'tenant', 'none', 'K-69 dual run: one tenant’s reading on its object’s first wake of a day, beside recordMeterDay’s, until the comparison retires the pass’s.'),
   row('recordOpsFailure', ROLLUPS, 'both', 'projection',

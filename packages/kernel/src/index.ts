@@ -2243,6 +2243,7 @@ export { deploymentPage, type DeploymentPage, type DeploymentSnapshot } from './
 export { versionSummary } from './version-summary.js';
 export {
   STORAGE_SAMPLE_DATASETS,
+  pruneDirectoryScopeStorageRows,
   pruneTenantScopeStorageRows,
   type TenantStoragePruneRefusal,
   type TenantStoragePruneResult,

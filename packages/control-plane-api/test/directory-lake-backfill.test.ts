@@ -51,6 +51,28 @@ describe('the directory lake backfill (K-70)', () => {
     expect(answer).toMatchObject({ done: true, resumeAfter: 3, backfilledAt: expect.any(String) });
   });
 
+  // #4907: the route records a page against the capture it read before the page. A capture switched off and
+  // on while the page ships starts a new walk at rowid 0, so the old page must not finish it.
+  it('refuses to record a page when the data set\'s capture was switched off and on while it shipped', async () => {
+    const { host, shipped } = await world();
+    await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+    const sink = {
+      ship: async (rows: DirectoryLakeRow[]) => {
+        shipped.push(rows);
+        await tick();
+        await host.admin.setDirectoryLakeCapture!(staff, []);
+        await tick();
+        await host.admin.setDirectoryLakeCapture!(staff, ['admin_log']);
+        return { ref: 'r' };
+      },
+    };
+    await expect(backfillDirectoryLake({ admin: host.admin, actor: staff, sink }, { dataset: 'admin_log', dryRun: false, after: 0, limit: 10 }))
+      .rejects.toThrow(/read the page again/);
+    expect(shipped).toHaveLength(1);
+    expect((await host.admin.directoryLakeCapture!(staff))[0]).toMatchObject({ backfillAfter: 0, backfilledAt: null });
+  });
+
   it('walks the admin archive only while it is on, shipping each row sealed under its owner\'s key, under its own mark', async () => {
     const { host, shipped, run } = await world();
     await expect(run({ archive: true, dataset: 'access_log' })).rejects.toMatchObject({ reason: 'unfit' });

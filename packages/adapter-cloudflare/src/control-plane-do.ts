@@ -22,7 +22,7 @@ import {
   storageRetentionHorizon,
   listScopeStorageAttemptRows,
   listScopeStorageRows,
-  pruneScopeStorageRows,
+  pruneDirectoryScopeStorageRows,
   recordScopeStorageRows,
   readBoundedTenantStorageGauge,
   type ScopeStorageAttempt,
@@ -8603,7 +8603,8 @@ export class ControlPlaneDO extends DurableObject {
 
   pruneScopeStorage(limit: number): number | Promise<number> {
     const now = Date.now();
-    let pruned = pruneScopeStorageRows(doRedactionSql(this.sql), now, limit, this.hereOnly);
+    // The lake's verdict and the delete in one transaction, so nothing is queued between them.
+    let pruned = this.ctx.storage.transactionSync(() => pruneDirectoryScopeStorageRows(doRedactionSql(this.sql), now, limit, this.hereOnly));
     const due = this.expiredElsewhere('storage', STORAGE_DAYS.map((table) => ({ table, where: 'day < ?', params: [storageRetentionHorizon(now)] })));
     if (due.length === 0) return pruned;
     return this.pruneElsewhere(due, (tenantId) => this.storageFirst(tenantId, { kind: 'prune', limit }), (gone) => {

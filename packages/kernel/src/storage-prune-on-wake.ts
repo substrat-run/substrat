@@ -1,8 +1,13 @@
 import type { TenantId } from '@substrat-run/contracts';
 import type { RedactionSql } from './subject-redaction.js';
 import { assertRowLimit } from './retention.js';
-import { storageRetentionHorizon } from './storage-gauge.js';
-import { directoryLakePruneVerdict, type DirectoryLakeDataset, type DirectoryLakePruneRefusal } from './directory-lake.js';
+import { pruneScopeStorageRows, storageRetentionHorizon } from './storage-gauge.js';
+import {
+  DIRECTORY_LAKE_DATASETS,
+  directoryLakePruneVerdict,
+  type DirectoryLakeDataset,
+  type DirectoryLakePruneRefusal,
+} from './directory-lake.js';
 
 /**
  * K-69's storage prune, from the tenant's alarm (owner decision 2026-12-21, step 6). The pass's
@@ -15,10 +20,13 @@ import { directoryLakePruneVerdict, type DirectoryLakeDataset, type DirectoryLak
  *   nothing, so a sample is never gone before the reading of the day it was pruned on;
  * - **an archive copy exists**: for each of the three sample tables, the lake's own prune verdict at
  *   the retention horizon (`directoryLakePruneVerdict`): the data set captures, its backfill reached
- *   the end, and none of its rows older than the horizon is still queued. So every sample deleted here
- *   is one the lake already holds. A data set whose capture is off refuses (`not-capturing`).
+ *   the end, and none of its rows older than the horizon is still queued, so the sink has confirmed every
+ *   sample deleted here. The verdict cannot see the lake's contents (a lake table recreated after its
+ *   backfill still reads as backfilled); the census does (`readDirectoryLakeCensus`). A data set whose
+ *   capture is off refuses (`not-capturing`).
  *
- * Refused, it deletes nothing and says why; the pass's prune is the net either way.
+ * Refused, it deletes nothing and says why; the pass's prune is the net either way, and it asks the lake
+ * the same question while a data set captures (`pruneDirectoryScopeStorageRows`).
  */
 export const STORAGE_SAMPLE_DATASETS = ['scope_storage', 'scope_store_storage', 'scope_attachment_storage'] as const satisfies readonly DirectoryLakeDataset[];
 
@@ -62,4 +70,33 @@ export function pruneTenantScopeStorageRows(
     ).length;
   }
   return { pruned: input.limit - remaining, refused: null };
+}
+
+/**
+ * The pass's net over the one directory's storage samples (K-69: `pruneScopeStorage` drops only what an
+ * archive copy exists of). Per sample table, at the same retention horizon as the wake's prune:
+ *
+ * - **its data set captures**: the table is pruned only when the lake's verdict stands
+ *   (`directoryLakePruneVerdict`: the backfill reached the end and none of its rows older than the horizon
+ *   is still queued). Refused, the table is left whole this pass, its rows kept until the lake confirms them;
+ *   the other tables are pruned as their own verdicts allow.
+ * - **its data set does not capture**: pruned past retention as before. Nothing promises the lake those
+ *   rows, and keeping them would grow the directory without end while capture is off.
+ *
+ * `only` narrows each table's rows, as `pruneScopeStorageRows`'s does. A store that captures nothing to the
+ * lake (a cut-over tenant's directory object, K-68) prunes with `pruneScopeStorageRows` itself.
+ */
+export function pruneDirectoryScopeStorageRows(
+  sql: RedactionSql,
+  nowMs: number,
+  limit: number,
+  only?: (table: string) => string | undefined,
+): number {
+  const horizon = storageRetentionHorizon(nowMs);
+  const keep = new Set<string>();
+  for (const dataset of STORAGE_SAMPLE_DATASETS) {
+    const verdict = directoryLakePruneVerdict(sql, dataset, horizon);
+    if (verdict.capturing && verdict.refused !== null) keep.add(DIRECTORY_LAKE_DATASETS[dataset].table);
+  }
+  return pruneScopeStorageRows(sql, nowMs, limit, only, keep);
 }
