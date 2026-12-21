@@ -16,11 +16,16 @@
  * returns prices only. Everything is a decimal string; nothing is floated.
  *
  * The tenant fold also breaks the scheduled wakes out of the rows (K-69, `carveScheduledWakes`).
+ *
+ * A line whose attribution names a tenant without billing it (`UNBILLED_ATTRIBUTIONS`: the
+ * platform's own object for the tenant, an installation's non-scope objects) is in the staff fold
+ * at cost and no price, and in no tenant's fold: so it is in no allowance, gate or overage charge.
  */
 import {
   COST_DIMENSION_BILLED,
   PLATFORM_USAGE_DIMENSIONS,
   QUANTITY_KEY,
+  UNBILLED_ATTRIBUTIONS,
   addDecimal,
   compareDecimal,
   listCostOf,
@@ -220,10 +225,13 @@ export function carveScheduledWakes(lines: readonly PricedLine[], work: Schedule
   return out;
 }
 
-/** Each tenant's line priced at the markup in force for it on its day. A line with no tenant has no price. */
+/** Whether a line is one its tenant is billed for: it names one, by an attribution that bills it. */
+const billed = (line: Pick<Line, 'tenantId' | 'attribution'>): boolean => line.tenantId !== null && !UNBILLED_ATTRIBUTIONS.has(line.attribution);
+
+/** Each tenant's line priced at the markup in force for it on its day. A line no tenant is billed for has no price. */
 function priced(lines: readonly Line[], schedule: readonly MarkupRow[]): PricedLine[] {
   return lines.map((line) => {
-    if (line.tenantId === null) return { ...line, priceUsd: null };
+    if (line.tenantId === null || !billed(line)) return { ...line, priceUsd: null };
     const [p] = priceCostRows([{ day: line.day, tenantId: line.tenantId, dimension: line.dimension, kind: line.kind, costUsd: line.costUsd }], schedule);
     return { ...line, priceUsd: p!.priceUsd };
   });
@@ -238,7 +246,7 @@ export function foldTenantPlatformUsage(inputs: PlatformUsageInputs, tenantId: s
   const reads = new Set(inputs.reads.filter((r) => r.readAt !== null).map((r) => r.day));
   const counted = inputs.scheduledWork?.counted === true;
   const pricedLines = priced(
-    platformLines(inputs, reads).filter((l) => l.tenantId === tenantId),
+    platformLines(inputs, reads).filter((l) => l.tenantId === tenantId && billed(l)),
     inputs.schedule,
   );
   const lines = counted ? carveScheduledWakes(pricedLines, inputs.scheduledWork!) : pricedLines;
@@ -306,14 +314,18 @@ interface Priced {
   previewCostUsd: string;
 }
 
-/** Cost, markup and price over some lines. Price and markup are null when any line has no price. */
+/**
+ * Cost, markup and price over some lines. Cost is every line's; price and markup are the billed
+ * lines' only (markup is price − their cost), and null when any billed line has no price.
+ */
 function pricedOf(lines: readonly PricedLine[]): Priced {
   const costUsd = sum(lines.map((l) => l.costUsd));
-  const unpriced = lines.some((l) => l.priceUsd === null);
-  const priceUsd = unpriced ? null : sum(lines.map((l) => l.priceUsd!));
+  const charged = lines.filter(billed);
+  const unpriced = charged.some((l) => l.priceUsd === null);
+  const priceUsd = unpriced ? null : sum(charged.map((l) => l.priceUsd!));
   return {
     costUsd,
-    markupUsd: priceUsd === null ? null : sub(priceUsd, costUsd),
+    markupUsd: priceUsd === null ? null : sub(priceUsd, sum(charged.map((l) => l.costUsd))),
     priceUsd,
     previewCostUsd: sum(lines.filter((l) => l.kind === 'preview').map((l) => l.costUsd)),
   };
@@ -328,6 +340,17 @@ function groupBy<T, K>(items: readonly T[], key: (t: T) => K): Map<K, T[]> {
     else groups.set(k, [item]);
   }
   return groups;
+}
+
+/** How some attributed lines were attributed, costliest first, and the cost no tenant is billed for. */
+function attributedOf(lines: readonly Line[]) {
+  return {
+    byAttribution: [...groupBy(lines, (l) => l.attribution)]
+      .map(([attribution, of]) => ({ attribution, costUsd: sum(of.map((l) => l.costUsd)) }))
+      .filter((a) => compareDecimal(a.costUsd, '0') > 0)
+      .sort(byCostDesc((a) => a.costUsd)),
+    unbilledCostUsd: sum(lines.filter((l) => !billed(l)).map((l) => l.costUsd)),
+  };
 }
 
 /** A residual line's bucket: why no tenant is charged for it. */
@@ -354,6 +377,7 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
   const tenants = [...groupBy(attributed, (l) => l.tenantId!)].map(([tenantId, lines]) => ({
     tenantId,
     ...pricedOf(lines),
+    ...attributedOf(lines),
     topVerticals: [...groupBy(lines, (l) => l.vertical)]
       .map(([vertical, of]) => ({ vertical, ...pricedOf(of) }))
       .sort(byCostDesc((v) => v.costUsd))
@@ -369,7 +393,7 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
       return { day, read: r?.readAt != null, readAt: r?.readAt ?? null, error: r?.error ?? null };
     }),
     rates: listRatesOn(inputs.until).map((r) => ({ ...r })),
-    totals: { ...pricedOf(attributed), residualCostUsd: sum(residual.map((l) => l.costUsd)) },
+    totals: { ...pricedOf(attributed), residualCostUsd: sum(residual.map((l) => l.costUsd)), ...attributedOf(attributed) },
     tenants,
     residual: {
       costUsd: sum(residual.map((l) => l.costUsd)),

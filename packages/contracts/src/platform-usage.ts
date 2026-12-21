@@ -379,6 +379,17 @@ const residualSplit = {
 };
 
 /**
+ * How an attributed cost was attributed (`costAttribution`), and the part no tenant is billed for
+ * (`UNBILLED_ATTRIBUTIONS`): cost at list price, which `priceUsd` and `markupUsd` leave out. Absent
+ * from a plane from before the split.
+ */
+const attributed = {
+  /** Costliest first; only attributions with cost. */
+  byAttribution: z.array(z.object({ attribution: costAttribution, costUsd: usd })).optional(),
+  unbilledCostUsd: usd.optional(),
+};
+
+/**
  * `GET /meters/platform-costs` (#3316), staff only: per tenant and per day, the attributed cost,
  * the markup and the price; each tenant's costliest verticals and its preview share; and the
  * unattributed residual (`unmapped`, `platform`, `unknown`), which has a cost and no price.
@@ -396,12 +407,13 @@ export const staffPlatformCosts = z.object({
   ),
   /** The list rates in force on `until`, the basis of every cost here. */
   rates: z.array(z.object({ dimension: billedDimension, usd, per: z.number().int().positive(), unit: z.string() })),
-  totals: z.object({ ...priced, residualCostUsd: usd }),
+  totals: z.object({ ...priced, residualCostUsd: usd, ...attributed }),
   /** Costliest first. */
   tenants: z.array(
     z.object({
       tenantId,
       ...priced,
+      ...attributed,
       /** The tenant's costliest verticals over the window, at most five. */
       topVerticals: z.array(z.object({ vertical: z.string().min(1).nullable(), ...priced })),
       /** The days it used anything, oldest first. */

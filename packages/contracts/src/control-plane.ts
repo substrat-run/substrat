@@ -2745,9 +2745,31 @@ export type CostDimension = z.infer<typeof costDimension>;
  *   are a line's own, so only the pair the directory recorded counts; any other line, and every span
  *   (a span carries none), is `script`: the vertical's owner. A row's (script, scope) therefore
  *   decides its tenant and attribution.
+ * - `object`: an object in one of the platform's own scripts whose name, as Cloudflare reports it, is
+ *   `tenant:<id>` for a tenant the directory holds: a tenant's directory object (`TenantDirectoryDO`,
+ *   `idFromName('tenant:' + tenantId)`). Only the platform's code names objects in its own scripts,
+ *   so the name is the platform's fact, never a vertical's. A platform object with any other name
+ *   (`registry`, `control-plane`) stays `platform`: it serves every tenant.
+ * - `installation`: an object of a class that holds no scope (a SweeperDO, SubstratDeliveryBrokerDO,
+ *   ConfigDO, IdentityDO) in a vertical's script, where the directory records the scopes of exactly
+ *   one tenant in that script (`scopes`, and `_substrat_scope_objects` for a reaped one): that
+ *   installation's tenant. A script holding several tenants' scopes (a listed vertical installed
+ *   twice) leaves the object `unmapped`, since which installation it serves is not guessed. A scope
+ *   class's object stays `unmapped` until its id is recorded (`scope`).
+ *
+ * `object` and `installation` name a tenant for the staff view only: they are in no tenant's
+ * platform usage, allowance or charge (`UNBILLED_ATTRIBUTIONS`).
  */
-export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line']);
+export const costAttribution = z.enum(['scope', 'script', 'unmapped', 'platform', 'unknown', 'container', 'copy', 'line', 'object', 'installation']);
 export type CostAttribution = z.infer<typeof costAttribution>;
+
+/**
+ * The attributions that name a tenant without charging it: the platform's per-tenant overhead and
+ * the non-scope objects of an installation. A tenant's platform usage, its allowance, the gate and
+ * the overage charge leave them out, so attributing them changed no tenant's bill; whether a tenant
+ * is billed for them is the owner's decision, made apart from where they are attributed.
+ */
+export const UNBILLED_ATTRIBUTIONS: ReadonlySet<CostAttribution> = new Set<CostAttribution>(['object', 'installation']);
 
 /**
  * One UTC day of one billed Cloudflare dimension at the finest grain the analytics report it
@@ -2844,6 +2866,11 @@ export const cloudflareUsageDay = z.object({
     z.object({
       namespaceId: z.string().min(1),
       objectId: z.string().min(1),
+      /**
+       * The name the object was created with (`idFromName`), when it had one and the read asked for
+       * it; absent for an unnamed object and for a day read before names were.
+       */
+      name: z.string().min(1).optional(),
       rowsRead: z.number().nonnegative(),
       rowsWritten: z.number().nonnegative(),
       storageWriteUnits: z.number().nonnegative(),
