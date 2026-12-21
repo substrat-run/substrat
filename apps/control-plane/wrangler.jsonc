@@ -67,6 +67,12 @@
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
+		// D-91 (#3476): CREDENTIAL_RESOLVER is deliberately NOT stated here: production's is a secret,
+		// `on` since 2026-12-21 by the owner's decision, so a var of the same name would make the deploy refuse
+		// it. The egress worker asks this worker for the value of a credential an app's request names, and adds
+		// it at the exit, so the app's code never holds it; CREDENTIAL_INJECTION in apps/vertical-egress is the
+		// other side, also a secret in production. Only a connector field that declares `injectAs` uses either.
+		// Off again: `wrangler secret put CREDENTIAL_RESOLVER` with `off` (anything but `on`). TEST states it.
 		"SCRIVE_BASE_URL": "https://scrive.com",
 		// Inbound mail (#2611): Email Routing is enabled on this subdomain ONLY — the apex
 		// keeps its own MX. A subdomain takes no catch-all rule (Cloudflare allows one on the
@@ -533,6 +539,14 @@
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs
 				"RECONCILE_OWNER": "tenant", // differs
+				// K-69 (#3540), TEST only (owner decision 2026-12-21): a custom domain's issuance steps, the platform-hostname
+				// heal and the orphan-attachment visits run from the tenants' alarms; the pass only hands them over.
+				// Production leaves all three unset (off) until 48 hours here show no missed or doubled work.
+				"HOSTNAME_OWNER": "tenant", // differs
+				"HOSTNAME_HEAL_OWNER": "tenant", // differs
+				"ORPHAN_ATTACHMENT_OWNER": "tenant", // differs
+				// #2314: the visits those alarms make are dry runs here (nothing is deleted); 'delete' needs a dry run first per scope.
+				"ORPHAN_ATTACHMENT_SWEEP": "dry-run", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -625,10 +639,7 @@
 				// platform connector's (who refused, and with which status) instead of always being retried. Production
 				// leaves it unset until TEST has proven it. Off again: remove the line.
 				"VERTICAL_CONNECTOR_FAILURE_FACTS": "1", // differs
-				// D-91 (#3476), TEST only: the egress worker asks this worker for the value of a credential an app's
-				// request names, and adds it at the exit, so the app's code never holds it. Both sides are switched:
-				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
-				// it uses either. Production leaves it unset. Off again: remove the line.
+				// D-91 (#3476): see the prod entry; production's is a secret.
 				"CREDENTIAL_RESOLVER": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop

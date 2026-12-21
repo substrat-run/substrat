@@ -120,7 +120,7 @@ import {
   createOrgInput,
   roleKey as roleKeySchema,
   peerSwitch,
-  repositoryAssociation,
+  repositoryAssociationRequest,
   verticalSlug,
   scopeText,
   systemSwitch,
@@ -200,6 +200,8 @@ import {
   previewTag,
   buildPreviewTagPrefix,
   admissionReview,
+  offerDelegations,
+  personUsesOf,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -14394,6 +14396,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // version cannot say (`delegationsOf`: pushed before the field), which a reader keeps apart
       // from `[]`: it revokes on `[]` and must never revoke on a version that did not say.
       ...(delegations === null ? {} : { delegations }),
+      // D-89 (row 14 step 3-2): the delegations its offers imply (`offerDelegations`): an install bound
+      // here for one of them, whose use is as the person, may read for that person with the offer's keys.
+      // And the contracts THIS version uses as the person (`personUsesOf`), which the dashboard reads off
+      // a calling install. Each `[]` for a version pushed before the field, which grants nothing.
+      ...(parsed === null
+        ? {}
+        : { offerDelegations: offerDelegations(delegations ?? [], parsed.registry?.offers ?? []), personUses: personUsesOf(parsed.registry) }),
     });
   });
 
@@ -16440,8 +16449,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // a `github` project rather than creating a hosted one. The tenant is the path's, which a tenant
   // credential is pinned to; the vertical is that tenant's when the registry says it owns it, or,
   // unregistered, when its slug is under the tenant's own. The builder then checks the repository
-  // is readable through the tenant's GitHub connection before it creates anything, and never
-  // re-points a project that exists. Not on BUILDER_ROUTES: the CLI has no use for it.
+  // is readable through the tenant's GitHub connection before it changes anything. A project that
+  // exists is kept, unless the request names that hosted project as the one it `replaces` (D-66):
+  // whether the caller is the team's owner is the dashboard's to ask, which knows its roles.
+  // Not on BUILDER_ROUTES: the CLI has no use for it.
   const repositoryOf = async (
     c: Context<{ Variables: Vars }>,
   ): Promise<{ tenantId: TenantId; slug: string; repository: NonNullable<SourceBuildService['repository']> } | Response> => {
@@ -16474,7 +16485,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.put('/tenants/:tenantId/verticals/:slug/repository', async (c) => {
     const gate = await repositoryOf(c);
     if (gate instanceof Response) return gate;
-    const association = repositoryAssociation.parse(await c.req.json());
+    const association = repositoryAssociationRequest.parse(await c.req.json());
     return repositoryAnswer(c, () => gate.repository(gate.tenantId, gate.slug, association));
   });
 

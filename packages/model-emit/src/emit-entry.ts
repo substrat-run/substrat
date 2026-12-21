@@ -125,6 +125,13 @@ export interface EntryConfig {
    */
   readonly delegations?: boolean;
   /**
+   * D-89 (row 14 step 3-2): the door is handed the `offers` the registered modules declare, so an
+   * install a tenant bound here for one of the contracts, whose use of it is as the person, may read
+   * for the person signed in to it with the keys the offer opens. Set when a module offers keys; absent,
+   * the entry is byte for byte as before. Not with `people`, whose door takes no such call.
+   */
+  readonly offers?: boolean;
+  /**
    * Keep each session's refresh token in the tenant's identity directory (#3161), so a route can
    * call another app as the signed-in person with `door.peerAs`: a master's half of the person
    * contract.
@@ -298,6 +305,7 @@ export function renderEntry(config: EntryConfig): string {
     if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
   if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
+  if (config.offers && people !== undefined) fail('offers: an app that takes its people from another app takes no call for a person through its offers');
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');
@@ -572,11 +580,11 @@ export function renderEntry(config: EntryConfig): string {
     line();
   }
   if (config.door !== undefined) {
-    // `people`, `delegations` and `refreshTokens` are the entry's to write from the declaration, never the module's.
+    // `people`, `delegations`, `offers` and `refreshTokens` are the entry's to write from the declaration, never the module's.
     // A dependent owns no people (#3161), so its module may name no invite and no member verb either:
     // a compile error here, rather than `workerDoor` throwing as the worker starts.
     // `signUp` too (#3378): who may let themselves in is the reviewed declaration's to say, never a module's.
-    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'delegations', 'refreshTokens', 'signUp'];
+    const omitted = ['directory', 'nodeFor', 'hostFor', 'envSpec', 'join', 'world', 'attachments', 'services', 'people', 'delegations', 'offers', 'refreshTokens', 'signUp'];
     if (people !== undefined) omitted.push('invites', 'inviteLinks', 'members');
     // Who a route's store call is for follows the platform's switch, never a module (K-67).
     // And under the routes facet a module hands the door no code but its hooks, which run in the facet (25d A).
@@ -695,6 +703,12 @@ export function renderEntry(config: EntryConfig): string {
     line('  // A call another app makes for a person (D-96): who may make one, and for which keys, as the modules');
     line('  // declare it. The person is who this app\'s own directory knows, and the call only reads.');
     line('  delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),');
+  }
+  if (config.offers) {
+    line('  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each');
+    line('  // contract this app offers opens, as the modules declare it. It only reads, unless one owner holds');
+    line('  // both apps (D-96).');
+    line('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),');
   }
   if (signUp !== undefined) {
     line('  // Open sign-up (#3378): someone signed in whom nothing else admits, with a verified address, is let in');

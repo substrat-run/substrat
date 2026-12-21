@@ -100,7 +100,7 @@ export interface ConnectionChoice {
 }
 import type { MeteredUsageOut } from './routes.js';
 import { readPromotionReview, type ExportBreaks, type PromotionReview } from './promotion-review.js';
-import type { ProjectRepositoryStatus, RepositoryAssociation, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
+import type { ProjectRepositoryStatus, RepositoryAssociationRequest, RepositoryAssociationResult, TeamBuild, VerticalTraceSampling, VerticalTraceSamplingReading, MailInAddress, MailInAddressAct, MailInStanding, SubjectAccessBody, SubjectAccessReceipt } from '@substrat-run/contracts';
 import { FINDINGS_LIMIT_DEFAULT, LIST_PAGE_MAX, appEnvironmentView, type AppEnvironmentView, denialQuery, manifestDelegation, substratError, type BindAcknowledgement, type ManifestDelegation } from '@substrat-run/contracts';
 import { z } from 'zod';
 import type { DeploymentSnapshot, InstallReleaseNotice } from '@substrat-run/kernel';
@@ -1902,8 +1902,10 @@ export class TenantNarrowedControlPlane extends TenantPlane {
    * so the first push builds from it rather than creating a hosted one. The plane holds `slug` to
    * this tenant, the builder checks the repository is readable through the team's own connection,
    * and a project that already exists is kept as it is: the answer says which repository it holds.
+   * `replaces` names the hosted project the team's owner chose to re-point, after the caller asked
+   * that they are the owner.
    */
-  associateRepository(slug: string, association: RepositoryAssociation): Promise<RepositoryAssociationResult> {
+  associateRepository(slug: string, association: RepositoryAssociationRequest): Promise<RepositoryAssociationResult> {
     return this.call(`/tenants/${this.tenantId}/verticals/${encodeURIComponent(slug)}/repository`, {
       method: 'PUT',
       body: JSON.stringify(association),
@@ -2466,6 +2468,28 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(versionId)}/flow`,
     );
     return res?.delegations == null ? null : z.array(manifestDelegation).parse(res.delegations);
+  }
+
+  /**
+   * D-89 (row 14 step 3-2): what one VERSION says about a call made for a person through a contract,
+   * off `/flow` beside `delegations`: the delegations its offers imply (`offered`), and the contracts
+   * it uses as the person (`personUses`). `null` when the plane does not serve the fields, which a
+   * caller reads as nothing offered and nothing used, so no grant comes of it. A failed read throws.
+   */
+  async versionPersonCalls(
+    verticalSlug: string,
+    versionId: string,
+  ): Promise<{ offered: ManifestDelegation[]; personUses: string[] } | null> {
+    const res = await this.call<{ offerDelegations?: unknown; personUses?: unknown }>(
+      `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(versionId)}/flow`,
+    );
+    if (res?.offerDelegations == null || res.personUses == null) return null;
+    // Row by row: one offer a delegation cannot carry withholds its own keys, never the host's other grants.
+    const offered = z.array(z.unknown()).parse(res.offerDelegations).flatMap((o) => {
+      const row = manifestDelegation.safeParse(o);
+      return row.success ? [row.data] : [];
+    });
+    return { offered, personUses: z.array(z.string()).parse(res.personUses) };
   }
 
   // -- read-only scope-DB introspection (§5.4 admin-query RPC; the Data tab) ---
