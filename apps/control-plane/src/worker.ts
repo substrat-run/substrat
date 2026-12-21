@@ -1357,8 +1357,17 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * default): the directory's copy. `registry`: the team list (`GET /tenants`) reads the summary each
    * tenant object projects into the registry, with `asOf`; it needs `DIRECTORY_TENANT_SUMMARY` on and its
    * backfill run, or tenants at rest are missing. Off in every environment until the owner says go.
+   * The fleet's connection list (`GET /connections/health` naming no tenant) then reads the lake, where
+   * `DIRECTORY_CONNECTIONS_LAKE` feeds it.
    */
   DIRECTORY_FLEET_LISTS?: string;
+  /**
+   * K-68 step 3f, part B3: `on` makes each tenant directory object send the connections it changed, an
+   * allow-listed projection with no label, error text or external account reference, into
+   * `DIRECTORY_LAKE_STREAM` as data set `connections`, from its alarm at most once every four minutes.
+   * Read by `TenantDirectoryDO` itself; without the stream bound it sends nothing. Off in every environment.
+   */
+  DIRECTORY_CONNECTIONS_LAKE?: string;
   /**
    * One exact registered issuer app. Its scheduled fallback uses the same serialized drain. With
    * `AUTH_SERVER_MAIL_BROKER_SERVICE`, its production scope is live and its mail is its broker's.

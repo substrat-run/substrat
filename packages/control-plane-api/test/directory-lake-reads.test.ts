@@ -12,6 +12,7 @@ import {
   prunableDirectoryDatasets,
   queryDirectoryLake,
   readAdminLogHistory,
+  readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReads,
 } from '../src/directory-lake-reads.js';
@@ -85,6 +86,28 @@ describe('the directory lake query (K-70)', () => {
     expect((await queryDirectoryLake(engine, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).records).toEqual([{ rowKey: 'A1', row: { v: 2 }, capturedMs: Date.parse(NEW), seq: 9 }]);
     const leaky = { query: async () => [{ dataset: 'admin_log', row_key: 'Z', tenant_id: 'OTHER', captured_at: NEW, row: '{}' }] };
     await expect(queryDirectoryLake(leaky, 'admin_log', { tenantId: T1, order: 'asc', limit: 5 })).rejects.toThrow(/outside tenant/);
+  });
+});
+
+describe('the fleet’s connections from the lake (K-68 3f, B3)', () => {
+  const C = ['01JCXNN0000000000000000001', '01JCXNN0000000000000000002', '01JCXNN0000000000000000003'] as const;
+  const conn = (id: string, captured: string, over: Record<string, unknown> = {}, tenant = T1) => {
+    const row = { id, tenant_id: tenant, vertical: 'crm', provider: 'scrive', status: 'active', last_ok_at: null, last_error_at: null, expires_at: null, created_at: OLD, revoked_at: null, owner_scope_id: null, ...over };
+    return { seq: null, dataset: 'connections', row_key: id, tenant_id: T1, scope_id: null, at: captured, kind: 'upsert', actor: null, captured_at: captured, row: JSON.stringify(row) };
+  };
+
+  it('walks every tenant’s keys in pages to the end, the latest version of each, and refuses past its bound or a row naming another tenant', async () => {
+    const lake = lakeOf([], [
+      conn(C[0], OLD, { status: 'expired' }), conn(C[0], NEW),
+      conn(C[1], OLD, { revoked_at: OLD }),
+      conn(C[2], OLD), { ...conn(C[2], NEW), kind: 'delete', row: JSON.stringify({ id: C[2], tenant_id: T1, deleted: true }) },
+    ]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 5 });
+    expect(read).toEqual({ connections: [expect.objectContaining({ id: C[0], status: 'active' })], asOf: NEW });
+    expect(lake.queries[0]).not.toMatch(/tenant_id =/);
+    await expect(readFleetConnectionsLake(lake.engine, { page: 1, pages: 2 })).rejects.toThrow(/refused rather than cut/);
+    const other = lakeOf([], [conn(C[0], NEW, {}, '01JTENANT00000000000000002')]);
+    await expect(readFleetConnectionsLake(other.engine)).rejects.toThrow(/outside connection/);
   });
 });
 

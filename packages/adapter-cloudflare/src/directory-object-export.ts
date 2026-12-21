@@ -51,6 +51,7 @@ import type { Jurisdiction, ScopeDumpTable } from '@substrat-run/contracts';
 import type { DirectoryObjectKind } from './directory-placement.js';
 import { armDirectoryObjectAlarm, DIRECTORY_SUMMARY_STATE_TABLE } from './directory-object-summary.js';
 import { INSTALL_PROJECTION_TABLES } from './app-install-index.js';
+import { CONNECTIONS_LAKE_TABLES } from './directory-connections-lake.js';
 
 /** The key prefix every export is written under, in both destinations. */
 export const DIRECTORY_OBJECT_EXPORT_PREFIX = 'directory-objects/';
@@ -289,7 +290,7 @@ export function exportedTables(sql: SqlStorage): string[] {
     .toArray()
     .map((r) => String(r.name));
   // K-68's projection keeps its own row, which is not the tenant's record.
-  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_SUMMARY_STATE_TABLE && !INSTALL_PROJECTION_TABLES.includes(n) && !MIRROR_BOOKKEEPING.has(n) && !lake.has(n));
+  return names.filter((n) => n !== STATE_TABLE && n !== DIRECTORY_SUMMARY_STATE_TABLE && !INSTALL_PROJECTION_TABLES.includes(n) && !CONNECTIONS_LAKE_TABLES.includes(n) && !MIRROR_BOOKKEEPING.has(n) && !lake.has(n));
 }
 
 const TRIGGER_OPS = ['INSERT', 'UPDATE', 'DELETE'] as const;

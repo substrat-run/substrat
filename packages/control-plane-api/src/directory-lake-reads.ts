@@ -14,6 +14,12 @@ import {
   type ScopeId,
   type SweepRunEntry,
   type TenantId,
+  connectionId,
+  connectionProvider,
+  connectionStatus,
+  instant,
+  tenantId as tenantIdSchema,
+  z,
 } from '@substrat-run/contracts';
 import {
   DIRECTORY_LAKE_DATASETS,
@@ -217,11 +223,21 @@ export async function queryDirectoryLake(
   filter: DirectoryLakeFilter,
 ): Promise<{ records: DirectoryLakeRecord[]; more: boolean }> {
   const answered = await engine.query(compileDirectoryLakeQuery(dataset, filter));
-  const latest = new Map<string, { at: number; seq: number; raw: Record<string, unknown> }>();
-  const keys: string[] = [];
   for (const raw of answered) {
     if (raw['dataset'] !== dataset) throw new DirectoryLakeMismatchError(`data set ${dataset}`);
     if (filter.tenantId !== undefined && raw['tenant_id'] !== filter.tenantId) throw new DirectoryLakeMismatchError(`tenant ${filter.tenantId}`);
+  }
+  return latestVersions(answered, filter.limit);
+}
+
+/**
+ * One version per key of a page the engine answered (asked for twice the page and one more): the latest
+ * by `captured_at` then `seq`, in the engine's order, at most `limit`.
+ */
+function latestVersions(answered: readonly Record<string, unknown>[], limit: number): { records: DirectoryLakeRecord[]; more: boolean } {
+  const latest = new Map<string, { at: number; seq: number; raw: Record<string, unknown> }>();
+  const keys: string[] = [];
+  for (const raw of answered) {
     const key = String(raw['row_key']);
     const at = capturedMs(raw['captured_at']);
     const seq = num(raw['seq']);
@@ -231,14 +247,100 @@ export async function queryDirectoryLake(
   }
   // The engine's order is kept; the last key may have versions past the page, so it is dropped
   // when the answer was full, and the page ends before it.
-  const full = answered.length > filter.limit * 2;
+  const full = answered.length > limit * 2;
   const usable = full ? keys.slice(0, -1) : keys;
-  const records = usable.slice(0, filter.limit).map((key) => {
+  const records = usable.slice(0, limit).map((key) => {
     const { raw, at: capturedMs, seq } = latest.get(key)!;
     const row = typeof raw['row'] === 'string' ? (JSON.parse(raw['row']) as Record<string, unknown>) : (raw['row'] as Record<string, unknown>);
     return { rowKey: key, capturedMs, seq, row };
   });
-  return { records, more: full || usable.length > filter.limit };
+  return { records, more: full || usable.length > limit };
+}
+
+// ── the fleet's connections (K-68 step 3f, part B3) ──────────────────────────────────────────────
+
+/**
+ * The data set the tenant objects send their connections as (`directory-connections-lake.ts` in the
+ * Cloudflare adapter): not one the directory's outbox captures, so not a `DirectoryLakeDataset`. Each
+ * version is a connection's allow-listed columns, or a tombstone (`deleted: true`) once its row is gone.
+ */
+export const CONNECTIONS_LAKE_DATASET = 'connections';
+
+/**
+ * One page of every tenant's connection rows as SQL. Unlike `compileDirectoryLakeQuery` it names no
+ * tenant: the fleet's list is the one read that spans them, so it is compiled for this data set only.
+ * Every value is a literal from the lake's alphabet, and the data set is the first conjunct.
+ */
+export function compileFleetConnectionsLakeQuery(filter: { cursor?: string; limit: number }): string {
+  if (!Number.isInteger(filter.limit) || filter.limit < 1) throw new Error('directory lake: limit must be a positive integer');
+  const where = [`dataset = ${literal(CONNECTIONS_LAKE_DATASET)}`];
+  if (filter.cursor !== undefined) where.push(`row_key > ${literal(filter.cursor)}`);
+  return `SELECT ${COLUMNS.join(', ')} FROM ${DIRECTORY_LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY row_key ASC LIMIT ${filter.limit * 2 + 1}`;
+}
+
+/** A connection as the lake holds it: the columns its tenant object sends, no more. */
+const connectionLakeRow = z.object({
+  id: connectionId,
+  tenant_id: tenantIdSchema,
+  vertical: z.string().min(1),
+  provider: connectionProvider,
+  status: connectionStatus,
+  last_ok_at: instant.nullable(),
+  last_error_at: instant.nullable(),
+  expires_at: instant.nullable(),
+  created_at: instant,
+  revoked_at: instant.nullable(),
+  owner_scope_id: z.string().nullable(),
+});
+export type ConnectionLakeRow = z.infer<typeof connectionLakeRow>;
+
+/** How many keys one step of the fleet walk asks for, and how many steps it may take before it refuses. */
+export const FLEET_CONNECTIONS_LAKE_PAGE = 500;
+export const FLEET_CONNECTIONS_LAKE_PAGES = 40;
+
+/** What the fleet's connections read from the lake answers. */
+export interface FleetConnectionsLakeRead {
+  /** The latest version of each connection that is neither removed nor revoked, by id. */
+  connections: ConnectionLakeRow[];
+  /**
+   * The newest `captured_at` among the versions read (removed and revoked ones too), or null when the
+   * lake held none. Each row is its tenant object's as of its own capture, and an object sends a change
+   * within an interval (four minutes) of it, so this says how far the feed has reached, not that every
+   * row was true then.
+   */
+  asOf: string | null;
+}
+
+/**
+ * Every tenant's connections from the lake, walked by connection id to the end. Refused whole when the
+ * engine answers a row of another data set, or a row naming another key or tenant than its envelope;
+ * and past `pages` steps, rather than answering part of the fleet as all of it.
+ */
+export async function readFleetConnectionsLake(
+  engine: LakeQueryEngine,
+  scan: { page: number; pages: number } = { page: FLEET_CONNECTIONS_LAKE_PAGE, pages: FLEET_CONNECTIONS_LAKE_PAGES },
+): Promise<FleetConnectionsLakeRead> {
+  const connections: ConnectionLakeRow[] = [];
+  let newest = -1;
+  let cursor: string | undefined;
+  for (let i = 0; i < scan.pages; i++) {
+    const answered = await engine.query(compileFleetConnectionsLakeQuery({ limit: scan.page, ...(cursor !== undefined ? { cursor } : {}) }));
+    for (const raw of answered) {
+      if (raw['dataset'] !== CONNECTIONS_LAKE_DATASET) throw new DirectoryLakeMismatchError(`data set ${CONNECTIONS_LAKE_DATASET}`);
+      const row = (typeof raw['row'] === 'string' ? JSON.parse(raw['row']) : raw['row']) as Record<string, unknown> | null;
+      if (row?.['id'] !== raw['row_key'] || row?.['tenant_id'] !== raw['tenant_id']) throw new DirectoryLakeMismatchError(`connection ${String(raw['row_key'])}`);
+    }
+    const { records, more } = latestVersions(answered, scan.page);
+    for (const r of records) {
+      newest = Math.max(newest, r.capturedMs);
+      if (r.row['deleted'] === true) continue;
+      const row = connectionLakeRow.parse(r.row);
+      if (row.revoked_at === null) connections.push(row);
+    }
+    if (!more || records.length === 0) return { connections, asOf: newest < 0 ? null : new Date(newest).toISOString() };
+    cursor = records[records.length - 1]!.rowKey;
+  }
+  throw new Error(`directory lake: the fleet's connections run past ${scan.pages * scan.page} keys; the read is refused rather than cut`);
 }
 
 /** An admin-log row as the directory stores it (snake_case, JSON columns as text), as an entry. */

@@ -67,6 +67,9 @@ import {
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
   toConnectionHealthEntry,
+  deriveConnectionHealth,
+  deriveExpiryWarning,
+  type ConnectionHealthEntry,
   CONNECTION_EXPIRY_WARNING_DAYS,
   CONNECTION_STALE_DAYS,
   connectionProbe,
@@ -384,8 +387,10 @@ import {
   historyPageOf,
   readAdminLogHistoryPage,
   readDirectoryHistory,
+  readFleetConnectionsLake,
   readWholeAdminLog,
   type DirectoryLakeReadsSetting,
+  type FleetConnectionsLakeRead,
 } from './directory-lake-reads.js';
 import { DIRECTORY_LAKE_BACKFILL_PAGE_MAX, DirectoryLakeBackfillRefused, backfillDirectoryLake } from './directory-lake-backfill.js';
 import { modelUsageReads } from './model-usage-history.js';
@@ -5743,6 +5748,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // non-trivial, because health is not a column. No cache: a stale health view is the
   // one thing this page must not show. Filter-then-page is deliberate: paging first would hand back a short or
   // empty page while a cursor still existed.
+  //
+  // K-68 step 3f, part B3: with `fleetListsFrom: 'registry'` and the lake bound, a read naming no tenant
+  // reads the latest version of each connection the tenant objects sent to the lake instead
+  // (`directory-connections-lake.ts` in the Cloudflare adapter), with the same filters, counts and pages.
+  // The lake has no label, error text or account reference, so those are null, and the page says when its
+  // rows were true (`asOf`, `consistency: 'eventual'`). A lake that cannot be read answers from the copy, logged.
   app.get('/connections/health', async (c) => {
     const q = connectionHealthQuery.parse({
       status: c.req.query('status'),
@@ -5754,11 +5765,48 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       order: c.req.query('order'),
     });
     const now = new Date();
-    const rows = await c.var.admin.listConnections(c.get('actor'), {
-      ...(q.tenantId ? { tenantId: q.tenantId } : {}),
-      ...(q.provider ? { provider: q.provider } : {}),
-    });
-    const all = rows.map((r) => toConnectionHealthEntry(r, now)).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    let lake: FleetConnectionsLakeRead | null = null;
+    if (options.fleetListsFrom === 'registry' && !q.tenantId && options.lakeQuery) {
+      try {
+        lake = await readFleetConnectionsLake(options.lakeQuery);
+      } catch (err) {
+        console.warn(JSON.stringify({ event: 'fleet-connections.lake-read-failed', error: err instanceof Error ? err.message : String(err) }));
+      }
+    }
+    const fromLake = lake?.connections
+      .filter((r) => !q.provider || r.provider === q.provider)
+      .map((r): ConnectionHealthEntry => ({
+        id: r.id,
+        tenantId: r.tenant_id,
+        vertical: r.vertical,
+        provider: r.provider,
+        label: null,
+        externalAccountRef: null,
+        status: r.status,
+        health: deriveConnectionHealth({ status: r.status, lastOkAt: r.last_ok_at, lastErrorAt: r.last_error_at }, now),
+        lastOkAt: r.last_ok_at,
+        lastError: null,
+        lastErrorAt: r.last_error_at,
+        expiresAt: r.expires_at,
+        expiryWarning: deriveExpiryWarning(r.expires_at, now),
+        createdAt: r.created_at,
+      }));
+    if (fromLake) {
+      await c.var.admin.recordDelegatedRead(c.get('actor'), {
+        method: 'lakeDirectory',
+        tenantId: null,
+        scopeId: null,
+        params: { dataset: 'connections', ...(q.provider ? { provider: q.provider } : {}), ...(q.status ? { status: q.status } : {}), limit: q.limit, ...(q.cursor ? { cursor: q.cursor } : {}) },
+        resultCount: fromLake.length,
+      });
+    }
+    const all = (
+      fromLake ??
+      (await c.var.admin.listConnections(c.get('actor'), {
+        ...(q.tenantId ? { tenantId: q.tenantId } : {}),
+        ...(q.provider ? { provider: q.provider } : {}),
+      })).map((r) => toConnectionHealthEntry(r, now))
+    ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const summary: ConnectionHealthPage['summary'] = {
       total: all.length,
       healthy: 0,
@@ -5801,7 +5849,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // an IN-PROCESS executor drain's dead letters (a host that runs connectors itself —
     // dev, self-host), which journal only in the scope.
     const since = new Date(now.getTime() - CONNECTOR_DEAD_LETTER_WINDOW_DAYS * 86_400_000).toISOString();
-    const providers = q.provider ? [q.provider] : [...new Set(rows.map((r) => r.provider))].sort();
+    const providers = q.provider ? [q.provider] : [...new Set(all.map((e) => e.provider))].sort();
     const deadLetters = await Promise.all(
       providers.map(async (provider) => {
         const found = await c.var.admin.listOpsFailures(c.get('actor'), {
@@ -5825,7 +5873,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       deadLettersSince: since,
       staleAfterDays: CONNECTION_STALE_DAYS,
       expiryWarningDays: CONNECTION_EXPIRY_WARNING_DAYS,
-      asOf: now.toISOString(),
+      ...(lake ? { asOf: lake.asOf, consistency: 'eventual' as const } : { asOf: now.toISOString() }),
     };
     return c.json(body);
   });

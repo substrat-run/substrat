@@ -126,6 +126,67 @@ describe('/directory-registry (K-68)', () => {
     expect(asked).toHaveLength(2);
   });
 
+  it('serves the fleet’s connections (`GET /connections/health`, no tenant) from the lake when switched, dated, and the copy otherwise (K-68 3f, B3)', async () => {
+    const ago = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+    const [c1, c2, c3, c4] = [ulid(), ulid(), ulid(), ulid()].sort();
+    const T = tenantId.parse(ulid());
+    const conn = (id: string, over: Record<string, unknown> = {}) => ({
+      id, tenant_id: T, vertical: 'crm', provider: 'scrive', status: 'active', last_ok_at: ago(2), last_error_at: null,
+      expires_at: null, created_at: ago(100), revoked_at: null, owner_scope_id: null, ...over,
+    });
+    const version = (row: Record<string, unknown>, capturedAt: number, dataset = 'connections') => ({
+      seq: null, dataset, row_key: row.id, tenant_id: T, scope_id: null, at: capturedAt, kind: row.deleted ? 'delete' : 'upsert', actor: null, captured_at: capturedAt, row,
+    });
+    const newest = Date.parse('2026-12-21T10:00:00.000Z');
+    const rows = [
+      // The older version of c1 says it last worked 200 hours ago; the newer wins.
+      version(conn(c1!, { last_ok_at: ago(200) }), newest - 60_000),
+      version(conn(c1!), newest - 30_000),
+      version(conn(c2!, { status: 'revoked', revoked_at: ago(1) }), newest - 30_000),
+      version(conn(c3!), newest - 90_000),
+      version({ id: c3, tenant_id: T, deleted: true }, newest),
+      version(conn(c4!, { provider: 'fortnox', last_error_at: ago(1), expires_at: new Date(Date.now() + 86_400_000).toISOString() }), newest - 10_000),
+    ];
+    const asked: string[] = [];
+    let answer: Record<string, unknown>[] | Error = rows;
+    const lakeQuery = { query: async (q: string) => (asked.push(q), answer instanceof Error ? Promise.reject(answer) : answer) };
+    const api = (fleetListsFrom?: 'registry') => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, platformActorId.parse(ulid())),
+      lakeQuery, ...(fleetListsFrom ? { fleetListsFrom } : {}),
+    });
+    const read = async (path: string, which: 'registry' | 'copy' = 'registry') => {
+      const res = await api(which === 'registry' ? 'registry' : undefined).request(path, { headers: staff });
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as { entries: Record<string, unknown>[]; nextCursor: string | null; summary: Record<string, number>; asOf: string | null; consistency?: string };
+    };
+
+    const all = await read('/connections/health');
+    expect(asked[0]).toMatch(/^SELECT .* FROM kernel\.directory WHERE dataset = 'connections' ORDER BY row_key ASC LIMIT \d+$/);
+    expect(all).toMatchObject({ asOf: '2026-12-21T10:00:00.000Z', consistency: 'eventual', nextCursor: null, summary: { total: 2, healthy: 1, erroring: 1, expiring: 1 } });
+    expect(all.entries).toEqual([
+      expect.objectContaining({ id: c1, tenantId: T, provider: 'scrive', health: 'healthy', label: null, lastError: null, externalAccountRef: null, expiryWarning: null }),
+      expect.objectContaining({ id: c4, provider: 'fortnox', health: 'erroring', expiryWarning: 'soon' }),
+    ]);
+    expect((await read('/connections/health?provider=fortnox')).entries.map((e) => e.id)).toEqual([c4]);
+    expect((await read('/connections/health?status=healthy')).entries.map((e) => e.id)).toEqual([c1]);
+    const first = await read('/connections/health?limit=1');
+    expect([first.entries.map((e) => e.id), first.nextCursor]).toEqual([[c1], c1]);
+    expect((await read(`/connections/health?limit=1&cursor=${c1}`)).entries.map((e) => e.id)).toEqual([c4]);
+    expect((await host.admin.accessLog(actor, { method: 'lakeDirectory' })).map((e) => JSON.parse(String(e.params)))).toContainEqual({ dataset: 'connections', provider: 'fortnox', limit: 20 });
+
+    // A tenant named, the switch off, a lake that fails, or one answering another data set: the copy, undated.
+    const before = asked.length;
+    for (const [path, which] of [[`/connections/health?tenantId=${T}`, 'registry'], ['/connections/health', 'copy']] as const) {
+      const body = await read(path, which);
+      expect([body.consistency, typeof body.asOf, body.entries]).toEqual([undefined, 'string', []]);
+    }
+    expect(asked).toHaveLength(before);
+    for (const wrong of [new Error('lake down'), [version(conn(c1!), newest, 'access_log')]]) {
+      answer = wrong;
+      expect((await read('/connections/health')).consistency).toBeUndefined();
+    }
+  });
+
   it('answers 501 where the host has no registry', async () => {
     expect((await apiWith().request('/directory-registry/tenants', { headers: staff })).status).toBe(501);
   });

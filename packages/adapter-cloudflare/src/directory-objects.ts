@@ -159,6 +159,15 @@ import {
   type InstallProjectionOutcome,
   type InstallProjectionState,
 } from './app-install-index.js';
+import {
+  armConnectionsLake,
+  clearConnectionsLakeDue,
+  connectionsLakeConfigOf,
+  ensureConnectionsLake,
+  runConnectionsLake,
+  type ConnectionsLakeConfig,
+  type ConnectionsLakeOutcome,
+} from './directory-connections-lake.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -198,6 +207,8 @@ abstract class DirectoryObjectBase extends DurableObject {
   private readonly summaryConfig: DirectorySummaryConfig | null;
   /** K-68 step 3f, part B: a tenant object's projection of its installs into each app's index, or null where it is off. */
   private readonly installConfig: InstallProjectionConfig | null;
+  /** K-68 step 3f, part B3: a tenant object's send of its connections to the lake, or null where it is off. */
+  private readonly connectionsLakeConfig: ConnectionsLakeConfig | null;
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
@@ -205,6 +216,7 @@ abstract class DirectoryObjectBase extends DurableObject {
     this.exportConfig = directoryObjectExportConfigOf(env);
     this.summaryConfig = kind === 'tenant' ? directorySummaryConfigOf(env, registrySummarySender(env)) : null;
     this.installConfig = kind === 'tenant' ? installProjectionConfigOf(env) : null;
+    this.connectionsLakeConfig = kind === 'tenant' ? connectionsLakeConfigOf(env) : null;
     this.kernelSql = switchSqlOver(this.sql);
     this.placed = new Set(Object.entries(DIRECTORY_PLACEMENT).filter(([, p]) => p.to === kind || p.to === 'both').map(([t]) => t));
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
@@ -235,6 +247,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (this.summaryConfig) ensureDirectorySummaryProjection(this.sql);
       // K-68 step 3f, part B: the same for the installs each app's index lists.
       if (this.installConfig) ensureInstallProjection(this.sql);
+      // K-68 step 3f, part B3: the connections changed since they were last sent to the lake.
+      if (this.connectionsLakeConfig) ensureConnectionsLake(this.sql);
     });
     if (!directoryObjectBookmarksOn(env)) {
       build(null);
@@ -292,11 +306,12 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
     if (this.exportConfig && this.exportsHere(this.exportConfig)) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
-    const projects = (this.summaryConfig !== null || this.installConfig !== null) && this.projectsHere();
+    const projects = (this.summaryConfig !== null || this.installConfig !== null || this.connectionsLakeConfig !== null) && this.projectsHere();
     if (this.summaryConfig && projects) armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
     if (this.installConfig && projects) armInstallProjection(this.sql, this.installConfig, Date.now());
+    if (this.connectionsLakeConfig && projects) armConnectionsLake(this.sql, this.connectionsLakeConfig, Date.now());
     // One alarm for every job: the earliest due time wins over the one the export just set.
-    if ((this.summaryConfig || this.installConfig) && projects) armDirectoryObjectAlarm(this.ctx.storage);
+    if (projects) armDirectoryObjectAlarm(this.ctx.storage);
     return result;
   }
 
@@ -335,6 +350,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       else await this.runSummaryProjection(this.summaryConfig);
       if (!this.installConfig) clearInstallProjectionDue(this.sql);
       else await this.runInstallProjection(this.installConfig);
+      if (!this.connectionsLakeConfig) clearConnectionsLakeDue(this.sql);
+      else await this.runConnectionsLake(this.connectionsLakeConfig);
     }
     armDirectoryObjectAlarm(this.ctx.storage);
   }
@@ -349,6 +366,12 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected runInstallProjection(config: InstallProjectionConfig): Promise<InstallProjectionOutcome> {
     const id = this.exportIdentity();
     return runInstallProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B3: send this tenant's changed connections to the lake, if owed. */
+  protected runConnectionsLake(config: ConnectionsLakeConfig): Promise<ConnectionsLakeOutcome> {
+    const id = this.exportIdentity();
+    return runConnectionsLake(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
   }
 
   /** K-68 step 3f, part B: what this tenant object knows of its install projections, or null where never on. Reads only. */

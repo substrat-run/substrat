@@ -251,8 +251,11 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
 
   const summary = page?.summary;
   const staleDays = page?.staleAfterDays;
-  const deadLetterDays = page
-    ? Math.round((Date.parse(page.asOf) - Date.parse(page.deadLettersSince)) / 86_400_000)
+  // Health is derived at the read's time. A copy page's `asOf` is that time; a lake page's (K-68 3f, B3)
+  // is when its rows were captured, so its ages are measured from now.
+  const readAt = page ? (page.consistency === 'eventual' || page.asOf === null ? new Date().toISOString() : page.asOf) : undefined;
+  const deadLetterDays = page && readAt
+    ? Math.round((Date.parse(readAt) - Date.parse(page.deadLettersSince)) / 86_400_000)
     : undefined;
 
   return (
@@ -402,7 +405,8 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
               header: 'Account',
               render: (e) => (
                 <span style={{ display: 'block', maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {e.label}
+                  {/* The lake carries no label (K-68 3f, B3): the connection's id stands in. */}
+                  {e.label ?? e.id}
                   {e.externalAccountRef && <span style={{ marginLeft: 6, fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)' }}>{e.externalAccountRef}</span>}
                 </span>
               ),
@@ -412,15 +416,15 @@ export function ConnectionsHealth({ api, tenants }: ConnectionsHealthProps) {
               header: 'Last success',
               mono: true,
               muted: true,
-              render: (e) => (e.lastOkAt && page ? <span title={e.lastOkAt}>{ago(e.lastOkAt, page.asOf)}</span> : muted),
+              render: (e) => (e.lastOkAt && readAt ? <span title={e.lastOkAt}>{ago(e.lastOkAt, readAt)}</span> : muted),
             },
             {
               header: 'Last error',
               render: (e) =>
-                e.lastErrorAt && page ? (
+                e.lastErrorAt && readAt ? (
                   <span style={{ display: 'block', maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--text-tertiary)', marginRight: 8 }} title={e.lastErrorAt}>
-                      {ago(e.lastErrorAt, page.asOf)}
+                      {ago(e.lastErrorAt, readAt)}
                     </span>
                     <span style={{ color: 'var(--status-danger-fg)' }}>{e.lastError}</span>
                   </span>
