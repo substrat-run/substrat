@@ -13406,6 +13406,8 @@ export function scopeHostContractSuite(
         const old = [monthsAgo(16), monthsAgo(15), monthsAgo(14)];
         const kept = [monthsAgo(2)];
         for (const day of [...old, ...kept]) await host.admin.recordMeterDay!(staff, { at: `${day}T12:00:00.000Z` });
+        // K-69's first-wake copy ages out with them (owner decision 2026-12-21).
+        await host.admin.recordWokenMeterDay!(staff, { tenantId: t, at: `${old[0]}T13:00:00.000Z` });
         // The default keeps everything: nothing goes, however old.
         expect(await host.admin.pruneMeterDays!(staff, 500, null)).toBe(0);
         expect(await host.admin.listMeterDays!(staff, { tenantId: t })).toHaveLength(4);
@@ -13416,6 +13418,7 @@ export function scopeHostContractSuite(
         expect(await host.admin.listMeterDayTakes!(staff, { since: old[0], until: old[0] })).toHaveLength(1);
         while ((await host.admin.pruneMeterDays!(staff, 500, 13)) > 0);
         expect((await host.admin.listMeterDays!(staff, { tenantId: t })).map((r) => r.day)).toEqual(kept);
+        expect((await host.admin.compareMeterDays!(staff, { since: old[0]!, until: old[0]! })).totals.woken.tenants).toBe(0);
         // The record of a pruned day goes with it; a kept day's stays.
         const recorded = (await host.admin.listMeterDayTakes!(staff, { since: old[0], until: kept[0] })).map((r) => r.day);
         expect(recorded).toEqual(kept);
@@ -13446,6 +13449,40 @@ export function scopeHostContractSuite(
           ['2033-01-01', '2033-01-01T00:04:00.000Z', 1],
           ['2033-01-02', '2033-01-02T00:04:00.000Z', 1],
         ]);
+      });
+
+      // K-69's dual run (owner decision 2026-12-21): the tenant's own reading on its object's first wake
+      // of a day, beside the pass's, and the comparison read. The pass's snapshot is fleet-wide, so the
+      // assertions are about this test's tenants and how the two sides line up, on days no other test uses.
+      it('reads one tenant on its first wake of a day, once, and compares it with the pass’s snapshot', async () => {
+        const [same, moved] = [await newTenant(), await newTenant()];
+        await newScope(same, 'meter-crm');
+        const goes = await newScope(moved, 'meter-crm');
+        await newScope(moved);
+        expect(await host.admin.recordMeterDay!(staff, { at: '2035-02-01T00:04:00.000Z' })).toMatchObject({ taken: true });
+        await host.admin.archiveScope(staff, moved, goes);
+        const after = await newTenant();
+
+        const wake = (tenant: TenantId, at: string) => host.admin.recordWokenMeterDay!(staff, { tenantId: tenant, at });
+        expect(await wake(same, '2035-02-01T09:00:00.000Z')).toEqual({ day: '2035-02-01', recorded: true });
+        // The first wake of the day stands.
+        expect(await wake(same, '2035-02-01T15:00:00.000Z')).toEqual({ day: '2035-02-01', recorded: false });
+        expect(await wake(moved, '2035-02-01T09:00:00.000Z')).toMatchObject({ recorded: true });
+        expect(await wake(after, '2035-02-01T09:00:00.000Z')).toMatchObject({ recorded: true });
+        // A tenant the directory does not hold has no row, as in the pass's.
+        expect(await wake(tenantId.parse(ulid()), '2035-02-01T09:00:00.000Z')).toMatchObject({ recorded: false });
+        // A day the pass did not take.
+        expect(await wake(same, '2035-02-02T09:00:00.000Z')).toMatchObject({ day: '2035-02-02', recorded: true });
+
+        const reading = await host.admin.compareMeterDays!(staff, { since: '2035-02-01', until: '2035-02-02' });
+        const [first, second] = reading.days;
+        expect(reading.days.map((d) => d.day)).toEqual(['2035-02-01', '2035-02-02']);
+        expect(first).toMatchObject({ both: 2, differing: 1, wokenOnly: 1, passOnly: first!.pass.tenants - 2 });
+        expect(first!.woken).toEqual({ tenants: 3, billable: 3, activeScopes: 2, totalScopes: 3, liveGrants: 0 });
+        expect(second).toMatchObject({ both: 0, differing: 0, passOnly: 0, wokenOnly: 1, pass: { tenants: 0, billable: 0 } });
+        expect(reading.totals).toMatchObject({ both: 2, differing: 1, wokenOnly: 2, woken: { tenants: 4, activeScopes: 3 } });
+        await expect(host.admin.compareMeterDays!(staff, { since: '2035-01-01', until: '2035-03-15' })).rejects.toThrow(/at most 62 days/);
+        expect((await host.admin.accessLog(staff, { method: 'compareMeterDays' })).length).toBeGreaterThan(0);
       });
     });
 

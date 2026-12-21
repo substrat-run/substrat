@@ -137,4 +137,19 @@ describe('the daily meter snapshot end to end, and GET /meters/days (#2501)', ()
     const plain = createControlPlaneApi({ host: bare, authenticate: UNSAFE_devPlatformActorAuth() });
     expect((await plain.request('/meters/days', { headers: asStaff })).status).toBe(501);
   });
+
+  // K-69's dual run (owner decision 2026-12-21): the tenants' first-wake readings beside the pass's.
+  it('compares the pass’s snapshot with the first wakes’ readings, staff only, over a bounded window', async () => {
+    await host.admin.recordWokenMeterDay!(staff, { tenantId: A, at: '2026-10-21T08:00:00.000Z' });
+    const res = await app.request('/meters/days/compare?since=2026-10-20&until=2026-10-21', { headers: asStaff });
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.days.map((d: { day: string }) => d.day)).toEqual(['2026-10-20', '2026-10-21']);
+    expect(body.days[1]).toMatchObject({ both: 1, differing: 0, passOnly: 1, wokenOnly: 0, woken: { tenants: 1, billable: 1, activeScopes: 2, liveGrants: 1 } });
+    expect(body.totals).toMatchObject({ pass: { tenants: 4, activeScopes: 6 }, woken: { tenants: 1 }, passOnly: 3 });
+    for (const q of ['since=2026-10-22&until=2026-10-21', 'since=2026-08-01&until=2026-10-21']) {
+      expect((await app.request(`/meters/days/compare?${q}`, { headers: asStaff })).status, q).toBe(400);
+    }
+    expect((await app.request('/meters/days/compare', { headers: { [BUILDER_HEADER]: A } })).status).toBe(403);
+  });
 });

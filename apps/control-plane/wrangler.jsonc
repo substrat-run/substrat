@@ -522,6 +522,10 @@
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs
 				"RECONCILE_OWNER": "tenant", // differs
+				// K-69 (owner decision 2026-12-21): each tenant's due-work object reads its meter on its first alarm of a
+				// UTC day, beside the pass's snapshot, which keeps running; GET /meters/days/compare reads the two. Production
+				// leaves it unset (off) until the owner says yes.
+				"METER_ON_WAKE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.

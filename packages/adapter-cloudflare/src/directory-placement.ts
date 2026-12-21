@@ -247,6 +247,11 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     ambiguous: 'Keyed by scope, so assumed beside the map it fails to fill, in D.',
   },
   _substrat_meter_days: { to: 'tenant', rfc: 'D window + L' },
+  _substrat_meter_days_woken: {
+    to: 'tenant',
+    rfc: '(not named; the K-69 dual run of the meter snapshot)',
+    ambiguous: 'The first wakes’ copy of `_substrat_meter_days`, kept beside the pass’s for one billing period (owner decision 2026-12-21) and dropped with the pass’s path. Placed with the rows it copies.',
+  },
   _substrat_meter_day_takes: {
     to: 'registry',
     rfc: '(not named; the central meter snapshot’s per-day progress)',
