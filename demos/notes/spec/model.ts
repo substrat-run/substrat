@@ -138,12 +138,25 @@ export const vouchQuestion = z.object({
 export const vouchAnswer = z.object({ visible: z.boolean(), listId: z.string().nullable() });
 
 /**
+ * Notes' own contract (D-89 part C): the notepad, and the notes on a host's items. Its host uses it as
+ * the person signed in there, so an install bound for it reads and writes here only for that person,
+ * within what they hold here, and never as itself. Writing an item note is not in it: that one goes
+ * through the door that asks the host to vouch for the item first.
+ */
+export const NOTEPAD_CONTRACT = '@notes/notepad@1';
+
+/**
  * Notes is a plugin (app-contracts §4): its host is the one app every contract below is bound to at
  * install. The person contract is how it learns who a login is and what they are called, and any
  * app may offer that. `@todo/lists@1` is Todo's own: who may see a list. So the host is a Todo.
  */
 export const notesContracts = appContractsOf(notesOperations, {
   plugin: true,
+  offers: {
+    [NOTEPAD_CONTRACT]: {
+      operations: { add: 'notes/add-note', list: 'notes/list-notes', itemNotes: 'notes/list-item-notes' },
+    },
+  },
   uses: {
     [IDENTITY_PERSON_CONTRACT]: {
       operations: {

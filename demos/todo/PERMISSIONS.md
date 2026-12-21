@@ -73,17 +73,30 @@ install of an app that USES the contract to an instance of this one, and that in
 as `vertical:<slug>`, then holds the permissions shown on that instance alone and may
 invoke only the operations shown. Unbinding or retiring the caller withdraws both. A tenant
 switches a bound app off per scope with `revokeFromPeer`, as it does a peer.
-An install whose use of a contract acts **as the person** may also read here for the person
-signed in to it, with the keys shown and within what that person holds here. It writes with them
-only when one owner holds both apps. Where the delegations section names the contract, its keys
-stand instead.
+An install whose use of a contract acts **as the person** holds none of them as itself and
+invokes nothing as itself: it acts here only for the person signed in to it, with the keys shown
+and within what that person holds here. It writes with them only when one owner holds both apps,
+or when this app takes its people from it. Where the delegations section names the contract, its
+keys stand instead.
 
 | Contract | Declared by | May invoke | Holds |
 | --- | --- | --- | --- |
 | `@substrat/identity.person@1` | `@substrat-run/demo-todo` | `todo/person-profile`, `todo/resolve-person` | `people:resolve` |
 | `@todo/lists@1` | `@substrat-run/demo-todo` | `todo/vouch-access` | `people:vouch` |
 
-## 7. Delegations — which apps may act for a person here
+## 7. Used through a binding — as whom this app calls, and what it receives
+
+Each is a contract this app uses from the app a tenant binds it to, and what the use declares.
+**As the app**: a call is made as `vertical:<this app>`, holding what the other app's offer opens.
+**As the person**: a call is made for the person signed in here, within the offer's keys and what
+that person holds there. **Personal data**: whether the fields the offer marks as a person's data
+are to reach this app.
+
+| Contract | Declared by | Acts as | Personal data |
+| --- | --- | --- | --- |
+| `@notes/notepad@1` | `@substrat-run/demo-todo` | **the person** | withheld |
+
+## 8. Delegations — which apps may act for a person here
 
 Each is another app of the SAME tenant, calling as a person signed in to it, with a token
 the team's auth-server exchanged for that person. The call runs as the person: the keys
@@ -98,7 +111,7 @@ contract may act with its keys, on a peer call, and only while that binding stan
 | --- | --- | --- | --- |
 | an install bound here for `@todo/lists@1` | `@substrat-run/demo-todo` | `list:contribute` | `peer` |
 
-## 8. Operations — which key each checks
+## 9. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -141,7 +154,7 @@ shapes.
 | `todo/unarchive-list` | `list:archive` | one `list`, id from `listId` | `@substrat-run/demo-todo` |
 | `todo/vouch-access` | `people:vouch` | the scope | `@substrat-run/demo-todo` |
 
-## 9. Not covered by this artifact
+## 10. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

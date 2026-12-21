@@ -804,6 +804,21 @@ export const todoOperations = defineOperations(todoEntities, TODO_PERMISSIONS)({
 });
 
 /**
+ * The Notes plugin's contract (D-89 part C), as Notes offers it: its notepad, and the notes on this
+ * app's items. The shapes are written here, not imported, since Notes depends on Todo and not back.
+ */
+export const NOTEPAD_CONTRACT = '@notes/notepad@1';
+const notepadNote = z.object({ id: z.string(), author_id: z.string(), text: z.string(), created_at: z.string() });
+const notepadItemNote = z.object({
+  id: z.string(),
+  item_id: z.string(),
+  list_id: z.string(),
+  author_id: z.string(),
+  text: z.string(),
+  created_at: z.string(),
+});
+
+/**
  * Todo's own contract, for a plugin that keeps something about its lists: who may see one.
  */
 export const TODO_LISTS_CONTRACT = '@todo/lists@1';
@@ -818,6 +833,19 @@ export const todoContracts = appContractsOf(todoOperations, {
   offers: {
     [IDENTITY_PERSON_CONTRACT]: { operations: { resolve: 'todo/resolve-person', profile: 'todo/person-profile' } },
     [TODO_LISTS_CONTRACT]: { operations: { vouch: 'todo/vouch-access' } },
+  },
+  uses: {
+    // D-89 part C: the Notes plugin's notepad, read and written AS the person signed in here
+    // (`src/notes-plugin-routes.ts`), never as this app. Optional: Todo runs with no Notes installed.
+    [NOTEPAD_CONTRACT]: {
+      as: 'person',
+      optional: true,
+      operations: {
+        add: { input: z.object({ text: z.string().min(1) }), output: notepadNote },
+        list: { input: z.object({}), output: notepadNote },
+        itemNotes: { input: z.object({ listId: z.string().min(1).optional() }), output: notepadItemNote },
+      },
+    },
   },
 });
 

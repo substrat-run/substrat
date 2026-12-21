@@ -17,6 +17,7 @@ import {
   manifestOperations,
   moduleManifest,
   offersDeclaredBy,
+  usesDeclaredBy,
   permissionKey,
   purgeSchedulesOf,
   type EntityGrantShape,
@@ -130,6 +131,9 @@ export const todoManifest = moduleManifest.parse({
   // may see a list or item (`@todo/lists@1`), is admitted by the binding its install makes, to those
   // three operations and nothing else (D-89, D-84).
   ...offersDeclaredBy(todoOperations, todoContracts),
+  // D-89 part C: the contract it uses, the Notes plugin's notepad, as the person signed in here, so
+  // PERMISSIONS.md shows whom the use acts as.
+  ...usesDeclaredBy(todoContracts),
   // An install bound here for `@todo/lists@1` (Notes is) may call here AS the person signed in to it
   // (D-96), to read a list or an item the way that person sees it before it shows or keeps a note on
   // one: the list key alone, on a peer call. Todo names no app: the binding decides which install
