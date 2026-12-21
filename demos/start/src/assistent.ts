@@ -14,7 +14,7 @@
  * anything is sent; a call whose line comes back unpriced (the provider reported no usage) is not
  * used, and the dialog goes guided, so one dialog can spend at most one such call.
  */
-import { z } from '@substrat-run/contracts';
+import { z, type ModelUsageLine } from '@substrat-run/contracts';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { normalizeModelSpec, rateFor } from '@substrat-run/model-providers';
 import type { ModelAttribution, ModelHost, ModelMessage } from '@substrat-run/vertical-host/model';
@@ -125,8 +125,8 @@ export async function assistentTur(opts: {
 }): Promise<Utfall> {
   const { assistent, host, dialogId } = opts;
   const prissatt = opts.prissatt ?? harPris;
-  const guidat = async (skal: 'dygnstak' | 'turer' | 'modellfel'): Promise<Utfall> => {
-    await assistent.invoke('start/ga-over-till-guidat', { dialogId, skal });
+  const guidat = async (skal: 'dygnstak' | 'turer' | 'modellfel', usage?: ModelUsageLine): Promise<Utfall> => {
+    await assistent.invoke('start/ga-over-till-guidat', { dialogId, skal, ...(usage ? { usage } : {}) });
     return 'guidat';
   };
 
@@ -143,7 +143,7 @@ export async function assistentTur(opts: {
   if (!prissatt(MODEL_SPEC)) return guidat('modellfel');
 
   let svar: ModellSvar | null;
-  let kostnadUsd: string | null;
+  let usage: ModelUsageLine;
   try {
     const run = await host.run({
       spec: MODEL_SPEC,
@@ -154,17 +154,19 @@ export async function assistentTur(opts: {
       temperature: 0.4,
     });
     svar = tolka(run.text);
-    // A decimal string (≤ 6 places, the rate card's price), or null when the provider reported no usage.
-    kostnadUsd = run.line.listUsd;
+    usage = run.line;
   } catch (err) {
     return guidat(err instanceof DygnstakNatt ? 'dygnstak' : 'modellfel');
   }
+  // Every call made from here on is reported to the platform, in the operation that records it.
+  // A decimal string (≤ 6 places, the rate card's price), or null when the provider reported no usage.
+  const kostnadUsd = usage.listUsd;
   // Fail closed: an answer whose cost is unknown is not used, and the dialog asks no model again.
-  if (kostnadUsd === null) return guidat('modellfel');
+  if (kostnadUsd === null) return guidat('modellfel', usage);
   // From here the call was made and priced, so its cost counts whatever happens to the answer.
   const pris = kostnadUsd;
   const utanSvar = async (): Promise<Utfall> => {
-    await assistent.invoke('start/rakna-anrop', { dialogId, kostnadUsd: pris });
+    await assistent.invoke('start/rakna-anrop', { dialogId, kostnadUsd: pris, usage });
     return guidat('modellfel');
   };
   if (!svar) return utanSvar();
@@ -175,6 +177,7 @@ export async function assistentTur(opts: {
       utkast: svar.utkast,
       klar: svar.klar,
       kostnadUsd,
+      usage,
     });
   } catch {
     // Refused (the dialog changed while the model ran): its transaction rolled back the cost with it.

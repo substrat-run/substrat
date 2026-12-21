@@ -1,5 +1,36 @@
 # @substrat-run/control-plane
 
+## 0.22.11
+
+### Patch Changes
+
+- 0f90784: The control plane can answer a question from staff about the fleet (`POST /assistant/ask`, `GET /assistant/status`): a model the host injects reads a closed list of reads, field by field, as the person asking. Off unless the host offers one. Each question leaves an `assistantAsk` access-log row, without its words, before the model is asked. In `assistant-turn`, a refused or failed read no longer counts as a source. The label of a read shows `20+` for a page that more may follow.
+- 124e645: The console has a search palette. ⌘K or Ctrl+K, or the search box in the top bar, opens it from any page; it finds pages (every menu entry and the tabs inside Settings, Permissions and Apps), tenants, apps, scopes and domains by name, slug or id, and an empty field offers the places you opened last. The bell next to the search box, which opened nothing, is gone.
+- 51beb9f: A connector call that fails because the platform refused its request says so, instead of reporting the provider's 403, and a failed check of a typed credential no longer blames the provider.
+- 5234ee7: The control plane computes a version's permission digest from the registry it carries, and stores that one.
+- 543d2f2: The address of a customer's own server is checked, counted and logged when a person saves it, and refused from the app's own server. A connector call carries it only where `CONNECTION_TYPED_HOSTS` is on.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [263da43]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [d73b88c]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/control-plane-api@0.273.0
+  - @substrat-run/kernel@0.273.0
+  - @substrat-run/vertical-host@0.273.0
+  - @substrat-run/adapter-cloudflare@0.273.0
+
 ## 0.22.10
 
 ### Patch Changes

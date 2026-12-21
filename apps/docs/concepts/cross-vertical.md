@@ -19,8 +19,8 @@ person in both directions.
 
 | Need | Use | Where it runs | What comes back |
 |---|---|---|---|
-| Current data or an immediate operation result | **Peer call** with `peerClient` | The caller's host, outside a module transaction | The target operation's result or refusal |
-| Ask another app to do work after your own write commits | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | A request id now; later the answer: done, or refused with a code |
+| Read current data from another app | **Peer call** with `peerClient`, to an operation the other app declares a query | The caller's host, outside a module transaction | The target operation's result or refusal |
+| Change something in another app | **Queued peer request** with `ctx.requestPlatform` | An operation, consumer or schedule | A request id now; later the answer: done, or refused with a code |
 | React whenever another app records a particular fact | **Exported event + import handler** | The producer commits an event; the platform delivers it to the consumer | A local effect in the receiving app, tracked by a delivery journal |
 
 Every path stays inside one tenant. Preview and fork scopes cannot be either end. A peer

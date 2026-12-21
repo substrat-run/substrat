@@ -123,7 +123,7 @@ app.use(
 door.mount(app);
 
 app.onError((err, c) => problemResponse(c, err));
-mountOperations(app, answerOperations, stub, { docs: { modules: permissions.modules } });
+mountOperations(app, answerOperations, stub, { docs: { modules: permissions.modules }, reads: true });
 
 mountPlatformSurface<Env>(app, {
   platformSecret: (env) => env.PLATFORM_SECRET,

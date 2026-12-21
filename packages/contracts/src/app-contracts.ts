@@ -227,7 +227,7 @@ export const emittedContractUse = emittedContractMembers.extend({
 export type EmittedContractUse = z.infer<typeof emittedContractUse>;
 
 /** A contract name as `model.json` carries it: parsed, and in its canonical spelling. */
-const canonicalContractName = z.string().superRefine((text, ctx) => {
+export const canonicalContractName = z.string().superRefine((text, ctx) => {
   const parsed = parseContractName(text);
   if (!parsed) {
     ctx.addIssue({ code: 'custom', message: `'${text}' is not a contract name: write @<owner>/<name>@<major>` });
@@ -272,24 +272,56 @@ const storedContracts = z.object(emittedAppContractFields).superRefine((model, c
 });
 
 /**
+ * What {@link appContractsOfManifestJson} reads: the model's contracts, and for each use a dependency
+ * entry names (D-89 Q2), the app it is used with.
+ */
+export interface StoredAppContracts extends EmittedAppContracts {
+  /**
+   * Contract → the app whose `substrat.dependencies` entry names it. A use named here binds only to an
+   * install of that app; a use no entry names binds as before, to any install that fits. Absent when
+   * no entry names a contract.
+   */
+  readonly usedWith?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The contracts each `dependencies` entry of a stored manifest names, by contract. Read loosely: the
+ * push routes held the field to its schema (`appDependencies`) before the manifest was stored, and an
+ * entry that is not the shape names nothing here rather than failing the whole read.
+ */
+function usedWithOf(dependencies: unknown): Record<string, string> {
+  const usedWith: Record<string, string> = {};
+  if (!Array.isArray(dependencies)) return usedWith;
+  for (const d of dependencies as { app?: unknown; uses?: unknown }[]) {
+    if (typeof d?.app !== 'string' || !Array.isArray(d.uses)) continue;
+    for (const contract of d.uses) if (typeof contract === 'string' && !Object.hasOwn(usedWith, contract)) usedWith[contract] = d.app;
+  }
+  return usedWith;
+}
+
+/**
  * The contracts a STORED manifest's model declares, or null: no manifest, unparseable, no model, or
  * contract fields that do not parse (a push refuses those, so only a hand-made row has them). An
  * empty object is a model that declares none. What an install's binding reads, for the app being
  * installed and for every live install that might offer it a contract.
  */
-export function appContractsOfManifestJson(manifestJson: string | null | undefined): EmittedAppContracts | null {
+export function appContractsOfManifestJson(manifestJson: string | null | undefined): StoredAppContracts | null {
   if (!manifestJson) return null;
   try {
-    const model = (JSON.parse(manifestJson) as { model?: unknown }).model;
+    const manifest = JSON.parse(manifestJson) as { model?: unknown; dependencies?: unknown };
+    const model = manifest.model;
     if (model === undefined || model === null) return null;
     const parsed = storedContracts.safeParse(model);
     if (!parsed.success) return null;
     const { contracts, offers, uses, plugin } = parsed.data;
+    // Only a contract the model uses: push refuses any other (`dependencyUseProblems`).
+    const usedWith = Object.fromEntries(Object.entries(usedWithOf(manifest.dependencies)).filter(([c]) => uses && Object.hasOwn(uses, c)));
     return {
       ...(contracts ? { contracts } : {}),
       ...(offers ? { offers } : {}),
       ...(uses ? { uses } : {}),
       ...(plugin ? { plugin } : {}),
+      ...(Object.keys(usedWith).length > 0 ? { usedWith } : {}),
     };
   } catch {
     return null;

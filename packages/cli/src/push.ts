@@ -31,6 +31,7 @@ import {
   DECLARED_MIGRATIONS_MAX,
   DECLARED_MIGRATIONS_SQL_BYTES_MAX,
   DEPLOY_MANIFEST_BYTES_SAFE,
+  dependencyUseProblems,
   deployManifest,
   emittedModel,
   declaredMigrationDeclarations,
@@ -2305,9 +2306,22 @@ export function checkedDependencies(
   // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
   const calls = folded.calls as readonly unknown[] | undefined;
   const people = checkedPeopleDeclaration(folded.people, calls);
-  const old = oldDependencySpellings(opts, calls, people);
+  const old = oldDependencySpellings(opts, calls, people, folded.dependencies);
   if (old) warn(old);
   return { dependencies: folded.dependencies, calls, people };
+}
+
+/**
+ * The contracts `substrat.dependencies` names are ones the app's model uses (D-89 Q2), by contracts'
+ * `dependencyUseProblems`, the judgement both push routes make. Both push paths run it before upload.
+ * `model.json` is read only when an entry names a contract, so any other push is judged as it was.
+ */
+export function assertDependencyUses(dependencies: AppDependencies | undefined, dir: string): void {
+  if (!dependencies?.some((d) => d.uses)) return;
+  const problems = dependencyUseProblems(dependencies, readDeclaredModel(dir));
+  if (problems.length > 0) {
+    throw new Error(`package.json \`substrat.dependencies\` is not a declaration a push can carry:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
 }
 
 /**
@@ -2321,16 +2335,20 @@ export function oldDependencySpellings(
   opts: Pick<PushOptions, 'calls' | 'people'>,
   calls: readonly unknown[] | undefined,
   people: PeopleDeclaration | undefined,
+  dependencies?: AppDependencies,
 ): string | null {
   const old = [opts.calls !== undefined ? 'substrat.calls' : null, opts.people !== undefined ? 'substrat.people' : null].filter(
     (name): name is string => name !== null,
   );
   if (old.length === 0) return null;
-  const entries = (calls ?? []).map((app) =>
-    people && app === people.master
-      ? { app, people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} }
-      : { app },
-  );
+  const entries = (calls ?? []).map((app) => {
+    const uses = dependencies?.find((d) => d.app === app)?.uses;
+    return {
+      app,
+      ...(people && app === people.master ? { people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} } : {}),
+      ...(uses ? { uses } : {}),
+    };
+  });
   const spelled = old.map((name) => `\`${name}\``).join(' and ');
   return (
     `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
@@ -2380,7 +2398,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // K-63 and target §3: the platform builds the release, so the dependencies and the people
   // declaration they fold into are judged here, before upload.
-  checkedDependencies(opts);
+  assertDependencyUses(checkedDependencies(opts).dependencies, opts.dir);
   checkedProtocolContracts(opts);
   // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
   // a supervised broker only to one that says it uploads the broker's facet too.
@@ -2591,6 +2609,7 @@ export async function buildRelease(
     );
   }
   const declared = checkedDependencies(opts);
+  assertDependencyUses(declared.dependencies, opts.dir);
   const declaredPeople = declared.people;
   const capabilities = checkedProtocolContracts(opts);
   const parseManifest = (input: unknown) => {
