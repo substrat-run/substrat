@@ -1093,6 +1093,8 @@ export async function kickCrossVertical(
 export { ControlPlaneDO };
 // K-68 (directory split), step 3a: bound in wrangler.jsonc, addressed by nothing yet.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '@substrat-run/adapter-cloudflare';
+// K-68 step 3f, part B: one install index per app, fed by the tenant objects where DIRECTORY_INSTALL_INDEX is on.
+export { AppInstallIndexDO } from '@substrat-run/adapter-cloudflare';
 export { ObservabilityCacheDO };
 export { PersonaIssuerDO };
 export { MailQuotaDO };
@@ -1153,6 +1155,21 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * nothing. Set in no environment.
    */
   DIRECTORY_TENANT_SUMMARY?: string;
+  /**
+   * K-68 step 3f, part B (owner decision 2026-12-21): `on` makes each tenant's directory object project its
+   * installs into each app's install index (`APP_INSTALL_INDEX`), from its alarm, at most every four
+   * minutes and only after a write (`app-install-index.ts` in adapter-cloudflare). Anything else: off.
+   */
+  DIRECTORY_INSTALL_INDEX?: string;
+  /**
+   * K-68 step 3f, part B: `on` makes the directory answer one app's fleet reads (its installs across
+   * tenants, the scope types they hold, and K-69's count of a promote's reconcile) from the app's install
+   * index instead of its own copy. Turned on only after the comparison
+   * (`GET /api/directory-split/install-index/:vertical/compare`) finds the index level. Anything else: off.
+   */
+  DIRECTORY_INSTALL_INDEX_READS?: string;
+  /** K-68 step 3f, part B: one install index per app. */
+  APP_INSTALL_INDEX?: DurableObjectNamespace;
   /** The console SPA. Absent in the workerd test. */
   ASSETS?: Fetcher;
   /**
@@ -6110,6 +6127,8 @@ interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
   requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
+  requestInstallProjections(query: { after?: string; limit?: number }): Promise<unknown>;
+  compareInstallIndex(vertical: string, query: { after?: string; limit?: number }): Promise<unknown>;
   directoryVerifyStatus(query: { after?: string; owner?: string; limit?: number }): Promise<unknown>;
   directoryCutoverStatus(query: { tenantId?: string; after?: string; limit?: number }): Promise<unknown>;
   cutOverTenantDirectory(tenantId: string, to: 'on' | 'off', actor: string): Promise<{ row: unknown } | { refused: string }>;
@@ -7949,6 +7968,33 @@ export default {
       const after = c.req.query('after') ?? undefined;
       const limit = Number(c.req.query('limit') ?? '50');
       return c.json(await directorySplit(c.env).requestTenantSummaries({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
+    });
+
+    // K-68 step 3f, part B: the apps' install indexes' backfill. A page of the tenants the backfill filled,
+    // each object asked to project its installs if it never has, so a tenant at rest is listed. Run by
+    // staff page by page (`after` = the answer's `next`), never on a schedule (K-69); asking twice changes
+    // nothing. Staff only: the answer pages by tenant.
+    app.post('/api/directory-split/install-index/backfill', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '50');
+      return c.json(await directorySplit(c.env).requestInstallProjections({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 50 }));
+    });
+
+    // K-68 step 3f, part B: one page of the comparison of an app's install index with the directory's copy
+    // of its scope rows (missing, extra, differing, with the index's time for each tenant named). Reads
+    // only. Staff only: it names tenants and scopes.
+    app.get('/api/directory-split/install-index/:vertical/compare', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const after = c.req.query('after') ?? undefined;
+      const limit = Number(c.req.query('limit') ?? '200');
+      return c.json(
+        await directorySplit(c.env).compareInstallIndex(c.req.param('vertical'), { ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 200 }),
+      );
     });
 
     // K-68 step 3d: the comparison's report, per run and per owner (per tenant: when it was last

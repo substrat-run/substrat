@@ -191,6 +191,19 @@ export {
   tenantDirectoryNameOf,
   tenantDirectoryStub,
 } from './directory-objects.js';
+// K-68 step 3f, part B: one install index per app, fed by the tenant objects.
+export {
+  AppInstallIndexDO,
+  APP_INSTALL_INDEX_BINDING,
+  DIRECTORY_INSTALL_INDEX_SWITCH,
+  DIRECTORY_INSTALL_INDEX_READS_SWITCH,
+  appInstallIndexNameOf,
+  appInstallIndexStub,
+  type InstallIndexComparison,
+  type InstallIndexStatus,
+  type InstallProjectionState,
+  type TenantInstalls,
+} from './app-install-index.js';
 export { DIRECTORY_PLACEMENT, directoryObjectSchema, type DirectoryObjectKind, type Placement, type TablePlacement } from './directory-placement.js';
 export { OperationQueue } from './serialization.js';
 export { doScopedSql } from './sql.js';

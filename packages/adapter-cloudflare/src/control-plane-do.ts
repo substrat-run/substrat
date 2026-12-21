@@ -356,6 +356,17 @@ import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscrib
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
 import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
+import {
+  appInstallIndexNamespaceOf,
+  appInstallIndexStub,
+  compareInstallPage,
+  installIndexReadsOf,
+  scopeTypesHeldIn,
+  scopesBetweenIn,
+  type AppInstallIndexDO,
+  type InstallIndexComparison,
+  type InstallIndexStatus,
+} from './app-install-index.js';
 export type { RoleRow } from './directory-tenant-roles.js';
 import { directoryBackfillFor, type BackfillLimits, type BackfillOwner, type BackfillStatus, type DirectoryBackfill } from './directory-mirror-backfill.js';
 import type { MirrorBackfillPass } from './directory-mirror.js';
@@ -2732,6 +2743,18 @@ export class ControlPlaneDO extends DurableObject {
     | { enabled: false; reason: string }
     | { enabled: true; asked: number; outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number>; unfilled: number; next: string | null }
   > {
+    return this.askFilledTenantObjects(query, 'directory summary', (stub) => stub.requestSummary());
+  }
+
+  /** A page of the tenant objects the backfill filled, each asked once (`requestTenantSummaries`, `requestInstallProjections`). */
+  private async askFilledTenantObjects(
+    query: { after?: string; limit?: number },
+    what: string,
+    ask: (stub: DurableObjectStub<TenantDirectoryDO>) => Promise<{ outcome: DirectorySummaryRequestOutcome }>,
+  ): Promise<
+    | { enabled: false; reason: string }
+    | { enabled: true; asked: number; outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number>; unfilled: number; next: string | null }
+  > {
     if (!this.directoryBackfill) return { enabled: false, reason: 'the directory backfill is off, so no tenant object is known to be filled' };
     const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO> | undefined;
     if (!tenants || typeof Reflect.get(tenants, 'idFromName') !== 'function') return { enabled: false, reason: 'the split’s tenant objects are not bound' };
@@ -2746,10 +2769,10 @@ export class ControlPlaneDO extends DurableObject {
       await Promise.all(owed.slice(i, i + 10).map(async ({ owner }) => {
         asked++;
         try {
-          const { outcome } = await tenantDirectoryStub(tenants, owner.slice(prefix.length), 'global').requestSummary();
+          const { outcome } = await ask(tenantDirectoryStub(tenants, owner.slice(prefix.length), 'global'));
           outcomes[outcome]++;
         } catch (err) {
-          console.error('directory summary backfill: a tenant object could not be asked', owner, err);
+          console.error(`${what} backfill: a tenant object could not be asked`, owner, err);
           outcomes.failed++;
         }
       }));
@@ -5148,7 +5171,31 @@ export class ControlPlaneDO extends DurableObject {
   ): ScopeRow[] | Promise<ScopeRow[]> {
     // K-68 step 3e: one cut-over tenant's scopes are its object's; the fleet's are read here, the fallback.
     if (filter.tenantId && this.scopesCutOver(filter.tenantId)) return this.scopeRead<ScopeRow[]>(filter.tenantId, { kind: 'scopes', filter });
+    // K-68 step 3f, part B: one app's installs across tenants are its install index's.
+    if (!filter.tenantId && filter.vertical) {
+      const vertical = filter.vertical;
+      return this.fromInstallIndex('listScopes', vertical, (index) => index.listScopes(filter) as Promise<ScopeRow[]>, () => listScopesIn(this.sql, filter));
+    }
     return listScopesIn(this.sql, filter);
+  }
+
+  /**
+   * K-68 step 3f, part B: read one app's installs from its install index where
+   * `DIRECTORY_INSTALL_INDEX_READS` is on, else from this directory's copy. An index that cannot be
+   * reached is answered from the copy, logged, while the copy is still kept.
+   */
+  private fromInstallIndex<T>(
+    what: string,
+    vertical: string,
+    fromIndex: (index: DurableObjectStub<AppInstallIndexDO>) => Promise<T>,
+    fromCopy: () => T,
+  ): T | Promise<T> {
+    const ns = installIndexReadsOf(this.env);
+    if (!ns) return fromCopy();
+    return fromIndex(appInstallIndexStub(ns, vertical)).catch((err: unknown) => {
+      console.error(`install index: ${what} of '${vertical}' failed, answered from the directory's copy`, err);
+      return fromCopy();
+    });
   }
 
   /**
@@ -5156,22 +5203,57 @@ export class ControlPlaneDO extends DurableObject {
    * and every status but `reaped`, each once. What a promote judges the incoming version's declared
    * types against. A vertical none of whose scopes is typed answers `[]`.
    */
-  scopeTypesHeldBy(vertical: string, servingRef?: string): string[] {
+  scopeTypesHeldBy(vertical: string, servingRef?: string): string[] | Promise<string[]> {
     // K-65 (#3539): with `servingRef`, the scopes on that script alone: all a release into an earlier
     // major reaches. A DO from before ignores it and judges every scope, which only refuses more.
-    const onScript = servingRef === undefined ? '' : ' AND serving_ref = ?';
-    return this.sql
-      .exec(
-        `SELECT DISTINCT scope_type FROM scopes WHERE vertical = ?${onScript} AND scope_type IS NOT NULL AND status <> 'reaped' ORDER BY scope_type`,
-        ...(servingRef === undefined ? [vertical] : [vertical, servingRef]),
-      )
-      .toArray()
-      .map((r) => String((r as { scope_type: string }).scope_type));
+    // K-68 step 3f, part B: the app's install index, where its reads are on.
+    return this.fromInstallIndex('scopeTypesHeldBy', vertical, (index) => index.scopeTypesHeldBy(vertical, servingRef) as Promise<string[]>,
+      () => scopeTypesHeldIn(this.sql, vertical, servingRef));
   }
 
-  /** #2178: `PROVISIONED_VERSIONS_SQL` over the directory — one row per version, however many scopes. */
-  provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): InstallsReconciled[] {
-    return installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray());
+  /**
+   * #2178: `PROVISIONED_VERSIONS_SQL` over the directory — one row per version, however many scopes.
+   * K-68 step 3f, part B: over the app's install index, where its reads are on (K-69's count).
+   */
+  provisionedVersionsOf(vertical: string, serving: ServingPointer | null, ownerTenant: string | null): InstallsReconciled[] | Promise<InstallsReconciled[]> {
+    return this.fromInstallIndex('provisionedVersionsOf', vertical,
+      (index) => index.provisionedVersionsOf(vertical, serving, ownerTenant) as Promise<InstallsReconciled[]>,
+      () => installsReconciledOf(this.sql.exec(PROVISIONED_VERSIONS_SQL, ...provisionedVersionsParams(vertical, serving, ownerTenant)).toArray()));
+  }
+
+  /**
+   * K-68 step 3f, part B: one page of the comparison of an app's install index with this directory's
+   * copy of the app's scope rows, by scope id after `after`. Reads only; staff run it page by page
+   * (`next`) before `DIRECTORY_INSTALL_INDEX_READS` is turned on. Null where no index is bound.
+   */
+  async compareInstallIndex(
+    vertical: string,
+    query: { after?: string; limit?: number } = {},
+  ): Promise<(InstallIndexComparison & { index: InstallIndexStatus }) | { enabled: false; reason: string }> {
+    const ns = appInstallIndexNamespaceOf(this.env);
+    if (!ns) return { enabled: false, reason: 'APP_INSTALL_INDEX is not bound' };
+    const limit = Math.max(1, Math.min(query.limit ?? 200, 500));
+    const copy = scopesBetweenIn(this.sql, vertical, query.after ?? null, null, limit);
+    // The index's rows over the same range: up to the copy's last id when the page is full, else to the end.
+    const through = copy.length === limit ? String(copy[copy.length - 1]!.scope_id) : null;
+    const index = appInstallIndexStub(ns, vertical);
+    const [theirs, status] = await Promise.all([index.scopesBetween(query.after ?? null, through, 1_000), index.status()]);
+    const page = compareInstallPage(vertical, copy, theirs as Record<string, unknown>[], limit);
+    const named = [...new Set([...page.missing, ...page.extra, ...page.differing].map((r) => r.tenantId))];
+    return { ...page, tenants: await index.tenants(named), index: status };
+  }
+
+  /**
+   * K-68 step 3f, part B: the backfill of the apps' install indexes. A page of the tenants whose objects
+   * the backfill has filled, each asked to project its installs if it never has
+   * (`requestInstallProjection`), so a tenant at rest since `DIRECTORY_INSTALL_INDEX` was switched on is
+   * listed without waiting for its next write. Run by staff page by page, never on a schedule (K-69).
+   */
+  async requestInstallProjections(query: { after?: string; limit?: number } = {}): Promise<
+    | { enabled: false; reason: string }
+    | { enabled: true; asked: number; outcomes: Record<DirectorySummaryRequestOutcome | 'failed', number>; unfilled: number; next: string | null }
+  > {
+    return this.askFilledTenantObjects(query, 'install projection', (stub) => stub.requestInstallProjection());
   }
 
   /**
@@ -10718,6 +10800,8 @@ const ROUTE_KICK_EXEMPT = new Set([
   'settleDirectoryBackfill', 'directoryBackfillStatus', 'directoryBackfillLimits',
   // K-68: the summary backfill writes nothing here and awaits other objects; it must not hold the directory busy.
   'requestTenantSummaries',
+  // K-68 step 3f, part B: the install index's backfill and comparison, the same way.
+  'requestInstallProjections', 'compareInstallIndex',
   // K-68 step 3d: the comparison runs the same way.
   'settleDirectoryVerify', 'directoryVerifyStatus', 'directoryVerifyLimits',
   'directoryCutoverPreflight',

@@ -145,6 +145,18 @@ import {
   type DirectoryObjectRewindInput,
   type DirectoryObjectRewound,
 } from './directory-object-rewind.js';
+import {
+  armInstallProjection,
+  clearInstallProjectionDue,
+  ensureInstallProjection,
+  installProjectionConfigOf,
+  readInstallProjectionState,
+  requestInstallProjectionIn,
+  runInstallProjection,
+  type InstallProjectionConfig,
+  type InstallProjectionOutcome,
+  type InstallProjectionState,
+} from './app-install-index.js';
 
 /** The registry's object name. */
 export const REGISTRY_OBJECT_NAME = 'registry';
@@ -182,12 +194,15 @@ abstract class DirectoryObjectBase extends DurableObject {
   private readonly exportConfig: DirectoryObjectExportConfig | null;
   /** K-68: a tenant object's projection of its summary into the registry, or null where it is off. */
   private readonly summaryConfig: DirectorySummaryConfig | null;
+  /** K-68 step 3f, part B: a tenant object's projection of its installs into each app's index, or null where it is off. */
+  private readonly installConfig: InstallProjectionConfig | null;
 
   constructor(ctx: DurableObjectState, env: unknown, protected readonly kind: DirectoryObjectKind) {
     super(ctx, env as never);
     this.sql = ctx.storage.sql;
     this.exportConfig = directoryObjectExportConfigOf(env);
     this.summaryConfig = kind === 'tenant' ? directorySummaryConfigOf(env, registrySummarySender(env)) : null;
+    this.installConfig = kind === 'tenant' ? installProjectionConfigOf(env) : null;
     this.kernelSql = switchSqlOver(this.sql);
     this.placed = new Set(Object.entries(DIRECTORY_PLACEMENT).filter(([, p]) => p.to === kind || p.to === 'both').map(([t]) => t));
     // Every statement is `IF NOT EXISTS` and every column tolerated, so a construction after the
@@ -215,6 +230,8 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
       // K-68: the projection's state row and the triggers that count changes to what the summary carries.
       if (this.summaryConfig) ensureDirectorySummaryProjection(this.sql);
+      // K-68 step 3f, part B: the same for the installs each app's index lists.
+      if (this.installConfig) ensureInstallProjection(this.sql);
     });
     if (!directoryObjectBookmarksOn(env)) {
       build(null);
@@ -272,11 +289,11 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected tx<T>(fn: () => T): T {
     const result = this.ctx.storage.transactionSync(fn);
     if (this.exportConfig && this.exportsHere(this.exportConfig)) armDirectoryObjectExport(this.ctx.storage, this.exportConfig, Date.now());
-    if (this.summaryConfig && this.projectsHere()) {
-      armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
-      // One alarm for both jobs: the earlier due time wins over the one the export just set.
-      armDirectoryObjectAlarm(this.ctx.storage);
-    }
+    const projects = (this.summaryConfig !== null || this.installConfig !== null) && this.projectsHere();
+    if (this.summaryConfig && projects) armDirectorySummaryProjection(this.sql, this.summaryConfig, Date.now());
+    if (this.installConfig && projects) armInstallProjection(this.sql, this.installConfig, Date.now());
+    // One alarm for every job: the earliest due time wins over the one the export just set.
+    if ((this.summaryConfig || this.installConfig) && projects) armDirectoryObjectAlarm(this.ctx.storage);
     return result;
   }
 
@@ -313,6 +330,8 @@ abstract class DirectoryObjectBase extends DurableObject {
     if (this.kind === 'tenant') {
       if (!this.summaryConfig) clearDirectorySummaryDue(this.sql);
       else await this.runSummaryProjection(this.summaryConfig);
+      if (!this.installConfig) clearInstallProjectionDue(this.sql);
+      else await this.runInstallProjection(this.installConfig);
     }
     armDirectoryObjectAlarm(this.ctx.storage);
   }
@@ -321,6 +340,30 @@ abstract class DirectoryObjectBase extends DurableObject {
   protected runSummaryProjection(config: DirectorySummaryConfig): Promise<DirectorySummaryOutcome> {
     const id = this.exportIdentity();
     return runDirectorySummaryProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B: send this tenant's installs to each app's index whose rows changed, if owed. */
+  protected runInstallProjection(config: InstallProjectionConfig): Promise<InstallProjectionOutcome> {
+    const id = this.exportIdentity();
+    return runInstallProjection(this.sql, { tenantId: id.tenantId, jurisdiction: id.jurisdiction }, config, Date.now());
+  }
+
+  /** K-68 step 3f, part B: what this tenant object knows of its install projections, or null where never on. Reads only. */
+  installProjectionStatus(): InstallProjectionState | null {
+    return readInstallProjectionState(this.sql);
+  }
+
+  /**
+   * K-68 step 3f, part B: make this tenant object's installs due if it never projected them, the backfill
+   * of the apps' indexes for a tenant at rest since the switch (`requestInstallProjections` on the
+   * directory). Writes nothing but the due time; idempotent.
+   */
+  requestInstallProjection(): { outcome: DirectorySummaryRequestOutcome } {
+    if (!this.installConfig) return { outcome: 'off' };
+    if (!this.projectsHere()) return { outcome: 'not-projecting' };
+    const outcome = requestInstallProjectionIn(this.sql, this.installConfig, Date.now());
+    armDirectoryObjectAlarm(this.ctx.storage);
+    return { outcome };
   }
 
   /** K-68: what this tenant object knows of its summaries, or null where the projection was never on. Reads only. */
