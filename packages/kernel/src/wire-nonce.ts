@@ -57,11 +57,11 @@ export const isWireNonceTable = (name: string): boolean => NONCE_TABLES.has(name
  * Sized from what one scope can be asked, not from a guess:
  * - **How long a row lives.** A nonce is kept until `exp + 30` and can be claimed no earlier than
  *   `iat - 30`, and an envelope lives at most 120 s, so a row lives at most 120 + 30 + 30 = 180 s.
- * - **The platform's peak.** The control plane's calls that spend a nonce in a scope are made one
- *   at a time per scope (each awaits the last), and the busy paths that move many calls (a restore's
- *   pages, the drain, an event import) name the scope alone, so they spend none here. A sequential
+ * - **The platform's peak.** Every signed call the control plane makes into a scope names it and
+ *   spends a nonce here, the busy paths that move many calls included (a restore's pages, the drain,
+ *   an event import), since #4476. Those loops await each call before the next, and a sequential
  *   loop at a 10 ms round trip makes at most 100 calls a second: 100 × 180 = 18 000 rows. Ten times
- *   that is 180 000.
+ *   that is 180 000, and the next bullet bounds any loop that is not sequential.
  * - **The object's own ceiling.** A claim is itself one request to the scope's object, which serves
  *   about 1 000 requests a second (`docs/master-plan.md`): 1 000 × 180 = 180 000 rows. No scope can
  *   reach the cap without first exceeding what its object can serve.

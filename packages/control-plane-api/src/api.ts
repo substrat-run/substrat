@@ -335,6 +335,8 @@ import {
   BINDABLE_INSTALL_STATUSES,
   boundUseBreakRefusal,
   boundUseBreaksOf,
+  boundUseMoveRefusal,
+  boundUseMovesOf,
   builtForScopeOf,
   contractInstallsOf,
   hostUsesOf,
@@ -366,7 +368,6 @@ import { PUSH_HOLD_TTL_MS, STORE_RELEASE_STORED_MAX_BYTES, approveStoredDriverRe
 import { isOwnEnvironmentScope } from './environment-own-reconcile.js';
 import { environmentScriptDeleteInputs, environmentScriptDeleteRefusal } from './environment-script-delete.js';
 import { assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, listAllScopeScriptCopies, recordStrandedStorage } from './scope-copy-cleanup.js';
-import { BACKFILL_PAGE_MAX, backfillScopeScriptCopies } from './scope-copy-backfill.js';
 import {
   MODEL_USAGE_HISTORY,
   OPS_FAILURE_HISTORY,
@@ -1962,7 +1963,9 @@ function narrowToCaller<T extends { tenantId: string }>(
  * bound to an install of it, in any tenant, refused before anything is uploaded or published, with
  * the breaks narrowed to the caller as the export-break listing is. `pushedFor` is the workspace a
  * staff call pushes for: the studio's release and an accepted build's are the platform's own calls,
- * and that workspace reads their refusal. Null when nothing breaks.
+ * and that workspace reads their refusal. Also refused, the same way: a version whose `dependencies`
+ * name a bound use under another app than the install it is bound to (`boundUseMovesOf`, D-89 Q2).
+ * Null when nothing breaks.
  */
 async function boundUseRefusal(
   c: Context<{ Variables: Vars }>,
@@ -1970,10 +1973,21 @@ async function boundUseRefusal(
   manifestJson: string,
   pushedFor: TenantId | null = null,
 ): Promise<Response | null> {
-  const breaks = await boundUseBreaksOf({ admin: c.var.admin, actor: c.get('actor') }, slug, appContractsOfManifestJson(manifestJson)?.offers);
-  if (breaks.length === 0) return null;
-  const { visible, otherTenants } = narrowToCaller(breaks, confinedTenant(c.get('principal')) ?? pushedFor);
-  return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+  const declared = appContractsOfManifestJson(manifestJson);
+  const deps = { admin: c.var.admin, actor: c.get('actor') };
+  const pin = confinedTenant(c.get('principal')) ?? pushedFor;
+  const breaks = await boundUseBreaksOf(deps, slug, declared?.offers);
+  if (breaks.length > 0) {
+    const { visible, otherTenants } = narrowToCaller(breaks, pin);
+    return refuse(c, 'conflict', boundUseBreakRefusal(slug, visible, otherTenants), {
+      contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
+    });
+  }
+  // D-89 Q2: a use the version's dependencies name stays with the app its installs are bound to.
+  const moves = await boundUseMovesOf(deps, slug, declared?.usedWith);
+  if (moves.length === 0) return null;
+  const { visible, otherTenants } = narrowToCaller(moves, pin);
+  return refuse(c, 'conflict', boundUseMoveRefusal(slug, visible, otherTenants), {
     contractBreaks: { affected: visible, ...(otherTenants ? { otherTenants } : {}) },
   });
 }
@@ -12961,7 +12975,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const binding = usesContracts(review.contracts)
       ? contractBindingPlan(review.contracts, offeringInstallsIn(installs), await builtForScopeOf(c.var.admin, actor, vertical))
       : null;
-    const hostUses = await hostUsesOf({ admin: c.var.admin, actor }, tenantId, { scopeId: '', app: vertical, plugin: review.contracts?.plugin === true, child: false, offers }, installs);
+    const tenantSlug = (await c.var.admin.getTenant(actor, tenantId))?.slug ?? null;
+    const hostUses = await hostUsesOf({ admin: c.var.admin, actor }, tenantId, { scopeId: '', app: vertical, plugin: review.contracts?.plugin === true, child: false, offers, tenantSlug }, installs);
     return c.json({ ...review, binding, hostUses });
   });
 
@@ -13472,26 +13487,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     await carry();
     await bind({ acknowledge });
     return c.json(await c.var.admin.getScopeRecord(actor, tenantId, scopeId));
-  });
-
-  // -- copy-ledger backfill (#1722) ------------------------------------------------------------
-  // Records the scripts a scope was copied into before the ledger existed, read from the admin
-  // log, as `retained`: reached by reap and erasure from then on, never wiped from here
-  // (`scope-copy-backfill.ts`). A dry run unless the body says otherwise, one page per call,
-  // resumed with the `nextCursor` it answers. Staff only, by default-deny: on neither
-  // BUILDER_ROUTES nor TENANT_ROUTES.
-  const copyBackfillBody = z.object({
-    dryRun: z.boolean().default(true),
-    cursor: z.string().min(1).optional(),
-    limit: z.number().int().min(1).max(BACKFILL_PAGE_MAX).optional(),
-  }).strict();
-  app.post('/scope-copies/backfill', async (c) => {
-    const body = await readJsonBody(c, copyBackfillBody);
-    if (!options.resolveVerticalRef) throw new ControlPlaneError(501, 'the copy backfill needs dispatch resolution by script');
-    return c.json(await backfillScopeScriptCopies(
-      { admin: c.var.admin, actor: c.get('actor'), resolveRef: options.resolveVerticalRef },
-      body,
-    ));
   });
 
   /** K-70: what a history read needs, per request (every data set's, not only the admin log's). */
@@ -20477,7 +20472,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const own = await runningContractsOf(deps, scope);
     if (!usesContracts(own)) return undefined;
     const declared = await runningContractsOf(deps, target);
-    const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared }]) : [];
+    const tenantSlug = (await deps.admin.getTenant(deps.actor, target.tenantId))?.slug ?? null;
+    const [offering] = declared ? offeringInstallsIn([{ scope: target, app: target.vertical!, declared, tenantSlug }]) : [];
     return { carried: offering ? boundContractsWith(own, offering, await builtForScopeOf(deps.admin, deps.actor, scope.vertical!)) : [], used: Object.keys(own.uses ?? {}) };
   };
 

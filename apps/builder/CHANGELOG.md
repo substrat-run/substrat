@@ -1,5 +1,39 @@
 # @substrat-run/builder
 
+## 0.19.11
+
+### Patch Changes
+
+- 1cd2aa7: A push warns when the app's code holds more than 60 MB of JavaScript heap once it is loaded, since Cloudflare may then refuse it for taking too long to start (error 10021). The platform measures it during the build, after garbage collection, so memory let go of while loading and `ArrayBuffer` bytes are not counted. The version is published all the same.
+- Updated dependencies [fd2bd5f]
+- Updated dependencies [35ec5b7]
+- Updated dependencies [0f90784]
+- Updated dependencies [14310fa]
+- Updated dependencies [51beb9f]
+- Updated dependencies [d2f45f6]
+- Updated dependencies [7262273]
+- Updated dependencies [5234ee7]
+- Updated dependencies [263da43]
+- Updated dependencies [3426f20]
+- Updated dependencies [b7bc80f]
+- Updated dependencies [1cd2aa7]
+- Updated dependencies [d73b88c]
+- Updated dependencies [2b77211]
+- Updated dependencies [d00921f]
+- Updated dependencies [543d2f2]
+- Updated dependencies [a7c7fcf]
+  - @substrat-run/contracts@0.267.0
+  - @substrat-run/cli@0.99.0
+  - @substrat-run/control-plane-api@0.273.0
+  - @substrat-run/kernel@0.273.0
+  - @substrat-run/adapter-cloudflare@0.273.0
+  - create-substrat@0.21.13
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/builder-workspace@0.14.48
+  - @substrat-run/model-providers@0.6.52
+  - @substrat-run/builder-generator@0.12.84
+
 ## 0.19.10
 
 ### Patch Changes

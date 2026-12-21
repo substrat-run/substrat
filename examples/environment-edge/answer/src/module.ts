@@ -1,6 +1,7 @@
 /**
- * The answering end. `edge-ask` is admitted as a peer for one operation, and holds the key that
- * releases `answer.given` to it. Nothing here knows of environments: which scope answers is the
+ * The answering end. `edge-ask` is admitted as a peer for two operations: `answer/give`, which it
+ * queues, and `answer/peek`, a query it calls directly (D-90). It holds the key that releases
+ * `answer.given` to it. Nothing here knows of environments: which scope answers is the
  * platform's decision (D-83), and the fixture only reports it.
  */
 import { eventsEmittedBy, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, peersDeclaredBy, permissionKey } from '@substrat-run/contracts';
@@ -39,7 +40,7 @@ const manifest = moduleManifest.parse({
   events: { emits: eventsEmittedBy(answerOperations), consumes: [], exports: answerExports },
   ...manifestEntities(answerEntities, {}),
   lists: listsDeclaredBy(answerOperations, answerEntities),
-  ...peersDeclaredBy(answerOperations, { 'edge-ask': { operations: ['answer/give'], permissions: ['answer:give', 'answer:read'] } }),
+  ...peersDeclaredBy(answerOperations, { 'edge-ask': { operations: ['answer/give', 'answer/peek'], permissions: ['answer:give', 'answer:read'] } }),
   entitlementKey: 'edge-answer',
 });
 
@@ -58,6 +59,11 @@ const bound = operationsFor(answerOperations)({
       payload: { id: answer.id, scope_id: answer.scope_id },
     });
     return answer;
+  },
+
+  'answer/peek': async (ctx, input) => {
+    assertAllowed(await ctx.check(ANSWER_PERM.read));
+    return { text: input.text, scope_id: ctx.scopeId };
   },
 
   'answer/recent': async (ctx) => {
