@@ -40,6 +40,7 @@ const hex = (c: string) => c.repeat(64);
 function directory() {
   const db = new DatabaseSync(':memory:');
   db.exec(`
+    CREATE TABLE tenants (tenant_id TEXT PRIMARY KEY);
     CREATE TABLE scopes (scope_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, vertical TEXT, kind TEXT, slug TEXT,
       vertical_version_id TEXT, serving_ref TEXT, created_at TEXT NOT NULL);
     CREATE TABLE verticals (slug TEXT PRIMARY KEY, owner_tenant TEXT, serving_ref TEXT, created_at TEXT NOT NULL);
@@ -51,6 +52,7 @@ function directory() {
   `);
   // The slug changed hands before the day read: the day is the new owner's.
   db.exec(`
+    INSERT INTO tenants VALUES ('${OWNER_THEN}'), ('${OWNER}'), ('${INSTALLER}');
     INSERT INTO verticals VALUES ('tenant-a/crm', '${OWNER}', '${STABLE}', '2026-11-10T00:00:00.000Z');
     INSERT INTO _substrat_vertical_owners VALUES ('tenant-a/crm', '${OWNER_THEN}', '2026-09-01T00:00:00.000Z', '2026-11-09T00:00:00.000Z');
     INSERT INTO _substrat_vertical_owners VALUES ('tenant-a/crm', '${OWNER}', '2026-11-10T00:00:00.000Z', NULL);
@@ -120,11 +122,11 @@ describe('the Cloudflare cost rollup', () => {
       `substrat-router - - worker_cpu_us platform - live - - 99 - -`,
       // The script-grain CPU is the vertical's owner on the day, never the owner before.
       `${STABLE} - - worker_cpu_us script ${OWNER} live - - 1500 1400.4 1599.6`,
-      // An object no scope was recorded for is reported apart: its vertical, no tenant, one row per object.
-      `${STABLE} - IdentityDO do_duration_gb_s unmapped - live - - 0.1 - -`,
-      `${STABLE} - IdentityDO do_rows_read unmapped - live - - 5 - -`,
-      `${STABLE} - IdentityDO do_duration_gb_s unmapped - live - - 0.1 - -`,
-      `${STABLE} - IdentityDO do_rows_read unmapped - live - - 7 - -`,
+      // A non-scope object in a script holding one tenant's scopes is that installation's, one row per object.
+      `${STABLE} - IdentityDO do_duration_gb_s installation ${INSTALLER} live - - 0.1 - -`,
+      `${STABLE} - IdentityDO do_rows_read installation ${INSTALLER} live - - 5 - -`,
+      `${STABLE} - IdentityDO do_duration_gb_s installation ${INSTALLER} live - - 0.1 - -`,
+      `${STABLE} - IdentityDO do_rows_read installation ${INSTALLER} live - - 7 - -`,
       `${STABLE} - ScopeDO do_requests script ${OWNER} live - - 10 9 11`,
       // A listed vertical's scope is the installing tenant's, not the owner's. Zeros write no row.
       `${STABLE} ${LIVE} ScopeDO do_duration_gb_s scope ${INSTALLER} live - - 1.5 - -`,
@@ -206,6 +208,55 @@ describe('the Cloudflare cost rollup', () => {
     expect(attributed([...observability].reverse())).toEqual(rows);
   });
 
+  it("charges a tenant's platform object by its name, and a script's non-scope objects to its one installation", async () => {
+    const { sql, db } = directory();
+    const object = (namespaceId: string, c: string, name?: string) =>
+      ({ namespaceId, objectId: hex(c), ...(name ? { name } : {}), rowsRead: 10, rowsWritten: 0, storageWriteUnits: 0, duration: 0 });
+    const day: CloudflareUsageDay = {
+      day: DAY, workers: [], doInvocations: [],
+      doObjects: [
+        object('ns-dir', '1', `tenant:${INSTALLER}`),
+        // A tenant this directory does not hold (another environment's), and the registry every tenant shares.
+        object('ns-dir', '2', 'tenant:01J00000000000000000000T99'),
+        object('ns-reg', '3', 'registry'),
+        // A vertical cannot charge a tenant by naming an object after it: its script is not the platform's.
+        object('ns-sweep', '4', `tenant:${OWNER}`),
+        // A scope class's object whose id is not recorded yet waits for it.
+        object('ns-live', '5', LIVE),
+        // A preview script holding only the owner's preview: its broker is the owner's.
+        object('ns-broker', '6', `${OWNER}/tenant-a-crm`),
+      ],
+      namespaces: [
+        { id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' },
+        { id: 'ns-reg', script: 'substrat-control-plane', class: 'DirectoryRegistryDO' },
+        { id: 'ns-sweep', script: STABLE, class: 'SweeperDO' },
+        { id: 'ns-live', script: STABLE, class: 'ScopeDO' },
+        { id: 'ns-broker', script: PER_VERSION, class: 'SubstratDeliveryBrokerDO' },
+      ],
+    };
+    const rows = () => listCostDayRows(sql).map((r) => `${r.objectId!.slice(0, 1)} ${r.objectClass} ${r.attribution} ${r.tenantId ?? '-'}`);
+    recordCostDayRows(sql, { day: DAY, attemptedAt: NOW, usage: day });
+    expect(rows()).toEqual([
+      '3 DirectoryRegistryDO platform -',
+      `1 TenantDirectoryDO object ${INSTALLER}`,
+      '2 TenantDirectoryDO platform -',
+      '5 ScopeDO unmapped -',
+      `4 SweeperDO installation ${INSTALLER}`,
+      `6 SubstratDeliveryBrokerDO installation ${OWNER}`,
+    ]);
+
+    // A second tenant's scope in the live script: its non-scope objects are not guessed at.
+    db.exec(`INSERT INTO scopes VALUES ('01J00000000000000000000S03', '${OWNER}', 'tenant-a/crm', NULL, 'crm2', NULL, '${STABLE}', '2026-11-20T00:00:00.000Z')`);
+    recordCostDayRows(sql, { day: DAY, attemptedAt: NOW, usage: day });
+    expect(rows()).toContain('4 SweeperDO unmapped -');
+
+    // Back to one installation: the next day read attributes the stored row, a scope class's still waits.
+    db.exec(`DELETE FROM scopes WHERE scope_id = '01J00000000000000000000S03'`);
+    recordCostDayRows(sql, { day: '2026-11-21', attemptedAt: NOW, usage: { ...day, day: '2026-11-21', doObjects: [] } });
+    expect(rows()).toContain(`4 SweeperDO installation ${INSTALLER}`);
+    expect(rows()).toContain('5 ScopeDO unmapped -');
+  });
+
   it('counts the dispatch scripts per stem and kind, each count going to the stem owner (wfp_script_days)', () => {
     const { sql } = directory();
     const dir = readCostDirectory(sql, DAY);
@@ -251,7 +302,7 @@ describe('the Cloudflare cost rollup', () => {
   it('charges a preview script\'s unrecorded objects to the one tenant the copy ledger names (#3353)', async () => {
     const { sql, host, db } = directory();
     // The preview's copy, and a copy into the live script: a live script also holds scopes provisioned
-    // into it, which the ledger never names, so its identity objects stay unmapped.
+    // into it, which the ledger never names, so its identity objects are the installation's, not the copy's.
     db.exec(`
       INSERT INTO scope_script_copies VALUES ('${OWNER}', '${PREVIEW}', '${PER_VERSION}', 'm1', 'done');
       INSERT INTO scope_script_copies VALUES ('${INSTALLER}', '${LIVE}', '${STABLE}', 'm2', 'retained');
@@ -261,7 +312,7 @@ describe('the Cloudflare cost rollup', () => {
       rows.filter((r) => r.objectId !== null && r.objectId !== hex('a')).map((r) => `${r.objectId!.slice(0, 1)} ${r.attribution} ${r.tenantId ?? '-'} ${r.scopeId ?? '-'}`);
     // The ledger names the scopes copied into a script, not which object is which: no scope.
     expect(objects(listCostDayRows(sql))).toEqual([
-      'c unmapped - -', 'c unmapped - -', 'd unmapped - -', 'd unmapped - -',
+      `c installation ${INSTALLER} -`, `c installation ${INSTALLER} -`, `d installation ${INSTALLER} -`, `d installation ${INSTALLER} -`,
       `b copy ${OWNER} -`, `b copy ${OWNER} -`,
     ]);
     // A script holding two tenants' copies names neither.
@@ -344,5 +395,15 @@ describe('the Cloudflare cost rollup', () => {
     expect(report.cloudflareCosts).toMatchObject({ read: 1, failed: 0, recorded: 14 });
     expect(report.errors).toEqual([{ kind: 'cost-rollup', id: `${DAY}:after`, error: 'directory busy' }]);
     expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, error: null, rows: 14 }]);
+  });
+});
+
+describe('the dispatch namespace script count (#3316)', () => {
+  it('is one platform row a day with no tenant, and none when the day carries no count', () => {
+    const base = { day: '2026-11-20', workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+    const dir = readCostDirectory(directory().sql, '2026-11-20');
+    const rows = attributeCostDay({ ...base, dispatchScripts: 1_200 }, dir);
+    expect(rows).toMatchObject([{ script: 'dispatch-namespace', dimension: 'dispatch_scripts', attribution: 'platform', tenantId: null, quantity: '1200' }]);
+    expect(attributeCostDay(base, dir)).toEqual([]);
   });
 });

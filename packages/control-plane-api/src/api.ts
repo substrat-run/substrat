@@ -142,6 +142,8 @@ import {
   scopeStatus,
   requestRollupReading,
   costRollupReading,
+  costAnomalies,
+  COST_ANOMALY_DAYS_MAX,
   staffPlatformCosts,
   teamBillingAllowance,
   PAYMENT_METHOD_ENTITLEMENT,
@@ -294,6 +296,8 @@ import {
   REQUEST_ROLLUP_LIMIT_MAX,
   COST_ROLLUP_LIMIT_DEFAULT,
   COST_ROLLUP_LIMIT_MAX,
+  costDayKeyOf,
+  type CostDayKey,
   STORAGE_HISTORY_LIMIT_MAX,
   STORAGE_GAUGE_RETENTION_MONTHS,
   BUILD_USAGE_RETENTION_DAYS,
@@ -638,6 +642,7 @@ import { readWireFaults, wireFaultWindowOf, WIRE_FAULT_WINDOW_HOURS_MAX } from '
 import { readWireDeploymentCounts, readWireUpCallCounts, wireKeyDropSince, wireReadinessReport, WIRE_READINESS_LIMIT_DEFAULT, WIRE_READINESS_LIMIT_MAX } from './wire-readiness.js';
 import { peerCallReport, PEER_CALL_READ_HOURS_MAX } from './peer-call-read.js';
 import { STORAGE_PAGE_DEFAULT, STORAGE_PAGE_MAX, readStoragePage } from './storage-meter.js';
+import { foldCostAnomalies } from './cost-anomalies.js';
 import { foldStaffPlatformCosts, foldTenantPlatformUsage, PLATFORM_USAGE_DAYS_MAX, SCHEDULED_WORK_ROWS_MAX, type PlatformUsageInputs, type ScheduledWork } from './platform-usage.js';
 import {
   holdsCard,
@@ -2727,6 +2732,18 @@ export const DEFAULT_MODEL_MARGIN_PERCENT: number = markupPercentFor(MARKUP_SEED
  * The markup schedule a read prices from (#3316): every row, or the rows that can price one
  * tenant. Null from a host that keeps no schedule, whose reads fall back to the fixed rate.
  */
+/** The cursor a cost-row page hands on: its last row's key, as base64url JSON. Opaque to the caller. */
+const costCursorOf = (key: CostDayKey): string => btoa(JSON.stringify(key)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** The key a cursor carries, or null for one this read did not return. */
+function costCursorKey(cursor: string): CostDayKey | null {
+  try {
+    const key: unknown = JSON.parse(atob(cursor.replace(/-/g, '+').replace(/_/g, '/')));
+    return Array.isArray(key) && key.length === 6 && key.every((k) => typeof k === 'string') ? (key as unknown as CostDayKey) : null;
+  } catch {
+    return null;
+  }
+}
+
 async function markupScheduleFor(admin: HostAdmin, actor: PlatformActorId, tenantId?: TenantId): Promise<MarkupRow[] | null> {
   if (!admin.listMarkup) return null;
   return admin.listMarkup(actor, tenantId ? { tenantId } : undefined);
@@ -2762,6 +2779,33 @@ export async function platformUsageInputsOf(
     admin.listScopeStorage(actor, { ...filter, limit: STORAGE_HISTORY_LIMIT_MAX }).then((rows) => ({ rows, truncated: rows.length >= STORAGE_HISTORY_LIMIT_MAX })),
   ]);
   return { ...window, readAt: new Date().toISOString(), costs, reads, requests, storage, schedule };
+}
+
+/**
+ * #3316: the cost anomaly reading over `window`: each closed day's rollup rows, one read a day (a day that returns the cap's
+ * worth is marked truncated: the reader never returns more, so a full page may hold more behind it) so a
+ * day that hits the row cap is the one marked truncated, never the newest, folded by
+ * `foldCostAnomalies`. Null when this plane keeps no cost rollup. The scheduled pass reads it too.
+ */
+export async function costAnomaliesOf(
+  options: Pick<ControlPlaneApiOptions, 'lakeQuery' | 'directoryLakeReads' | 'directoryLakeWindows'>,
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  window: { since: string; until: string },
+) {
+  if (!admin.listCostDays || !admin.listCostRollupDays) return null;
+  const ledger = await admin.listCostRollupDays(actor, window);
+  const readDays = new Map(ledger.map((d) => [d.day, d]));
+  const reads = rollupReads(directoryHistoryDepsOf(options, admin, actor));
+  const days = await Promise.all(
+    utcDaysBetween(window.since, window.until).map(async (day) => {
+      const record = readDays.get(day);
+      const read = record?.readAt != null;
+      const rows = read ? await reads.listCostDays!(actor, { since: day, until: day, limit: COST_ROLLUP_LIMIT_MAX }) : [];
+      return { day, read, truncated: rows.length >= COST_ROLLUP_LIMIT_MAX, error: record?.error ?? null, rows };
+    }),
+  );
+  return foldCostAnomalies({ ...window, readAt: new Date().toISOString(), days });
 }
 
 /**
@@ -4905,6 +4949,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         since: utcDay.optional(),
         until: utcDay.default(today),
         limit: z.coerce.number().int().min(1).max(COST_ROLLUP_PAGE_MAX).default(COST_ROLLUP_LIMIT_DEFAULT),
+        cursor: z.string().min(1).optional(),
       })
       .parse({
         tenantId: c.req.query('tenantId') || undefined,
@@ -4914,21 +4959,37 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         since: c.req.query('since') || undefined,
         until: c.req.query('until') || undefined,
         limit: c.req.query('limit') || undefined,
+        cursor: c.req.query('cursor') || undefined,
       });
     const since = q.since ?? windowSince(q.until);
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    const after = q.cursor === undefined ? undefined : costCursorKey(q.cursor);
+    if (after === null) return refuse(c, 'validation_failed', '`cursor` is not one this read returned');
     const actor = c.get('actor');
     const rows = await rollupReads(directoryHistoryDepsOf(options, admin, actor)).listCostDays!(actor, {
       ...(q.tenantId ? { tenantId: q.tenantId } : {}),
       ...(q.scopeId ? { scopeId: q.scopeId } : {}),
       ...(q.vertical ? { vertical: q.vertical } : {}),
       ...(q.attribution ? { attribution: q.attribution } : {}),
+      ...(after ? { after } : {}),
       since,
       until: q.until,
       limit: q.limit + 1,
     });
     const days = await admin.listCostRollupDays(actor, { since, until: q.until });
-    return c.json(costRollupReading.parse({ since, until: q.until, rows: rows.slice(0, q.limit), truncated: rows.length > q.limit, days }));
+    const page = rows.slice(0, q.limit);
+    const truncated = rows.length > q.limit;
+    return c.json(
+      costRollupReading.parse({
+        since,
+        until: q.until,
+        rows: page,
+        truncated,
+        // The key of the last row returned: the next page is every row after it, so none is skipped or repeated.
+        nextCursor: truncated ? costCursorOf(costDayKeyOf(page[page.length - 1]!)) : null,
+        days,
+      }),
+    );
   });
 
   // K-69 (#3540): what a fixed cadence costs each tenant. The rows its scope objects executed per UTC
@@ -5097,6 +5158,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const inputs = await platformUsageInputsOf(options, c.var.admin, c.get('actor'), window);
     if (!inputs) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule');
     return c.json(staffPlatformCosts.parse(foldStaffPlatformCosts(inputs)));
+  });
+
+  // Cost anomalies (#3316), staff only: the rollup's Durable Object rows read and written per class and
+  // closed UTC day, and what each class, script and the whole day cost, each against the day before and
+  // against a ceiling (`COST_ANOMALY_THRESHOLDS`), with the dispatch namespace's script count. `?days=` (2-31, default 8: a week and the day it is compared with) ending `?until=` (default
+  // yesterday). One read per day, so a day that hits the row cap is the one marked truncated, never the newest.
+  app.get('/meters/cost-anomalies', async (c) => {
+    const admin = c.var.admin;
+    if (!admin.listCostDays || !admin.listCostRollupDays) {
+      return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup');
+    }
+    const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const q = z
+      .object({ days: z.coerce.number().int().min(2).max(COST_ANOMALY_DAYS_MAX).default(8), until: utcDay.default(yesterday) })
+      .parse({ days: c.req.query('days') || undefined, until: c.req.query('until') || undefined });
+    if (q.until > yesterday) return refuse(c, 'validation_failed', `${q.until} has not ended`);
+    const since = new Date(Date.parse(`${q.until}T00:00:00Z`) - (q.days - 1) * 86_400_000).toISOString().slice(0, 10);
+    const reading = await costAnomaliesOf(options, admin, c.get('actor'), { since, until: q.until });
+    if (!reading) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup');
+    return c.json(costAnomalies.parse(reading));
   });
 
   /** D-88 (#3186): a team's month against its free allowance (`readTeamAllowanceOf`). */
@@ -10761,6 +10842,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       throw e;
     }
+  });
+
+  // A scope's whole copy ledger (#1722, #3353), read and never acted on: every script the ledger names
+  // as holding a copy of the scope, in every state (`retained` is a copy made before the ledger existed,
+  // which #2133's backfill recorded and the sweep never wipes). Staff only, on neither allowlist. It is
+  // how the scripts a scope may still hold data in are read before any of them is deleted: the ledger
+  // lives in the directory, and no other route answers it for a scope that is not a snapshot fork.
+  // A reaped scope is answered too, since its entries that are not `done` still name its data.
+  app.get('/tenants/:tenantId/scopes/:scopeId/copies', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const copies = (await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId))
+      .map(({ scriptRef, moveId, state, role }) => ({ scriptRef, moveId, state, role }));
+    return c.json({ tenantId, scopeId, status: scope.status, copies });
   });
 
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no

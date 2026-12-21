@@ -64,6 +64,7 @@ import type {
   RequestRollupReading,
   CostRollupReading,
   StaffPlatformCosts,
+  CostAnomalies,
   StaleScopeFindingKind,
   StaleScopesReading,
   ReconcileProgressReading,
@@ -474,13 +475,30 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // billed dimension), attributed through the directory, over an inclusive window of UTC days (by
   // default the 31 days ending today), and which of those days the rollup has read. Quantities only.
   readCloudflareCosts = (
-    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number } = {},
+    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number; cursor?: string } = {},
   ): Promise<CostRollupReading> => this.call(`/meters/cloudflare-costs${query({ ...q })}`);
+  // The whole window of cost rows (#3316): one page after another with `nextCursor` until the plane
+  // says the window is whole, so no row is left behind a page's cap. `days` is the first page's.
+  readAllCloudflareCosts = async (
+    q: { tenantId?: TenantId; scopeId?: ScopeId; vertical?: string; attribution?: CostAttribution; since?: string; until?: string; limit?: number } = {},
+  ): Promise<CostRollupReading> => {
+    const first = await this.readCloudflareCosts(q);
+    const rows = [...first.rows];
+    for (let page = first; page.nextCursor; ) {
+      page = await this.readCloudflareCosts({ ...q, cursor: page.nextCursor });
+      rows.push(...page.rows);
+    }
+    return { ...first, rows, truncated: false, nextCursor: null };
+  };
   // Platform cost (#3316): per tenant and day, the attributed Cloudflare cost at list price, the
   // markup and the price, each tenant's costliest verticals and preview share, and the residual no
   // tenant is charged for, over `days` closed UTC days (default 30) ending `until` (default yesterday).
   readPlatformCosts = (q: { days?: number; until?: string } = {}): Promise<StaffPlatformCosts> =>
     this.call(`/meters/platform-costs${query({ ...q })}`);
+  // Cost anomalies (#3316): Durable Object rows read and written per class and closed UTC day, each
+  // against the day before and a ceiling, over `days` days (default 8) ending `until` (default yesterday).
+  readCostAnomalies = (q: { days?: number; until?: string } = {}): Promise<CostAnomalies> =>
+    this.call(`/meters/cost-anomalies${query({ ...q })}`);
   // #4374: the platform's mail over the last 24 hours against its daily quota; `null` while none is set.
   readMailQuota = (): Promise<PlatformMailQuota | null> => this.call('/mail-quota');
   // The daily stale-scopes report (#3313): every scope nothing will clean up, as the latest daily

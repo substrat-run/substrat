@@ -12,6 +12,11 @@ import { ApiError } from '../lib/api';
  * objects no scope owns (`unmapped`), the platform's own scripts (`platform`), scripts the
  * directory has no vertical for (`unknown`).
  *
+ * Each tenant's cost is split by how it was attributed (`costAttribution`). Two attributions name a
+ * tenant without billing it (`object`: the platform's own object for the tenant, such as its
+ * directory; `installation`: an installation's objects that hold no scope): they count in the cost
+ * column and the "Not billed" figure, and in no price or markup.
+ *
  * Every figure is the plane's decimal string; this view formats, it never computes a price.
  */
 
@@ -31,6 +36,21 @@ const usd = (s: string | null) =>
 const share = (part: string, whole: string) => (Number(whole) > 0 ? `${Math.round((Number(part) / Number(whole)) * 100)}%` : '—');
 const mono = { fontFamily: 'var(--font-mono)' } as const;
 const muted = { color: 'var(--text-tertiary)' } as const;
+/** How each attribution reached its tenant, in a staff reader's words. */
+const ATTRIBUTION_LABEL: Record<string, string> = {
+  scope: 'scope',
+  script: 'app script',
+  line: 'log line',
+  copy: 'preview copy',
+  container: 'container',
+  object: 'platform object',
+  installation: 'installation',
+};
+const ATTRIBUTION_KEY =
+  'scope: the scope\'s own object · app script: CPU and requests of the app\'s script, to its owner · log line: a line naming its scope · preview copy: a preview script one tenant\'s copies hold · container: the tenant the container was started for · platform object: the platform\'s object named for the tenant (its directory), not billed · installation: objects holding no scope in a script only this tenant\'s scopes run in (sweeper, broker, config, identity), not billed';
+const attributedBy = (r: { byAttribution?: { attribution: string; costUsd: string }[] }) =>
+  r.byAttribution ? r.byAttribution.map((a) => `${ATTRIBUTION_LABEL[a.attribution] ?? a.attribution} ${usd(a.costUsd)}`).join(' · ') : '—';
+
 /** A text-like button: reset only what draws a box, so the browser's focus ring still shows. */
 const plain = { background: 'none', border: 0, padding: 0, margin: 0, font: 'inherit', color: 'inherit', cursor: 'pointer' } as const;
 
@@ -85,7 +105,12 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
       ),
     },
     ...priced<Tenantly>(),
-    { header: 'Not billed', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
+    { header: 'Not billed', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(r.unbilledCostUsd ?? null)}</span> },
+    {
+      header: 'Attributed by',
+      render: (r) => <span style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{attributedBy(r)}</span>,
+    },
+    { header: 'Scripts (list)', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{usd(unbilledOf.get(r.tenantId) ?? '0')}</span> },
     {
       header: 'Top verticals',
       render: (r) => (
@@ -126,18 +151,25 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12 }}>
             <Stat label="Attributed cost" value={usd(reading.totals.costUsd)} meta="list price, before allowances" />
-            <Stat label="Markup" value={usd(reading.totals.markupUsd)} meta="price − cost, per the schedule" />
+            <Stat label="Markup" value={usd(reading.totals.markupUsd)} meta="price − billed cost, per the schedule" />
             <Stat label="Price" value={usd(reading.totals.priceUsd)} meta="what tenants would be charged" />
             <Stat label="Preview share" value={share(reading.totals.previewCostUsd, reading.totals.costUsd)} meta={`${usd(reading.totals.previewCostUsd)} of cost`} />
+            <Stat label="Not billed" value={usd(reading.totals.unbilledCostUsd ?? null)} meta="attributed, in no tenant's price" />
             <Stat label="Unattributed" value={usd(reading.totals.residualCostUsd)} meta="cost no tenant is charged for" />
             {reading.unbilled && (
               <Stat
-                label="Not billed"
+                label="Dispatch scripts"
                 value={usd(reading.unbilled.costUsd)}
                 meta={`${reading.unbilled.byDimension.map((d) => `${d.dimension === 'wfp_script_days' ? 'dispatch scripts' : d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price, charged to no tenant`}
               />
             )}
           </div>
+          {reading.totals.byAttribution && (
+            <div style={{ fontSize: 13 }}>
+              <span style={{ fontWeight: 600 }}>Attributed by</span> <span style={muted}>{attributedBy(reading.totals)}</span>
+              <div style={{ fontSize: 12, marginTop: 4, ...muted }}>{ATTRIBUTION_KEY}</div>
+            </div>
+          )}
           {reading.state === 'empty' && (
             <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
               The read days hold no usage at all: no tenant and no residual.

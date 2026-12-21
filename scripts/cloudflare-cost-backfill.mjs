@@ -9,7 +9,9 @@
  *   workers.jsonl          workersInvocationsAdaptive               scriptName, cpuTimeUs
  *   do_invocations.jsonl   durableObjectsInvocationsAdaptiveGroups  namespaceId, scriptName, requests
  *   do_objects.jsonl       durableObjectsPeriodicGroups             namespaceId, objectId, rowsRead,
- *                                                                   rowsWritten, storageWriteUnits, duration
+ *                                                                   rowsWritten, storageWriteUnits, duration,
+ *                                                                   name (optional: attributes a tenant's
+ *                                                                   own platform object)
  *
  * Each day goes to `POST /meters/cloudflare-costs/days`, which attributes it through the directory
  * with the same code the scheduled pass runs. A day the pass already read is refused there (409) and
@@ -99,6 +101,7 @@ for (const r of lines('do_objects.jsonl')) {
   dayOf(r.date).doObjects.push({
     namespaceId: r.namespaceId,
     objectId: r.objectId,
+    ...(typeof r.name === 'string' && r.name ? { name: r.name } : {}),
     rowsRead: r.rowsRead,
     rowsWritten: r.rowsWritten,
     storageWriteUnits: r.storageWriteUnits,

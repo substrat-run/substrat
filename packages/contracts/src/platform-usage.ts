@@ -112,10 +112,27 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   log_bytes: null,
   span_events: null,
   span_bytes: null,
+  // A count of scripts, billed per month (`wfpScriptFeeOf`), not a usage quantity.
+  dispatch_scripts: null,
   // The namespace's script count: Cloudflare bills it and no tenant is charged for it yet, so it is
   // cost the platform carries (`UNBILLED_LIST_RATES`), not a line any price or allowance reads.
   wfp_script_days: null,
 };
+
+/** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
+export const WFP_SCRIPTS_INCLUDED = 1_000;
+export const WFP_SCRIPT_USD_PER_MONTH = '0.02';
+
+/**
+ * One day's share of Workers for Platforms' script fee: each script beyond the {@link WFP_SCRIPTS_INCLUDED}
+ * the plan includes costs {@link WFP_SCRIPT_USD_PER_MONTH} a month, charged here a day at a time over the
+ * month's days. The plan's flat fee is not in it. Cloudflare's invoice is the judge of how it counts
+ * scripts over a month; this is the list price at the count the rollup read.
+ */
+export function wfpScriptFeeOf(scripts: number, day: string): string {
+  return mulDivDecimal(String(Math.max(0, scripts - WFP_SCRIPTS_INCLUDED)), WFP_SCRIPT_USD_PER_MONTH, daysInMonth(day));
+}
+
 
 /**
  * A rollup dimension no tenant is billed on but Cloudflare charges the account for, with its list
@@ -406,6 +423,17 @@ const residualSplit = {
 };
 
 /**
+ * How an attributed cost was attributed (`costAttribution`), and the part no tenant is billed for
+ * (`UNBILLED_ATTRIBUTIONS`): cost at list price, which `priceUsd` and `markupUsd` leave out. Absent
+ * from a plane from before the split.
+ */
+const attributed = {
+  /** Costliest first; only attributions with cost. */
+  byAttribution: z.array(z.object({ attribution: costAttribution, costUsd: usd })).optional(),
+  unbilledCostUsd: usd.optional(),
+};
+
+/**
  * `GET /meters/platform-costs` (#3316), staff only: per tenant and per day, the attributed cost,
  * the markup and the price; each tenant's costliest verticals and its preview share; and the
  * unattributed residual (`unmapped`, `platform`, `unknown`), which has a cost and no price.
@@ -423,12 +451,13 @@ export const staffPlatformCosts = z.object({
   ),
   /** The list rates in force on `until`, the basis of every cost here. */
   rates: z.array(z.object({ dimension: billedDimension, usd, per: z.number().int().positive(), unit: z.string() })),
-  totals: z.object({ ...priced, residualCostUsd: usd }),
+  totals: z.object({ ...priced, residualCostUsd: usd, ...attributed }),
   /** Costliest first. */
   tenants: z.array(
     z.object({
       tenantId,
       ...priced,
+      ...attributed,
       /** The tenant's costliest verticals over the window, at most five. */
       topVerticals: z.array(z.object({ vertical: z.string().min(1).nullable(), ...priced })),
       /** The days it used anything, oldest first. */
@@ -456,6 +485,99 @@ export const staffPlatformCosts = z.object({
     .optional(),
 });
 export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
+
+/**
+ * What flags a Durable Object class's day on `GET /meters/cost-anomalies` (#3316): the day's rows
+ * read or written against the day before, or against an absolute ceiling. The ratio flag needs a
+ * floor under the day's own figure, so a class going from nothing to a few thousand rows is not one.
+ * The ratio is the owner's decision of 2026-12-21 (3x the day before, or a ceiling); the floors and
+ * ceilings are read off Cloudflare's own list rates, the 2026-12-19 incident and a month near $600.
+ */
+export const COST_ANOMALY_THRESHOLDS = {
+  ratio: 3,
+  /** A class, script or day whose cost is under this many USD never trips the ratio flag. */
+  minUsd: '2.00',
+  /** A class, a script or the whole day over this many USD is flagged whatever the day before did. */
+  absUsd: { class: '20.00', script: '20.00', total: '60.00' },
+  /** A day under this many rows read never trips the ratio flag. */
+  minRowsRead: 100_000_000,
+  /** A day under this many rows written never trips the ratio flag. */
+  minRowsWritten: 1_000_000,
+  /** A class-day over this many rows read is flagged whatever the day before did: 2 billion, about $2 at list rate. */
+  absRowsRead: 2_000_000_000,
+  /** A class-day over this many rows written is flagged whatever the day before did. */
+  absRowsWritten: 40_000_000,
+} as const;
+
+/** The days one anomaly read covers, at most; the first is only what the second is compared with. */
+export const COST_ANOMALY_DAYS_MAX = 31;
+
+/**
+ * `GET /meters/cost-anomalies` (#3316), staff only: per Durable Object class and UTC day, the rows
+ * read and written, the day before's, their ratio, and which thresholds the day crossed. Quantities
+ * only: the same inputs as the cost rollup, summed over every script and object of the class. A day
+ * the rollup has not read has no row; a day compared with an unread day has no ratio (`previous`
+ * null), and can still trip the ceiling.
+ */
+export const costAnomalies = z.object({
+  since: utcDay,
+  until: utcDay,
+  readAt: instant,
+  thresholds: z.object({
+    ratio: z.number().positive(),
+    minUsd: usd,
+    absUsd: z.object({ class: usd, script: usd, total: usd }),
+    minRowsRead: z.number().int().nonnegative(),
+    minRowsWritten: z.number().int().nonnegative(),
+    absRowsRead: z.number().int().positive(),
+    absRowsWritten: z.number().int().positive(),
+  }),
+  /** The rollup's record of each day in the window. */
+  days: z.array(z.object({ day: utcDay, read: z.boolean(), truncated: z.boolean(), error: z.string().nullable() })),
+  /** Every (class, day, dimension) with rows, oldest day first, then the largest figure first. */
+  rows: z.array(
+    z.object({
+      day: utcDay,
+      /** The class; null for objects Cloudflare no longer lists a class for. */
+      objectClass: z.string().min(1).nullable(),
+      dimension: z.enum(['do_rows_read', 'do_rows_written']),
+      quantity: z.number().nonnegative(),
+      /** The day before's figure; null when that day was not read. A read day with no rows is 0. */
+      previous: z.number().nonnegative().nullable(),
+      /** quantity / previous; null when there is no previous figure or it is 0. */
+      ratio: z.number().nonnegative().nullable(),
+      /** `ratio`: over the ratio and the floor. `absolute`: over the ceiling. `new`: previous 0, over the floor. */
+      flags: z.array(z.enum(['ratio', 'absolute', 'new'])),
+    }),
+  ),
+  /**
+   * What a class, a script or the whole day cost at list price, flagged against the day before and a
+   * ceiling in USD (`thresholds`). Only flagged ones are listed, newest day first.
+   */
+  jumps: z.array(
+    z.object({
+      day: utcDay,
+      subject: z.enum(['class', 'script', 'total']),
+      /** The class or script; null for the day's total, and for objects with no class. */
+      name: z.string().nullable(),
+      costUsd: usd,
+      previousUsd: usd.nullable(),
+      ratio: z.number().nonnegative().nullable(),
+      flags: z.array(z.enum(['ratio', 'absolute'])).min(1),
+    }),
+  ),
+  /** The day's whole cost at list price, per read day, oldest first: the line the jumps are read against. */
+  totals: z.array(z.object({ day: utcDay, costUsd: usd })),
+  /**
+   * Workers for Platforms: the scripts in the dispatch namespace when each day was read, and that
+   * day's share of the script fee beyond the plan's included scripts (`wfpScriptFeeOf`). Null count:
+   * the day was not read, or the reader named no namespace.
+   */
+  scripts: z.array(z.object({ day: utcDay, count: z.number().int().nonnegative().nullable(), feeUsd: usd.nullable() })),
+  /** A day's rows hit the read cap: its figures are a lower bound. */
+  truncated: z.boolean(),
+});
+export type CostAnomalies = z.infer<typeof costAnomalies>;
 
 /** Re-exported for the fold: the attributions a residual splits by. */
 export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown'] as const satisfies readonly z.infer<typeof costAttribution>[];

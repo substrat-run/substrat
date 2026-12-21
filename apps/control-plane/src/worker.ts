@@ -1,7 +1,7 @@
 import { projectClone } from './project-clone.js';
 import { passRuntimeImagesIn, reapedWorkspaceOf, sourceBuildService, builderTurnsService, builderSandboxObjectsService, githubConfig, installationToken, gh } from '@substrat-run/control-plane-api';
 import { selectableModel } from '@substrat-run/model-providers';
-import { servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
+import { costAnomaliesOf, servingCeilingOf, type ServingCeilingApiOptions, type ServingNotice } from '@substrat-run/control-plane-api';
 /**
  * The shared control plane as a deployable Cloudflare Worker — now the whole
  * **portal**: it serves the console SPA, the audited control-plane API, and staff
@@ -449,6 +449,7 @@ import {
   rotateMailInAddress,
 } from '@substrat-run/connector-mail-in';
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
+import { fileCostJumpAlert } from './cost-alerts.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
@@ -2982,8 +2983,8 @@ export function cloudflareCostsFor(
       accountId: env.CF_ACCOUNT_ID,
       apiToken: env.CF_API_TOKEN,
       observabilityVolume: env.OBSERVABILITY_VOLUME_ROLLUP === 'on',
-      // The platform's own namespace, counted for the scripts Cloudflare bills; none when unset.
-      ...(env.DISPATCH_NAMESPACE?.trim() ? { dispatchNamespace: env.DISPATCH_NAMESPACE.trim() } : {}),
+      // The namespace the deploys go to, when one is named: its scripts are counted into each day.
+      ...(env.DISPATCH_NAMESPACE ? { dispatchNamespace: env.DISPATCH_NAMESPACE } : {}),
     }),
   };
 }
@@ -6751,6 +6752,27 @@ export default {
         }
       } catch (err) {
         console.error('mail-quota: not read', err instanceof Error ? err.message : String(err));
+      }
+
+      // #3316 — the daily cost-jump alert. A pass that read a closed day into the cost rollup judges
+      // yesterday against the day before it and against the ceilings in USD (`COST_ANOMALY_THRESHOLDS`),
+      // and files one `cost.jump` row for a jump, which the digest below mails to STAFF_ALERT_EMAIL.
+      // Unset STAFF_ALERT_EMAIL => the row is the only record. Contained: loud, never sunk.
+      if ((report.cloudflareCosts?.read ?? 0) > 0) {
+        try {
+          const now = Date.now();
+          const day = new Date(now - 86_400_000).toISOString().slice(0, 10);
+          const since = new Date(now - 2 * 86_400_000).toISOString().slice(0, 10);
+          const outcome = await fileCostJumpAlert({
+            admin: host.admin,
+            actor: SWEEP_ACTOR,
+            day,
+            read: () => costAnomaliesOf({}, host.admin, SWEEP_ACTOR, { since, until: day }),
+          });
+          if (outcome.status === 'filed') console.log('cost-jump', outcome.message);
+        } catch (err) {
+          console.error('cost-jump: not judged', err instanceof Error ? err.message : String(err));
+        }
       }
 
       // #1416 — the one push in the observability stack. Everything above records; this

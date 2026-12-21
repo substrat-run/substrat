@@ -4,4 +4,4 @@
 "@substrat-run/control-plane-api": minor
 ---
 
-Platform costs now count the scripts in the dispatch namespace (Cloudflare's per-script fee) per app and tenant, and the staff reading carries an `unbilled` block: cost at list price that no rate card charges to a tenant. `wfp_script_days` is a new cost dimension; it is measured and attributed, never billed.
+Platform costs split the dispatch namespace's scripts per app and tenant: `wfp_script_days` is a new cost dimension (measured and attributed, never billed), and the staff reading carries an `unbilled` block with each tenant's scripts at list price. The namespace's script list is now read by cursor, which also corrects `dispatchScripts` (the page-number list it was counted from answered the same first page again, so the count stopped at 100).

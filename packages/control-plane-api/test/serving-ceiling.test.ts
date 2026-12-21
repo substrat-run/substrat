@@ -274,13 +274,22 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     await host.admin.createTenant(actor, { id, slug: `f-${id.toLowerCase()}`, name: 'f', provisionedByTenant: parent });
     return id;
   };
-  /** One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers it read, in order. */
-  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId): Promise<TenantId[]> => {
+  /**
+   * One walk over `fleet` on day `n`, each visit taking `msPerVisit` and `failing`'s throwing: the payers
+   * it read, in order. `unbilled` tenants have cost that day only under attributions that bill no one.
+   */
+  const walk = async (fleet: TenantId[], n: number, bounds?: { payers?: number; budgetMs?: number }, msPerVisit = 0, failing?: TenantId, unbilled: TenantId[] = []): Promise<TenantId[]> => {
     const visited: TenantId[] = [];
     let ms = FIRST_DAY + n * 86_400_000;
     const admin: HostAdmin = {
       ...host.admin,
-      sumCostDays: async () => ({ totals: fleet.map((t) => ({ tenantId: t })) }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
+      sumCostDays: async () =>
+        ({
+          totals: [
+            ...fleet.map((t) => ({ tenantId: t, attribution: 'scope' })),
+            ...unbilled.flatMap((t) => [{ tenantId: t, attribution: 'object' }, { tenantId: t, attribution: 'installation' }]),
+          ],
+        }) as unknown as Awaited<ReturnType<NonNullable<HostAdmin['sumCostDays']>>>,
     };
     const hook = servingCeilingCheck({
       ceilingUsd: '10',
@@ -329,6 +338,13 @@ describe("the serving ceiling's cost-rollup hook (D-88)", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('checks no tenant whose only cost that day bills nobody, so it takes no payer\'s place', async () => {
+    // Never checked and created first, so a walk counting them would reach them before the payer.
+    const idle = [await create(), await create()];
+    const payer = await create();
+    expect(await walk([payer], 0, { payers: 1 }, 0, undefined, idle)).toEqual([payer]);
   });
 
   it("reads a payer's month once however many of its tenants have cost", async () => {

@@ -59,8 +59,10 @@ beforeAll(async () => {
       { namespaceId: 'ns', objectId: hex('b'), rowsRead: 0, rowsWritten: 3_000_000, storageWriteUnits: 0, duration: 0 },
       { namespaceId: 'ns', objectId: hex('c'), rowsRead: 0, rowsWritten: 1_000_000, storageWriteUnits: 0, duration: 0 },
       { namespaceId: 'ns', objectId: hex('d'), rowsRead: 0, rowsWritten: 500_000, storageWriteUnits: 0, duration: 0 },
+      // C's own directory object, in the platform's script: attributed to C for staff, billed to nobody.
+      { namespaceId: 'ns-dir', objectId: hex('e'), name: `tenant:${C}`, rowsRead: 0, rowsWritten: 4_000_000, storageWriteUnits: 0, duration: 0 },
     ],
-    namespaces: [],
+    namespaces: [{ id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' }],
     scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
   };
   expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
@@ -123,6 +125,7 @@ describe('/tenants/:tenantId/platform-usage (#3316)', () => {
   it('tells a window the rollup has not read from one the team used nothing in', async () => {
     const notRead = await (await app.request(`/tenants/${A}/platform-usage?days=1&until=${UNREAD}`, { headers: asTenant })).json();
     expect(notRead).toMatchObject({ state: 'not-read', readDays: 0, wouldCostUsd: '0' });
+    // C's directory object is attributed to C, but is no usage C is billed for.
     const res = await app.request(`/tenants/${C}/platform-usage?${window}`, { headers: asStaff });
     expect(await res.json()).toMatchObject({ state: 'empty', readDays: 1, wouldCostUsd: '0', apps: [] });
   });
@@ -139,7 +142,16 @@ describe('/meters/platform-costs (#3316)', () => {
     const res = await app.request(`/meters/platform-costs?${window}`, { headers: asStaff });
     expect(res.status, await res.clone().text()).toBe(200);
     const body = await res.json();
-    expect(body.totals).toEqual({ costUsd: '6.5', markupUsd: '3.5', priceUsd: '10', previewCostUsd: '3', residualCostUsd: '0.52' });
+    // The platform's object for C costs 4 at list price: attributed, and in no price or markup.
+    expect(body.totals).toEqual({
+      costUsd: '10.5',
+      markupUsd: '3.5',
+      priceUsd: '10',
+      previewCostUsd: '3',
+      residualCostUsd: '0.52',
+      byAttribution: [{ attribution: 'scope', costUsd: '6.5' }, { attribution: 'object', costUsd: '4' }],
+      unbilledCostUsd: '4',
+    });
     expect(body.tenants).toEqual([
       {
         tenantId: A,
@@ -147,9 +159,12 @@ describe('/meters/platform-costs (#3316)', () => {
         markupUsd: '2.5',
         priceUsd: '8',
         previewCostUsd: '3',
+        byAttribution: [{ attribution: 'scope', costUsd: '5.5' }],
+        unbilledCostUsd: '0',
         topVerticals: [{ vertical: 'acme/crm', costUsd: '5.5', markupUsd: '2.5', priceUsd: '8', previewCostUsd: '3' }],
         days: [{ day: READ, costUsd: '5.5', markupUsd: '2.5', priceUsd: '8', previewCostUsd: '3' }],
       },
+      expect.objectContaining({ tenantId: C, costUsd: '4', markupUsd: '0', priceUsd: '0', unbilledCostUsd: '4', byAttribution: [{ attribution: 'object', costUsd: '4' }] }),
       expect.objectContaining({ tenantId: B, costUsd: '1', markupUsd: '1', priceUsd: '2', previewCostUsd: '0' }),
     ]);
     // An object no scope owns, and the router's own CPU: a cost with no tenant and no price.

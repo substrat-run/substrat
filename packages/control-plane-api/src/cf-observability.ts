@@ -3114,6 +3114,7 @@ const SCRIPT_COUNT_FRESH_DAYS = 2;
 
 type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
+
 /**
  * The Cloudflare cost rollup's reader (#3316, #3311): one closed UTC day of the billed Workers and
  * Durable Objects analytics, as Cloudflare reports them, for the platform sweep to attribute
@@ -3123,7 +3124,9 @@ type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
  * - `durableObjectsInvocationsAdaptiveGroups` per (namespace, script): requests, each RPC call and
  *   each alarm, with its 95% interval (sampled);
  * - `durableObjectsPeriodicGroups` per (namespace, object): rows read and written, storage write
- *   units, duration in GB-s (an aggregate, not a sample).
+ *   units, duration in GB-s (an aggregate, not a sample), and the name the object was created with,
+ *   which attributes a tenant's own object in a platform script (`object`). An object's id is
+ *   derived from its name, so asking for it adds no group.
  *
  * And, for a day Cloudflare still keeps container usage for (`CONTAINER_USAGE_RETENTION_DAYS`,
  * far fewer than the other datasets' 90), `containersUsageAdaptiveGroups` per (application,
@@ -3156,9 +3159,10 @@ export function createCloudflareUsageDayReader(opts: {
    */
   observabilityVolume?: boolean;
   /**
-   * The Workers for Platforms dispatch namespace whose scripts are counted per day
-   * (`wfp_script_days`); unset, none are. The list is the namespace as it is now, so it is attached
-   * only to a day read within `SCRIPT_COUNT_FRESH_DAYS` of it: an older day's list would be a guess.
+   * The dispatch namespace whose scripts are counted into each day (`dispatchScripts`) and, for a day
+   * read within `SCRIPT_COUNT_FRESH_DAYS` of now, listed per script (`scripts`, the per-tenant split,
+   * `wfp_script_days`). Unset: neither. The list is the namespace as it is now. A failed list leaves the
+   * day without them and never fails the day.
    */
   dispatchNamespace?: string;
 }): (day: string) => Promise<CloudflareUsageDay> {
@@ -3295,7 +3299,7 @@ export function createCloudflareUsageDayReader(opts: {
     const objects = await pages(
       'durableObjectsPeriodicGroups',
       'objectId',
-      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId }',
+      'sum { rowsRead rowsWritten storageWriteUnits duration } dimensions { namespaceId objectId name }',
       day,
     );
     // Cloudflare refuses a container read reaching further back than it keeps them, so an older
@@ -3317,18 +3321,20 @@ export function createCloudflareUsageDayReader(opts: {
       console.error(JSON.stringify({ substrat: 'cost-rollup.observability-saturated', day }));
     }
     const oldestScriptDay = new Date(now() - SCRIPT_COUNT_FRESH_DAYS * 86_400_000).toISOString().slice(0, 10);
-    const scripts =
-      opts.dispatchNamespace && day >= oldestScriptDay
-        ? await (scriptList ??= listScripts(opts.dispatchNamespace).catch((err: unknown) => {
-            scriptList = undefined;
-            throw err;
-          }))
-        : null;
+    const scriptsNow = opts.dispatchNamespace
+      ? await (scriptList ??= listScripts(opts.dispatchNamespace)).catch((err: unknown) => {
+          scriptList = undefined;
+          console.warn('cost-rollup: the dispatch script list was not read:', err instanceof Error ? err.message : String(err));
+          return null;
+        })
+      : null;
+    const scripts = scriptsNow !== null && day >= oldestScriptDay ? scriptsNow : null;
     namespaces ??= listNamespaces().catch((err: unknown) => {
       // A failed list is not kept: the next day's read asks again.
       namespaces = undefined;
       throw err;
     });
+    const dispatchScripts = scriptsNow === null ? null : scriptsNow.length;
     return cloudflareUsageDay.parse({
       day,
       workers: workers.map((r) => ({
@@ -3345,6 +3351,7 @@ export function createCloudflareUsageDayReader(opts: {
       doObjects: objects.map((r) => ({
         namespaceId: String(at(r, 'dimensions', 'namespaceId') ?? ''),
         objectId: String(at(r, 'dimensions', 'objectId') ?? ''),
+        ...(label(at(r, 'dimensions', 'name')) !== null ? { name: label(at(r, 'dimensions', 'name'))! } : {}),
         rowsRead: num(at(r, 'sum', 'rowsRead')),
         rowsWritten: num(at(r, 'sum', 'rowsWritten')),
         storageWriteUnits: num(at(r, 'sum', 'storageWriteUnits')),
@@ -3368,6 +3375,7 @@ export function createCloudflareUsageDayReader(opts: {
           }),
       ...(scripts === null ? {} : { scripts }),
       ...(volume !== null && 'rows' in volume ? { observability: volume.rows } : {}),
+      ...(dispatchScripts !== null ? { dispatchScripts } : {}),
     });
   };
 }

@@ -45,6 +45,9 @@ export const MIRROR_TARGET_DDL = [
      parked_at TEXT NOT NULL,
      PRIMARY KEY (tbl, row_key)
    ) WITHOUT ROWID`,
+  // The retry after every batch that applied reads the oldest parked changes. Without this it read and
+  // sorted the whole table on every call, so its cost grew with the queue rather than with `MIRROR_PARKED_RETRY`.
+  `CREATE INDEX IF NOT EXISTS directory_mirror_parked_oldest ON directory_mirror_parked (version, tbl, row_key)`,
 ];
 
 /** How long a tombstone is kept, and how many one batch prunes. */
