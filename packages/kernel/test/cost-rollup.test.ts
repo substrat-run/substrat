@@ -321,3 +321,13 @@ describe('the Cloudflare cost rollup', () => {
     expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, error: null, rows: 14 }]);
   });
 });
+
+describe('the dispatch namespace script count (#3316)', () => {
+  it('is one platform row a day with no tenant, and none when the day carries no count', () => {
+    const base = { day: '2026-11-20', workers: [], doInvocations: [], doObjects: [], namespaces: [] };
+    const dir = readCostDirectory(directory().sql, '2026-11-20');
+    const rows = attributeCostDay({ ...base, dispatchScripts: 1_200 }, dir);
+    expect(rows).toMatchObject([{ script: 'dispatch-namespace', dimension: 'dispatch_scripts', attribution: 'platform', tenantId: null, quantity: '1200' }]);
+    expect(attributeCostDay(base, dir)).toEqual([]);
+  });
+});

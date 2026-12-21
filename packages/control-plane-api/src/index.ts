@@ -663,7 +663,7 @@ export {
   type ModelReconcilePassReport,
   type WorkersAiGroup,
 } from './model-reconcile.js';
-export { MODEL_RECONCILIATION_MAX_DAYS } from './api.js';
+export { MODEL_RECONCILIATION_MAX_DAYS, costAnomaliesOf } from './api.js';
 // #1923: the one sanctioned reading of a line's `outputFields` — tenant- and app-scoped, aggregate only.
 export { tallyFieldCoverage, FIELD_COVERAGE_OPERATIONS_MAX } from './field-coverage-tally.js';
 export type { FieldCoverageTally, FieldCoverageScope, OperationFieldCoverage, FieldCoverageCount } from './field-coverage-tally.js';

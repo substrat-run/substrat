@@ -242,6 +242,8 @@ const ULID_SUFFIX = /^(.+)-([0-9a-hjkmnp-tv-z]{26})$/;
 export const CONTAINER_SCRIPT_PREFIX = 'container:';
 /** A container row's `objectClass`; its `objectId` is the container instance. */
 export const CONTAINER_OBJECT_CLASS = 'Container';
+/** The script a day's dispatch-namespace script count is recorded under: the platform's, with no tenant. */
+export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -395,6 +397,15 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     add(row, 'container_memory_gib_s', c.allocatedMemory / GIB);
     add(row, 'container_disk_gb_s', c.allocatedDisk / GB);
     add(row, 'container_egress_bytes', c.txBytes);
+  }
+
+  // The dispatch namespace's script count: one platform row a day, no tenant, no object.
+  if (usage.dispatchScripts !== undefined) {
+    add(
+      { script: DISPATCH_SCRIPTS_SCRIPT, scopeId: null, objectClass: null, objectId: null, attribution: 'platform', tenantId: null, vertical: null, kind: 'live', versionId: null, previewTag: null },
+      'dispatch_scripts',
+      usage.dispatchScripts,
+    );
   }
 
   // Observability volume (#3358): a script's log lines and spans. A line on a vertical's script is
