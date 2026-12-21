@@ -483,6 +483,24 @@ export const staffPlatformCosts = z.object({
       tenants: z.array(z.object({ tenantId: tenantId.nullable(), costUsd: usd })),
     })
     .optional(),
+  /**
+   * The same cost cut two more ways per day, for the console's chart: by billed dimension and by app
+   * (the cuts `tenants[].days` and `residual.days` do not carry), over attributed and residual lines
+   * alike. `unbilled` is the dispatch-namespace cost per day, dimension and tenant, which no line
+   * carries and no price covers. Absent from a plane from before the cut.
+   */
+  series: z
+    .object({
+      days: z.array(
+        z.object({
+          day: utcDay,
+          byDimension: z.array(z.object({ dimension: z.enum(PLATFORM_USAGE_DIMENSIONS), costUsd: usd, priceUsd: usd })),
+          byVertical: z.array(z.object({ vertical: z.string().min(1).nullable(), costUsd: usd, priceUsd: usd })),
+        }),
+      ),
+      unbilled: z.array(z.object({ day: utcDay, dimension: costDimension, tenantId: tenantId.nullable(), costUsd: usd })),
+    })
+    .optional(),
 });
 export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
 
