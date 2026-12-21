@@ -1,0 +1,66 @@
+{
+  "name": "supervised-broker-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.10.0",
+  "description": "A test fixture, pushed to TEST by hand: a new scope served in a facet beside the platform's delivery broker as a facet (Track B 25a, #3466), shown by queueing mail and reading its intent's settlement back. Not a workspace member, and not an example to copy",
+  "substrat": {
+    "slug": "supervised-broker",
+    "permissions": "src/provision.ts",
+    "sendsEmail": true,
+    "entry": {
+      "out": "src/worker.generated.ts",
+      "model": "spec/model.ts",
+      "operations": [
+        "fixtureOperations"
+      ],
+      "ownerRole": "operator",
+      "routes": "src/routes.ts",
+      "scopes": "supervised",
+      "broker": "supervised"
+    },
+    "runtimeNeeds": {
+      "entry": "src/worker.generated.ts",
+      "stores": [
+        {
+          "binding": "SCOPE",
+          "class": "ScopeDO"
+        },
+        {
+          "binding": "SWEEPER",
+          "class": "SweeperDO"
+        },
+        {
+          "binding": "AUTH",
+          "class": "IdentityDO"
+        }
+      ],
+      "assets": {
+        "directory": "public"
+      }
+    }
+  },
+  "scripts": {
+    "entry": "substrat entry",
+    "typecheck": "substrat entry && tsc -p tsconfig.json --noEmit && tsc -p tsconfig.worker.json --noEmit",
+    "check": "substrat entry && substrat push --check",
+    "push": "substrat entry && substrat push"
+  },
+  "dependencies": {
+    "@substrat-run/adapter-cloudflare": "^0.272.0",
+    "@substrat-run/attachment-extractors": "^0.2.133",
+    "@substrat-run/contracts": "^0.266.0",
+    "@substrat-run/kernel": "^0.272.0",
+    "@substrat-run/vertical-host": "^0.272.0",
+    "hono": "^4.12.30"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261023.1",
+    "@substrat-run/cli": "^0.98.1",
+    "@substrat-run/model-emit": "^0.33.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^7.0.0",
+    "wrangler": "^4.151.0"
+  }
+}

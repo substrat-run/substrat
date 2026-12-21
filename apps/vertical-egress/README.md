@@ -33,7 +33,7 @@ Two decisions per subrequest, by **destination hostname**:
   whose body names the host and says what to declare (`package.json substrat.outbound`).
   A version pushed by a pre-#303 CLI carries no list (`hosts: null`) and passes through
   unenforced until its next push.
-- **A public read** (D-86), only with `PUBLIC_READ=on`, which no environment sets: a version that
+- **A public read** (D-86), for the apps `PUBLIC_READ` admits (below): a version that
   declares `substrat.publicRead` (`true` or `{ maxBytes }`, carried on `OUTBOUND_POLICY`) may
   also `GET` or `HEAD`, with no body, a public host by name that its list does not declare
   (contracts' `publicReadRefusal`). `authorization`, `proxy-authorization` and `cookie` are
@@ -48,6 +48,20 @@ Two decisions per subrequest, by **destination hostname**:
   what it did not carry when it ends, so reads running at once cannot pass the bytes together.
   With no budget bound, or one that cannot be reached, every public read is refused, metered as
   `unbudgeted`, never as `budget`: a failure is not a spent budget.
+  A host that cannot be reached answers 502 and one past the time limit 504, marked
+  `x-substrat-egress: failed`. No refusal, failure or log line repeats an address: it can be signed.
+- **The public-read line** (#4880, contracts' `public-read-line.ts`): a request to
+  `public-read.substrat.internal` naming an address in `substrat-public-read-url` is read as a public
+  read over https on every hop, even where the version declares that host. The address is in no DNS
+  zone, so a Durable Object's request to it fails rather than leaving unjudged.
+- **Who may make one**, `PUBLIC_READ`: `on` is every app whose version declares it (TEST); `apps` is only
+  those whose slug `PUBLIC_READ_APPS` lists (comma-separated, compared whole to the slug the router
+  dispatched), over https on every hop; anything else, or unset, is nobody (production).
+
+  To enable one app in production, set the list first and the switch second, each a secret:
+  `wrangler secret put PUBLIC_READ_APPS`, then `wrangler secret put PUBLIC_READ` with `apps`. To turn it
+  off: `wrangler secret delete PUBLIC_READ`. Neither needs a release. Never set `on` in production
+  without first reading which deployed versions declare `publicRead`: it admits all of them.
 - **A container pass's public reads** (D-86, owner decision 2026-12-09) are counted against the
   same budget through the `PassPublicReads` entrypoint (`src/pass-public-reads.ts`, exported from
   `src/index.ts`, the main module). The uploader binds it to a script that carries the pass box

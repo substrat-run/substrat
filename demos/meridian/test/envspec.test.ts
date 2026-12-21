@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
+import { foldProtocolContracts } from '@substrat-run/contracts';
 import { MERIDIAN_ENV } from '../src/manifest.js';
 
 /**
@@ -22,11 +23,15 @@ describe('envSpec is declared once (#1206)', () => {
     expect(pkg.substrat?.envSpec).toBeUndefined();
   });
 
-  it('package.json substrat.requires matches the manifest requires (#427)', async () => {
+  // D-89: package.json uses the issuer as `@substrat/oidc-issuer@1` and keeps the connector in
+  // `requires`; push folds the two into one `requires`, in no meaningful order.
+  it('package.json, as push folds it, requires what the manifest requires (#427)', async () => {
     const { meridianManifest } = await import('../src/manifest.js');
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-      substrat?: { requires?: string[] };
+      substrat?: { requires?: unknown; uses?: unknown };
     };
-    expect(pkg.substrat?.requires ?? []).toEqual(meridianManifest.requires ?? []);
+    const folded = foldProtocolContracts({ requires: pkg.substrat?.requires, uses: pkg.substrat?.uses });
+    expect(folded.problems).toEqual([]);
+    expect([...((folded.requires as string[] | undefined) ?? [])].sort()).toEqual([...(meridianManifest.requires ?? [])].sort());
   });
 });

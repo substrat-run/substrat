@@ -132,17 +132,10 @@ does not (`prunableDirectoryDatasets`):
 4. `DIRECTORY_LAKE_READS` is `on` for `admin_log`, so a staff read of its history turns to the lake for
    the rows the prune takes. Without a window the admin log's reads stay `compare` under `on`, as
    before.
-5. **No decision reads the admin log as its own record** (`ADMIN_LOG_RECORD_READERS`). **This one does
-   not hold yet**, so today the admin log is refused here whatever the switches say. One decision asks
-   for the newest row of an action, or walks every row, with no `since` the window would keep, and does
-   not read through the lake:
-
-   | Reader | What it decides from the admin log |
-   |---|---|
-   | `backfillScopeScriptCopies` | each scope's provisioning, binding and serving rows, from which its copies are placed |
-
-   A reader leaves the list when what it decides from has a record of its own that no window prunes,
-   written in the same unit as its admin row. Seven have left it:
+5. **No decision reads the admin log as its own record** (`ADMIN_LOG_RECORD_READERS`). The list is
+   empty: no decision asks for the newest row of an action, or walks every row, with no `since` the
+   window would keep. The check stays, for the next decision that would. Eight have left it. Seven have
+   a record of their own that no window prunes, written in the same unit as their admin row:
 
    - whether a fleet walk admitted the signed-only down channel, read from `_substrat_wire_down_channel`;
    - an outside connector release's upload and live approval, from `outside_connector_releases`;
@@ -158,6 +151,11 @@ does not (`prunableDirectoryDatasets`):
    - who switched a module's system or peer authority off, why and when, in the scope's status read
      (`lastSwitchedOffBy`), from the system and peer switch records, which already held the actor, the
      reason and the time, so this one needed no migration.
+
+   The eighth, the copy-ledger backfill (`POST /scope-copies/backfill`, #1722), is retired rather than
+   moved. It found, from each scope's provisioning, binding and serving rows, the scripts a scope lived
+   in before the copy ledger existed, once per environment; every move since records its own copies. Its
+   route and its walk are removed. What it left in production is under the window's runbook below.
 
    Each record but the switch records is caught up from its admin rows in the unit that writes each row
    (the kernel's `adminRecordCatchUpsOf` names the actions a record follows), on every start of the
@@ -177,6 +175,19 @@ fields #3481 drops. The whole row is in the sealed archive, and no staff read op
 **A person's step, in each environment, never run so far.** It deletes admin rows from the directory.
 They stay in the lake, but a deletion cannot be undone from the directory's side. Run it in TEST first,
 and only after the archive runbook above has ended there.
+
+**Before it, in each environment: the copy-ledger backfill has walked the whole log there.** The window
+takes the rows it read. Its route is gone from the release that retired it, so an environment where it
+has not run takes it from a release before that one.
+
+- **Production:** it walked the whole log on 2026-12-17 and recorded 29 copies. Three more, each in an old
+  version script, could not be recorded: the script answered the read of its store with a web page, so
+  nothing said whether the copy was still there. The log had already named those scripts, so its rows
+  add nothing for them. No ledger names the three, so a reap or an erasure of their scopes does not reach
+  them, as before the run. The script names are in the run's `scope.copy-backfill` ops records (kept 90
+  days) and in the admin rows.
+- **TEST:** it walked the whole log on 2026-12-18 and had nothing to record: that directory begins on
+  2026-12-05, after the copy ledger did. The 120 rows it could not place name scopes since deleted.
 
 1. **The list of readers is empty.** Until `ADMIN_LOG_RECORD_READERS` is, the pass logs
    `not pruning admin_log: decisions still read it as their own record` and the steps below change

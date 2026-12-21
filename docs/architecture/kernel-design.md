@@ -565,9 +565,11 @@ shared across a tenant's apps is §13 question 21.
   *What runs today does not cover a hosted app.* It migrates in its own deployment and writes
   neither `schemaVersion` nor `migrationFailure` to the directory, so the sweep's retry and
   paging, and the progress figures, exist only for a host that runs the modules itself. The
-  control plane answers `501` for the figures, has no fleet view of them, and does not run the
-  sweep's migration phase. Until a hosted app reports what it ran, nothing says that its skew
-  window has closed. One scope can be asked: `GET …/scopes/:scopeId/migration-status` compares
+  control plane answers `501` for the figures and has no fleet view of them. Its sweep does run
+  the migration phase, which there only retries a recorded failure, and a hosted app records
+  none; it reports no figures (`report.migrations` is `null`), since a host with no frontier
+  reads every scope without a failure as migrated. Until a hosted app reports what it ran,
+  nothing says that its skew window has closed. One scope can be asked: `GET …/scopes/:scopeId/migration-status` compares
   the app's journal with the list stored for the version the scope runs, within a short
   deadline, without running a migration, and answers unknown with a reason when it cannot tell.
   It stores nothing and carries no error text.

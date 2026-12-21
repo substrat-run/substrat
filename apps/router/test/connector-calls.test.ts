@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER } from '@substrat-run/contracts';
+import { CONNECTOR_CALL_PATH, CONNECTOR_DESCRIBE_PATH, CONNECTOR_PROBE_PATH, PLATFORM_SECRET_HEADER, readConnectorCallFrame, type ConnectorCallByteStream } from '@substrat-run/contracts';
 import { handleConnectorCall, handleConnectorScriptCall, handleConnectorScriptDescribe, type Env } from '../src/worker.js';
 
 /**
@@ -24,6 +24,20 @@ const CONNECTION = {
   secret: { user: 'u', password: 'p' },
 };
 const BINDING = { scopeId: SCOPE, operation: 'docs/land', permission: 'documents:land', options: {}, declared: {}, boundAt: '2026-10-01T00:00:00.000Z' };
+
+/** A delivered event, as the drain hands one over. */
+const EVENT = {
+  id: '01JZ000000000000000000EVT0',
+  type: 'protocol.signatures-requested',
+  schemaVersion: 1,
+  tenantId: TENANT,
+  scopeId: SCOPE,
+  actor: '01JZ0000000000000000ACT0RR',
+  entity: { entityType: 'protocol', entityId: 'inst-1' },
+  occurredAt: '2026-12-01T09:00:00.000Z',
+  piiClass: 'none',
+  payload: {},
+};
 
 const target = (over: Record<string, unknown> = {}) => ({
   deploymentRef: 'acme-crm--v3',
@@ -201,8 +215,39 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ...over,
   });
   const candidate = { role: 'probe-candidate', provider: 'bolagsverket', secret: { clientId: 'c', clientSecret: 's' }, config: { environment: 'prod' } };
-  const callScript = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown) =>
-    handleConnectorScriptCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t, r, context);
+  const callScript = (env: Partial<Env>, t: unknown, r: unknown, context?: unknown, attachments?: readonly ConnectorCallByteStream[]) =>
+    handleConnectorScriptCall({ PLATFORM_SECRET: SECRET, ...env } as unknown as Env, t, r, context, attachments);
+
+  const SCRIVE = scriptTarget({ script: 'substrat-connector-scrive', hosts: ['api.scrive.example'] });
+  const opened = (...lengths: number[]) => ({
+    cells: [],
+    attachments: lengths.map((length, i) => ({ id: `a${i}`, filename: `${i}.pdf`, contentType: 'application/pdf', length })),
+  });
+  const dispatchOf = (over: Record<string, unknown> = {}) => ({
+    role: 'dispatch',
+    provider: 'scrive',
+    connection: { ...CONNECTION, provider: 'scrive' },
+    scopeId: SCOPE,
+    binding: null,
+    event: EVENT,
+    state: [],
+    ...over,
+  });
+  /** One attachment's bytes, saying whether they were let go unread. */
+  const file = (content: string) => {
+    const seen = { cancelled: false };
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          controller.enqueue(new TextEncoder().encode(content));
+          controller.close();
+        },
+        cancel: () => void (seen.cancelled = true),
+      },
+      { highWaterMark: 0 },
+    );
+    return Object.assign(seen, { stream });
+  };
 
   it('carries the trace the control plane handed over (#3368)', async () => {
     const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
@@ -243,12 +288,43 @@ describe('ConnectorCalls.callScript (docs/rfc/connector-scripts.md)', () => {
     ['a probe with no tenant on its target', scriptTarget({ tenantId: null }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'probe', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, state: [] }, /another tenant/],
     ['a sweep-connection of another tenant', scriptTarget({ tenantId: OTHER_TENANT }), { role: 'sweep-connection', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, bindings: [BINDING], state: [] }, /another tenant/],
-    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls only, not bind/],
-  ])('refuses %s without dispatching', async (_, t, r, message) => {
+    ['a scoped role', scriptTarget(), { role: 'bind', provider: 'bolagsverket', connection: { ...CONNECTION, provider: 'bolagsverket' }, scopeId: SCOPE, options: {} }, /connection-level calls and a dispatch only, not bind/],
+    ['a dispatch that carries nothing opened for it', SCRIVE, dispatchOf(), /carries what was opened for it/],
+    ['a dispatch that declares more bytes than came beside it', SCRIVE, dispatchOf({ opened: opened(3, 2) }), /declares 2 attachments and 1 came beside it/],
+    ['bytes beside a call that declares none', scriptTarget({ tenantId: null }), candidate, /declares 0 attachments and 1 came beside it/],
+    ['a dispatch of another tenant', { ...SCRIVE, tenantId: OTHER_TENANT }, dispatchOf({ opened: opened(3) }), /another tenant/],
+  ])('refuses %s without dispatching, and lets any bytes beside it go', async (_, t, r, message) => {
     const ns = dispatch();
-    const out = await callScript({ DISPATCH: ns }, t, r);
+    // A probe refused for another reason carries no bytes, or their count would refuse it first.
+    const beside = /came beside/.test(message.source) || r.role === 'dispatch' ? [file('doc')] : [];
+    const out = await callScript({ DISPATCH: ns }, t, r, undefined, beside.map((f) => f.stream));
     expect(out).toEqual({ status: 400, body: { error: expect.stringMatching(message) } });
     expect(ns.seen()).toHaveLength(0);
+    expect(beside.every((f) => f.cancelled)).toBe(true);
+  });
+
+  it('dispatches what a dispatch carries, and its attachments, in one body on the call path (#3377)', async () => {
+    const sent = dispatchOf({ opened: opened(3, 5) });
+    const got: unknown[] = [];
+    const ns = dispatch(() => Response.json({ ok: true, result: null, state: [], uses: [] }));
+    const out = await callScript({ DISPATCH: ns }, SCRIVE, sent, undefined, [file('doc').stream, file('annex').stream]);
+    expect(out.status).toBe(200);
+    const [seen] = ns.seen();
+    expect(seen).toMatchObject({ name: 'substrat-connector-scrive', outbound: { OUTBOUND_POLICY: { tenant: TENANT, scope: '', stores: null, calls: [] } } });
+    expect(new URL(seen!.request!.url).pathname).toBe(CONNECTOR_CALL_PATH);
+    const frame = await readConnectorCallFrame(seen!.request!.body!);
+    expect(frame.call).toEqual(sent);
+    for (const stream of frame.attachments) got.push(await new Response(stream as ReadableStream<Uint8Array>).text());
+    expect(got).toEqual(['doc', 'annex']);
+  });
+
+  it('sends a framed call once: a script that is not deployed answers 503 with no second dispatch', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetch = vi.fn(async () => { throw new Error('Worker not found.'); });
+    const missing = { get: () => ({ fetch }) } as unknown as DispatchNamespace;
+    const out = await callScript({ DISPATCH: missing }, SCRIVE, dispatchOf({ opened: opened(3) }), undefined, [file('doc').stream]);
+    expect(out).toEqual({ status: 503, body: { error: expect.stringMatching(/Nothing ran/) } });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("dispatches a connection's sweep (phase 2) on the connection-level route, under its tenant", async () => {

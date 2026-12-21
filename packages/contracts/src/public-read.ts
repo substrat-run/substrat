@@ -35,7 +35,8 @@ const REDIRECT_STATUSES: readonly number[] = [301, 302, 303, 307, 308];
  * the response is the read's answer (not a redirect status, or a redirect with no `Location`, which
  * the Fetch standard hands back as it is), or a refusal when the `Location` cannot be read. The method
  * stays the read's own: a public read is a `GET` or a `HEAD`, and no redirect status changes either.
- * The next hop is a request like any other, judged again by `publicReadRefusal`.
+ * The next hop is a request like any other, judged again by `publicReadRefusal`. A refusal never repeats
+ * the `Location`: it can be a signed address.
  */
 export function publicReadRedirect(
   response: { readonly status: number; readonly location: string | null },
@@ -45,7 +46,7 @@ export function publicReadRedirect(
   try {
     return { url: new URL(response.location, from).href };
   } catch {
-    return { refusal: `a public read follows a redirect to an address, and '${response.location}' is not one` };
+    return { refusal: 'a public read follows a redirect to an address, and its Location is not one' };
   }
 }
 
