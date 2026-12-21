@@ -84,6 +84,7 @@ import {
   TRACESTATE_HEADER,
   evaluateRateLimits,
   PROBLEM_CONTENT_TYPE,
+  problemCodeOf,
   RESPONSE_SIZE,
   problemForStatus,
   RATE_LIMIT_POLICY_HEADER,
@@ -1396,11 +1397,20 @@ export async function handlePeerCall(
   }
   const body = (await response.json().catch(() => null)) as { result?: unknown; error?: unknown } | null;
   if (!response.ok) {
+    const message = typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`;
+    const targetCode = problemCodeOf(body);
+    // The platform's own credential at the target's door is no refusal of this call: a 401, or a 403
+    // naming no taxonomy code (the `/internal/*` gate's answer to a stale or missing secret). Say
+    // `unavailable`, so the caller's drain keeps the request pending and a corrected secret recovers it.
+    if (response.status === 401 || (response.status === 403 && targetCode === undefined)) {
+      return { ok: false, status: response.status, code: 'unavailable', message };
+    }
+    // A final refusal keeps the code the target's door gave it, so the caller can read why.
     return {
       ok: false,
       status: response.status,
-      code: 'refused',
-      message: typeof body?.error === 'string' ? body.error : `the call was refused (${response.status})`,
+      code: targetCode ?? 'refused',
+      message,
     };
   }
   const parsed = peerCallResponse.safeParse(body);
