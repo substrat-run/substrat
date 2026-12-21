@@ -209,6 +209,14 @@ export function roleOf(sql: SqlExec, userId: string): { role: string | null } | 
   return sql.exec('SELECT role FROM user WHERE id = ?', userId).toArray()[0] as { role: string | null } | undefined;
 }
 
+/**
+ * Make `userId` this issuer's administrator, with their address taken as verified: the first
+ * administrator's seat at setup (`seedAdmin` in `auth-do.ts`). Whether a row was there to change.
+ */
+export function makeAdministrator(sql: SqlExec, userId: string): boolean {
+  return sql.exec("UPDATE user SET role = 'admin', email_verified = 1 WHERE id = ? RETURNING id", userId).toArray().length > 0;
+}
+
 /** How many administrators this store holds besides `userId`. */
 export function adminsOtherThan(sql: SqlExec, userId: string): number {
   return (sql.exec("SELECT count(*) AS n FROM user WHERE role = 'admin' AND id != ?", userId).toArray()[0] as { n: number }).n;

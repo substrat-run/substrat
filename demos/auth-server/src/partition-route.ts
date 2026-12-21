@@ -205,6 +205,22 @@ function equalityOn(where: readonly WhereClause[], field: string): string | unde
   return typeof clause.value === 'string' && clause.value !== '' ? clause.value : undefined;
 }
 
+/**
+ * An `in` on `field`, ANDed with the rest, whose values all carry one bucket: the first of them, which
+ * names it. Better Auth revokes a session's tokens at sign-out this way, by the ids it read by the
+ * session (`applyBackchannelLogoutPlan` in `@better-auth/oauth-provider`), so they are one person's
+ * and in one partition. Values in several partitions, or one carrying none, are no single partition's.
+ */
+function carriedInOn(where: readonly WhereClause[], field: string): string | undefined {
+  const clause = where.find((w) => w.field === field);
+  if (clause?.operator !== 'in' || !Array.isArray(clause.value) || clause.value.length === 0) return undefined;
+  const values = clause.value as unknown[];
+  if (!values.every((v): v is string => typeof v === 'string')) return undefined;
+  const bucket = carriedBucket(values[0]!);
+  if (bucket === undefined || values.some((v) => carriedBucket(v) !== bucket)) return undefined;
+  return values[0];
+}
+
 /** Where `query` goes. Pure; resolving a `hashed` value or a claim to a bucket is the caller's. */
 export function routeQuery(query: Query): Route {
   const { model, method } = query;
@@ -239,7 +255,7 @@ export function routeQuery(query: Query): Route {
         if (a !== undefined && b !== undefined) return { to: 'claim', claim: lookup.claim, value: `${a}:${b}` };
         continue;
       }
-      const value = equalityOn(where, lookup.field);
+      const value = equalityOn(where, lookup.field) ?? (lookup.field === 'id' && 'from' in lookup ? carriedInOn(where, 'id') : undefined);
       if (value === undefined) continue;
       if ('claim' in lookup) return { to: 'claim', claim: lookup.claim, value };
       // Better Auth's `reserveVerificationValue` gives its row a deterministic id carrying no

@@ -60,6 +60,17 @@ describe('routeQuery', () => {
       'claim',
       { claim: 'reservation', value: 'xZ3-reservation_id' },
     ],
+    [
+      "a session's tokens revoked at sign-out, by ids carrying one partition",
+      { method: 'updateMany', model: 'oauthAccessToken', where: [{ field: 'id', operator: 'in', value: [`00ab_${'a'.repeat(32)}`, `00ab_${'b'.repeat(32)}`] }] },
+      'partition',
+      { from: 'carried', field: 'id', value: `00ab_${'a'.repeat(32)}` },
+    ],
+    [
+      'tokens by ids in two partitions',
+      { method: 'updateMany', model: 'oauthRefreshToken', where: [{ field: 'id', operator: 'in', value: [`00ab_${'a'.repeat(32)}`, `00ac_${'b'.repeat(32)}`] }] },
+      'unroutable',
+    ],
     ['a session joined to a client', { method: 'findOne', model: 'session', where: [eq('token')], join: ['oauthClient'] }, 'unroutable'],
     ['a new session with no user', { method: 'create', model: 'session', data: { token: 't' } }, 'unroutable'],
     ['a new user under an id its caller chose, which carries no partition', { method: 'create', model: 'user', data: { id: 'chosen', email: 'a@b.c' } }, 'unroutable'],
