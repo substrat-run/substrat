@@ -105,6 +105,7 @@ export * from './egress-deny.js';
 export * from './typed-host.js';
 export * from './outbound-refusal.js';
 export * from './connector-call-target.js';
+export * from './connector-call-frame.js';
 export * from './outside-connector-release.js';
 export * from './connection-health.js';
 export * from './control-plane.js';
