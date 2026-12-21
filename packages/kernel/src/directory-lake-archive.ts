@@ -167,3 +167,130 @@ export async function sealAdminArchive(
   });
   return { rows: out, archived: items.length - shredded, shredded };
 }
+
+/** One sealed archive cell to open: the owner whose key sealed it, and the envelope. */
+export interface AdminArchiveOpenItem {
+  owner: string;
+  keyId: string;
+  ciphertext: string;
+}
+
+/**
+ * Why an admin row older than the cut is not proven archived, so the prune keeps it (K-70, the owner's
+ * decision of 2026-12-21: the archive is verified before anything is pruned):
+ *
+ * - `no-whole`: the directory handed the row without its whole copy or its rowid (a directory on the
+ *   code before this one), so there is nothing to compare with or to name.
+ * - `missing`: the lake holds no version of the row's key.
+ * - `no-archive`: the lake holds the key, but no version carries `_archive` for the row's owner: it
+ *   reached the lake as its projection only.
+ * - `shredded`: every archived version says the owner's key was shredded before it shipped.
+ * - `unopenable`: no sealed version opens with the directory's keys (the key was shredded since, or
+ *   the cell was sealed by another directory's key).
+ * - `differs`: a sealed version opens, and what it holds is not the directory's row.
+ */
+export type AdminArchiveUnverified = 'no-whole' | 'missing' | 'no-archive' | 'shredded' | 'unopenable' | 'differs';
+
+/** An admin row a prune or a census would take, as the directory hands it (`readDirectoryLakeCensus` with `whole`). */
+export interface AdminArchiveCandidate {
+  seq?: number;
+  rowKey: string;
+  at: string;
+  tenantId?: string | null;
+  whole?: string;
+}
+
+export interface AdminArchiveVerification {
+  /** The rowids whose sealed copy in the lake opens to the directory's own row, in the order given. */
+  verified: number[];
+  /** The rest, each with why. */
+  unverified: { rowKey: string; at: string; reason: AdminArchiveUnverified }[];
+}
+
+/**
+ * Prove, row by row, that the lake holds each admin row whole: a version of its key carries `_archive`
+ * under the row's own owner, and that cell, opened with the directory's key, is the directory's row.
+ * `lake` holds, per row key, the `row` column of every version the lake answered. `open` opens the
+ * cells positionally (`HostAdmin.openAdminArchive`), `null` for one it cannot; it is called once, and
+ * not at all when no row has a cell to open.
+ *
+ * Only what this returns as `verified` may be pruned (`pruneDirectoryLakeWindow`). Anything it cannot
+ * read is unverified rather than thrown, so one bad version keeps its own row and no other.
+ */
+export async function verifyAdminArchive(
+  rows: readonly AdminArchiveCandidate[],
+  lake: ReadonlyMap<string, readonly string[]>,
+  open: (items: readonly AdminArchiveOpenItem[]) => Promise<readonly (string | null)[]>,
+): Promise<AdminArchiveVerification> {
+  const items: AdminArchiveOpenItem[] = [];
+  const plans: ({ reason: AdminArchiveUnverified } | { cells: number[] })[] = rows.map((r) => {
+    if (r.seq === undefined || typeof r.whole !== 'string') return { reason: 'no-whole' };
+    const versions = lake.get(r.rowKey) ?? [];
+    if (versions.length === 0) return { reason: 'missing' };
+    const owner = adminArchiveOwnerOf(r.tenantId ?? null);
+    const cells: number[] = [];
+    let shredded = false;
+    for (const text of versions) {
+      const cell = archiveCellOf(text);
+      if (!cell || cell.owner !== owner) continue;
+      if ('shredded' in cell) {
+        shredded = true;
+        continue;
+      }
+      cells.push(items.length);
+      items.push({ owner, keyId: cell.keyId, ciphertext: cell.ciphertext });
+    }
+    if (cells.length > 0) return { cells };
+    return { reason: shredded ? 'shredded' : 'no-archive' };
+  });
+  const opened = items.length > 0 ? await open(items) : [];
+  if (opened.length !== items.length) throw new Error(`directory lake archive: ${items.length} cells opened into ${opened.length}`);
+  const out: AdminArchiveVerification = { verified: [], unverified: [] };
+  rows.forEach((r, i) => {
+    const plan = plans[i]!;
+    if ('reason' in plan) {
+      out.unverified.push({ rowKey: r.rowKey, at: r.at, reason: plan.reason });
+      return;
+    }
+    const texts = plan.cells.map((n) => opened[n] ?? null).filter((t): t is string => t !== null);
+    if (texts.some((t) => sameArchivedRow(t, r.whole!))) out.verified.push(r.seq!);
+    else out.unverified.push({ rowKey: r.rowKey, at: r.at, reason: texts.length === 0 ? 'unopenable' : 'differs' });
+  });
+  return out;
+}
+
+/** The `_archive` cell of one lake version's `row` text, or null when it has none it can read. */
+function archiveCellOf(text: string): DirectoryLakeArchiveCell | null {
+  let row: unknown;
+  try {
+    row = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const cell = (row as { _archive?: unknown } | null)?._archive as Record<string, unknown> | undefined;
+  if (!cell || typeof cell !== 'object' || cell['version'] !== DIRECTORY_LAKE_ARCHIVE_VERSION || typeof cell['owner'] !== 'string') return null;
+  if (cell['shredded'] === true) return { version: DIRECTORY_LAKE_ARCHIVE_VERSION, owner: cell['owner'], shredded: true };
+  if (typeof cell['keyId'] !== 'string' || typeof cell['ciphertext'] !== 'string') return null;
+  return { version: DIRECTORY_LAKE_ARCHIVE_VERSION, owner: cell['owner'], keyId: cell['keyId'], ciphertext: cell['ciphertext'] };
+}
+
+/**
+ * Whether a row the archive sealed is the directory's row now: the same value in every column. A column
+ * the table gained after the seal counts as the same when the directory holds null in it; any other
+ * difference, in either direction, is a different row.
+ */
+function sameArchivedRow(sealed: string, current: string): boolean {
+  let a: Record<string, unknown>;
+  let b: Record<string, unknown>;
+  try {
+    a = JSON.parse(sealed) as Record<string, unknown>;
+    b = JSON.parse(current) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null)) return false;
+  }
+  return true;
+}

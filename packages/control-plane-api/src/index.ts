@@ -705,6 +705,7 @@ export {
 // transport. Which one a deployment binds is its choice; the drain never learns.
 export { createPipelinesEventSink, type EventRowShape } from './pipelines-sink.js';
 export { createPipelinesDirectoryLakeSink } from './directory-lake-sink.js';
+export { adminArchiveLakeOf } from './directory-lake-census.js';
 export {
   DIRECTORY_LAKE_HISTORY_READ,
   DIRECTORY_LAKE_WINDOWED_ON_COPY,

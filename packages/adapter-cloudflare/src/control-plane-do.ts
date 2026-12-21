@@ -96,6 +96,7 @@ import {
   setDirectoryLakeCapture,
   type DirectoryLakeBackfillPage,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeCensusReadOptions,
   type DirectoryLakeArchiveState,
   type DirectoryLakeArchivePage,
   type DirectoryLakeBackfillReadOptions,
@@ -9720,8 +9721,9 @@ export class ControlPlaneDO extends DurableObject {
     return readDirectoryLakeBackfill(doRedactionSql(this.sql), dataset, after, limit, options);
   }
 
-  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number): DirectoryLakeCensusPage {
-    return readDirectoryLakeCensus(doRedactionSql(this.sql), dataset, before, after, limit);
+  /** `options` last: an object on the code before it ignores it and hands back no whole rows, which `verifyAdminArchive` keeps. */
+  directoryLakeCensus(dataset: DirectoryLakeDataset, before: string, after: number, limit: number, options?: DirectoryLakeCensusReadOptions): DirectoryLakeCensusPage {
+    return readDirectoryLakeCensus(doRedactionSql(this.sql), dataset, before, after, limit, options);
   }
 
   advanceDirectoryLakeBackfill(
@@ -9753,15 +9755,18 @@ export class ControlPlaneDO extends DurableObject {
     return result.state;
   }
 
+  /** The admin log's verified rows come inside `target`: see the host's `pruneDirectoryLakeWindow`. */
   pruneDirectoryLakeWindow(
-    dataset: DirectoryLakeDataset,
+    target: DirectoryLakeDataset | { dataset: DirectoryLakeDataset; verified: number[]; cursor?: number },
     before: string,
     limit: number,
     audit: AdminEntryInput,
   ): { pruned: number; refused: DirectoryLakePruneRefusal | null } {
+    const { dataset, verified, cursor } = typeof target === 'string' ? { dataset: target, verified: undefined, cursor: undefined } : target;
     let result!: ReturnType<typeof pruneDirectoryLakeWindow>;
     this.writeAndAudit(() => {
-      result = pruneDirectoryLakeWindow(doRedactionSql(this.sql), dataset, before, limit);
+      result = pruneDirectoryLakeWindow(doRedactionSql(this.sql), dataset, before, limit,
+        verified ? { verified, ...(cursor !== undefined ? { cursor } : {}) } : {});
       return result.pruned > 0;
     }, () => ({ ...audit, after: { dataset, pruned: result.pruned, before } }));
     return result;

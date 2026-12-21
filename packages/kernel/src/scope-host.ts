@@ -304,6 +304,7 @@ import type { SupersedeMajor } from './release-within-major.js';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
+  DirectoryLakeCensusReadOptions,
   DirectoryLakeArchiveState,
   DirectoryLakeArchivePage,
   DirectoryLakeBackfillReadOptions,
@@ -315,7 +316,7 @@ import type {
   DirectoryLakeRow,
   DirectoryOutboxReadOptions,
 } from './directory-lake.js';
-import type { AdminArchiveSealItem } from './directory-lake-archive.js';
+import type { AdminArchiveOpenItem, AdminArchiveSealItem } from './directory-lake-archive.js';
 // Type-only, and the cycle it completes is therefore not one at runtime: `job-run.ts`
 // imports only types from here.
 import type {
@@ -6065,6 +6066,14 @@ export interface HostAdmin {
   shredAdminArchive?(actor: PlatformActorId, owner: string): Promise<{ existed: boolean }>;
 
   /**
+   * K-70: open sealed whole admin rows read back from the lake, each with its owner's archive key, so a
+   * census or the prune can compare them with the directory's own rows (`verifyAdminArchive`).
+   * Positional; `null` for a cell no key here opens (the owner's key shredded, or never this
+   * directory's). Never mints a key. Records one access row (K-24): it reads admin records in the clear.
+   */
+  openAdminArchive?(actor: PlatformActorId, items: readonly AdminArchiveOpenItem[]): Promise<(string | null)[]>;
+
+  /**
    * Delete the queued rows up to `upToSeq`, **only after the sink confirmed them**. Records one
    * `drainDirectoryOutbox` admin row with `ref` in the same transaction when anything was deleted.
    * `keep`: the rows among them the sink refused, which stay queued.
@@ -6090,7 +6099,15 @@ export interface HostAdmin {
    * (`readDirectoryLakeCensus`). Read-only: writes nothing but its access row. The caller checks
    * each key against the lake.
    */
-  directoryLakeCensus?(actor: PlatformActorId, dataset: DirectoryLakeDataset, before: string, after: number, limit: number): Promise<DirectoryLakeCensusPage>;
+  directoryLakeCensus?(
+    actor: PlatformActorId,
+    dataset: DirectoryLakeDataset,
+    before: string,
+    after: number,
+    limit: number,
+    /** K-70: `{ whole: true }` hands each admin row back whole, with its tenant and rowid, for `verifyAdminArchive`. */
+    options?: DirectoryLakeCensusReadOptions,
+  ): Promise<DirectoryLakeCensusPage>;
 
   /**
    * Record that a real backfill shipped one page of a CAPTURING data set (`after` → `next`),
@@ -6118,12 +6135,16 @@ export interface HostAdmin {
    * K-70's window: delete up to `limit` of a data set's rows older than `before`, only once the lake
    * provably holds them (`pruneDirectoryLakeWindow`). One `pruneDirectoryLake` admin row, in the same
    * transaction, when anything was deleted. Called by the pass only for data sets its switch lists.
+   * The admin log deletes only the rows `options.verified` names, and nothing without it
+   * (`not-verified`): rowids whose sealed archive the caller has just opened and matched. `cursor`:
+   * where the next pass's verified walk resumes, written in the same transaction.
    */
   pruneDirectoryLakeWindow?(
     actor: PlatformActorId,
     dataset: DirectoryLakeDataset,
     before: string,
     limit: number,
+    options?: { verified?: readonly number[]; cursor?: number },
   ): Promise<{ pruned: number; refused: DirectoryLakePruneRefusal | null }>;
 }
 

@@ -17239,6 +17239,14 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'shredAdminArchive', { tenantId: null }, { owner }, existed ? 1 : 0);
         return { existed };
       },
+      // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      openAdminArchive: async (actor, items) => {
+        const opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+          .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+        this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+          opened.filter((o) => o !== null).length);
+        return opened;
+      },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;
         this.directoryWriteAndAudit(() => {
@@ -17253,9 +17261,10 @@ export class SqliteScopeHost implements ScopeHost {
           { dataset, after, limit, ...(options?.archive ? { archive: true } : {}) }, page.rows.length);
         return page;
       },
-      directoryLakeCensus: async (actor, dataset, before, after, limit) => {
-        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit);
-        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null }, { dataset, until: before, after, limit }, page.rows.length);
+      directoryLakeCensus: async (actor, dataset, before, after, limit, options) => {
+        const page = readDirectoryLakeCensus(redactionSqlOf(this.directory), dataset, before, after, limit, options);
+        this.recordAccess(actor, 'directoryLakeCensus', { tenantId: null },
+          { dataset, until: before, after, limit, ...(options?.whole ? { whole: true } : {}) }, page.rows.length);
         return page;
       },
       advanceDirectoryLakeBackfill: async (actor, dataset, page) => {
@@ -17274,10 +17283,10 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'backfillAdminArchive', { tenantId: null }, null, { ...page }));
         return result.state;
       },
-      pruneDirectoryLakeWindow: async (actor, dataset, before, limit) => {
+      pruneDirectoryLakeWindow: async (actor, dataset, before, limit, options) => {
         let result!: ReturnType<typeof pruneDirectoryLakeWindow>;
         this.directoryWriteAndAudit(() => {
-          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit);
+          result = pruneDirectoryLakeWindow(redactionSqlOf(this.directory), dataset, before, limit, options);
           return result.pruned > 0;
         }, () => this.recordAdmin(actor, 'pruneDirectoryLake', { tenantId: null }, null, { dataset, pruned: result.pruned, before }));
         return result;

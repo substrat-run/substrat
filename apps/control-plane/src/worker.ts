@@ -251,6 +251,7 @@ import {
   type EventRowShape,
   createPipelinesDirectoryLakeSink,
   parseDirectoryLakeReads,
+  adminArchiveLakeOf,
   parseDirectoryLakeAdminWindow,
   prunableDirectoryDatasets,
   type DirectoryLakeReadsSetting,
@@ -1281,10 +1282,13 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-70: the admin log's window, in whole days (35 to 3650). Unset, empty or `off` (the default in every
    * environment) is no window: nothing of the admin log is pruned, whatever `DIRECTORY_LAKE_PRUNE` says.
-   * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
+   * The owner chose 13 months (2026-12-21), set by a person as `397`: the longest 13 calendar months can be,
+   * so no row younger than 13 months is ever taken. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Even then the pass
+   * deletes only rows whose sealed copy it has just read back from the lake and opened to the directory's
+   * own row (`adminArchiveLake`), so without the lake's query engine nothing goes. Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
@@ -6501,6 +6505,13 @@ export default {
                 capture: directoryLakeCaptureOf(env),
                 ...directoryLakePruneOf(env),
                 archiveAdminLog: directoryLakeAdminArchiveOf(env),
+                // K-70 (the owner, 2026-12-21): the admin log is pruned only row by row, each row's sealed
+                // copy read back from the lake and opened first. Without the lake's query engine there is
+                // no such read, so its prune refuses `not-verified`.
+                ...(() => {
+                  const lake = lakeQueryFor(env);
+                  return lake ? { adminArchiveLake: adminArchiveLakeOf(host.admin, SWEEP_ACTOR, lake) } : {};
+                })(),
               },
             }
           : {}),

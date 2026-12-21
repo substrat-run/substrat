@@ -3,7 +3,7 @@ import type { RedactionSql } from './subject-redaction.js';
 import type { HostAdmin } from './scope-host.js';
 import { assertRowLimit } from './retention.js';
 import { projectDirectoryLakeRow } from './directory-lake-projection.js';
-import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive } from './directory-lake-archive.js';
+import { DIRECTORY_LAKE_ARCHIVED, sealAdminArchive, verifyAdminArchive, type AdminArchiveUnverified } from './directory-lake-archive.js';
 
 /**
  * The directory's outbox to the lake (K-70, tenants × time data leaves the objects; step 2 of
@@ -144,7 +144,29 @@ export const DIRECTORY_LAKE_DDL = `
     backfill_after INTEGER NOT NULL DEFAULT 0,
     backfilled_at TEXT
   );
+  CREATE TABLE IF NOT EXISTS _substrat_directory_prune_cursor (
+    dataset TEXT PRIMARY KEY,
+    after INTEGER NOT NULL DEFAULT 0
+  );
 `;
+
+/**
+ * Where the admin log's verified prune resumes (K-70): the rowid its last page ended at, or 0 once a walk
+ * reached the end. Without it every pass would start at the oldest row, and rows that can never be proven
+ * (a reaped tenant's, whose key is shredded) would take every pass's budget before a provable row is read.
+ */
+function readPruneCursor(sql: RedactionSql, dataset: DirectoryLakeDataset): number {
+  const [row] = sql(`SELECT after FROM _substrat_directory_prune_cursor WHERE dataset = ?`, [dataset]) as { after: number }[];
+  return row?.after ?? 0;
+}
+
+function writePruneCursor(sql: RedactionSql, dataset: DirectoryLakeDataset, after: number): void {
+  if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: a prune cursor is a rowid, got ${after}`);
+  sql(
+    `INSERT INTO _substrat_directory_prune_cursor (dataset, after) VALUES (?, ?) ON CONFLICT (dataset) DO UPDATE SET after = excluded.after`,
+    [dataset, after],
+  );
+}
 
 /** One outbox row, or one backfilled source row in the same shape (`seq` null: it never queued). */
 export interface DirectoryLakeRow {
@@ -629,7 +651,7 @@ function advanceMark(
 }
 
 /** Why a prune of a data set did nothing this time, when it did nothing for a reason. */
-export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'not-archived' | 'queued-before-window';
+export type DirectoryLakePruneRefusal = 'not-capturing' | 'not-backfilled' | 'not-archived' | 'queued-before-window' | 'not-verified';
 
 /**
  * What a prune of one data set to `before` would rest on, read without writing. Each fact is one of
@@ -701,11 +723,42 @@ export interface DirectoryLakeCensusPage {
   dataset: DirectoryLakeDataset;
   verdict: DirectoryLakePruneVerdict;
   /** Each row older than the cut after `after`: its key as the lake holds it, and its own time. */
-  rows: { rowKey: string; at: string }[];
+  rows: DirectoryLakeCensusRow[];
   /** The last source rowid read, to pass as `after` next; null when the page was empty. */
   next: number | null;
   /** Whether the walk reached the end of the rows older than the cut with this page. */
   done: boolean;
+  /** With `{ resume: true }`: the rowid the page started after, read from the prune's cursor. ABSENT otherwise. */
+  from?: number;
+}
+
+/** One row of a census page. */
+export interface DirectoryLakeCensusRow {
+  /**
+   * The source row's rowid: what `pruneDirectoryLakeWindow`'s `verified` names. ABSENT from a directory
+   * on the code before it, which then cannot hand the admin log a list to prune by, so prunes none of it.
+   */
+  seq?: number;
+  rowKey: string;
+  at: string;
+  /** With `{ whole: true }`, for the admin log only (K-70): the row's tenant, whose archive key sealed it. */
+  tenantId?: string | null;
+  /** With `{ whole: true }`, for the admin log only: the whole source row as the archive sealed it. */
+  whole?: string;
+}
+
+/** How a census page is read. */
+export interface DirectoryLakeCensusReadOptions {
+  /**
+   * K-70: also hand back each admin row whole, with its tenant, so its sealed archive in the lake can be
+   * opened and compared with it (`verifyAdminArchive`). Refused for every other data set.
+   */
+  whole?: boolean;
+  /**
+   * K-70: start where the admin log's verified prune left off (`_substrat_directory_prune_cursor`) instead
+   * of at `after`, and from the first row again when nothing is left after it. Admin log only.
+   */
+  resume?: boolean;
 }
 
 export function readDirectoryLakeCensus(
@@ -714,21 +767,36 @@ export function readDirectoryLakeCensus(
   before: string,
   after: number,
   limit: number,
+  options: DirectoryLakeCensusReadOptions = {},
 ): DirectoryLakeCensusPage {
   assertRowLimit('limit', limit);
   if (!Number.isSafeInteger(after) || after < 0) throw new Error(`directory lake: after must be a whole number, got ${after}`);
   const verdict = directoryLakePruneVerdict(sql, dataset, before);
+  const whole = options.whole === true;
+  const resume = options.resume === true;
+  if ((whole || resume) && dataset !== DIRECTORY_LAKE_ARCHIVED) throw new Error(`directory lake: only ${DIRECTORY_LAKE_ARCHIVED} has a whole archive, not ${dataset}`);
   const spec: DirectoryLakeDatasetSpec = DIRECTORY_LAKE_DATASETS[dataset];
   const e = rowExpressions(spec, columnsOf(sql, spec.table), 't');
-  const rows = sql(
-    `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at FROM ${quoteIdent(spec.table)} t
+  const read = (from: number) => sql(
+    `SELECT t.rowid AS rid, ${e.key} AS row_key, ${e.at} AS at${whole ? `, ${e.tenant} AS tenant_id, ${e.row} AS row` : ''}
+       FROM ${quoteIdent(spec.table)} t
       WHERE ${e.at} < ? AND t.rowid > ? ORDER BY t.rowid LIMIT ?`,
-    [verdict.cut, after, limit],
-  ) as { rid: number; row_key: string; at: string }[];
+    [verdict.cut, from, limit],
+  ) as { rid: number; row_key: string; at: string; tenant_id?: string | null; row?: string }[];
+  let from = resume ? readPruneCursor(sql, dataset) : after;
+  let rows = read(from);
+  // Nothing left after the cursor: the walk wraps to the first row.
+  if (resume && rows.length === 0 && from > 0) rows = read((from = 0));
   return {
+    ...(resume ? { from } : {}),
     dataset,
     verdict,
-    rows: rows.map((r) => ({ rowKey: String(r.row_key), at: r.at })),
+    rows: rows.map((r) => ({
+      seq: r.rid,
+      rowKey: String(r.row_key),
+      at: r.at,
+      ...(whole ? { tenantId: r.tenant_id ?? null, whole: r.row! } : {}),
+    })),
     next: rows.length === 0 ? null : rows[rows.length - 1]!.rid,
     done: rows.length < limit,
   };
@@ -750,18 +818,42 @@ export function readDirectoryLakeCensus(
  * Otherwise it deletes nothing and says why (`directoryLakePruneVerdict`, the same reads). A delete
  * queues nothing (no delete trigger), so the lake keeps every pruned row. Day-keyed data sets
  * compare the day with `before`'s UTC day.
+ *
+ * **The admin log is pruned row by row, never by the cut alone** (K-70, the owner's decision of
+ * 2026-12-21: the archive is verified before anything is pruned). The verdict proves the archive's
+ * walk ended; it cannot prove the lake committed a sealed copy of a given row, or that it opens to the
+ * row. So the admin log deletes only the rows named in `verified`: rowids whose sealed copy the caller
+ * has just read from the lake, opened with the owner's key and found equal to the directory's own row
+ * (`verifyAdminArchive`). Without the list it deletes nothing (`not-verified`). A rowid in the list
+ * that is not older than the cut is kept. `cursor` records where the next pass's walk resumes
+ * (`readDirectoryLakeCensus`'s `resume`): the page's last rowid, or 0 when the page ended the walk.
  */
 export function pruneDirectoryLakeWindow(
   sql: RedactionSql,
   dataset: DirectoryLakeDataset,
   before: string,
   limit: number,
+  options: { verified?: readonly number[]; cursor?: number } = {},
 ): { pruned: number; refused: DirectoryLakePruneRefusal | null } {
   assertRowLimit('limit', limit);
   const verdict = directoryLakePruneVerdict(sql, dataset, before);
   if (verdict.refused !== null) return { pruned: 0, refused: verdict.refused };
   const { at } = DIRECTORY_LAKE_DATASETS[dataset];
   const table = quoteIdent(DIRECTORY_LAKE_DATASETS[dataset].table);
+  if (dataset === DIRECTORY_LAKE_ARCHIVED) {
+    const verified = options.verified;
+    if (verified === undefined) return { pruned: 0, refused: 'not-verified' };
+    // Where the next pass resumes, moved in the same transaction as the rows this page proved.
+    if (options.cursor !== undefined) writePruneCursor(sql, dataset, options.cursor);
+    if (verified.some((n) => !Number.isSafeInteger(n) || n < 1)) throw new Error('directory lake: a verified row is a rowid');
+    if (verified.length === 0) return { pruned: 0, refused: null };
+    const where = `${quoteIdent(at)} < ? AND rowid IN (SELECT value FROM json_each(?))`;
+    const params = [verdict.cut, JSON.stringify(verified)];
+    const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${where} ORDER BY rowid LIMIT ?`, [...params, limit]) as { rid: number }[];
+    if (doomed.length === 0) return { pruned: 0, refused: null };
+    sql(`DELETE FROM ${table} WHERE rowid IN (SELECT value FROM json_each(?))`, [JSON.stringify(doomed.map((d) => d.rid))]);
+    return { pruned: doomed.length, refused: null };
+  }
   const doomed = sql(`SELECT rowid AS rid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?`, [verdict.cut, limit]) as { rid: number }[];
   if (doomed.length === 0) return { pruned: 0, refused: null };
   sql(`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${quoteIdent(at)} < ? ORDER BY rowid LIMIT ?)`, [verdict.cut, limit]);
@@ -853,7 +945,18 @@ export interface DirectoryLakeSweepOptions {
    * seal (no `sealAdminArchive`, no key in its box) ships nothing and the rows stay queued.
    */
   archiveAdminLog?: boolean;
+  /**
+   * K-70: the lake's versions of admin rows, by key: each version's `row` column, read from the lake
+   * the pass ships to. The admin log is pruned only through it (the owner's decision of 2026-12-21: the
+   * archive is verified before anything is pruned): each page of rows older than the window is read
+   * whole, their sealed copies are looked up here and opened (`verifyAdminArchive`), and only the rows
+   * that open to the directory's own row are deleted. Absent, the admin log is not pruned (`not-verified`).
+   */
+  adminArchiveLake?: (rowKeys: readonly string[]) => Promise<ReadonlyMap<string, readonly string[]>>;
 }
+
+/** How many admin rows one verification reads and asks the lake for: one lake query of `row_key IN (…)`. */
+export const DIRECTORY_LAKE_ARCHIVE_VERIFY_PAGE = 200;
 
 export interface DirectoryLakeSweepReport {
   /** What the reconcile changed, or null when the host has no directory outbox. */
@@ -867,6 +970,11 @@ export interface DirectoryLakeSweepReport {
   pruned?: Partial<Record<DirectoryLakeDataset, number | DirectoryLakePruneRefusal | 'no-window'>>;
   /** With the archive on: admin rows shipped with their sealed whole copy, and those whose owner's key was shredded. ABSENT when off. */
   archive?: { archived: number; shredded: number };
+  /**
+   * The admin log's verification before its prune: rows whose sealed copy opened to the directory's row,
+   * and those kept, by why (`AdminArchiveUnverified`). ABSENT when the admin log was not walked.
+   */
+  archiveVerify?: { verified: number; unverified: Partial<Record<AdminArchiveUnverified, number>> };
 }
 
 /**
@@ -918,6 +1026,10 @@ export async function sweepDirectoryLake(
         continue;
       }
       const before = directoryLakeWindowStart(dataset, options.nowMs ?? Date.now(), own ?? options.windowDays);
+      if (dataset === DIRECTORY_LAKE_ARCHIVED) {
+        out.pruned[dataset] = await pruneVerifiedAdminRows(admin, actor, options, before, Math.min(batch, DIRECTORY_LAKE_ARCHIVE_VERIFY_PAGE), batches, out);
+        continue;
+      }
       let total = 0;
       let refused: DirectoryLakePruneRefusal | null = null;
       for (let i = 0; i < batches; i++) {
@@ -929,4 +1041,53 @@ export async function sweepDirectoryLake(
       out.pruned[dataset] = total === 0 && refused !== null ? refused : total;
     }
   }
+}
+
+/**
+ * The admin log's prune, page by page: read the rows older than the cut whole, prove each archived in the
+ * lake (`verifyAdminArchive`), and delete only those (`pruneDirectoryLakeWindow`'s `verified`). A row that
+ * does not prove out is kept and counted, and the walk goes past it. The walk resumes on the next pass
+ * where this one stopped (the prune's cursor) and wraps to the first row at the end, so rows that never
+ * prove out cost each walk one reading, and a provable row after them is reached within a walk.
+ */
+async function pruneVerifiedAdminRows(
+  admin: HostAdmin,
+  actor: PlatformActorId,
+  options: DirectoryLakeSweepOptions,
+  before: string,
+  limit: number,
+  pages: number,
+  out: DirectoryLakeSweepReport,
+): Promise<number | DirectoryLakePruneRefusal> {
+  const lake = options.adminArchiveLake;
+  if (!lake || !admin.directoryLakeCensus || !admin.openAdminArchive || !admin.pruneDirectoryLakeWindow) return 'not-verified';
+  const tally: { verified: number; unverified: Partial<Record<AdminArchiveUnverified, number>> } = { verified: 0, unverified: {} };
+  let total = 0;
+  let refused: DirectoryLakePruneRefusal | null = null;
+  let after = 0;
+  for (let i = 0; i < pages; i++) {
+    // The first page resumes where the last pass left off, so rows that never prove out are read once a
+    // walk, not first on every pass.
+    const page = await admin.directoryLakeCensus(actor, DIRECTORY_LAKE_ARCHIVED, before, after, limit, { whole: true, ...(i === 0 ? { resume: true } : {}) });
+    if (page.verdict.refused !== null) {
+      refused = page.verdict.refused;
+      break;
+    }
+    if (page.rows.length === 0) break;
+    out.archiveVerify = tally;
+    const held = await lake([...new Set(page.rows.map((r) => r.rowKey))]);
+    const v = await verifyAdminArchive(page.rows, held, (items) => admin.openAdminArchive!(actor, items));
+    tally.verified += v.verified.length;
+    for (const u of v.unverified) tally.unverified[u.reason] = (tally.unverified[u.reason] ?? 0) + 1;
+    const ended = page.done || page.next === null;
+    const r = await admin.pruneDirectoryLakeWindow(actor, DIRECTORY_LAKE_ARCHIVED, before, limit, { verified: v.verified, cursor: ended ? 0 : page.next! });
+    total += r.pruned;
+    if (r.refused !== null) {
+      refused = r.refused;
+      break;
+    }
+    if (ended) break;
+    after = page.next!;
+  }
+  return total === 0 && refused !== null ? refused : total;
 }
