@@ -48,6 +48,7 @@ import {
   callsDeclares,
   errorCode,
   isPeerCallHost,
+  isPublicReadLineHost,
   nextTraceparent,
   parentRequestIdOf,
   peerCallRequest,
@@ -63,7 +64,7 @@ import {
   type ScopeId,
   type TenantId,
 } from '@substrat-run/contracts';
-import { judgeLocalEgress, refusalNotice, type LocalOutbound } from './local-egress.js';
+import { judgeLocalEgress, localPublicRead, refusalNotice, type LocalOutbound } from './local-egress.js';
 
 /** One entry `substrat serve` runs, as the router knows a dispatched deployment. */
 export interface LocalVertical {
@@ -242,6 +243,8 @@ export function localPeerRouter(verticals: readonly LocalVertical[], deps: Local
         if (isPeerCallHost(new URL(request.url).hostname)) return peerCall(caller, request);
         const { method, url, body } = request;
         const headers = new Headers(request.headers);
+        // `--any-outbound` lifts the declaration here as it does for any other host.
+        if (isPublicReadLineHost(new URL(url).hostname)) return localPublicRead(doFetch, { method, headers, hasBody: body !== null }, caller.outbound ?? { publicRead: true });
         if (caller.outbound) {
           const verdict = judgeLocalEgress({ method, url, hasBody: body !== null }, caller.outbound, deps.issuer);
           if (!verdict.send) {

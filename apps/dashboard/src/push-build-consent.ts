@@ -5,8 +5,7 @@
  *
  * Consent is what `github-push-build.ts` will read as `PushBuildOptIn` (the link's app, and the
  * branch consented to), so a project later moved to another branch does not carry it. Storing it
- * starts nothing: the push boundary reads it behind `GITHUB_PUSH_BUILDS`, which stays off until the
- * build-only credential D-66 also decides exists.
+ * starts nothing by itself: the push boundary reads it behind `GITHUB_PUSH_BUILDS`, off by default.
  */
 
 /** What the link stores: the branch whose pushes build, who consented, and when (ISO 8601). */
@@ -29,6 +28,9 @@ export class ConsentRefused extends Error {
   }
 }
 
+/** Whether a team role gives and withdraws the consent: the team owner's alone (D-66). */
+export const mayChangeConsent = (role: string | null): boolean => role === 'owner';
+
 /**
  * The consent a change leaves the link with: the caller's, for `branch`, when turning it on; none
  * when turning it off. Only the team owner changes it, and only on a repository this team linked.
@@ -39,7 +41,7 @@ export function changedConsent(
   at: { role: string | null; link: ConsentLink | null; principal: string; now: string },
 ): PushBuildConsent | null {
   if (change.on && !change.branch) throw new ConsentRefused(400, 'Name the branch whose pushes should build.');
-  if (at.role !== 'owner') throw new ConsentRefused(403, 'Only the team owner can turn building on push on or off.');
+  if (!mayChangeConsent(at.role)) throw new ConsentRefused(403, 'Only the team owner can turn building on push on or off.');
   if (!at.link) throw new ConsentRefused(404, 'This repository is not linked to this team. Set up deployment first.');
   if (!change.on) return null;
   const kept = at.link.pushBuilds;

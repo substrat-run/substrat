@@ -204,6 +204,7 @@ import {
   type PersonaIssuerSeam,
   createControlPlaneApi,
   gateAllowanceCache,
+  wireCountsCache,
   erasePersonAtScope,
   sweepScopeScriptCopies,
   assertNoUnreachableScopeCopies,
@@ -285,6 +286,7 @@ import {
   mintTenantToken,
   SERVICE_TOKEN_HEADER,
   scopeBuilderTokenAuth,
+  buildTokenAuth,
   type ScopeBuilderGrant,
   firstPlatformActorAuth,
   pushTokenBuilderAuth,
@@ -418,6 +420,7 @@ import {
 } from '@substrat-run/control-plane-api';
 import { durableCopyJobs, durableStoreMoveJobs } from './copy-jobs.js';
 import { defineReconcileWarmupDO, reconcileWarmupName, type ReconcileWarmupDo } from './reconcile-warmup.js';
+import { assistantFor } from './assistant.js';
 import { MailQuotaDO, MailQuotaHeld, countedTransport, mailClassOf, mailQuotaAlertOf, readMailQuota } from './mail-quota.js';
 import { problemForThrow, refuse, refuseRelayed, refuseStatus } from './problem.js';
 import { controlPlaneRequestId } from './request-id.js';
@@ -472,6 +475,7 @@ import {
   type ConnectorEnv,
 } from './connectors.js';
 import { secretBoxFor } from './secret-box.js';
+import { typedHostDoorFor } from './typed-hosts.js';
 import { verticalConnectorBinderFor, verticalConnectorDepsFor, type ConnectorCallsBinding } from './vertical-connectors.js';
 import {
   checkConnectionSweeps,
@@ -1280,7 +1284,7 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * The owner chose 35 days (2026-12-17), set by a person. Set, the admin log is pruned to it only when `DIRECTORY_LAKE_PRUNE`
    * names `admin_log`, the archive is `on`, `DIRECTORY_LAKE_READS` is `on` for it, and the archive's own
    * backfill has ended (`prunableDirectoryDatasets`, then the kernel's verdict). And not while a decision
-   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`), which today refuses it always. Runbook:
+   * reads the admin log as its own record (`ADMIN_LOG_RECORD_READERS`, empty today). Runbook:
    * docs/architecture/directory-lake-archive.md.
    */
   DIRECTORY_LAKE_ADMIN_WINDOW_DAYS?: string;
@@ -1745,6 +1749,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   CLOUDFLARE_AI_GATEWAY_ID?: string;
   /** #3420: `on` opens `substrat dev`'s model access (model-access.ts); anything else answers 501. */
   DEV_MODEL_ACCESS?: string;
+  /** `on` gives the console its assistant (assistant.ts), over the gateway pair above; anything else answers 501. */
+  AI_ASSISTANT?: string;
+  /** The assistant's model, as `provider:modelId`. Unset: `ASSISTANT_MODEL`. */
+  AI_ASSISTANT_MODEL?: string;
+  /** The assistant's questions over 24 hours, all staff together. Unset: `ASSISTANT_DAILY_LIMIT`. */
+  AI_ASSISTANT_DAILY_LIMIT?: string;
   /** Overrides for the reader half's caps (defaults 256 KiB of changed text, 120k input and 8k output tokens). */
   REVIEW_MAX_DIFF_BYTES?: string;
   REVIEW_MAX_INPUT_TOKENS?: string;
@@ -2065,6 +2075,9 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   PLATFORM_MAIL_APP_SHARE?: string;
   /** #4374, step B: the one count of the platform's mail over the last day (`MailQuotaDO`). */
   MAIL_QUOTA?: DurableObjectNamespace<MailQuotaDO>;
+  /** D-98 (#4846): the platform's own domains, and whether a call carries a typed host (`typed-hosts.ts`). */
+  SUBSTRAT_PLATFORM_DOMAINS?: string;
+  CONNECTION_TYPED_HOSTS?: string;
   /**
    * Where the scheduled pass mails its failure digest (#1416): comma-separated staff
    * addresses. OPT-IN — unset ⇒ no digest is ever sent, and the ledger stays the only
@@ -2153,13 +2166,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   WIRE_SIGN?: string;
   /**
-   * The envelope version the control plane signs (K-66): exactly `2` signs `substrat-wire/2`, naming
-   * the actor `platform`, and refuses a call it cannot sign that way rather than send it as version 1.
-   * Anything else, unset included, is version 1. Set no sooner than `pnpm wire-keys
-   * version2-preflight` says every script verifies version 2.
-   */
-  WIRE_SIGN_VERSION?: string;
-  /**
    * PKCS8 Ed25519 private key, base64url, for wire issuer `platform` (RFC wire-signing §6): its
    * own pair, not the store key. A deployment holds only the public half. Read only while
    * `WIRE_SIGN` is on; unset or unusable then, calls go unsigned and each says so in its line.
@@ -2179,13 +2185,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * else gives none and says why in the error log. Each deployment is given them at its next upload.
    */
   WIRE_KEYS_ROLLOUT?: string;
-  /**
-   * The oldest envelope version a deployment admits (K-66): exactly `2` has every upload, and the
-   * fleet walk, give the deployments `WIRE_KEYS_ROLLOUT` names the setting that refuses version 1.
-   * Anything else, unset included, gives nothing more, and the walk takes it back. Set only once every
-   * signer has sent only version 2 for a week.
-   */
-  WIRE_ENVELOPE_MIN?: string;
   /**
    * The down-channel (RFC wire-signing §5, follow-on 7): exactly `signed-only` asks for the flip, which
    * the fleet walk gives only while its gate holds (fleet rollout, a standby key in both lists, counts
@@ -3077,7 +3076,7 @@ function resolveVerticalFor(
  */
 function verticalClientAt(env: Env, dispatch: DispatchNamespace, ref: string, secret: string, on: ClientScope | null): VerticalClient {
   const fetcher = dispatch.get(ref);
-  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY, version: env.WIRE_SIGN_VERSION }, ref, fetcher.fetch.bind(fetcher), on);
+  const fetch = platformSignedFetch({ sign: env.WIRE_SIGN, key: env.WIRE_PLATFORM_KEY }, ref, fetcher.fetch.bind(fetcher), on);
   return new VerticalClient({ fetch, platformSecret: secret });
 }
 
@@ -3940,6 +3939,13 @@ const VERSION_IMPORTS = new Map<string, ManifestImports>();
  * through; the card is read on every change.
  */
 const BILLING_GATE_CACHE = gateAllowanceCache();
+
+/**
+ * The wire walk's and the readiness report's window counts, kept by this isolate for
+ * `WIRE_COUNTS_TTL_MS` so a flip's passes do not each read the window from the log store. Settled counts
+ * only, never a read in flight and no I/O object, so it is safe across requests; a failed read is not kept.
+ */
+const WIRE_COUNTS_CACHE = wireCountsCache();
 
 /**
  * The cross-vertical phase's platform half (#1705 PR 2), for both the scheduled sweep and the
@@ -7636,7 +7642,12 @@ export default {
         pasteable: (provider) => flows[provider] === undefined && CONNECTORS.some((c) => c.provider === provider),
         declarationOf: servingConnectorDeclaration(env, CONNECTION_RELAY_ACTOR),
         // Proven: the request was read out of the scope's own journal.
-        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, connectionUpsertOptionsFor(env, waitUntil, true)),
+        upsert: (body) => relayConnectionUpsert(host, CONNECTION_RELAY_ACTOR, body, {
+          ...connectionUpsertOptionsFor(env, waitUntil, true),
+          // D-98 (#4846): typed by a person into the platform's own page. The route above, which the app's
+          // server calls, is given none, so it is refused for a connector that declares such an address.
+          typedHosts: typedHostDoorFor(env),
+        }),
       };
     };
     const connectCredentialIds = (c: Context<{ Bindings: Env }>) => ({
@@ -8093,6 +8104,8 @@ export default {
       createControlPlaneApi({
         host: apiHost,
         authenticate: authFor(env),
+        // The console's assistant: absent while its switch is off, and its routes say so.
+        assistant: assistantFor(env),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
         crossVertical: crossVerticalFor(env, apiHost),
@@ -8129,6 +8142,8 @@ export default {
           ...(env.TENANT_TOKEN_SECRET && env.STUDIO_TENANT_SIGN_IN
             ? [scopeBuilderTokenAuth(env.TENANT_TOKEN_SECRET, SERVICE_ACTOR)]
             : []),
+          // D-66: the credential a push to a connected repository starts its one build with.
+          ...(env.TENANT_TOKEN_SECRET ? [buildTokenAuth(env.TENANT_TOKEN_SECRET)] : []),
         ),
         // The dashboard's own credential (#977): tenant-scoped, read BEFORE staff, and
         // audited as the SAME service actor a platform service token already resolves
@@ -8200,7 +8215,6 @@ export default {
           scopePrompts: scopePromptsUploadOptions(env).scopePrompts !== undefined,
           routerKeys: env.WIRE_ROUTER_PUBLIC_KEYS,
           platformKeys: env.WIRE_PLATFORM_PUBLIC_KEYS,
-          envelopeMin: env.WIRE_ENVELOPE_MIN,
           downChannel: env.WIRE_DOWN_CHANNEL,
           cutoverWindowHours: env.WIRE_CUTOVER_WINDOW_HOURS,
         },
@@ -8237,6 +8251,7 @@ export default {
         fetchVerticalAsset: fetchVerticalAssetFor(env),
         patchScriptBindings: patchScriptBindingsFor(env),
         observability: observabilityFor(env),
+        wireCountsCache: WIRE_COUNTS_CACHE,
         ...(brokerDatasetRefusedOf(env) ? { brokerDatasetRefused: brokerDatasetRefusedOf(env) } : {}),
         // #1334: the lake's query engine. Absent unless fully configured ⇒ the lake route 501s.
         lakeQuery: lakeQueryFor(env),
@@ -8277,6 +8292,8 @@ export default {
         verticalConnectorInspector: (provider, context) =>
           verticalConnectorInspector(verticalConnectorDepsFor(env, hostFor(env), SERVICE_ACTOR), provider, context),
         verticalConnectorDeclaration: servingConnectorDeclaration(env, SERVICE_ACTOR),
+        // D-98 (#4846): a person types into this door (the dashboard's), so it may save their server's address.
+        typedHosts: typedHostDoorFor(env),
         // D-81 (#3640): the stored connectors of a running version, for the unbound-credentials read.
         versionConnectors: (vertical, versionId) => apiHost.versionConnectors(vertical, versionId),
         // #3365: a credential just stored — drain what waited for it, rather than the next sweep.

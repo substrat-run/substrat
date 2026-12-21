@@ -704,12 +704,18 @@ importers:
       '@cloudflare/workers-types':
         specifier: 'catalog:'
         version: 5.20261207.1
+      '@substrat-run/adapter-sqlite':
+        specifier: workspace:^
+        version: link:../../packages/adapter-sqlite
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
       '@substrat-run/control-plane-api':
         specifier: workspace:^
         version: link:../../packages/control-plane-api
+      '@substrat-run/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
@@ -1048,6 +1054,9 @@ importers:
       '@substrat-run/cli':
         specifier: workspace:^
         version: link:../../packages/cli
+      '@substrat-run/control-plane-api':
+        specifier: workspace:*
+        version: link:../../packages/control-plane-api
       '@substrat-run/model-emit':
         specifier: workspace:*
         version: link:../../packages/model-emit
@@ -2644,6 +2653,9 @@ importers:
       '@substrat-run/connector-woocommerce':
         specifier: workspace:^
         version: link:../../connectors/woocommerce
+      '@substrat-run/contract-tests':
+        specifier: workspace:^
+        version: link:../contract-tests
       '@substrat-run/vertical-host':
         specifier: workspace:^
         version: link:../vertical-host

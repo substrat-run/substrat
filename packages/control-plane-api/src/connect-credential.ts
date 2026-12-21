@@ -31,7 +31,7 @@ import {
 } from '@substrat-run/contracts';
 import type { ConnectRequestClient } from './connect-request.js';
 import { assertReturnUrlBelongsToScope, ConnectUrlRelayError } from './connect-url.js';
-import { ConnectionRelayError, type VerticalConnectorDeclarationOf } from './connection-relay.js';
+import { ConnectionRelayError, TypedAddressRefused, type VerticalConnectorDeclarationOf } from './connection-relay.js';
 import type { PlatformRequestHandler } from './platform-drain.js';
 
 /**
@@ -70,7 +70,7 @@ import type { PlatformRequestHandler } from './platform-drain.js';
 
 /** What the page shows: the form, a refusal (with a validated return, or a page of its own), or a stored credential. */
 export type ConnectCredentialAnswer =
-  | { kind: 'form'; provider: string; label: string; fields: ConnectCredentialField[]; error?: 'missing' }
+  | { kind: 'form'; provider: string; label: string; fields: ConnectCredentialField[]; error?: 'missing' | 'address' }
   | { kind: 'stored'; location: string | null }
   | {
       kind: 'refused';
@@ -356,6 +356,8 @@ export async function submitConnectCredentialForm(
     });
   } catch (e) {
     if (!(e instanceof ConnectionRelayError)) throw e;
+    // D-98: an address that may not be reached is a thing to type again, like a missing field. Nothing is spent.
+    if (e instanceof TypedAddressRefused) return { kind: 'form', provider: payload.provider, label: found.label, fields, error: 'address' };
     // The deployment cannot store now, or the provider could not be asked: nothing is spent.
     if (e.status === 503 || e.status === 429) {
       return {
@@ -451,7 +453,7 @@ const SETTLE_ATTEMPTS = 3;
  */
 export function storeRefusalSentence(status: number): string {
   return status === 422
-    ? 'not stored: the provider refused the credential typed into the form'
+    ? 'not stored: the check of the credential typed into the form failed'
     : `not stored: the platform refused to store the credential typed into the form (${status})`;
 }
 

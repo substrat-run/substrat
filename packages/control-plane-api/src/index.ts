@@ -25,7 +25,7 @@ export {
   firstBuilderAuth,
   confinedTenant,
 } from './auth.js';
-export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
+export { relayConnectionUpsert, connectionReachOfScope, ConnectionRelayError, TypedAddressRefused, TYPED_HOST_DOOR_REFUSAL, ENVIRONMENT_OWN_CONNECTIONS_REFUSAL, PREVIEW_CONNECTIONS_REFUSAL, PROVEN_CALLER_REFUSAL } from './connection-relay.js';
 export {
   consentedConnectionRequest,
   relayConsentedConnection,
@@ -51,7 +51,7 @@ export {
   type ScopeSyncResult,
 } from './connection-binding-relay.js';
 export { chooseScopeConnection, readScopeConnectionChoice, type ScopeConnectionChoice, type ConnectionChoiceOptions } from './connection-choice.js';
-export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, VerticalConnectorDeclarationOf } from './connection-relay.js';
+export type { ConnectionAccountFromProbe, ConnectionCandidateContext, ConnectionCandidatePrepare, ConnectionCandidatePreparer, ConnectionCandidateProbe, OutsideConnectorReleaseOf, TypedHostDoor, VerticalConnectorDeclarationOf } from './connection-relay.js';
 export {
   signConnectState,
   verifyConnectState,
@@ -107,6 +107,7 @@ export {
 } from './connection-grants.js';
 export { mintPushToken, verifyPushToken, pushTokenBuilderAuth, pushActorFor } from './push-token.js';
 export { mintTenantToken, verifyTenantToken, tenantTokenAuth } from './tenant-token.js';
+export { mintBuildToken, verifyBuildToken, buildTokenAuth, BUILD_TOKEN_TTL_MS, type BuildGrant } from './build-token.js';
 export { mintScopeBuilderToken, verifyScopeBuilderToken, scopeBuilderTokenAuth, type ScopeBuilderGrant } from './scope-builder-token.js';
 export { reapedWorkspaceOf, scopeBuildRefusal } from './scope-build.js';
 export type {
@@ -167,9 +168,6 @@ export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
-export {
-  BIRTH_WINDOW_MS, backfillScopeScriptCopies, type CopyBackfillPage,
-} from './scope-copy-backfill.js';
 export { scopeDeployment, versionReachedAt } from './scope-deployment.js';
 // #1705 PR 2: the cross-vertical phase's reach for a control plane whose scopes live elsewhere.
 export { hostedCrossVerticalReach } from './cross-vertical.js';
@@ -216,6 +214,7 @@ export {
 } from './platform-drain.js';
 export { setPaymentStandingHandler, type PaymentStandingDeps } from './payment-standing.js';
 export { gateAllowanceCache, GATE_ALLOWANCE_TTL_MS, type GateAllowanceCache } from './billing-allowance.js';
+export { wireCountsCache, WIRE_COUNTS_TTL_MS, type WireCountsCache } from './wire-down-channel.js';
 export { billingCardTarget, centsDown, type BillingCardDoors, type BillingCardOptions, type BillingCardTarget } from './billing-card.js';
 export {
   pauseManagedSignIn,
@@ -499,6 +498,8 @@ export {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_SWEEPER_MODULE,
 } from './platform-entry.js';
+// What the uploader reads out of a bundle's text: exported for a vertical's own suite to hold its real bundle to.
+export { wireNonceStoreOf, wireUpCallsOf } from './wire-upload.js';
 export { PASS_RUNTIME_IMAGES, passRuntimeImagesIn } from './pass-runtimes.js';
 export {
   withStoreEntry,
@@ -525,6 +526,17 @@ export {
   collectTenantStoreHandles,
   tenantStoreBindings,
 } from './tenant-stores.js';
+export {
+  ASSISTANT_MAX_READS,
+  ASSISTANT_MAX_STEPS,
+  ASSISTANT_READS,
+  ASSISTANT_TIMEOUT_MS,
+  type AssistantReadName,
+  type AssistantTool,
+  type AssistantUsage,
+  type StaffAssistant,
+  type StaffAssistantRun,
+} from './assistant.js';
 export {
   auditedChange,
   settleUnrecordedOutcomes,

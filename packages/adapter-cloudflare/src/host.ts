@@ -551,6 +551,7 @@ import {
   type FetchLike,
   type SecretBox,
   type HostAdmin,
+  type ScopeSeatResult,
   type ConnectionNamedBy,
   type ConnectionOfTenant,
   type ReconcileOutcome,
@@ -2446,6 +2447,7 @@ interface ScopeStubRpc {
     writer?: ScopeRoleWriter & { tenantId?: string },
   ): Promise<DoReply<null>>;
   writeTupleAndAuditIntent(subject: string, relation: string, object: string, expiresAt: string | null, writer?: ScopeRoleWriter & { tenantId?: string }): Promise<DoReply<null>>;
+  writeRoleTupleUnlessRemoved(subject: string, relation: string, object: string, writer: ScopeRoleWriter & { tenantId?: string }): Promise<DoReply<string | null>>;
   /** Provisioning's write (#1659): creates a missing tuple, never un-revokes one. */
   seatTuple(
     subject: string,
@@ -10341,6 +10343,34 @@ export class CloudflareScopeHost implements ScopeHost {
         });
         if (refusal) throw substratError('forbidden', refusal);
       },
+      seatScopeRoleUnlessRemoved: async (actor, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
+        const { tenantId, scopeId } = assignment.node;
+        if (!scopeId) throw substratError('validation_failed', 'seatScopeRoleUnlessRemoved seats at a scope node, never the tenant node');
+        // Its write is the scope's own unit; a scope another host serves has none to judge it in.
+        if (await this.scopePermissionUsesLegacyPlaceholder(tenantId, scopeId)) {
+          throw substratError('conflict', `scope ${scopeId} is served elsewhere; seatScopeRoleUnlessRemoved writes in a scope this host serves`);
+        }
+        const answer = await auditedScopePermissionWrite<{ refusal: string } | { removedAt: string | null }>({
+          action: 'assignRole', request: { ...assignment },
+          record: (after) => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, after),
+          write: async () => {
+            // #2430: the refusal `assignRole` makes, against the scope class's own reservations.
+            const refusal = await this.scopeStub(scopeId).reservedRoleRefusalFor(tenantId, assignment.roleKey, 'platform');
+            if (refusal) return { refusal };
+            const removedAt = unwrapReply(await this.scopeStub(scopeId).writeRoleTupleUnlessRemoved(
+              `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`,
+              { ...this.roleWriter('seatScopeRoleUnlessRemoved', actor), tenantId },
+            ));
+            return { removedAt };
+          },
+          outcome: (a) => 'refusal' in a
+            ? { phase: 'refused' }
+            : a.removedAt ? { phase: 'refused', details: { removedAt: a.removedAt } } : { phase: 'applied', details: { changed: true } },
+          logError: (message, fields) => console.error(message, fields),
+        });
+        if ('refusal' in answer) throw substratError('forbidden', answer.refusal);
+        return answer.removedAt ? { seated: false, removedAt: answer.removedAt } : { seated: true };
+      },
       unassignRole: async (actor, assignment: RoleAssignment) => {
         // Tombstone (K-21) — the checker skips revoked rows. A no-op returns false so
         // a repeat unassign is a refused no-op at a scope node, with no needless fan-out.
@@ -13221,6 +13251,7 @@ export class CloudflareScopeHost implements ScopeHost {
           externalAccountRef: input.externalAccountRef ?? null,
           createdBy: input.createdBy ?? actor,
           ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
+          ...(input.typedHost ? { typedHost: input.typedHost } : {}),
         }));
         // METADATA ONLY — the admin log is append-only, so a credential written
         // here could never be removed.
@@ -13289,7 +13320,7 @@ export class CloudflareScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string } & Partial<ConnectionOfTenant>,
+        opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } } & Partial<ConnectionOfTenant>,
       ) => {
         const row = await this.cp.readConnection(id, opts?.tenantId);
         if (!row) throw new Error(`connection not found: ${id}`);
@@ -13301,12 +13332,13 @@ export class CloudflareScopeHost implements ScopeHost {
           sealed.ciphertext,
           expiresAt === undefined ? row.expires_at : expiresAt,
           now,
-          this.adminEntry(actor, 'updateConnectionSecret', { tenantId: row.tenant_id as TenantId, vertical: row.vertical }, null, {
+          this.adminEntry(actor, 'updateConnectionSecret', { tenantId: row.tenant_id as TenantId, vertical: row.vertical }, opts?.typedHost ? { typedHost: opts.typedHost.from } : null, {
             id,
             provider: row.provider,
             rotatedAt: now,
             expiresAt: expiresAt === undefined ? row.expires_at : expiresAt,
             ...(opts?.rotatedBy ? { rotatedBy: opts.rotatedBy } : {}),
+            ...(opts?.typedHost ? { typedHost: opts.typedHost.to } : {}),
           }),
         );
       },
@@ -15506,6 +15538,27 @@ export class CloudflareScopeHost implements ScopeHost {
     return this.projectsVerticals === undefined || (vertical !== null && this.projectsVerticals.has(vertical));
   }
 
+  /**
+   * Run one projection and write a line when it does not land. The write it follows has already
+   * committed, and the failure reaches only whoever made it: as a 409 no worker logs, or as a delivery
+   * the executor retries and then finds in place, without projecting again. Until the next projection
+   * the scope decides on its older copy, a revoked role included, so the failure is said here, where
+   * every path passes, and then thrown as before.
+   *
+   * Ids and error codes only, never the message: a store's refusal can quote the row it refused, and
+   * a projection carries people's logins. `failed` is the scopes `run` named before it threw, and
+   * empty when it threw before reaching one; a `code` is null for a throw the platform did not write.
+   */
+  private async projecting(tenantId: TenantId, run: (failed: { scopeId: ScopeId; code: string | null }[]) => Promise<void>): Promise<void> {
+    const failed: { scopeId: ScopeId; code: string | null }[] = [];
+    try {
+      await run(failed);
+    } catch (err) {
+      console.error(JSON.stringify({ event: 'substrat.projection-failed', tenantId, code: errorCodeOf(err) ?? null, failed }));
+      throw err;
+    }
+  }
+
   /** Project the tenant's current state into ONE scope + flip it to local. */
   private async projectScope(tenantId: TenantId, scopeId: ScopeId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
@@ -15516,17 +15569,24 @@ export class CloudflareScopeHost implements ScopeHost {
     const scope = await this.cp.getScopeRecord(tenantId, scopeId);
     if (!scope) throw unknownScopeForTenant(tenantId, scopeId);
     if (!this.projectsInto(scope.vertical)) return;
-    const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
-    const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
-    unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
-      tenantId,
-      roles,
-      tuples,
-      entitlements,
-      undefined,
-      identities,
-      connectionKeys,
-    ));
+    await this.projecting(tenantId, async (failed) => {
+      const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
+      const connectionKeys = await this.connectionKeyRows(tenantId, scope.vertical, scopeId);
+      try {
+        unwrapReply(await this.scopeStub(scopeId).applyProjectionReply(
+          tenantId,
+          roles,
+          tuples,
+          entitlements,
+          undefined,
+          identities,
+          connectionKeys,
+        ));
+      } catch (err) {
+        failed.push({ scopeId, code: errorCodeOf(err) ?? null });
+        throw err;
+      }
+    });
   }
 
   /**
@@ -15536,75 +15596,78 @@ export class CloudflareScopeHost implements ScopeHost {
    */
   private async fanOut(tenantId: TenantId): Promise<void> {
     if (!this.scopeLocalPermissions) return;
-    const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
-    // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
-    // into `archived` and `reaped` rows too — and a reaped scope's storage was
-    // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
-    // tenancy.ts), so writing a projection into its DO recreated storage for a scope
-    // the platform believes dead. Silent, unbounded in the number of apps a tenant
-    // has ever archived, and paid for on every membership change.
-    //
-    // `provisioning` is included: a scope mid-provision pulls the projection itself
-    // at creation, and including it costs one idempotent write while excluding it
-    // could race that pull. `suspended` is included because suspension is reversible
-    // and a suspended scope must not come back with a stale projection.
-    // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
-    // into `archived` and `reaped` rows too — and a reaped scope's storage was
-    // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
-    // tenancy.ts), so writing a projection into its DO recreated storage for a scope
-    // the platform believes dead. Silent, unbounded in the number of apps a tenant
-    // has ever archived, and paid for on every membership change.
-    //
-    // `provisioning` is included: a scope mid-provision pulls the projection itself
-    // at creation, and including it costs one idempotent write while excluding it
-    // could race that pull. `suspended` is included because suspension is reversible
-    // and a suspended scope must not come back with a stale projection.
-    const scopes = (
-      await this.cp.listScopes({
-        tenantId,
-        status: ['provisioning', 'active', 'suspended'],
-      })
-    ).filter((s) => this.projectsInto(s.vertical));
-    // #687: connection keys are per (tenant, vertical), so they are resolved per scope
-    // rather than once for the tenant — memoized, because a fan-out over twenty scopes
-    // of one vertical must not mint or re-read twenty times.
-    const keysByVertical = new Map<
-      string,
-      Promise<{ connection_id: string; provider: string; key_id: string; public_key: string }[]>
-    >();
-    // allSettled, not all (#1738): a scope that refuses (its `provisioned_for` receipt names
-    // another tenant) must not stop its siblings converging, or one bad scope would freeze every
-    // revoke for the tenant's healthy ones. The failure is still loud, after the rest have landed.
-    const settled = await Promise.allSettled(
-      scopes.map(async (s) => {
-        const vertical = s.vertical ?? '';
-        // #3530 step 6: a scope that is no install may be a named environment's, given connections of
-        // its own, which seals to those: asked for itself, never shared with the vertical's installs.
-        const primary = isPrimaryScopeRow(s as { kind: string | null; forked_from: string | null });
-        const memo = primary ? vertical : `${vertical}\u0000${s.scope_id}`;
-        if (!keysByVertical.has(memo)) {
-          keysByVertical.set(memo, this.connectionKeyRows(tenantId, s.vertical, primary ? undefined : (s.scope_id as ScopeId)));
-        }
-        unwrapReply(await this.scopeStub(s.scope_id as ScopeId).applyProjectionReply(
+    await this.projecting(tenantId, async (refused) => {
+      const { roles, tuples, entitlements, identities } = await this.tenantProjection(tenantId);
+      // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
+      // into `archived` and `reaped` rows too — and a reaped scope's storage was
+      // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
+      // tenancy.ts), so writing a projection into its DO recreated storage for a scope
+      // the platform believes dead. Silent, unbounded in the number of apps a tenant
+      // has ever archived, and paid for on every membership change.
+      //
+      // `provisioning` is included: a scope mid-provision pulls the projection itself
+      // at creation, and including it costs one idempotent write while excluding it
+      // could race that pull. `suspended` is included because suspension is reversible
+      // and a suspended scope must not come back with a stale projection.
+      // Only scopes that can still EVALUATE a permission. Unfiltered, this projected
+      // into `archived` and `reaped` rows too — and a reaped scope's storage was
+      // deliberately `deleteAll()`d ("the bytes are gone, so there is no restore",
+      // tenancy.ts), so writing a projection into its DO recreated storage for a scope
+      // the platform believes dead. Silent, unbounded in the number of apps a tenant
+      // has ever archived, and paid for on every membership change.
+      //
+      // `provisioning` is included: a scope mid-provision pulls the projection itself
+      // at creation, and including it costs one idempotent write while excluding it
+      // could race that pull. `suspended` is included because suspension is reversible
+      // and a suspended scope must not come back with a stale projection.
+      const scopes = (
+        await this.cp.listScopes({
           tenantId,
-          roles,
-          tuples,
-          entitlements,
-          undefined,
-          identities,
-          await keysByVertical.get(memo),
-        ));
-      }),
-    );
-    const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ scope: scopes[i]!.scope_id, reason: r.reason as unknown }] : []));
-    if (failed.length === 0) return;
-    // One aggregated error, so the caller learns which scopes did not converge and that the
-    // rest did.
-    const named = failed.map((f) => `${f.scope}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`).join('; ');
-    throw substratError(
-      'conflict',
-      `projection reached ${scopes.length - failed.length} of ${scopes.length} scopes of tenant ${tenantId}; not converged — ${named}`,
-    );
+          status: ['provisioning', 'active', 'suspended'],
+        })
+      ).filter((s) => this.projectsInto(s.vertical));
+      // #687: connection keys are per (tenant, vertical), so they are resolved per scope
+      // rather than once for the tenant — memoized, because a fan-out over twenty scopes
+      // of one vertical must not mint or re-read twenty times.
+      const keysByVertical = new Map<
+        string,
+        Promise<{ connection_id: string; provider: string; key_id: string; public_key: string }[]>
+      >();
+      // allSettled, not all (#1738): a scope that refuses (its `provisioned_for` receipt names
+      // another tenant) must not stop its siblings converging, or one bad scope would freeze every
+      // revoke for the tenant's healthy ones. The failure is still loud, after the rest have landed.
+      const settled = await Promise.allSettled(
+        scopes.map(async (s) => {
+          const vertical = s.vertical ?? '';
+          // #3530 step 6: a scope that is no install may be a named environment's, given connections of
+          // its own, which seals to those: asked for itself, never shared with the vertical's installs.
+          const primary = isPrimaryScopeRow(s as { kind: string | null; forked_from: string | null });
+          const memo = primary ? vertical : `${vertical}\u0000${s.scope_id}`;
+          if (!keysByVertical.has(memo)) {
+            keysByVertical.set(memo, this.connectionKeyRows(tenantId, s.vertical, primary ? undefined : (s.scope_id as ScopeId)));
+          }
+          unwrapReply(await this.scopeStub(s.scope_id as ScopeId).applyProjectionReply(
+            tenantId,
+            roles,
+            tuples,
+            entitlements,
+            undefined,
+            identities,
+            await keysByVertical.get(memo),
+          ));
+        }),
+      );
+      const failed = settled.flatMap((r, i) => (r.status === 'rejected' ? [{ scope: scopes[i]!.scope_id, reason: r.reason as unknown }] : []));
+      if (failed.length === 0) return;
+      refused.push(...failed.map((f) => ({ scopeId: f.scope as ScopeId, code: errorCodeOf(f.reason) ?? null })));
+      // One aggregated error, so the caller learns which scopes did not converge and that the
+      // rest did.
+      const named = failed.map((f) => `${f.scope}: ${f.reason instanceof Error ? f.reason.message : String(f.reason)}`).join('; ');
+      throw substratError(
+        'conflict',
+        `projection reached ${scopes.length - failed.length} of ${scopes.length} scopes of tenant ${tenantId}; not converged — ${named}`,
+      );
+    });
   }
 
   /**

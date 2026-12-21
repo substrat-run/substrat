@@ -11,6 +11,7 @@ import { containerPassesModule, formatBundledPasses } from './container-passes.j
 import {
   bareSlug, declarableEntitlementKey,
   migrationDigestOf,
+  permissionDigestOf,
   DECLARED_OUTPUT_FIELDS_MAX,
   ASSET_PART_PREFIX,
   assetHash,
@@ -30,6 +31,7 @@ import {
   DECLARED_MIGRATIONS_MAX,
   DECLARED_MIGRATIONS_SQL_BYTES_MAX,
   DEPLOY_MANIFEST_BYTES_SAFE,
+  dependencyUseProblems,
   deployManifest,
   emittedModel,
   declaredMigrationDeclarations,
@@ -69,6 +71,8 @@ import {
   storeNamesOfBindings,
   manifestStoresOf,
   pushedConnectorProblems,
+  REACHES_TYPED_HOST_NOTE,
+  typedHostFieldOf,
   pushedScopeTypeProblems,
   verticalConnectorDeclarations,
   type VerticalConnectorDeclaration,
@@ -103,6 +107,7 @@ import {
 import { ControlPlaneError, walkPages } from '@substrat-run/control-plane-client';
 import { ARTIFACT_FILES } from './changeset.js';
 import { checkMigrationDataLoss, type DataLossCheck, type ReplayInputs } from './data-loss-check.js';
+import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
@@ -692,7 +697,8 @@ export async function deriveDeclaredSurface(dir: string, warnForSlug?: string): 
     // function of content. Absent when there are none: a digest must not move for a vertical
     // without connectors.
     registry.connectors = connectors
-      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort() }))
+      // D-98: a connector reaching the address its customer types moves the digest too, for the same reason.
+      .map((c) => ({ provider: c.provider, grants: [...c.grants].sort(), ...(typedHostFieldOf(c) ? { reachesTypedHost: true as const } : {}) }))
       .sort((a, b) => a.provider.localeCompare(b.provider));
     // D-81: a secret field's hosts are judged against the outbound the push sends, `[]` when undeclared.
     const outbound = (pkg.substrat as { outbound?: unknown } | undefined)?.outbound;
@@ -910,10 +916,10 @@ export function resolveDeclaredEnvSpec(
  * The permission digest (D-39): a content hash of the vertical's declared permission surface —
  * what the promotion checkpoint compares to fire "permissions changed". A pure function of the
  * registry CONTENT (formatting-independent), so it moves iff a key, description, role, or grant
- * shape moves.
+ * shape moves. `permissionDigestOf`, the one function the control plane also stores by.
  */
 export async function permissionDigest(registry: PermissionRegistry): Promise<string> {
-  return sha256(Buffer.from(stableStringify(registry)));
+  return permissionDigestOf(registry);
 }
 
 /** The declared permission surface as `substrat push --check` reports it: the registry the
@@ -1031,7 +1037,7 @@ export function formatPermissionSurface(surface: PermissionSurface, label?: stri
   if (registry.connectors?.length) {
     lines.push('', 'connector standing grants:');
     for (const c of registry.connectors) {
-      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}`);
+      lines.push(`  ${c.provider}: ${c.grants.length ? c.grants.join(', ') : '(none)'}${c.reachesTypedHost ? `; ${REACHES_TYPED_HOST_NOTE}` : ''}`);
     }
   }
   if (surface.envSpec) {
@@ -1958,6 +1964,8 @@ export interface PushOptions {
    * --require-data-loss-check. A refusal by the fence itself refuses every push regardless.
    */
   requireDataLossCheck?: boolean;
+  /** Measure the heap the built worker's module scope leaves, beside the rest of the build. The platform's build asks for it. */
+  measureStartup?: boolean;
   /**
    * False holds the push's request open while the platform builds (`SUBSTRAT_ASYNC_BUILD=0`).
    * Otherwise it asks the platform to accept the build and answer at once, then follows it to its
@@ -2298,9 +2306,22 @@ export function checkedDependencies(
   // Checked by the fold whenever dependencies are declared; otherwise the app's own `calls` as it was.
   const calls = folded.calls as readonly unknown[] | undefined;
   const people = checkedPeopleDeclaration(folded.people, calls);
-  const old = oldDependencySpellings(opts, calls, people);
+  const old = oldDependencySpellings(opts, calls, people, folded.dependencies);
   if (old) warn(old);
   return { dependencies: folded.dependencies, calls, people };
+}
+
+/**
+ * The contracts `substrat.dependencies` names are ones the app's model uses (D-89 Q2), by contracts'
+ * `dependencyUseProblems`, the judgement both push routes make. Both push paths run it before upload.
+ * `model.json` is read only when an entry names a contract, so any other push is judged as it was.
+ */
+export function assertDependencyUses(dependencies: AppDependencies | undefined, dir: string): void {
+  if (!dependencies?.some((d) => d.uses)) return;
+  const problems = dependencyUseProblems(dependencies, readDeclaredModel(dir));
+  if (problems.length > 0) {
+    throw new Error(`package.json \`substrat.dependencies\` is not a declaration a push can carry:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+  }
 }
 
 /**
@@ -2314,16 +2335,20 @@ export function oldDependencySpellings(
   opts: Pick<PushOptions, 'calls' | 'people'>,
   calls: readonly unknown[] | undefined,
   people: PeopleDeclaration | undefined,
+  dependencies?: AppDependencies,
 ): string | null {
   const old = [opts.calls !== undefined ? 'substrat.calls' : null, opts.people !== undefined ? 'substrat.people' : null].filter(
     (name): name is string => name !== null,
   );
   if (old.length === 0) return null;
-  const entries = (calls ?? []).map((app) =>
-    people && app === people.master
-      ? { app, people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} }
-      : { app },
-  );
+  const entries = (calls ?? []).map((app) => {
+    const uses = dependencies?.find((d) => d.app === app)?.uses;
+    return {
+      app,
+      ...(people && app === people.master ? { people: people.ttlSeconds !== undefined ? { ttlSeconds: people.ttlSeconds } : {} } : {}),
+      ...(uses ? { uses } : {}),
+    };
+  });
   const spelled = old.map((name) => `\`${name}\``).join(' and ');
   return (
     `package.json ${spelled} ${old.length > 1 ? 'are spellings' : 'is a spelling'} the one dependency replaces (D-89). ` +
@@ -2373,7 +2398,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   }
   // K-63 and target §3: the platform builds the release, so the dependencies and the people
   // declaration they fold into are judged here, before upload.
-  checkedDependencies(opts);
+  assertDependencyUses(checkedDependencies(opts).dependencies, opts.dir);
   checkedProtocolContracts(opts);
   // #3466: a supervised entry ships only to a plane that says it uploads the facet with its loader, and
   // a supervised broker only to one that says it uploads the broker's facet too.
@@ -2395,7 +2420,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
 
 export async function buildRelease(
   opts: PushOptions,
-): Promise<{ form: FormData; dataLoss: DataLossCheck }> {
+): Promise<{ form: FormData; dataLoss: DataLossCheck; startupHeapMB?: number }> {
   const concept = readPublishedConcept(opts.dir);
   // The layer rules, before anything is built or uploaded (#955). First, because it reads
   // the source tree and needs nothing else — a violation is refused in a second rather than
@@ -2438,6 +2463,11 @@ export async function buildRelease(
   const files = readdirSync(out).filter((f) => /\.(m?js)$/.test(f) && !f.endsWith('.map'));
   const entry = files.find((f) => f.replace(/\.[cm]?js$/, '') === mainBase) ?? files[0];
   if (!entry) throw new Error(`no built module found in ${out}`);
+  // In a process of its own while the surface and the migrations are read, so it adds no time of its
+  // own. It only informs: a bundle it cannot import is said in the build's output, and builds on.
+  const startup = opts.measureStartup
+    ? measureStartupHeapMB(join(out, entry)).catch((e: Error) => void console.log(`note: the app's startup memory was not measured: ${e.message}`))
+    : undefined;
 
   const modules: { name: string; content: Uint8Array; type?: string }[] = files.map((f) => ({ name: f, content: readFileSync(join(out, f)) }));
   // D-85 (#3752): the jobs the package places in a container, each pass bundled, in one module the
@@ -2579,6 +2609,7 @@ export async function buildRelease(
     );
   }
   const declared = checkedDependencies(opts);
+  assertDependencyUses(declared.dependencies, opts.dir);
   const declaredPeople = declared.people;
   const capabilities = checkedProtocolContracts(opts);
   const parseManifest = (input: unknown) => {
@@ -2736,7 +2767,8 @@ export async function buildRelease(
     form.set(part, new Blob([a.content], { type: a.entry.contentType }), part);
   }
 
-  return { form, dataLoss };
+  const startupHeapMB = await startup;
+  return { form, dataLoss, ...(startupHeapMB !== undefined ? { startupHeapMB } : {}) };
 }
 
 /**

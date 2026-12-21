@@ -1,5 +1,6 @@
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
 import type { ViewKey } from '../ConsoleShell';
+import type { SubIconName } from '../components';
 import { SCOPE_PARAMS } from './scope-list';
 
 /**
@@ -33,6 +34,95 @@ export const VIEWS: ViewKey[] = [
   'settings',
   'services',
 ];
+
+/**
+ * The sidebar, as data. The shell draws it and the search palette (`palette.ts`) lists the same
+ * pages, so a view added here is both in the menu and findable; neither keeps its own copy. The
+ * `Record` below is exhaustive on purpose: a new `ViewKey` with no menu entry fails to compile.
+ */
+export interface NavItem {
+  value: ViewKey;
+  label: string;
+  icon: SubIconName;
+}
+export interface NavSection {
+  title: string;
+  items: NavItem[];
+}
+
+export const NAV_SECTIONS: NavSection[] = [
+  {
+    title: 'Fleet',
+    items: [
+      { value: 'tenants', label: 'Tenants', icon: 'users' },
+      { value: 'scopes', label: 'Scopes', icon: 'layers' },
+      { value: 'domains', label: 'Domains', icon: 'globe' },
+      { value: 'regions', label: 'Regions', icon: 'layers' },
+      { value: 'verticals', label: 'Apps', icon: 'box' },
+      { value: 'observability', label: 'Observability', icon: 'pulse' },
+      { value: 'meters', label: 'Meters', icon: 'gauge' },
+      { value: 'admin-log', label: 'Admin log', icon: 'scroll' },
+      { value: 'permissions', label: 'Permissions', icon: 'cog' },
+    ],
+  },
+  {
+    // What the platform could NOT do (#559) — a separate stratum from Fleet's
+    // state-of-the-world, so a red day is one click, not a filter recipe.
+    title: 'Operations',
+    items: [
+      { value: 'failures', label: 'Failures', icon: 'alert' },
+      // Failures grouped by fingerprint into counted defects (#1233).
+      { value: 'issues', label: 'Issues', icon: 'layers' },
+      // The fleet's sweep record (#1232) — the staff twin of the dashboard's per-app strips.
+      { value: 'sweeps', label: 'Sweeps', icon: 'bell' },
+      // Every builder-studio turn, every team — the ones that went wrong first.
+      { value: 'builder-turns', label: 'Builder turns', icon: 'scroll' },
+    ],
+  },
+  {
+    // Is the platform healthy right now (#1690) — the pull half of fleet health.
+    title: 'Health',
+    items: [
+      // Every tenant's connections with their derived health, one page.
+      { value: 'connections', label: 'Connections', icon: 'pulse' },
+      // The fleet-wide overview (#1690 §2), each tile linking back to its detail.
+      { value: 'services', label: 'Services', icon: 'grid' },
+    ],
+  },
+  {
+    title: 'Console',
+    items: [
+      { value: 'members', label: 'Members', icon: 'users' },
+      { value: 'settings', label: 'Settings', icon: 'sliders' },
+    ],
+  },
+];
+
+/**
+ * The tabs inside the two views that have them. A tab is view state, not a URL, so a page
+ * reached through one has no address of its own (the palette cannot open it in a new tab).
+ * The views draw their `Tabs` from these lists, and the palette offers each one as a page.
+ */
+export interface SubTab {
+  value: string;
+  label: string;
+}
+export const SUBTABS: Partial<Record<ViewKey, SubTab[]>> = {
+  permissions: [
+    { value: 'review', label: 'Needs review' },
+    // One Roles tab with a source filter, not a structurally separate "operator roles" — a
+    // reviewer wants code-declared roles next to the operator-made ones.
+    { value: 'roles', label: 'Roles' },
+    { value: 'grants', label: 'Capability grants' },
+  ],
+  settings: [
+    { value: 'about', label: 'About' },
+    { value: 'recovery', label: 'Recovery' },
+  ],
+};
+
+/** Whether a view has an address a link can carry: `parseNav` resolves exactly `VIEWS`. */
+export const hasAddress = (view: ViewKey): boolean => VIEWS.includes(view);
 
 export interface Nav {
   view: ViewKey;

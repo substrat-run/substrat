@@ -6254,6 +6254,22 @@ export function scopeHostContractSuite(
         expect(JSON.stringify(log)).not.toContain('tok-refreshed');
       });
 
+      it("logs the host of a customer's own server, the old and the new, and neither for a connection with none (D-98)", async () => {
+        const id = connectionId.parse(ulid());
+        await host.admin.createConnection(staff, {
+          id, tenantId: t1, vertical: 'handlebar', provider: 'acme.files', label: 'files', secret: { endpoint: 'https://a.example.com/in' }, typedHost: 'a.example.com',
+        });
+        await host.admin.updateConnectionSecret(staff, id, { endpoint: 'https://b.example.com/in' }, undefined, { typedHost: { from: 'a.example.com', to: 'b.example.com' } });
+        await host.admin.updateConnectionSecret(staff, id, { endpoint: 'x' });
+        const log = (await host.admin.auditLog(staff, { tenantId: t1 })).filter((e) => (e.after as { id?: string } | null)?.id === id);
+        expect(log.map((e) => [e.action, e.before, (e.after as { typedHost?: string }).typedHost])).toEqual([
+          ['createConnection', null, 'a.example.com'],
+          ['updateConnectionSecret', { typedHost: 'a.example.com' }, 'b.example.com'],
+          ['updateConnectionSecret', null, undefined],
+        ]);
+        await host.admin.revokeConnection(staff, id);
+      });
+
       it('a rotation authorized by a tenant principal records rotatedBy — never the actor alone', async () => {
         // §3.5.1's attribution, rotate-side: the connection relay rotates with platform
         // authority, but the audit must name the tenant admin whose permission-checked

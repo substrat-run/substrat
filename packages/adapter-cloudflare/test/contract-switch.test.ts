@@ -3,7 +3,7 @@
 // PITR rewind hold. Parts 1 and 3 are contract-hosts.test.ts and contract-data.test.ts; CI runs
 // each on its own shard (tools/ci-scope.mjs PARTS).
 import { env, runInDurableObject } from 'cloudflare:test';
-import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { warmControlPlane, warmSwitchHolds } from './do-warmup.js';
 import { seedProjectedRole, seedProjectedTenantTuple, tombstoneProjectedRole } from './seed-projection.js';
 import {
@@ -1687,6 +1687,8 @@ describe('scope-local permissions — automatic fan-out on write (Phase 2)', () 
         state.storage.sql.exec(`INSERT OR REPLACE INTO _substrat_meta (key, value) VALUES ('provisioned_for', ?)`, value);
       });
     await setReceipt(tenantId.parse(ulid()));
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const lines = () => logged.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('substrat.projection-failed')).map((line) => JSON.parse(line) as unknown);
     try {
       const frank = principalId.parse(ulid());
       const e = await host.admin
@@ -1694,10 +1696,20 @@ describe('scope-local permissions — automatic fan-out on write (Phase 2)', () 
         .then(() => undefined, (x: unknown) => x);
       expect(String((e as Error)?.message)).toContain(bad);
       expect(String((e as Error)?.message)).toContain('not converged');
+      // And the log says so: the caller alone saw it, after the write had committed. The whole line
+      // is pinned: ids and codes, never the refusal's text.
+      const line = { event: 'substrat.projection-failed', tenantId: t, code: 'conflict', failed: [{ scopeId: bad, code: 'conflict' }] };
+      expect(lines()).toEqual([line]);
+      // The one-scope projection an unarchive asks for says so too.
+      await host.admin.archiveScope(staff, t, bad);
+      logged.mockClear();
+      await expect(host.admin.unarchiveScope(staff, t, bad)).rejects.toThrow();
+      expect(lines()).toEqual([line]);
       // The healthy siblings converged all the same.
       expect(await probe(frank, s1, ADMIN)).toBe(true);
       expect(await probe(frank, s2, ADMIN)).toBe(true);
     } finally {
+      logged.mockRestore();
       await setReceipt(t); // leave the shared fixture as it was found
     }
   });

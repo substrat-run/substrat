@@ -39,11 +39,12 @@ describe('a release in transit', () => {
 		form.set('manifest', '{"name":"→ åäö"}');
 		form.set('script', script);
 		form.set('bundle', new Blob([bundle], { type: 'application/gzip' }), 'bundle');
-		await writeRelease(form, { tables: ['a'] }, dir);
+		await writeRelease(form, { tables: ['a'] }, dir, 47.5);
 
-		const { form: read, dataLoss } = await collectRelease(overRpc, dir);
+		const { form: read, dataLoss, startupHeapMB } = await collectRelease(overRpc, dir);
 
 		expect(dataLoss).toEqual({ tables: ['a'] });
+		expect(startupHeapMB).toBe(47.5);
 		expect(read.get('manifest')).toBe('{"name":"→ åäö"}');
 		expect(read.get('script') === script).toBe(true);
 		const file = read.get('bundle') as File;

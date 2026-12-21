@@ -137,6 +137,9 @@ describe('what a turn is told about the place (D-94)', () => {
 		const told = placeContext(place);
 		expect(told).toContain('`["acme/shop"]`');
 		expect(told).toContain("peerClient('acme/shop')");
+		// D-90: a write in the app is queued from module code, and the direct call is for reads.
+		expect(told).toContain("ctx.requestPlatform({ kind: PEER_INVOKE_KIND, payload: { vertical: 'acme/shop'");
+		expect(told).toContain('peerInvokeAnswerOf');
 		expect(told).toContain('"operation": "shop/on-order"');
 		const large = { type: 'object', description: 'x'.repeat(PLACE_OFFERS_CHARS_MAX) };
 		const bounded = placeContext({ ...place, offers: { '@acme/shop.hooks@1': { operations: { onOrder: { operation: 'shop/on-order', input: large, output: large } } } } });

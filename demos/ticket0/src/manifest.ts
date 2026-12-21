@@ -43,6 +43,7 @@ export const T0_PERM = {
   kbRefresh: permissionKey.parse('kb:refresh'),
   deskConfigure: permissionKey.parse('desk:configure'),
   usageRead: permissionKey.parse('usage:read'),
+  usageReport: permissionKey.parse('usage:report'),
   notificationReadOwn: permissionKey.parse('notification:read-own'),
   signupSubmit: permissionKey.parse('signup:submit'),
   signupRead: permissionKey.parse('signup:read'),
@@ -185,6 +186,7 @@ export const ticket0Manifest = moduleManifest.parse({
       'kb:refresh': 'Re-read a source and record what it found — held by desk-admins, who press Re-read, and by the desk’s ingest service, which holds this and nothing else; a request carrying a hook token is narrowed to the source that token names, a signed-in admin is not',
       'desk:configure': 'Change the desk’s settings and rotate its verification secret',
       'usage:read': 'See token usage, prices and what the desk has spent',
+      'usage:report': 'Report to the platform what an assistant answer cost to run — the desk’s assistants only, no human role',
       'notification:read-own': 'See and dismiss your own notifications',
       'signup:submit': 'Take a signup from a public form, and spend a confirm or unsubscribe token — held by the desk’s signup service alone; which row is decided by the token, not by this key',
       'signup:read': 'See the waiting list and the newsletter list — real addresses, so it sits with the money rather than with the inbox',
@@ -418,6 +420,7 @@ export const ticket0Manifest = moduleManifest.parse({
   // hostname, client minted by dynamic registration, delivered as `substrat:auth`.
   // ticket0 runs no credential store at all, so this is how a hosted desk gets a
   // login; the OIDC_* envSpec above is the hand-configured fallback for an
-  // externally-hosted issuer. Mirrored in `package.json` `substrat.requires`.
+  // externally-hosted issuer. Mirrored in `package.json` `substrat.uses` as
+  // `@substrat/oidc-issuer@1`, which `substrat push` folds into `requires` (D-89).
   requires: ['oidc-issuer'],
 });

@@ -55,6 +55,10 @@ export const clockOf = (iso: string): string => new Date(iso).toISOString().slic
 const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const dayClock = (iso: string) => `${DAY[new Date(iso).getUTCDay()]} ${clockOf(iso)}`;
 
+/** How an instant inside `window` is written: with its day once the window spans two. */
+export const timeIn = (window: { from: string; to: string }): ((iso: string) => string) =>
+  window.from.slice(0, 10) === window.to.slice(0, 10) ? clockOf : dayClock;
+
 export const bucketLabel = (minutes: number): string => (minutes >= 60 && minutes % 60 === 0 ? `${minutes / 60} h bars` : `${minutes} min bars`);
 
 /**

@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/vertical-egress",
-  "version": "0.2.128",
+  "version": "0.3.0",
   "private": true,
   "description": "The dispatch-namespace outbound worker — platform-bound vertical egress loops back through the router (#442, K-27)",
   "type": "module",
@@ -18,8 +18,10 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
+    "@substrat-run/adapter-sqlite": "workspace:^",
     "@substrat-run/cli": "workspace:^",
     "@substrat-run/control-plane-api": "workspace:^",
+    "@substrat-run/kernel": "workspace:^",
     "esbuild": "^0.28.2",
     "miniflare": "^4.20260310.0",
     "typescript": "catalog:",

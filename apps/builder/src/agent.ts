@@ -700,7 +700,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const asked = Date.now();
 				const collected = await this.#memoryTurns.take();
 				startedWork += Date.now() - asked;
-				const { form, dataLoss } = await collectRelease(async (path) => {
+				const { form, dataLoss, startupHeapMB } = await collectRelease(async (path) => {
 					const file = await sb.readFile(path);
 					return typeof file === 'string' ? file : file.content;
 				}).finally(collected);
@@ -713,7 +713,7 @@ export class BuilderAgent extends DurableObject<Env> {
 				const manifest = JSON.parse(form.get('manifest') as string);
 				manifest.build = { id: buildId, projectId: entry.id, revision, toolchain };
 				form.set('manifest', JSON.stringify(manifest));
-				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, usage: { buildId, ms: Date.now() - startedWork } }));
+				form.set('buildResult', JSON.stringify({ projectId: entry.id, revision, dataLoss, startupHeapMB, usage: { buildId, ms: Date.now() - startedWork } }));
 				await this.ctx.storage.put(`build:${buildId}`, { projectId: entry.id, revision, state: 'built', completedAt: new Date().toISOString() });
 				if (accepted) {
 					// What an accepted build hands the control plane besides the release: where it is
@@ -1193,6 +1193,10 @@ export class BuilderAgent extends DurableObject<Env> {
 						message: label,
 						gates: standaloneGates(entry.directory),
 						onGateResult: (result) => emit({ type: 'check', result }),
+						// #3466: where this builder may build a supervised release, a new app's scopes start in facets.
+						...(this.env.SCOPE_FACETS === 'on'
+							? { entry: { supervisedScopes: true, slug: entry.slug.slice(entry.slug.lastIndexOf('/') + 1) } }
+							: {}),
 					});
 					revoked.signal.throwIfAborted();
 					// A failed model emit leaves the PREVIOUS model.json in the tree, so the
@@ -1391,7 +1395,9 @@ export class BuilderAgent extends DurableObject<Env> {
 				try {
 					const builtForScope = req.headers.get(BUILT_FOR_SCOPE_HEADER) ?? undefined;
 					const pushedBy = req.headers.get(PUSHED_BY_HEADER) ?? undefined;
-					await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					const fresh = await this.#accepted.accept({ buildId, tenant: this.#tenant, ...(builtForScope ? { builtForScope } : {}), ...(pushedBy ? { pushedBy } : {}), ...build }, streamed);
+					// D-66: an id is accepted once, and a repeat is answered with the build it became.
+					if (!fresh) return json(202, { buildId });
 				} catch (error) {
 					if (error instanceof StreamedSourceRefused) return refuse(400, sourceBuildFailure(error));
 					if (error instanceof SourceNotKept) return refuse(413, sourceBuildFailure(error));

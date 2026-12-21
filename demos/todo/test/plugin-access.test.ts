@@ -52,9 +52,9 @@ describe('plugin access', () => {
     });
   });
 
-  // D-89: Todo's name-only `notes` entry keeps a Notes pushed pinned to its tenant read as `notes`, the name its
-  // bound markers and an operator's switch-off are recorded under, so neither is lost to the spelling.
-  it('admits a pinned Notes install by its binding, and keeps it out while switched off under `notes`', async () => {
+  // D-89: Todo names no Notes in its `peers`. A Notes pushed pinned to its tenant is bound under its registered
+  // name, and an operator's switch-off is recorded under the name its binding carries (#4631).
+  it('admits a pinned Notes install by its binding, and keeps it out while switched off under its name', async () => {
     const slug = (await host.admin.getTenant(world.staff, world.tenant))!.slug;
     const pinned = await bindNotes(host, world, scopeId.parse(ulid()), `${slug}/notes`);
     const asPinned = async () =>
@@ -63,11 +63,11 @@ describe('plugin access', () => {
         .then(() => 'admitted', (e: { code?: string }) => e.code);
     expect(await asPinned()).toBe('admitted');
     const node = { tenantId: world.tenant, scopeId: world.scope };
-    await host.admin.revokeFromPeer(world.staff, { vertical: 'notes', node, reason: 'incident' });
+    await host.admin.revokeFromPeer(world.staff, { vertical: `${slug}/notes`, node, reason: 'incident' });
     try {
       expect(await asPinned()).toBe('forbidden');
     } finally {
-      await host.admin.restoreToPeer(world.staff, { vertical: 'notes', node, reason: 'resolved' });
+      await host.admin.restoreToPeer(world.staff, { vertical: `${slug}/notes`, node, reason: 'resolved' });
     }
     expect(await asPinned()).toBe('admitted');
   });

@@ -8,6 +8,8 @@ import {
   availableActions,
   canReprovision,
   effectiveStatus,
+  migrationSummary,
+  type MigrationReading,
   reprovisionedDetail,
   scopeHandle,
   statusLabel,
@@ -100,6 +102,10 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
     /** Declared-but-never-minted per-tenant stores (#825) — empty on a healthy scope. */
     missingStores: { binding: string; kind: 'relational' | 'blob' }[];
   } | null>(null);
+  // How far the scope has migrated, asked of its app when the page opens. Kept with the scope record it
+  // was asked about: a reload that rebinds the scope asks again, and the old deployment's answer is not
+  // drawn while the new one is on its way.
+  const [asked, setAsked] = useState<{ scope: Scope; reading: MigrationReading } | null>(null);
   // The script this scope's DO actually lives in. `servingRef` when it has adopted the
   // stable serving script (#286); otherwise the BOUND version's own script — the same
   // ladder introspection walks, because a scope's storage is in the deployment it was
@@ -141,6 +147,24 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
       cancelled = true;
     };
   }, [api, scope, eff]);
+
+  // A reaped scope has no storage to ask, and one with no app has nothing to ask.
+  const asksMigrations = scope.vertical !== null && scope.status !== 'reaped';
+  useEffect(() => {
+    if (!asksMigrations) return;
+    let cancelled = false;
+    const answered = (reading: MigrationReading) => {
+      if (!cancelled) setAsked({ scope, reading });
+    };
+    api.scopeMigrationStatus(scope.tenantId, scope.id).then(answered, () => answered('unanswered'));
+    return () => {
+      cancelled = true;
+    };
+  }, [api, scope, asksMigrations]);
+  const migrations = migrationSummary(
+    scope.schemaVersion,
+    !asksMigrations ? null : asked?.scope === scope ? asked.reading : 'loading',
+  );
 
   // The Cloudflare coordinates: the serving script (looked up only when the scope has not
   // adopted one) and the tenant's stores. Both are best-effort — this card is navigation
@@ -304,7 +328,8 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
                   ? 'Global — unconstrained'
                   : `${scope.jurisdiction.toUpperCase()} — fixed at provisioning`,
             },
-            { label: 'Schema', value: scope.schemaVersion, mono: true },
+            ...(migrations.row ? [{ ...migrations.row, mono: true }] : []),
+            // Recorded only by a host that runs the app's modules.
             ...(scope.migrationFailure
               ? [
                   {
@@ -326,6 +351,26 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
               : []),
           ]}
         />
+        {migrations.missing.length > 0 && (
+          <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
+            Not recorded as applied:{' '}
+            {migrations.missing.slice(0, 10).map((m, i) => (
+              <span key={`${m.moduleId}@${m.version}`}>
+                {i > 0 ? ', ' : ''}
+                <code>
+                  {m.moduleId}@{m.version}
+                </code>
+              </span>
+            ))}
+            {migrations.missing.length > 10 ? ` and ${migrations.missing.length - 10} more` : ''}. A scope migrates on
+            its next use, so this alone is not a failure.
+          </p>
+        )}
+        {migrations.unknown && (
+          <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)', lineHeight: '18px' }}>
+            Migrations unknown: {migrations.unknown}.
+          </p>
+        )}
         {health?.roleProjectionEmpty && (
           <div style={{ margin: '12px 0 0', display: 'flex', alignItems: 'baseline', gap: 8 }}>
             <Badge status="danger">Empty role projection</Badge>
@@ -364,7 +409,7 @@ export function ScopeDetail({ api, scope, scopes, retention, runs, tenants, host
         )}
         {scope.migrationFailure && (
           <p style={{ margin: '12px 0 0', fontSize: 12.5, color: 'var(--text-tertiary)' }}>
-            This scope failed closed and is serving nothing — the schema count above is
+            This scope failed closed and is serving nothing — the count above is
             what landed before <code>{scope.migrationFailure.version}</code> rolled back.
             Recovery is per-scope PITR plus a patched forward migration (kernel-design §5.3).
             Last attempt {scope.migrationFailure.lastAttemptAt.slice(0, 19).replace('T', ' ')}:{' '}

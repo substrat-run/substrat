@@ -301,6 +301,8 @@ const FILTER: LakeKeep = [
 
 export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep } = {
   accessLog: FILTER,
+  // How long the question was and how many turns; its words are in no row to begin with.
+  assistantAsk: ['askId', 'chars', 'turns'],
   auditLog: FILTER,
   auditedOperations: FILTER,
   bindingImpact: FILTER,

@@ -150,6 +150,7 @@ import {
   applyScopeMembershipIn,
   scopeMembershipStateIn,
   withoutTenantRoles,
+  scopeMembershipTakenIn,
   byCheckedNode,
   EXECUTOR_OWED_LIMIT,
   type ExecutorOwed,
@@ -4265,6 +4266,31 @@ function scopeClass(
             take: false,
           });
         }
+        return null;
+      })));
+    }
+
+    /**
+     * K-82: `writeTuple` of one person's scope role, made only when their latest membership record
+     * here is not a take (`scopeMembershipTakenIn`), judged in the same unit as the write. Answers
+     * that record's id, having written nothing, when it is (`HostAdmin.seatScopeRoleUnlessRemoved`).
+     */
+    async writeRoleTupleUnlessRemoved(
+      subject: string, relation: string, object: string, writer: TupleRoleWriter,
+    ): Promise<DoReply<string | null>> {
+      return replyOf(() => this.queue.enqueue(() => this.inRoleUnit(() => {
+        const role = scopeRoleTupleOf(subject, relation, object);
+        if (!role) throw substratError('validation_failed', 'writeRoleTupleUnlessRemoved writes one person\'s role at this scope');
+        const taken = scopeMembershipTakenIn(this.switchSql(), principalId.parse(role.principal));
+        if (taken) return taken;
+        writeExplicitTupleIn(this.switchSql(), subject, relation, object, { kind: 'replace', expiresAt: null });
+        this.recordMembershipHere(writer.tenantId ?? null, role.scopeId, {
+          ...writer,
+          principal: role.principal,
+          granted: [role.roleKey],
+          revoked: [],
+          take: false,
+        });
         return null;
       })));
     }

@@ -15413,6 +15413,25 @@
                     },
                     "available": {
                       "type": "boolean"
+                    },
+                    "liveAtStart": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        },
+                        "versionId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "versionId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "runsProdHead": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -15830,6 +15849,25 @@
                       "type": "number"
                     },
                     "available": {
+                      "type": "boolean"
+                    },
+                    "liveAtStart": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "string"
+                        },
+                        "versionId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "versionId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "runsProdHead": {
                       "type": "boolean"
                     }
                   },
@@ -17446,6 +17484,10 @@
                                       "maxLength": 41,
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
                                     }
+                                  },
+                                  "reachesTypedHost": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -18053,6 +18095,10 @@
                                       "maxLength": 41,
                                       "pattern": "^[a-z0-9-]+:[a-z0-9-]+$"
                                     }
+                                  },
+                                  "reachesTypedHost": {
+                                    "type": "boolean",
+                                    "const": true
                                   }
                                 },
                                 "required": [
@@ -19905,13 +19951,57 @@
                           "type": "null"
                         }
                       ]
+                    },
+                    "pushBuildsOn": {
+                      "type": "boolean"
+                    },
+                    "canSetPushBuilds": {
+                      "type": "boolean"
+                    },
+                    "pushBuildsFrom": {
+                      "type": "object",
+                      "properties": {
+                        "branch": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "reason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "no-project",
+                                "elsewhere",
+                                "unread"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "branch",
+                        "reason"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
                     "linked",
                     "slug",
                     "previews",
-                    "pushBuilds"
+                    "pushBuilds",
+                    "pushBuildsOn",
+                    "canSetPushBuilds",
+                    "pushBuildsFrom"
                   ],
                   "additionalProperties": false
                 }

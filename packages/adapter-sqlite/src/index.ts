@@ -712,6 +712,7 @@ import {
   seatScopeTuple,
   applyScopeMembershipIn,
   scopeMembershipStateIn,
+  scopeMembershipTakenIn,
   applyScopeRoleChange,
   recordScopeMembership,
   type ScopeMembershipChange,
@@ -995,6 +996,7 @@ import {
   type SecretBox,
   type GuardPredicate,
   type HostAdmin,
+  type ScopeSeatResult,
   type ReconcileOutcome,
   type ModuleRegistration,
   type OperationContext,
@@ -12358,6 +12360,33 @@ export class SqliteScopeHost implements ScopeHost {
         }, () => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, assignment),
         { actor, action: 'assignRole', request: { ...assignment } });
       },
+      seatScopeRoleUnlessRemoved: async (actor: PlatformActorId, assignment: RoleAssignment): Promise<ScopeSeatResult> => {
+        const { tenantId, scopeId } = assignment.node;
+        if (!scopeId) throw substratError('validation_failed', 'seatScopeRoleUnlessRemoved seats at a scope node, never the tenant node');
+        // #2430 and #2993 part 3: the refusals `assignRole` makes, before the scope's file opens.
+        this.refuseReservedRole(tenantId, assignment.roleKey, 'platform');
+        this.refuseRoleOutsideType(scopeId, assignment.roleKey);
+        const removedAt = await auditedScopePermissionWrite({
+          action: 'assignRole', request: { ...assignment },
+          record: (after) => this.recordAdmin(actor, 'assignRole', { tenantId, scopeId }, null, after),
+          write: () => onNode(assignment.node, () => {
+            const rt = this.runtime(tenantId, scopeId);
+            return this.inRoleUnit(rt, () => {
+              // K-82: the scope's latest word on this person, read in the unit that would seat them.
+              const taken = scopeMembershipTakenIn(switchSqlOf(rt.db), assignment.principalId);
+              if (taken) return taken;
+              writeScopeTuple(assignment.node, `principal:${assignment.principalId}`, `role:${assignment.roleKey}`, `scope:${scopeId}`);
+              this.recordMembershipIn(rt, {
+                ...this.roleWriter('seatScopeRoleUnlessRemoved', actor), principal: assignment.principalId, granted: [assignment.roleKey], revoked: [], take: false,
+              });
+              return null;
+            });
+          }),
+          outcome: (taken) => ({ phase: taken ? 'refused' : 'applied', details: taken ? { removedAt: taken } : { changed: true } }),
+          logError: (message, fields) => console.error(message, fields),
+        });
+        return removedAt ? { seated: false, removedAt } : { seated: true };
+      },
       unassignRole: async (actor: PlatformActorId, assignment: RoleAssignment) => {
         // Tombstone (K-21), never DELETE — the checker skips revoked_at rows, so the
         // assignment stops resolving while staying visible to audit. Guarded on
@@ -16490,6 +16519,7 @@ export class SqliteScopeHost implements ScopeHost {
             externalAccountRef: input.externalAccountRef ?? null,
             createdBy: input.createdBy ?? actor,
             ...(input.ownerScopeId ? { ownerScopeId: input.ownerScopeId } : {}),
+            ...(input.typedHost ? { typedHost: input.typedHost } : {}),
           },
         );
         });
@@ -16588,7 +16618,7 @@ export class SqliteScopeHost implements ScopeHost {
         id: ConnectionId,
         secret: ConnectionSecret,
         expiresAt?: string | null,
-        opts?: { rotatedBy?: string },
+        opts?: { rotatedBy?: string; typedHost?: { from: string | null; to: string | null } },
       ) => {
         const row = this.connectionRow(id);
         const sealed = await this.secretBox.seal(JSON.stringify(connectionSecret.parse(secret)));
@@ -16617,13 +16647,14 @@ export class SqliteScopeHost implements ScopeHost {
           actor,
           'updateConnectionSecret',
           { tenantId: row.tenant_id as TenantId, vertical: row.vertical },
-          null,
+          opts?.typedHost ? { typedHost: opts.typedHost.from } : null,
           {
             id,
             provider: row.provider,
             rotatedAt: now,
             expiresAt: expiresAt === undefined ? row.expires_at : expiresAt,
             ...(opts?.rotatedBy ? { rotatedBy: opts.rotatedBy } : {}),
+            ...(opts?.typedHost ? { typedHost: opts.typedHost.to } : {}),
           },
         );
         });

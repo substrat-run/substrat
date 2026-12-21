@@ -620,6 +620,7 @@ reaches it nor stops the relay. In every case the worker still starts, without m
 as the platform holds it and with the exceptions [`dev`](#dev) makes: a call to a host it does not
 name gets the platform's 403 and prints one line per host, and each hop of a redirect is judged before
 it is sent. A call from inside a Durable Object is held too, which the platform does not do today.
+A read made with `publicReadLine` is answered by the same rule, without the platform's budget or cap.
 `--any-outbound` turns it off for the run, for the peers as well.
 
 **Peer calls.** `--peer <dir>` serves another app's entry beside yours, on a scope of its own kept
@@ -1200,6 +1201,10 @@ deliver the change, right after a grant or revoke made here, and again on its sc
 install that was not reached or a change made another way. `substrat scope status <scopeId>` lists
 the scope's projected keys next to the workspace's and names any that differ, and
 `substrat scope provision <scopeId>` applies them by hand. A preview takes them at its next push.
+
+Its `schema` lines say how many of the running version's migrations the scope has recorded, and
+name those it has not. The app is asked for this when the command runs. A scope migrates on its
+next use, so a missing migration is not by itself a failure. `unknown` comes with the reason.
 
 ### `publish` / `unpublish`
 

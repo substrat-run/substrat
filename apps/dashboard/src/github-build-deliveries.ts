@@ -9,11 +9,9 @@
  * plane with the dashboard's tenant credential), and keeps the boundary's ledger in its own
  * storage, one ledger per repository, keyed by project and commit.
  *
- * What is not: a credential that may start the build. D-66 decides a build-only credential per
- * tenant and leaves its form open, and the dashboard's tenant credential is kept off the deploy and
- * build routes, so `acceptUnavailable` stands in for it. With the switch on, a delivery that passes
- * every rule fails at the accept, releases its claim, and is answered with a 5xx GitHub can
- * redeliver once the credential is there. The switch stays off until then.
+ * A delivery that passes every rule is accepted with the build-only credential D-66 decides
+ * (`push-build-accept.ts`), since the dashboard's tenant credential is kept off the deploy and build
+ * routes. An accept that fails releases its claim and is answered with a 5xx GitHub can redeliver.
  *
  * Kept free of Cloudflare imports, like `github-webhook.ts`, so it compiles and tests under node.
  */
@@ -67,11 +65,6 @@ export async function deliveryTarget(
   const slug = await tenantSlug();
   if (!slug) throw new Error(`team ${link.tenantId} has no slug in the directory yet`);
   return { ...base, optIn: { slug: link.slug, branch: link.pushBuilds.branch }, project: await readProject(`${slug}/${link.slug}`) };
-}
-
-/** The build-only credential D-66 decides is not built: nothing here may start a build yet. */
-export async function acceptUnavailable(): Promise<{ buildId: string }> {
-  throw new Error('the dashboard holds no credential that may start a build yet (D-66: the build-only credential per team is not built)');
 }
 
 /**

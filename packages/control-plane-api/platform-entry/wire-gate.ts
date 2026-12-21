@@ -24,15 +24,13 @@
  * Every judged request writes one `{ substrat: 'wire' }` line (contracts'
  * `WireVerificationLine`), beside the invocation line and sharing its request id.
  *
- * **Both envelope versions (K-66).** The verifier accepts `substrat-wire/1` and `substrat-wire/2`.
- * When a version 2 call verifies in full, the caller app, caller scope and actor it signs are
- * recorded on the very request handed to the vertical (contracts' `recordWireVerifiedCaller`), in
- * `dual` beside a valid legacy credential as well as alone, and the host reads them from there
- * (`wireVerifiedCallerOf`). A version 1 envelope, the legacy credential alone, a refused envelope and
- * `legacy-only` record nothing, so a check that needs the caller or the actor refuses those calls.
- * With `SUBSTRAT_WIRE_ENVELOPE_MIN` set to `2`, a validly signed version 1 envelope is refused as
- * `version`: in `dual` a valid legacy credential beside it still serves the request, as every refusal
- * there does, and in `signed-only` it is answered with the one refusal.
+ * **Who the call is from (K-66).** When a call verifies in full, the caller app, caller scope and
+ * actor it signs are recorded on the very request handed to the vertical (contracts'
+ * `recordWireVerifiedCaller`), in `dual` beside a valid legacy credential as well as alone, and the
+ * host reads them from there (`wireVerifiedCallerOf`). The legacy credential alone, a refused envelope and `legacy-only` record
+ * nothing, so a check that needs the caller or the actor refuses those calls. In `dual` a valid legacy
+ * credential beside a refused envelope still serves the request, as every refusal there does, and in
+ * `signed-only` it is answered with the one refusal.
  *
  * **A streamed call (RFC §3.6, Q5).** On a route contracts' `WIRE_STREAM_CALLS` names, the body is the
  * file, sent as it is read, and the envelope carries a stream marker instead of its digest. The gate
@@ -48,13 +46,13 @@ import {
   verifyWireEnvelope,
   WIRE_AUDIENCE_VAR,
   WIRE_ENVELOPE_HEADER,
-  WIRE_ENVELOPE_MIN_VAR,
+  WIRE_ENVELOPE_VERSION,
   WIRE_SIGNATURE_HEADER,
+  WIRE_FAULT_ERROR_NAMES,
   WIRE_PLATFORM_KEYS_VAR,
   WIRE_ROUTER_KEYS_VAR,
   WIRE_STATE_VAR,
   wireEndpoint,
-  wireEnvelopeMinOf,
   wireReplayOf,
   wireRequestBinding,
   wireStateOf,
@@ -65,6 +63,7 @@ import {
   type WireClaims,
   type WireExpectation,
   type WireFault,
+  type WireFaultThrown,
   type WireLegacyCredential,
   type WireNonceCache,
   type WireOutcome,
@@ -150,9 +149,27 @@ const ROUTER_CREDENTIAL = 'x-substrat-router';
 
 /** The deployment's own fault, by kind. Thrown inside the gate, never past it. */
 class GateFault extends Error {
-  constructor(readonly fault: WireFault) {
+  constructor(
+    readonly fault: WireFault,
+    /** What the fault was made of. Not `cause`: `Error` has one of its own. */
+    readonly thrown?: WireFaultThrown,
+  ) {
     super(fault);
   }
+}
+
+/**
+ * What was thrown, as its line says it: the name, off the closed list, and Cloudflare's three flags as
+ * plain booleans. Never its message or stack, and never a name nobody listed.
+ */
+function thrownOf(error: unknown, cause?: 'timeout'): WireFaultThrown {
+  const e = (error ?? {}) as Record<string, unknown>;
+  return {
+    cause: cause ?? WIRE_FAULT_ERROR_NAMES.find((name) => name === e['name']) ?? 'other',
+    remote: e['remote'] === true,
+    retryable: e['retryable'] === true,
+    overloaded: e['overloaded'] === true,
+  };
 }
 
 /**
@@ -168,8 +185,8 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
       let cache: WireNonceCache | undefined;
       try {
         cache = reach();
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw new GateFault('nonce-store', thrownOf(error));
       }
       // `== null`: an untyped `null` says the same as `undefined`, as it did when the seam was read up front.
       if (cache == null) throw new GateFault('no-nonce-store');
@@ -178,11 +195,11 @@ function claimedThrough(reach: () => WireNonceCache | undefined, timeoutMs: numb
         return await Promise.race([
           cache.claim(nonce, until),
           new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error('the nonce store did not answer in time')), timeoutMs);
+            timer = setTimeout(() => reject(new GateFault('nonce-store', thrownOf(null, 'timeout'))), timeoutMs);
           }),
         ]);
-      } catch {
-        throw new GateFault('nonce-store');
+      } catch (error) {
+        throw error instanceof GateFault ? error : new GateFault('nonce-store', thrownOf(error));
       } finally {
         clearTimeout(timer);
       }
@@ -285,7 +302,7 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         tenantId: null,
         scopeId: null,
         versionId: typeof v === 'string' && v.length > 0 ? v : null,
-        envelope: claims?.v ?? null,
+        envelope: claims ? WIRE_ENVELOPE_VERSION : null,
         ...extra,
       };
       try {
@@ -294,8 +311,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         /* a counter is never a failed request */
       }
     };
-    const faulted = (fault: WireFault, legacy: WireLegacyCredential) => {
-      line('fault', legacy, { fault });
+    const faulted = (fault: WireFault, legacy: WireLegacyCredential, thrown?: WireFaultThrown) => {
+      line('fault', legacy, { fault, ...thrown });
       return problem(WIRE_FAULT_BODY, 503);
     };
 
@@ -353,8 +370,6 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
     // only once the verifier has held the signed bytes to the decoded ones.
     const store =
       pinned !== undefined && reach ? claimedThrough(() => reach(env, pinned, claimed?.tenantId ?? null), timeoutMs) : undefined;
-    // Version 1 refused only when the deployment's setting says so (K-66); absent, both are admitted.
-    const minVersion = wireEnvelopeMinOf(e[WIRE_ENVELOPE_MIN_VAR]);
     const expected: WireExpectation = call
       ? {
           iss: issuer,
@@ -367,9 +382,8 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
             : { body: readBody }),
           replay: store ?? 'none',
           scopeId: store ? pinned : undefined,
-          minVersion,
         }
-      : { iss: 'router', kind: 'route', aud, method, target, minVersion };
+      : { iss: 'router', kind: 'route', aud, method, target };
 
     let reason: WireRefusalReason | null = null;
     /** The seam answered, at the claim, that this version has no store. */
@@ -398,12 +412,14 @@ export function withWireGate<Env>(worker: GatedWorker<Env>, options: WireGateOpt
         // the claim, so the envelope passed every other check. `dual` would have served this valid
         // legacy credential with no envelope beside it, so it does here: the fault is counted, which
         // keeps the version from `signed-only`, and the unproven claims reach the vertical nowhere.
-        line('fault', 'valid', { fault: 'nonce-store', ...servedAs(legacy.identity ?? claimed ?? null) });
+        line('fault', 'valid', { fault: 'nonce-store', ...error.thrown, ...servedAs(legacy.identity ?? claimed ?? null) });
         return serve(downstream, env, ctx);
       } else {
         // The same failure with no valid legacy credential, or in `signed-only`, and any other throw
         // of the verifier in every state: the platform's failure, answered.
-        return faulted(error instanceof GateFault ? error.fault : 'verifier', legacy.credential);
+        return error instanceof GateFault
+          ? faulted(error.fault, legacy.credential, error.thrown)
+          : faulted('verifier', legacy.credential, thrownOf(error));
       }
     }
     // An envelope that passed everything else, on a call that keeps nonces with no store to keep

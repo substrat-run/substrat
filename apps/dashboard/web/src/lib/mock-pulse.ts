@@ -10,10 +10,13 @@ import type { ObservabilityLogEvent, ReleaseMarker } from './api';
 
 const back = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 
+/** The version that was already running when the dev preview's day opens. */
+export const MOCK_PULSE_LIVE_AT_START = { version: '0.0.9', versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR00' };
+
 /**
  * One app's release history inside the day: three releases that went live and two pushes,
- * one of them not live yet. Two land close together on purpose — the strip alternates
- * rows so their pills do not overlap, and the newest sits past 85% to show the left hang.
+ * one of them not live yet. Two land close together on purpose, so the band has something
+ * to keep readable.
  */
 export const MOCK_PULSE_MARKERS: ReleaseMarker[] = [
   { at: back(21 * 60 + 40), kind: 'went-live', version: '0.0.10', versionId: '01J2Q8Z3V9K4W7X2M5N6P7VR01' },

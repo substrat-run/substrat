@@ -9,6 +9,8 @@ import {
   scopeId,
   tenantId,
   type PrincipalId,
+  type ScopeId,
+  type TenantId,
 } from '@substrat-run/contracts';
 import {
   MEMBERSHIP_EXECUTOR_ID,
@@ -115,6 +117,35 @@ export function scopeMembershipContractSuite(
       expect(new Set(ids).size).toBe(ids.length);
     });
 
+    it("seats a scope role only while the person's latest record is not a take, judged in the seat's own unit", async () => {
+      const { host, t, s } = w;
+      const [fay, gus] = [principalId.parse(ulid()), principalId.parse(ulid())];
+      const node = { tenantId: t, scopeId: s };
+      const seat = (who: PrincipalId, at: { tenantId: TenantId; scopeId: ScopeId | null } = node) =>
+        host.admin.seatScopeRoleUnlessRemoved!(staff, { principalId: who, roleKey: 'tech', node: at });
+      const holds = async (who: PrincipalId) => (await host.listScopeRoleHolders(t, s, who)).map((h) => h.roleKey);
+
+      // No record yet: seated, and the seat is itself recorded.
+      expect(await seat(fay)).toEqual({ seated: true });
+      expect(await holds(fay)).toEqual(['tech']);
+      expect((await recorded(fay)).writes).toEqual([{ principal: fay, door: 'seatScopeRoleUnlessRemoved', granted: ['tech'], revoked: [], take: false }]);
+
+      // Removed at the scope (a take that took nothing counts): refused at that record, nothing written.
+      await host.admin.unassignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      const { ids } = await recorded(gus);
+      expect(await seat(gus)).toEqual({ seated: false, removedAt: ids.at(-1) });
+      expect(await holds(gus)).toEqual([]);
+      expect((await recorded(gus)).ids).toEqual(ids);
+
+      // Given a role at the scope since: the latest record grants, so the seat is made.
+      await host.admin.assignRole(staff, { principalId: gus, roleKey: 'admin', node });
+      expect(await seat(gus)).toEqual({ seated: true });
+      expect((await holds(gus)).sort()).toEqual(['admin', 'tech']);
+
+      // Never the tenant node.
+      await expect(() => seat(gus, { tenantId: t, scopeId: null })).rejects.toThrow('seats at a scope node');
+    });
+
     it("keeps an attributed view's person and cause on every bounded door's admin row (K-82 Q2)", async () => {
       const { host, t, s, alice } = w;
       const erin = principalId.parse(ulid());
@@ -139,6 +170,37 @@ export function scopeMembershipContractSuite(
         expect(JSON.parse(col(r, 'on_behalf_of') as string)).toEqual(onBehalfOf);
         expect(col(r, 'caused_by')).toBe(causedBy);
       }
+    });
+  });
+
+  describe(`a person's latest record outlives the outbox prune (K-82): ${adapterName}`, () => {
+    const { w, recorded } = world(true);
+    beforeAll(async () => {
+      w.host.registerModule(membershipFixtureMod);
+      await w.host.admin.grantEntitlement(staff, w.t, 'invitefix');
+    });
+
+    it('still refuses the conditional seat once the removal was drained, two newer rows exist and the prune ran', async () => {
+      const { host, t, s, alice } = w;
+      const [gus, hal] = [principalId.parse(ulid()), principalId.parse(ulid())];
+      const node = { tenantId: t, scopeId: s };
+      const seat = () => host.admin.seatScopeRoleUnlessRemoved!(staff, { principalId: gus, roleKey: 'tech', node });
+      await host.admin.assignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      await host.admin.unassignRole(staff, { principalId: gus, roleKey: 'tech', node });
+      const [given, taken] = (await recorded(gus)).ids;
+      // Newer than the take: another kind of event about him, and somebody else's role record.
+      await (await host.getScope(alice, t, s)).invoke('invitefix/remove', { principal: gus, orgId: orgId.parse(ulid()), roleKey: 'tech' });
+      await host.admin.assignRole(staff, { principalId: hal, roleKey: 'tech', node });
+
+      expect(await host.admin.markEventsDrained(staff, t, s, [given!, taken!])).toBe(2);
+      const stamp = (await host.admin.auditLog(staff, { tenantId: t })).find((r) => r.action === 'drainEvents' && r.scopeId === s)!;
+      const drainedBefore = new Date(Date.parse((stamp.after as { drainedAt: string }).drainedAt) + 1).toISOString();
+      while (Date.now() <= Date.parse(drainedBefore)) await new Promise((r) => setTimeout(r, 1)); // a future horizon is refused
+      // The grant the take superseded goes, so the prune did run over both; the take stays.
+      expect(await host.admin.pruneDrainedEvents!(staff, t, s, { drainedBefore, limit: 100 })).toBe(1);
+      expect((await recorded(gus)).ids).toEqual([taken]);
+      expect(await seat()).toEqual({ seated: false, removedAt: taken });
+      expect(await host.listScopeRoleHolders(t, s, gus)).toEqual([]);
     });
   });
 
@@ -258,6 +320,8 @@ export function scopeMembershipContractSuite(
       failNextAdds: 0,
       /** Commit this many removals' scope units, then fail them: a retry must find its own record. */
       loseNextRemovals: 0,
+      /** Answer this many units as a scope whose class does not declare its roles its own yet. */
+      notOwnNext: 0,
     };
 
     /** `host`, with every executor's scope failing an add's unit while `w.failNextAdds` counts down. */
@@ -280,6 +344,10 @@ export function scopeMembershipContractSuite(
         if (change.op === 'add' && w.failNextAdds > 0) {
           w.failNextAdds -= 1;
           throw new Error('scope unavailable');
+        }
+        if (w.notOwnNext > 0) {
+          w.notOwnNext -= 1;
+          return { applied: false, notOwn: true };
         }
         const result = await scope.applyScopeMembership!(change);
         if (change.op === 'remove' && w.loseNextRemovals > 0) {
@@ -408,6 +476,29 @@ export function scopeMembershipContractSuite(
       expect(takes.map((e) => e.payload)).toEqual([
         { principal: joe, door: `executor:${membershipRemoveExecutorId(MEMBERSHIP_EXECUTOR_ID)}`, granted: [], revoked: ['member'], take: true, causedBy: removal.eventId },
       ]);
+      expect(await holds(joe)).toBe(false);
+    });
+
+    it('retries an accepted invite and a removal the scope answers are not its own to effect, and refuses neither', async () => {
+      const joe = principalId.parse(ulid());
+      w.notOwnNext = 1;
+      const added = await join(joe);
+      expect(added).toEqual([expect.objectContaining({ outcome: 'retrying', error: expect.stringMatching(/not its own/) })]);
+      expect(await holds(joe)).toBe(false);
+      expect(await retried(added[0]!.eventId)).toBe('delivered');
+      expect(await holds(joe)).toBe(true);
+
+      w.notOwnNext = 1;
+      const outcomes: ExecutorOutcome[] = [];
+      await (await w.host.getScope(w.alice, w.t, w.s)).invoke(
+        'invitefix/remove',
+        { principal: joe, orgId: w.org, roleKey: 'member' },
+        { onExecutorOutcomes: (o) => outcomes.push(...o) },
+      );
+      const removal = outcomes.find((o) => o.eventType === 'member.remove-requested')!;
+      expect(removal.outcome).toBe('retrying');
+      expect(await holds(joe)).toBe(true);
+      expect(await retried(removal.eventId)).toBe('delivered');
       expect(await holds(joe)).toBe(false);
     });
 

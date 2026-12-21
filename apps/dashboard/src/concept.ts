@@ -1,5 +1,5 @@
 import { HTTPException } from 'hono/http-exception';
-import { redactDocument } from './explain.js';
+import { redactDocument } from '@substrat-run/contracts/assistant-turn';
 
 /** Sections of the published snapshot, not files from a repository. Headings in fences are data. */
 export function conceptSections(markdown: string): Array<{ id: string; title: string; text: string }> {

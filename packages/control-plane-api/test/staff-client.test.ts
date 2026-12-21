@@ -87,6 +87,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   migrationProgress: [(c) => c.migrationProgress('todo'), 'GET', '/fleet/migrations?vertical=todo'],
   getScope: [(c) => c.getScope(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}`],
   scopeHealth: [(c) => c.scopeHealth(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/health`],
+  scopeMigrationStatus: [(c) => c.scopeMigrationStatus(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/migration-status`],
   denialSummary: [(c) => c.denialSummary(T as never, S as never, { actor: 'a' } as never), 'GET', `/tenants/${T}/scopes/${S}/denials/summary?actor=a`],
   listDenials: [(c) => c.listDenials(T as never, S as never), 'GET', `/tenants/${T}/scopes/${S}/denials`],
   listCapabilities: [(c) => c.listCapabilities(T as never, S as never, { includeRevoked: true, limit: 5 }), 'GET', `/tenants/${T}/scopes/${S}/capabilities?includeRevoked=true&limit=5`],
@@ -178,6 +179,8 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   recentLogsRead: [(c) => c.recentLogsRead({ service: 's', limit: 10 }), 'GET', '/observability/logs?service=s&limit=10'],
   verticalEgress: [(c) => c.verticalEgress('v', { hours: 24 }), 'GET', '/verticals/v/egress?hours=24'],
   platformRequestBacklog: [(c) => c.platformRequestBacklog(), 'GET', '/platform-requests/backlog'],
+  assistantStatus: [(c) => c.assistantStatus(), 'GET', '/assistant/status'],
+  askAssistant: [(c) => c.askAssistant([{ role: 'user', text: 'Why?' }]), 'POST', '/assistant/ask', { messages: [{ role: 'user', text: 'Why?' }], timeZone: new Intl.DateTimeFormat().resolvedOptions().timeZone }],
 };
 
 describe('ControlPlaneStaffClient — the wire', () => {

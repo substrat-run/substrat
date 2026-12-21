@@ -514,6 +514,12 @@ describe('the directory’s contract bindings converge a target scope’s marker
     expect(peerGrantsStatus(sql, 't4', new Map(), offers)).toEqual([{ vertical: 'notes', calls: 'on' }]);
     // The name is the install's: another install of the same app is read under its own and refused.
     expect(() => admitPeer(sql, new Map(), { ...caller, scope: scopeIdOf.parse(ulid()) }, 'person/list', offers)).toThrow(/not a declared peer/);
+    // A person question (D-96) is read under the same name, so a switch pulled under it refuses that too.
+    const person = collectOffers([{ offers: [offerSpec.parse({ contract: PERSON_CONTRACT_OFFER, operations: ['person/resolve'], permissions: ['person:read'] })] }]);
+    const asks = { ...peerCallerAt(new Map(), caller), asks: 'person' as const };
+    expect(admitPeer(sql, new Map(), asks, 'person/resolve', person)).toEqual({ kind: 'vertical', id: 'notes', scope: live, asks: 'person' });
+    switchPeer(sql, { vertical: 'notes', scopeId: S, to: 'off', at: '2026-12-17T00:00:00.000Z' });
+    expect(() => admitPeer(sql, new Map(), asks, 'person/resolve', person)).toThrow(/switched off/);
   });
 });
 

@@ -156,8 +156,8 @@ admission policies.
 ### Signing out, locally and at the issuer
 
 `GET /api/auth/logout` clears the session cookie and redirects to a same-origin `returnTo`.
-The issuer keeps its own session on its own domain, so the next "Sign in" is a silent
-re-authentication as the same person. `GET /api/auth/logout?federated` ends that one too,
+The issuer keeps its own session on its own domain, and the other apps signed in through it
+keep theirs. `GET /api/auth/logout?federated` ends that one too,
 through OIDC RP-Initiated Logout: the issuer's `end_session_endpoint`, with this login's ID
 token as `id_token_hint`. The mounted callback keeps that token in its own cookie
 (`sb_oidc_idt`, scoped to the logout path, `SameSite=Strict`), and the logout route clears
@@ -196,6 +196,28 @@ separate from the sign-in callbacks, so an origin alone or a callback URL regist
 sign-in buys nothing at sign-out; the mismatch does not fail loudly, the person is signed out
 and simply left at the issuer. See [signing
 out in vertical-auth](/reference/vertical-auth#signing-out-and-the-issuer-s-own-session).
+
+### The sign-in after a sign-out
+
+Ending the issuer's session is not always enough. Google or GitHub behind it keeps a session of
+its own, and signs the same person straight back in without showing anything. So both logouts
+set a cookie, `sb_signed_out` (`SIGNED_OUT_COOKIE`): ten minutes, `SameSite=Lax`, the value `1`.
+While it stands, `GET /api/auth/login` with no `prompt` of its own asks the issuer for
+`prompt=select_account`. An issuer whose discovery lists `prompt_values_supported` without
+`select_account` is asked for `login` instead, and one that lists neither is asked for nothing.
+A first sign-in carries no cookie and asks for nothing, and a `prompt` the link names is sent as
+it is.
+
+The callback clears the cookie, also when the issuer answered with an error: it may be the prompt
+it refused, and the next attempt is then a plain one. `error=access_denied` is the exception. The
+person backed out, so the next attempt asks again.
+
+The cookie is the one a page may read, unlike the others here. An app that starts sign-in by
+itself when nobody is signed in should check for it first and show a page with a "Sign in"
+button instead, or signing out looks like nothing happened.
+
+A caller composing its own routes sets the cookie at logout, passes `signedOut` to `beginLogin`
+when it is present, and clears it in the callback unless `keepsSignedOutMarker(url)`.
 
 Lower-level pieces are exported for callers that don't want the mounted routes — `beginLogin` /
 `completeLogin` (the two halves of the round-trip), `mintSession` / `verifySession`,

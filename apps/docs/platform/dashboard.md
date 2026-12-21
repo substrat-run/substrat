@@ -335,7 +335,24 @@ with an **app filter** rather than tabs on each app. The app page links into bot
   menu children are **Pulse · Processes · Logs · Findings**, and each answers in the mode it makes sense in:
   on *All apps* Pulse draws one line per installation, followed by a row per app and the
   worst-first health list; narrowed to one app it is the same chart at tenant grain, and Logs and
-  Processes open for that app. **Processes** has two views. *State machines* draws each lifecycle
+  Processes open for that app. Each app row in Pulse, and the app page's traffic card, has a
+  **Logs** link for exactly the period shown: the card's window, or the bar you pinned. Over one
+  app's traffic, a band shows **which version ran when**: a box per version, on the chart's clock,
+  with small bars under it for pushes. Versions too close together to read share a dashed box.
+  Choosing a box marks its period and lists its versions, each with its logs. On a phone there is
+  no band: one box under the chart shows the tapped bar, its numbers and its logs, then the version
+  that ran during it, with the logs of that version's own time. Its arrows step from bar to bar. The
+  band and the versions need the app's promotion history, so an app installed from another team's
+  published app has neither. They also show only while the app runs what `prod` was last moved to:
+  an app bound to an older version, or held on an earlier major, shows its pushes and how many
+  releases went to `prod`, and says that no versions are named. The check is against what the app
+  runs today, so one that moved onto the latest partway through the window shows `prod`'s history
+  for the time before that too. The address carries the app, the
+  period and, where one was marked, the version, so it can be shared and reloaded; logs are read by
+  time, so the version names the period and does not filter it. The menu's **Logs** opens the app
+  you looked at last (kept in this browser, as an id, and cleared at sign-out), with the app named
+  at the top beside the way to another. A link to an app that has been deleted, or that belongs to a
+  team you are not in, says so. **Processes** has two views. *State machines* draws each lifecycle
   the running version declares, with what moved through it over 24 hours, 7 days or 30 days:
   moves per transition and who made them, how many instances sit in each state and how long they
   stay (median and p90), the ones stuck longest, and the share of starts that reached each state,

@@ -84,4 +84,14 @@ describe.runIf(built)("push carries a vertical's connectors (vertical-connectors
     expect(manifest.registry.connectors).toEqual([{ provider: 'acme.docbox', grants: ['helpdesk:read'] }]);
     expect(manifest.digests.permission).not.toBe(without.digests.permission);
   });
+
+  it('carries a field that reaches the typed address, and it alone moves the digest (D-98)', () => {
+    const endpoint = { key: 'endpoint', label: 'Server address', secret: false };
+    const push = (field: object) => pushed(vertical([{ id: 'helpdesk' }], undefined, { connectors: [{ ...DECL, fields: [field, ...DECL.fields] }] }));
+    const plain = push(endpoint);
+    const typed = push({ ...endpoint, reaches: true });
+    expect(plain.registry.connectors).toEqual([{ provider: 'acme.docbox', grants: ['helpdesk:read'] }]);
+    expect(typed.registry.connectors).toEqual([{ provider: 'acme.docbox', grants: ['helpdesk:read'], reachesTypedHost: true }]);
+    expect(typed.digests.permission).not.toBe(plain.digests.permission);
+  });
 });

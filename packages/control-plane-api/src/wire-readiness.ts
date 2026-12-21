@@ -38,7 +38,8 @@
  * Every reason is a fixed sentence, naming at most a setting or a vertical; never a key, a key id or
  * a tenant.
  */
-import { instant, z, WIRE_UP_CALLS, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { instant, z, type AdminLogEntry, type DeploymentWireAuth, type PlatformActorId, type WireAuthRecord, type WireUpCall } from '@substrat-run/contracts';
+import { WIRE_UP_CALLS } from '@substrat-run/contracts/wire-up-calls';
 import { wireUploadSettings, WIRE_UNSIGNED_ROUTES } from '@substrat-run/contracts/wire-signing';
 import type { HostAdmin } from '@substrat-run/kernel';
 import { wireCountsUnusable, wireCutoverHolds, wireScriptCutoverHolds, wireScriptWindow, wireCutoverTally, wireUnreadReason, wireCutoverWindowOf, wireCutoverWindowText, WIRE_CUTOVER_WINDOW_HOURS_MAX, WIRE_DOWN_CHANNEL_HOLDS, type WireCounts, type WireDownChannelReading } from './wire-down-channel.js';
@@ -243,13 +244,13 @@ export interface WireReadinessReport {
      * entry verifies version 1 only, every script whose record is unknown or not confirmed, and an
      * unknown confirming walk. A script uploaded without the entry verifies nothing and is not listed.
      * Advisory like the rest, and per page: `wireVersion2Preflight` folds a whole walk of pages into
-     * one fail-closed answer. Both signers' switch is their own `WIRE_SIGN_VERSION` (the router's and
-     * the control plane's), which nothing here sets.
+     * one fail-closed answer. Since W9 both signers send only version 2, so a listed script refuses every
+     * signed call a W9 build sends it; nothing here holds that deploy back.
      */
     readonly version2: readonly WireBlocker[];
     /**
      * What blocks the router naming the caller on a route the internal MCP line delivers (K-66 amended,
-     * #4149; the router's `MCP_LINE_CALLER`, #4159): everything that blocks version 2, since the row is a
+     * #4149, #4159; every delivery since W9): everything that blocks version 2, since the row is a
      * version 2 row, and every script whose record does not say its entry admits the row. An entry built
      * before the amendment verifies version 2 and refuses that row as `caller`, which fails the delivery.
      * Every script is listed, not only those an MCP line reaches, since no record says which are.
@@ -261,7 +262,7 @@ export interface WireReadinessReport {
 /** The fixed sentences, in one place, so every copy reads the same. */
 export const WIRE_READINESS_REASONS = {
   noNonceStore:
-    'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces',
+    'its record does not say its bundle carries the nonce store, so in signed-only it would answer every signed call that changes state with a fault: push it again on a release whose scope host keeps nonces, or leave it in dual if it registers no scope host, as an auth server does not',
   notSignedOnly: 'the down-channel is not signed-only: WIRE_DOWN_CHANNEL does not ask for it, or no applied fleet walk has given it',
   stillDual: 'the down-channel is signed-only, and it is still dual, so the legacy credential still admits a call down to it: walk the fleet, or push it again if its bundle cannot serve signed-only',
   upCalls: 'its bundle can make up-calls with the shared credential, so it needs the credential until it is pushed again on a release that makes none of them, or until Q10’s values reach it',
@@ -467,7 +468,7 @@ export async function wireReadinessReport(
     return records.held.get(script.deploymentRef);
   };
 
-  const windowOf = wireScriptWindow(admin, actor, new Date(), cutover.hours);
+  const windowOf = wireScriptWindow(admin, actor, counts, cutover.hours);
   const judge = async (script: InventoryScript): Promise<WireReadinessScript> => {
     const stored = await recordOf(script);
     const named = (reason: string): WireBlocker => ({ kind: 'script', deploymentRef: script.deploymentRef, vertical: script.vertical, reason });

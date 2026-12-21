@@ -354,6 +354,32 @@ export function scopeMembershipStateIn(sql: SwitchSql, scopeId: string, now: str
 }
 
 /**
+ * K-82: the id of `principal`'s latest membership record at this scope when that record took their
+ * roles (a removal here), or null: no record, or the latest one granted. Read in the unit that would
+ * seat them (`HostAdmin.seatScopeRoleUnlessRemoved`), so a removal that committed first is seen and
+ * one that commits after it comes after the seat. A record it cannot read counts as a take: the
+ * caller then seats nothing, which a later run can still do once the record is understood.
+ */
+export function scopeMembershipTakenIn(sql: SwitchSql, principal: PrincipalId): string | null {
+  const row = sql.all(
+    `SELECT id, payload FROM _substrat_outbox
+      WHERE entity_type = 'membership' AND entity_id = ? AND type = ?
+      ORDER BY id DESC LIMIT 1`,
+    principal,
+    MEMBERSHIP_ROLES_CHANGED,
+  )[0];
+  if (!row) return null;
+  let take = true;
+  try {
+    const parsed = membershipRolesChangedPayload.safeParse(JSON.parse(String(row.payload)));
+    if (parsed.success) take = parsed.data.take;
+  } catch {
+    // An unreadable record stays a take.
+  }
+  return take ? String(row.id) : null;
+}
+
+/**
  * K-82: at a scope whose roles are its own, a person's roles there are the scope's alone, so a role
  * they hold at the TENANT node confers nothing in it: "a person with a link and no role in the scope
  * holds nothing in it". Without this, a tenant-level role projected into the scope would resolve
@@ -361,5 +387,10 @@ export function scopeMembershipStateIn(sql: SwitchSql, scopeId: string, now: str
  * org membership, a system or connection grant) is kept. A reader's tenant-tuple answer, filtered.
  */
 export function withoutTenantRoles<T extends readonly { subject: string; relation: string; object: string }[]>(rows: T): T {
-  return rows.filter((t) => !(t.subject.startsWith('principal:') && t.relation.startsWith('role:') && t.object.startsWith('tenant:'))) as unknown as T;
+  return rows.filter((t) => !isTenantRoleTuple(t)) as unknown as T;
+}
+
+/** K-82: a person's role held at the tenant node, the tuple `withoutTenantRoles` leaves out. */
+export function isTenantRoleTuple(t: { subject: string; relation: string; object: string }): boolean {
+  return t.subject.startsWith('principal:') && t.relation.startsWith('role:') && t.object.startsWith('tenant:');
 }

@@ -161,8 +161,10 @@ Symtom vars orsak sällan finns där du först tittar:
 Kontrollera om versionen lyftes, och om scopet är bundet till den.
 
 **"En tenant är trasig, alla andra mår bra."** Mycket troligt en misslyckad migrering i det scopet.
-Det stänger och betjänar ingenting, med avsikt. Fasen för avstämning av migreringar registrerar
-varför; scopets `migrationFailure` bär versionen och felet.
+Det stänger och betjänar ingenting, med avsikt. Felet namnger steget
+(`migration failed for <modul>@<version>`); leta efter det i appens loggar. Scopets
+`migrationFailure` skrivs bara där värden som äger katalogen också kör appens moduler, så för en
+hostad app säger ett tomt fält ingenting.
 
 **"Händelsen skickades men ingenting hände."** Öppna händelsens träd *What did it do?*, som är
 leveransjournalen. Om konsumenten finns i scopet, kom ihåg från kapitel 5 att den **inte försöker

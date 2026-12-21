@@ -31,6 +31,7 @@ import {
   connectCredentialDrainHandler,
   openConnectCredentialForm,
   relayConnectionUpsert,
+  TypedAddressRefused,
   submitConnectCredentialForm,
   VerticalClient,
   type ConnectCredentialDeps,
@@ -203,7 +204,7 @@ describe('a pasted credential asked for by writing (#3476)', () => {
     // The probe's answer quoted the value; the row says the platform's sentence, with the code beside it.
     expect(await intent(id)).toMatchObject({
       status: 'failed',
-      lastError: 'not stored: the provider refused the credential typed into the form',
+      lastError: 'not stored: the check of the credential typed into the form failed',
       failure: { origin: 'platform', code: expect.any(String) },
     });
     expect((await heard()).map((h) => [h.type, JSON.parse(h.payload)])).toContainEqual([
@@ -295,6 +296,13 @@ describe('a pasted credential asked for by writing (#3476)', () => {
   it('shows the form again for a required field left empty, spending nothing', async () => {
     const id = await ask({ provider: 'acme-files', fields: FIELDS });
     expect(await submitConnectCredentialForm(deps(), ids(id), values('   '))).toMatchObject({ kind: 'form', error: 'missing' });
+    expect((await intent(id)).status).toBe('pending');
+  });
+
+  it('shows the form again for an address that cannot be used, spending nothing (D-98)', async () => {
+    const id = await ask({ provider: 'acme-files', fields: FIELDS });
+    const refusing = deps({ upsert: async () => Promise.reject(new TypedAddressRefused('not this one')) });
+    expect(await submitConnectCredentialForm(refusing, ids(id), values(PASTED))).toMatchObject({ kind: 'form', error: 'address' });
     expect((await intent(id)).status).toBe('pending');
   });
 

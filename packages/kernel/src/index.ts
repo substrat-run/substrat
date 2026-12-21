@@ -19,6 +19,7 @@ export type {
   Clock,
   GuardPredicate,
   HostAdmin,
+  ScopeSeatResult,
   ConnectionNamedBy,
   ConnectionOfTenant,
   ServingCheckClaim,
@@ -1049,7 +1050,9 @@ export {
   recordScopeMembership,
   scopeMembershipFence,
   scopeMembershipStateIn,
+  scopeMembershipTakenIn,
   scopeRoleTupleOf,
+  isTenantRoleTuple,
   withoutTenantRoles,
 } from './scope-membership.js';
 export type {

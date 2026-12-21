@@ -108,7 +108,8 @@ template↔instance relationship and stays (see §4).
 
 `substrat push` obtains the registry by importing the app's built `permissions` export
 (plain data, node-importable — *not* the worker entry, which references bindings), assembles it
-into the deploy manifest, and computes `digests.permission` from it. **No `permissions.json` in
+into the deploy manifest, and computes `digests.permission` from it. The control plane computes it
+again, with the same function and from the registry as sent, and stores its own. **No `permissions.json` in
 the repo.**
 
 - The **producer/consumer runtimes align**: the entry is pure data built to `dist` like any

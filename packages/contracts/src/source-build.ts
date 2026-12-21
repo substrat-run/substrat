@@ -216,6 +216,11 @@ export const sourceBuildResult = z.object({
   projectId: z.string().min(1),
   revision: z.string().regex(/^[0-9a-f]{40}$/),
   dataLoss: sourceDataLossCheck,
+  /**
+   * The heap the app's module scope leaves after a collection, in MB, when the build could measure it. It only feeds a warning,
+   * so a value that is no size is read as none and never refuses the release.
+   */
+  startupHeapMB: z.number().positive().optional().catch(undefined),
   /** What the build's meter records (#2946): the time it worked, queue left out. A builder older than this sends none. */
   usage: z.object({ buildId: z.string().min(1), ms: z.number().int().nonnegative() }).optional(),
 });
@@ -335,6 +340,7 @@ export interface BuiltSource {
   projectId: string;
   revision: string;
   dataLoss: z.infer<typeof sourceBuildResult>['dataLoss'];
+  startupHeapMB?: z.infer<typeof sourceBuildResult>['startupHeapMB'];
   usage?: z.infer<typeof sourceBuildResult>['usage'];
 }
 
@@ -384,11 +390,26 @@ export const BUILT_FOR_SCOPE_HEADER = 'x-substrat-built-for-scope';
  */
 export const PUSHED_BY_HEADER = 'x-substrat-pushed-by';
 
+/**
+ * The id a build is known by. The control plane sends it when the caller's credential names the one
+ * build it starts (D-66): the builder accepts an id once and answers a repeat with the same build.
+ * Absent, the builder names the build itself.
+ */
+export const BUILD_ID_HEADER = 'x-substrat-build-id';
+
+/**
+ * How long after naming a build its id may be sent again: what the caller that named it holds itself
+ * to, and what the builder remembers an accepted id past, so an id never starts a second build.
+ */
+export const BUILD_ID_REUSE_MS = 7 * 24 * 60 * 60_000;
+
 /** Whose push an accepted build is, as the control plane judged it when it accepted the build. */
 export interface SourcePush {
   actor: string;
   /** The one scope the pusher may build for (D-94); absent for anybody else. */
   builtForScope?: string;
+  /** The id to accept the build under (D-66), so accepting it again starts nothing; absent, the builder picks one. */
+  buildId?: string;
 }
 
 export interface SourceBuildService {
