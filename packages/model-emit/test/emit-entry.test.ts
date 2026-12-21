@@ -151,7 +151,9 @@ describe('renderEntry', () => {
   it("hands the door the offers its modules declare, for a bound person use to read with (D-89)", () => {
     expect(renderEntry(BASE)).not.toContain('manifest.offers');
     expect(renderEntry({ ...BASE, offers: true })).toContain('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),\n});');
-    expect(() => renderEntry({ ...BASE, offers: true, people: { master: 'todo', resolve: 'todo/resolve-person' } })).toThrow(/offers:/);
+    // D-89 part C: a dependent's offers too, which its master's bound install reads and writes with for a person.
+    expect(renderEntry({ ...BASE, offers: true, people: { master: 'todo', resolve: 'todo/resolve-person' } }))
+      .toContain('  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),\n});');
   });
 
   it('asks the profile question where declared, and hands the scope class the read of its copy (K-63)', () => {
