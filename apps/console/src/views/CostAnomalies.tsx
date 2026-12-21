@@ -62,8 +62,8 @@ export function CostAnomalies({ api }: { api: Api }) {
 
   const flagged = reading?.rows.filter((r) => r.flags.length > 0) ?? [];
   const shown = scope === 'flagged' ? flagged : (reading?.rows ?? []);
-  // Newest day first: what changed this morning is what a person opens the panel for.
-  const rows = [...shown].sort((a, b) => b.day.localeCompare(a.day) || b.quantity - a.quantity);
+  // Flagged first, then the newest day: what changed this morning is what a person opens the panel for.
+  const rows = [...shown].sort((a, b) => Number(b.flags.length > 0) - Number(a.flags.length > 0) || b.day.localeCompare(a.day) || b.quantity - a.quantity);
   const unread = reading?.days.filter((d) => !d.read) ?? [];
   const t = reading?.thresholds;
 

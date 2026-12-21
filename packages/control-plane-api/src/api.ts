@@ -2768,7 +2768,8 @@ export async function platformUsageInputsOf(
 }
 
 /**
- * #3316: the cost anomaly reading over `window`: each closed day's rollup rows, one read a day so a
+ * #3316: the cost anomaly reading over `window`: each closed day's rollup rows, one read a day (a day that returns the cap's
+ * worth is marked truncated: the reader never returns more, so a full page may hold more behind it) so a
  * day that hits the row cap is the one marked truncated, never the newest, folded by
  * `foldCostAnomalies`. Null when this plane keeps no cost rollup. The scheduled pass reads it too.
  */
@@ -2786,8 +2787,8 @@ export async function costAnomaliesOf(
     utcDaysBetween(window.since, window.until).map(async (day) => {
       const record = readDays.get(day);
       const read = record?.readAt != null;
-      const rows = read ? await reads.listCostDays!(actor, { since: day, until: day, limit: COST_ROLLUP_LIMIT_MAX + 1 }) : [];
-      return { day, read, truncated: rows.length > COST_ROLLUP_LIMIT_MAX, error: record?.error ?? null, rows: rows.slice(0, COST_ROLLUP_LIMIT_MAX) };
+      const rows = read ? await reads.listCostDays!(actor, { since: day, until: day, limit: COST_ROLLUP_LIMIT_MAX }) : [];
+      return { day, read, truncated: rows.length >= COST_ROLLUP_LIMIT_MAX, error: record?.error ?? null, rows };
     }),
   );
   return foldCostAnomalies({ ...window, readAt: new Date().toISOString(), days });

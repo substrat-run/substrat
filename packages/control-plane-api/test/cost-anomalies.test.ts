@@ -72,6 +72,15 @@ describe('foldCostAnomalies', () => {
     expect(r.scripts.map((x) => `${x.day} ${x.count} ${Number(x.feeUsd).toFixed(4)}`)).toEqual(['2026-12-18 1200 0.1290', '2026-12-19 1500 0.3226']);
   });
 
+  it('compares nothing with a day that hit the row cap, and still holds the ceiling', () => {
+    const r = fold([
+      day('2026-12-01', [['A', 'do_rows_read', 1_000_000]], { truncated: true }),
+      day('2026-12-02', [['A', 'do_rows_read', 3_000_000_000]]),
+    ]);
+    expect(r.rows.find((x) => x.day === '2026-12-02')).toMatchObject({ previous: null, ratio: null, flags: ['absolute'] });
+    expect(r.jumps.every((j) => j.previousUsd === null && j.ratio === null)).toBe(true);
+  });
+
   it('has no ratio against an unread day, ignores an unread day\'s rows, and marks a truncated read', () => {
     const r = fold([
       day('2026-12-01', [['A', 'do_rows_read', 1_000]], { read: false, error: 'boom' }),

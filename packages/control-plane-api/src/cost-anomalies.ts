@@ -39,7 +39,11 @@ const DIMENSIONS: readonly Dimension[] = ['do_rows_read', 'do_rows_written'];
 const FLOOR: Record<Dimension, number> = { do_rows_read: COST_ANOMALY_THRESHOLDS.minRowsRead, do_rows_written: COST_ANOMALY_THRESHOLDS.minRowsWritten };
 const CEILING: Record<Dimension, number> = { do_rows_read: COST_ANOMALY_THRESHOLDS.absRowsRead, do_rows_written: COST_ANOMALY_THRESHOLDS.absRowsWritten };
 
-/** `days` oldest first. The first day is compared with nothing: its row carries no previous figure. */
+/**
+ * `days` oldest first. The first day is compared with nothing: its row carries no previous figure. A day
+ * whose predecessor hit the row cap is compared with nothing too: a capped sum is a lower bound, and a
+ * ratio against it would flag a class that did not move. The ceilings still judge it.
+ */
 export function foldCostAnomalies(input: { since: string; until: string; readAt: string; days: readonly CostAnomalyDay[] }): CostAnomalies {
   // class\0dimension -> quantity, per read day.
   const sums = new Map<string, Map<string, number>>();
@@ -58,7 +62,7 @@ export function foldCostAnomalies(input: { since: string; until: string; readAt:
   input.days.forEach((d, i) => {
     const today = sums.get(d.day);
     if (!today) return;
-    const before = i > 0 ? sums.get(input.days[i - 1]!.day) : undefined;
+    const before = i > 0 && !input.days[i - 1]!.truncated ? sums.get(input.days[i - 1]!.day) : undefined;
     const todayRows: Row[] = [];
     for (const [key, quantity] of today) {
       const [cls, dimension] = key.split('\0') as [string, Dimension];
@@ -102,7 +106,7 @@ export function foldCostAnomalies(input: { since: string; until: string; readAt:
   input.days.forEach((d, i) => {
     const today = costs.get(d.day);
     if (!today) return;
-    const before = i > 0 ? costs.get(input.days[i - 1]!.day) : undefined;
+    const before = i > 0 && !input.days[i - 1]!.truncated ? costs.get(input.days[i - 1]!.day) : undefined;
     for (const [key, costUsd] of today) {
       const [subject, name] = key.split('\0') as ['class' | 'script' | 'total', string];
       const previousUsd = before ? (before.get(key) ?? '0') : null;
