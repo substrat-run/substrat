@@ -1950,7 +1950,6 @@ export {
   sumCostDayRows,
   recordCostContainerRows,
   CONTAINER_OBJECT_CLASS,
-  DISPATCH_SCRIPTS_SCRIPT,
   CONTAINER_SCRIPT_PREFIX,
   type CostContainersInput,
   type CostContainersResult,
