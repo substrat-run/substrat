@@ -161,7 +161,8 @@
 		// service, whose `EgressGate` entrypoint the uploader binds into every pushed script as
 		// `SUBSTRAT_EGRESS_GATE`, with the app, the version and its declared hosts as props. Naming it also
 		// writes `SUBSTRAT_OUTBOUND_HOSTS` on every upload and in-place serve. Not stated here either, so
-		// production's is a secret and its rollback a `secret delete`; unset, no script gets the binding.
+		// production's is a secret, `substrat-vertical-egress` since 2026-12-21; a var of the same name would
+		// make a deploy refuse it. Off again: `secret put` with a blank value; unset, no script gets the binding.
 		// The egress worker must export the entrypoint before an upload binds to it, and CI deploys this
 		// worker before that one, so the setting is named only after a deploy that already carries it.
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
