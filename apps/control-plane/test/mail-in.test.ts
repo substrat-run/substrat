@@ -133,6 +133,25 @@ describe('inbound mail on the control plane', () => {
     expect(await host.admin.listConnectorState(conn, MESSAGE_PREFIX)).toHaveLength(1);
   });
 
+  it("keeps a paused tenant's mail untried, so the sweep delivers it once the pause ends (D-88)", async () => {
+    const host = hostFor();
+    const paused = connectionId.parse(ulid());
+    const local = mintLocalPart(vertical);
+    const to = addressOf(local, env.MAIL_IN_DOMAIN!);
+    await host.admin.createConnection(staff, { id: paused, tenantId: t, vertical, provider: MAIL_IN_PROVIDER, label: to, externalAccountRef: local, secret: { address: to } });
+    await host.admin.putConnectorState(paused, BINDING_KEY, { address: to, scopeId: s, tenantId: t, vertical, operation: 'docs/receive-mail', permission: 'docs:receive-mail', allowlist: [], createdAt: new Date().toISOString(), createdBy: principalId.parse(ulid()) });
+    await host.admin.setBackgroundPause!(staff, t, '2999-01-01T00:00:00.000Z');
+    try {
+      expect((await deliver(to, raw('paused'))).rejected).toBeNull();
+      const rows = (await host.admin.listConnectorState(paused, MESSAGE_PREFIX)).map((r) => r.value as MailInMessageEntry);
+      // Not tried, unlike the delivery above: no attempt is spent while the tenant waits.
+      expect(rows).toEqual([expect.objectContaining({ status: 'pending', attempts: 0 })]);
+      expect(await env.MAIL_IN_BUCKET!.get(rows[0]!.objectKey)).not.toBeNull();
+    } finally {
+      await host.admin.setBackgroundPause!(staff, t, null);
+    }
+  });
+
   it('refuses a revoked address', async () => {
     const host = hostFor();
     const other = connectionId.parse(ulid());

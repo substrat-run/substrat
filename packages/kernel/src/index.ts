@@ -121,6 +121,7 @@ export {
 // #2732: the live-connection key, owner included, as both adapters build it.
 export { CONNECTIONS_LIVE_INDEX, connectionsLiveIndexHasOwner } from './connection-live-index.js';
 export { PAYER_ANCESTORS_MAX, payerOf, payerSql, provisioningChain } from './payer.js';
+export { backgroundPauseReader, type BackgroundPauseReader } from './background-pause.js';
 // #2732: a per-scope connection-grant revoke the serving deployment cannot take yet.
 export { ConnectorRevokeUnsupported } from './connector-revoke.js';
 export {
