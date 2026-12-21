@@ -43,7 +43,8 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
  * The workers judged, each with what its module scope may leave on the heap, in MB: the platform
- * workers that build the most schemas, and the vertical with the biggest bundle. `assets` is the
+ * workers that build the most schemas. (A pushed vertical is measured when it is built for a push,
+ * with the same `startup-heap.ts`; the meridian demo that stood here is removed.) `assets` is the
  * directory the config names, relative to `dir` (null for a worker with none).
  */
 export const WORKERS = [
@@ -52,7 +53,6 @@ export const WORKERS = [
   // Small, and on every request's path: a budget well under the others, so the router taking
   // in the schemas the control plane builds shows here rather than in its next deploy.
   { dir: 'apps/router', assets: null, budgetMB: 30 },
-  { dir: 'demos/meridian', assets: 'app/dist', budgetMB: 60 },
 ];
 const RUNS = 3;
 

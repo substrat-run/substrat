@@ -1,7 +1,7 @@
 # What is an app?
 
-An **app** is the business: the software a service firm, a workshop, a shop, or an HR
-team actually runs on. It owns everything with a user's fingerprints on it — **vocabulary,
+An **app** is the business: the software a service firm, a workshop, a shop, or a support
+desk actually runs on. It owns everything with a user's fingerprints on it — **vocabulary,
 pricing, roles, screens, workflows** — and it composes the [published modules](/engines/) and the
 kernel underneath.
 
@@ -33,7 +33,6 @@ range, and no two demos teach the same lesson.
 
 | App | Package | The shape it uniquely shows | Published modules composed |
 |---|---|---|---|
-| **[Meridian](/verticals/meridian)** (HR) | `demos/meridian` | The **shape-breaker** — its *core* domain has no published module, so leave, time and expenses are app code on the kernel alone (`protocol` is composed for onboarding only); multi-country scopes diverging from one codebase; one **role-adaptive app** (employee + manager in the same surface) | `protocol` only |
 | **[Handlebar](/verticals/handlebar)** (bike workshop) | `demos/handlebar` | The **canonical composition** — published modules cooperating through events with zero imports between them (the star-topology showpiece), plus the *pricing moment* where app logic meets a published module transition; the second shape that *forced the protocol module to be extracted* from the first field-service demo | `workorder` · `invoicing` · `protocol` |
 | **[Kallkälla](/verticals/shop)** (coffee shop) | `demos/shop` | **Two audiences, one source of truth** — a customer storefront and a staff back-office as separate apps over one API; `invoicing` reused far outside field service | `invoicing` (+ its own commerce module) |
 | **[Manyfold](/verticals/manyfold)** (headless CMS) | `demos/manyfold` | **Content lifecycle on the kernel alone** — a draft → review → publish state machine that can't skip, append-only revisions, freeze-on-publish with a content hash, and references resolved at delivery, all **composing no published module at all**; **multi-scope, "site = scope"** — one tenant runs many sites, each its own scope, the same login a different role in each | *none* — kernel only |

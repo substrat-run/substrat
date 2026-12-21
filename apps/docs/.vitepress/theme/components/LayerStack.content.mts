@@ -32,7 +32,6 @@ export const verticals: Layer = {
   chips: [
     ['Handlebar', 'bike workshop'],
     ['Kallkälla', 'coffee shop'],
-    ['Meridian', 'HR'],
     ['Manyfold', 'headless CMS'],
   ],
 };

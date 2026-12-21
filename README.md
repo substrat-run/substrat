@@ -84,16 +84,13 @@ their surfaces evolve additively only; the rules a module must follow are in
 
 ## Demos
 
-Seven reference verticals, each the same kernel under a different shape of app, plus a
+Reference verticals, each the same kernel under a different shape of app, plus a
 standalone OIDC issuer. They run locally on SQLite and deploy unchanged to Cloudflare;
 several are installable from the hosted marketplace.
 
 - **[Todo](demos/todo/)** — the smallest vertical that is still a real one: shared lists,
   per-list sharing by email, revoke. The reference for user-initiated sharing
   (`ctx.grant` / `ctx.revoke`) and for a screen that tells a 403 from an empty list.
-- **[Meridian](demos/meridian/)** — HR: leave, project time, expenses, onboarding, and an
-  employment contract issued as a signed document through the protocol engine and the
-  Scrive connector. The shape-breaker that fits no ready-made engine.
 - **[Manyfold](demos/manyfold/)** — a multi-scope headless CMS where a site is a scope:
   an editorial lifecycle that cannot skip states, content types authored as data that
   compile to reviewable migrations.
