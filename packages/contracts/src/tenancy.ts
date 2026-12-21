@@ -131,6 +131,15 @@ export const scopeLifecycle = z.object({
   tenant: tenantStatus,
   at: instant,
   revision: lifecycleRevision,
+  /**
+   * D-88 (owner, 2026-12-21): when the tenant's background pause lapses, absent when it is not
+   * paused. Its payer has no card and its month reached the free allowance: the scope runs no
+   * background work and takes no writes from a caller until then, and keeps answering reads.
+   * A change of the pause is a change of the tenant's revision, so it is delivered as a status
+   * change is; the lapse is judged against the scope's own clock and needs no delivery. A
+   * deployment from before the field drops it and runs as it did.
+   */
+  pausedUntil: instant.optional(),
 });
 export type ScopeLifecycle = z.infer<typeof scopeLifecycle>;
 

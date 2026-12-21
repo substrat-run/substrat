@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AUTO_ADMISSION_NOTE } from '@substrat-run/contracts';
+import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import {
   admissionLabel,
@@ -138,6 +138,8 @@ describe('admission — admitted is not the same as vouched for', () => {
     expect(effectiveAdmission(version('admitted', AUTO_ADMISSION_NOTE))).toBe('auto-admitted');
     // A staff admit CLEARS the note — that cleared note is the whole record of the vouch.
     expect(effectiveAdmission(version('admitted', null))).toBe('admitted');
+    // Owner decision 2026-12-21: a platform build is admitted and listable, and still read by nobody.
+    expect(effectiveAdmission(version('admitted', PLATFORM_BUILD_ADMISSION_NOTE))).toBe('platform-built');
   });
 
   it('leaves pending and rejected alone, note or no note', () => {
@@ -154,6 +156,7 @@ describe('admission — admitted is not the same as vouched for', () => {
     // button whose only outcome is nothing or a 409 — the same defect fleet's
     // `availableActions` suite exists to prevent.
     expect(awaitingStaffVouch(version('admitted', AUTO_ADMISSION_NOTE))).toBe(true);
+    expect(awaitingStaffVouch(version('admitted', PLATFORM_BUILD_ADMISSION_NOTE))).toBe(true);
     expect(awaitingStaffVouch(version('admitted', null))).toBe(false);
     expect(awaitingStaffVouch(version('pending'))).toBe(false);
     expect(awaitingStaffVouch(version('rejected', 'no'))).toBe(false);

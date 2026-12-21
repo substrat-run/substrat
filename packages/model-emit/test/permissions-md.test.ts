@@ -106,7 +106,7 @@ describe('renderPermissionsMd', () => {
     expect(md).toContain('Offered to bound installs');
     expect(md).toContain('| `@acme/desk.ticket@1` | `desk` | `desk/open` | `ticket:write` |');
     // D-89 (row 14 step 3-2): keys in an offer are also a person-use install's reach, said only then.
-    expect(md).toContain('acts **as the person** may also read here');
+    expect(md).toContain('acts **as the person** holds none of them as itself');
     // D-89 (row 14 step 3-3): the Withheld column appears once an offer withholds a person's data.
     const withholding = renderPermissionsMd({
       pkg: 'acme-desk',

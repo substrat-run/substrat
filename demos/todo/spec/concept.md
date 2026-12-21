@@ -326,3 +326,7 @@ _No lifecycle is declared: nothing here moves through stages._
   read here for the person signed in to it, with the keys Todo's offer holds and within what that
   person holds here, writing only when one owner holds both apps (D-89, row 14 step 3-2; D-96). PERMISSIONS.md's Offers section says so in
   three lines; the offer's keys are the ones it already listed. No key, role or offer changed.
+- 2026-12-21: Todo uses the Notes plugin's `@notes/notepad@1` as the person signed in here (D-89 part C),
+  optionally, since Todo runs with no Notes installed. The plugin routes (`src/notes-plugin-routes.ts`)
+  already call Notes as the person; the use says so, and a binding for it gives this app none of Notes'
+  keys as itself. PERMISSIONS.md lists the use. No key, role or offer of Todo's changed.

@@ -210,8 +210,10 @@ import {
   mapDenialSummaryBuckets,
   type DenialRow,
   type DenialWindowRow,
+  type ScopedSql,
   PermissionDenied,
   assertImpersonationAdmitted,
+  allowancePauseWriteRefusal,
   assertImpersonationWrites,
   assertModuleEnqueueableKind,
   impersonationStampOf,
@@ -617,6 +619,8 @@ import {
   purgeDueAt,
   readPurgeLap,
   lifecycleRefusal,
+  pausedSql,
+  pausedUntilAt,
   purgeHeldBy,
   type PurgeGateFacts,
   assertPlatformRequestRoom,
@@ -2053,6 +2057,14 @@ class WriteRevision {
         this.onWrite?.();
       }
     }
+  }
+
+  /**
+   * The scope's lifecycle as this transaction sees it (D-88), read past the recorder and the notes:
+   * the platform's own judgement of an invocation, never a table the module's read depends on.
+   */
+  lifecycleNow(): ReturnType<typeof readLifecycle> {
+    return readLifecycle(switchSqlOver(this.raw));
   }
 
   /** The durable write revision as this transaction sees it. Never leaves the scope. */
@@ -4761,7 +4773,7 @@ function scopeClass(
     ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; rows: Map<string, number>; at: Instant }> {
       if (delegated?.via !== undefined) {
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
-        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
       }
       // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
       const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), this.peers, delegated));
@@ -5556,7 +5568,7 @@ function scopeClass(
         let keyedDelegation = delegated;
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
-          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this call's serialized turn.
           if (delegated.bound) {
@@ -9581,7 +9593,7 @@ function scopeClass(
         // A callback may act before its first invoke, or never invoke the scope at all.
         try {
           const via = startedUnderOf(run.started_under)?.via;
-          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers);
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers, { forPerson: true });
           return null;
         } catch (error) {
           if (errorCodeOf(error) !== 'forbidden') throw error;
@@ -14552,6 +14564,14 @@ function scopeClass(
        * every `requested_at` in one operation are the same value.
        */
       const at = instantOverride ?? instant.parse(new Date().toISOString());
+      // D-88 (owner, 2026-12-21): while the scope's delivered pause lasts, a caller's writes are refused
+      // and its reads answered. The platform's own passes (a consumer's override, a system door) are
+      // held at the host's background doors instead, and a provision or reconcile still runs.
+      const pausedUntil = systemActor || systemDoor ? null : pausedUntilAt(this.revision.lifecycleNow(), new Date(at));
+      const assertWrites = (verb: string): void => {
+        assertImpersonationWrites(impersonation, verb);
+        if (pausedUntil !== null) throw allowancePauseWriteRefusal(verb, pausedUntil);
+      };
       // The permission subject and the derived event actor for a NON-override caller
       // (#383/#97): a scheduled module, a connection, or a person. `systemActor` (the
       // override, used only by consumer dispatch) stays a separate bypass path below.
@@ -14654,6 +14674,8 @@ function scopeClass(
       // reserved-type refusal applied to module code only. Never handed to module code as-is.
       const writeEvent = (event: DomainEventInput, author: 'module' | 'kernel'): void => {
         assertImpersonationWrites(impersonation, 'ctx.emit');
+        // A kernel event rides a verb that asked `assertWrites` itself (an archive, a grant).
+        if (author === 'module' && pausedUntil !== null) throw allowancePauseWriteRefusal('ctx.emit', pausedUntil);
         const parsed = domainEventInput.parse(event);
         // #1864: a kernel-authored type is the kernel's to write — module code cannot forge one.
         if (author === 'module') assertModuleEmittableType(parsed.type);
@@ -14744,7 +14766,8 @@ function scopeClass(
           () => ctxRef.log.info('legacy filtered-list cursor accepted', { list }),
           impersonation?.mode !== 'read-only' && !this.isCopy(),
         ),
-        sql: guardSecrets(
+        // D-88: read-only while paused (`pausedSql`), outermost so no write reaches the guards below.
+        sql: ((moduleSql: ScopedSql) => (pausedUntil === null ? moduleSql : pausedSql(moduleSql, pausedUntil)))(guardSecrets(
           doScopedSql(
             sql,
             statefulTablesOf(statePlans),
@@ -14755,7 +14778,7 @@ function scopeClass(
               : undefined,
           ),
           minted,
-        ),
+        )),
         now: recorder
           ? () => {
               recorder.record.clock = true;
@@ -14785,7 +14808,7 @@ function scopeClass(
         },
         emit: (event: DomainEventInput) => writeEvent(event, 'module'),
         requestPlatform: (request: PlatformRequestInput): PlatformRequestId => {
-          assertImpersonationWrites(impersonation, 'ctx.requestPlatform');
+          assertWrites('ctx.requestPlatform');
           const input = platformRequestInput.parse(request);
           // #1672: the COMPLETE parsed request — its `kind` is persisted as surely as its payload.
           assertNoSecret('ctx.requestPlatform', input, minted);
@@ -14927,7 +14950,7 @@ function scopeClass(
          * than elevates.
          */
         grant: async (principal: PrincipalId, permission: PermissionKey, entity: EntityRef) => {
-          assertImpersonationWrites(impersonation, 'ctx.grant');
+          assertWrites('ctx.grant');
           entityObjectRef(entity, 'ctx.grant'); // #1856: a tuple the walk can read back
           // #2430: whoever the caller is — a system actor passes guardrail 2 by construction.
           const reserved = reservedGrantRefusal([permission], this.reservedKeys);
@@ -14948,7 +14971,7 @@ function scopeClass(
          * stay removable.
          */
         revoke: async (principal: PrincipalId, permission: PermissionKey, entity: EntityRef) => {
-          assertImpersonationWrites(impersonation, 'ctx.revoke');
+          assertWrites('ctx.revoke');
           const held = await runCheck(permission, entity);
           if (!held.allowed) {
             throw new PermissionDenied(
@@ -14984,7 +15007,7 @@ function scopeClass(
               // The mint's own instant, so the proof's minute starts when it is minted.
               now: instant.parse(new Date().toISOString()),
               check: runCheck,
-              assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+              assertWrites,
               minted,
               keyOf: (b, o) => storeOperationKeyOf(options.permissions?.stores, b, o),
             },
@@ -15008,7 +15031,7 @@ function scopeClass(
             : {}),
           emit: (event) => writeEvent(event, 'kernel'),
           isOperation: (name) => this.operations.has(name),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           minted,
         }),
         // Upload links: mint / revoke / list, written once in the kernel — the same four things
@@ -15023,7 +15046,7 @@ function scopeClass(
           targetOf: (operation) => this.operationTarget.get(operation),
           now: at,
           mintId: ulid,
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           subject: systemActor ? { kind: 'system', id: systemActor.system as ModuleId } : subject,
           ...(impersonation
             ? { onBehalf: 'impersonation' as const }
@@ -15049,7 +15072,7 @@ function scopeClass(
           now: at,
           check: runCheck,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           minted,
           targetOf: (entityType) => {
             const gate = this.attachmentTargets.get(entityType);
@@ -15064,7 +15087,7 @@ function scopeClass(
           relations,
           now: at,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
           isUnreachableParent: (entity) => isUnreachableParent(doSpineSql(sql), statePlans, entity),
         }),
         // #119: archive and trash — the pure adapter's wiring, over the raw spine seam.
@@ -15074,7 +15097,7 @@ function scopeClass(
           now: at,
           check: runCheck,
           emit: (event) => writeEvent(event, 'kernel'),
-          assertWrites: (verb) => assertImpersonationWrites(impersonation, verb),
+          assertWrites,
         }),
         ...createTrashedReads({
           query: (q, params) =>

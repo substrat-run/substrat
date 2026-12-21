@@ -282,7 +282,9 @@ export interface WorkerDoorDeps<E extends object> {
    * entry naming the contract would let it (`offerDelegations`); a declared one for the same contract
    * stands instead. The scope host counts the keys only for an install it finds bound, and the team's
    * auth-server exchanges a person's token only for one whose use of the contract is as the person.
-   * Given alone, it is the only delegation this door takes. Not with `people`.
+   * Given alone, it is the only delegation this door takes. With `people` (D-89 part C), the master is the
+   * one caller a dependent takes a person's call from, and its install bound here for an offered contract
+   * may act with that contract's keys beside the ones `people.delegations` names for it.
    */
   offers?: readonly { readonly contract: string; readonly permissions: readonly string[] }[];
   /**
@@ -779,9 +781,6 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   if (deps.people && deps.signUp) {
     throw new Error('workerDoor: an app that takes its people from another app (`people`) owns none, so it opens no `signUp`');
   }
-  if (deps.people && deps.offers) {
-    throw new Error("workerDoor: an app that takes its people from another app (`people`) takes no call for a person through its offers");
-  }
   if (deps.people && deps.delegations) {
     throw new Error("workerDoor: an app that takes its people from another app (`people`) declares the master's delegations there, so it names no `delegations` of its own");
   }
@@ -1187,7 +1186,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       const callerVertical = samePeerVertical(caller.vertical, master.master, caller.tenantSlug ?? null) ? master.master : caller.vertical;
       // This version's own declaration caps the call (#3161), before the token is read.
       const ceiling = peerDelegationCeiling(master.delegations, master.master);
-      if (callerVertical === master.master && ceiling === null) return { admitted: false, reason: 'token-refused' };
+      // D-89 part C: a contract this app offers delegates its keys to the master's install bound here for
+      // it, as `bound`: the scope host counts them only once it finds that install's live marker.
+      const throughContracts = contractDelegations([...master.delegations, ...offerDelegations(master.delegations, deps.offers ?? [])]);
+      if (callerVertical === master.master && ceiling === null && throughContracts.length === 0) return { admitted: false, reason: 'token-refused' };
       let actors: string[] = [];
       if (callerVertical === master.master) {
         const asked = await actorsOf(node, master.master, 'door-master-client-unavailable', { master: master.master }, caller.scope);
@@ -1203,12 +1205,17 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
         issuer: issuerOf(instance),
         verify: async (t) => (provider.resolveOnBehalf ? provider.resolveOnBehalf(t) : null),
       });
-      // Admitted only from the master, whose entry was found above.
-      return answer.admitted ? {
+      // Admitted only from the master, whose entry or contract was found above.
+      if (!answer.admitted) return answer;
+      const bound = throughContracts
+        .map((c) => ({ contract: c.contract, keys: answer.scope.filter((k) => c.keys.has(k)) }))
+        .filter((c) => c.keys.length > 0);
+      return {
         ...answer,
-        scope: answer.scope.filter((k) => ceiling!.has(k)),
+        scope: ceiling === null ? [] : answer.scope.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
         ...(facts?.boundHost === true || facts?.oneOwner === true ? {} : { readOnly: true as const }),
-      } : answer;
+      };
     };
 
   /**

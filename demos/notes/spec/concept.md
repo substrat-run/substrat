@@ -168,3 +168,11 @@ And the call Todo makes as a person (`test/delegated.test.ts`):
   Q3): both of its uses, `@substrat/identity.person@1` and `@todo/lists@1`, call as the app, and the fields
   an offer marks as a person's data are withheld from it. That is what the uses already did; the manifest
   now says it, read off the model. No operation, key or role changed.
+- 2026-12-21: Notes offers its own contract, `@notes/notepad@1`: writing and reading the notepad, and
+  reading the notes on a host's items (D-89 part C). Todo uses it as the person signed in there, so an
+  install of Todo bound to this Notes for it acts here only for that person, with the offer's keys
+  (`note:read`, `note:write`, `item-note:read`) and within what the person holds here; as itself it is
+  admitted to none of the three operations and holds none of the keys. These are the keys Todo's
+  `delegations` entry already names, and writing an item note stays out, as before. The `peers` and
+  `delegations` entries naming Todo stay until a later change takes them out. No operation, key or role
+  changed.

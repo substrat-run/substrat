@@ -368,6 +368,7 @@ import {
   appInstallIndexStub,
   compareInstallPage,
   installIndexReadsOf,
+  installProjectionConfigOf,
   scopeTypesHeldIn,
   scopesBetweenIn,
   type AppInstallIndexDO,
@@ -739,7 +740,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
-import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -774,6 +775,8 @@ interface TupleRow {
 export interface ServingHoldSet {
   payer: string;
   tenants: string[];
+  /** D-88: the tenants whose background pause this write changed (`setBackgroundPause` only). */
+  changed?: string[];
 }
 
 export type ServingCheckClaim = { payer: string } & ServingCheck;
@@ -1400,6 +1403,8 @@ export interface LifecycleTargetRow {
   tenant_recorded: number | null;
   /** #2016: when the scope was last asked for that record, or null when never. */
   asked_at: string | null;
+  /** D-88: the tenant's background pause (`setBackgroundPause`), or null; absent from a directory before it. */
+  paused_until?: string | null;
 }
 
 /**
@@ -3002,7 +3007,7 @@ export class ControlPlaneDO extends DurableObject {
       const sent = await this.installAppsSent(object.stub);
       const rewound = await object.stub.rewind(input);
       await this.refill(owner);
-      return { ...rewound, installs: await this.reprojectInstalls(object.stub, sent, rewound.session) };
+      return { ...rewound, installs: await this.reprojectInstalls(() => this.tenantObjectStub(object.tenantId!), sent, rewound.session) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_REWIND_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_REWIND_REFUSED) + DIRECTORY_OBJECT_REWIND_REFUSED.length) };
@@ -3028,15 +3033,18 @@ export class ControlPlaneDO extends DurableObject {
    * K-68 step 3f, part B: ask a rewound or restored tenant object to send every app again
    * (`reprojectInstalls`). After a rewind the restore lands on the object's restart, so the call is
    * repeated while the instance that answered the rewind (`notSession`) still runs, or the call fails
-   * across the restart, a few times a second apart. One still not taken is answered as such, for staff to
+   * across the restart, a few times a second apart, each time through a new stub (`stubOf`): one that
+   * has thrown may be broken for good. One still not taken is answered as such, for staff to
    * repeat (`POST /api/directory-split/install-index/reproject/:tenantId`).
    */
-  private async reprojectInstalls(stub: InstallProjectingStub, apps: string[], notSession?: string): Promise<InstallReprojection> {
+  private async reprojectInstalls(stubOf: () => InstallProjectingStub, apps: string[], notSession?: string): Promise<InstallReprojection> {
+    // A deployment that does not project, for an object that never sent: nothing to ask, nothing to wait for.
+    if (apps.length === 0 && !installProjectionConfigOf(this.env)) return { outcome: 'off', apps };
     let last: InstallReprojection = { outcome: 'restarting', apps };
     for (let attempt = 0; attempt < INSTALL_REPROJECT_ATTEMPTS; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, this.installReprojectGapMs()));
       try {
-        const { outcome } = await stub.reprojectInstalls(apps, notSession);
+        const { outcome } = await stubOf().reprojectInstalls(apps, notSession);
         last = { outcome, apps };
         if (outcome !== 'restarting') return last;
       } catch (err) {
@@ -3044,6 +3052,12 @@ export class ControlPlaneDO extends DurableObject {
       }
     }
     return last;
+  }
+
+  /** A new stub of one tenant's directory object: never one held across its restart. */
+  private tenantObjectStub(tenantId: string): InstallProjectingStub {
+    const tenants = Reflect.get(this.env as object, 'TENANT_DIRECTORY') as DurableObjectNamespace<TenantDirectoryDO>;
+    return tenantDirectoryStub(tenants, tenantId, 'global') as unknown as InstallProjectingStub;
   }
 
   /** The wait between two asks of a restarting object: a second, shorter in a test directory. */
@@ -3059,7 +3073,7 @@ export class ControlPlaneDO extends DurableObject {
   async reprojectTenantInstalls(tenantId: string, apps: string[] = []): Promise<InstallReprojection | { refused: string }> {
     const object = this.tenantObjectOf(tenantId);
     if ('refused' in object) return object;
-    return this.reprojectInstalls(object.stub, [...new Set([...apps, ...(await this.installAppsSent(object.stub))])]);
+    return this.reprojectInstalls(() => this.tenantObjectStub(tenantId), [...new Set([...apps, ...(await this.installAppsSent(object.stub))])]);
   }
 
   /** Staff: a tenant's exports in the account, newest first (D-78). Reads only. */
@@ -3094,7 +3108,7 @@ export class ControlPlaneDO extends DurableObject {
       const sent = await this.installAppsSent(object.stub);
       const restored = await object.stub.restoreExport(owner, 'global', tenantId, { ...input, owedAbove: flag?.appliedSeq ?? 0, erased: erasedSubjectsIn(this.sql, tenantId) });
       // K-68 step 3f, part B: the restore replaced the object's rows in place; every app it held is sent again.
-      return { ...restored, installs: await this.reprojectInstalls(object.stub, sent) };
+      return { ...restored, installs: await this.reprojectInstalls(() => this.tenantObjectStub(tenantId), sent) };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (message.includes(DIRECTORY_OBJECT_RESTORE_REFUSED)) return { refused: message.slice(message.indexOf(DIRECTORY_OBJECT_RESTORE_REFUSED) + DIRECTORY_OBJECT_RESTORE_REFUSED.length) };
@@ -4820,12 +4834,19 @@ export class ControlPlaneDO extends DurableObject {
     const tenants = (this.sql.exec(`SELECT tenant_id FROM tenants WHERE ${covered} ORDER BY tenant_id`, payer).toArray() as { tenant_id: string }[])
       .map((r) => r.tenant_id);
     const entry = () => audit && { ...audit, tenantId: payer, before: { until: this.pausedUntilHere(payer) }, after: { until, tenants: tenants.length } };
-    if (tenants.some((t) => this.tenantRowCutOver(t))) return this.setBackgroundPauseApart(payer, tenants, until, entry).then(() => ({ payer, tenants }));
-    this.writeAndAudit(
-      () => this.sql.exec(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`, until, payer, until).rowsWritten > 0,
-      entry(),
-    );
-    return { payer, tenants };
+    // A change of a tenant's pause is a change of its lifecycle revision, so its scopes are delivered
+    // the pause as a status change is (#1713). Counted before the write: a count with no change after it
+    // only delivers the same state again, where a change with no count would never reach the scopes.
+    const changed = tenants.filter((t) => this.pausedUntilHere(t) !== until);
+    if (tenants.some((t) => this.tenantRowCutOver(t)) || changed.some((t) => this.lifecycleCutOver(t))) {
+      return this.setBackgroundPauseApart(payer, tenants, until, entry).then((due) => ({ payer, tenants, changed: due }));
+    }
+    if (changed.length === 0) return { payer, tenants, changed };
+    this.writeAndAudit(() => {
+      for (const t of changed) bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      return this.sql.exec(`UPDATE tenants SET background_paused_until = ? WHERE ${covered} AND background_paused_until IS NOT ?`, until, payer, until).rowsWritten > 0;
+    }, entry());
+    return { payer, tenants, changed };
   }
 
   private pausedUntilHere(tenantId: string): string | null {
@@ -4833,19 +4854,25 @@ export class ControlPlaneDO extends DurableObject {
   }
 
   /** `setServingHoldApart`, for the pause. */
-  private async setBackgroundPauseApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<void> {
+  private async setBackgroundPauseApart(payer: string, tenants: readonly string[], until: string | null, entry: () => AdminEntryInput | undefined): Promise<string[]> {
     for (const t of tenants) if (this.directoryCutover!.scopesBehind(t)) await this.scopeStep(t, async () => undefined);
     const due = tenants.filter((t) => this.pausedUntilHere(t) !== until);
-    if (due.length === 0) return;
+    if (due.length === 0) return due;
     const audit = entry();
     for (const t of [payer, ...due.filter((d) => d !== payer)]) {
       const row = t === payer ? audit : undefined;
+      // Counted first, where the tenant's lifecycle rows are written (see `setBackgroundPause`).
+      if (due.includes(t)) {
+        if (this.lifecycleCutOver(t)) await this.lifecycleFirst(t, { kind: 'tenantRevision' });
+        else bumpLifecycleRevisionIn(this.lifecycleStore, `tenant:${t}`);
+      }
       if (this.tenantRowCutOver(t)) {
         await this.scopeStep(t, () => this.tenantRowFirst(t, { kind: 'pause', until, audit: cutoverEntryOf(row) }));
       } else {
         this.writeAndAudit(() => (writeBackgroundPauseIn({ sql: this.sql }, t, until), true), row);
       }
     }
+    return due;
   }
 
   /** The background pause on a tenant's own row (`setBackgroundPause`), or null. */
@@ -6859,6 +6886,8 @@ export class ControlPlaneDO extends DurableObject {
     migrations: DeclaredMigration[] | null;
     /** #3612: absent from a caller older than the digest, which stores none. */
     bundleDigest?: string | null;
+    /** Owner decision 2026-12-21: what the admission rests on; absent, the rule before it. */
+    admissionBasis?: VersionAdmissionBasis;
     createdAt: string;
   }, audit?: AdminEntryInput): void {
     // #2528: whether it self-admits is judged on the vertical as this unit reads it — a PRIVATE
@@ -6868,8 +6897,10 @@ export class ControlPlaneDO extends DurableObject {
     this.writeAndAudit(() => {
       const owning = this.readVertical(v.verticalSlug);
       if (!owning) throw substratError('not_found', `unknown app '${v.verticalSlug}'`);
-      const selfAdmits = owning.owner_tenant !== null && !owning.listed;
-      admission = selfAdmits ? 'admitted' : 'pending';
+      // Owner decision 2026-12-21: with a basis, a platform build admits and an upload waits,
+      // whoever owns the app (`publishedAdmission`).
+      const landed = publishedAdmission(v.admissionBasis, { ownerTenant: owning.owner_tenant, listed: !!owning.listed });
+      admission = landed.admission;
       this.sql.exec(
         `INSERT INTO vertical_versions
            (id, vertical_slug, version, manifest_digest, permission_digest,
@@ -6877,7 +6908,7 @@ export class ControlPlaneDO extends DurableObject {
             origin_json, migration_count, migrations_split, migration_digest_derived, bundle_digest, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
         v.id, v.verticalSlug, v.version, v.manifestDigest, v.permissionDigest,
-        v.migrationDigest, v.deploymentRef, admission, selfAdmits ? AUTO_ADMISSION_NOTE : null, v.manifestJson,
+        v.migrationDigest, v.deploymentRef, admission, landed.note, v.manifestJson,
         v.originJson, v.migrations?.length ?? null, v.bundleDigest ?? null, v.createdAt,
       );
       writeVersionMigrations(this.kernelSql, v.id, v.migrations);
@@ -7433,7 +7464,7 @@ export class ControlPlaneDO extends DurableObject {
     this.writeAndAudit(() => {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
-        if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
+        if (!isAutoAdmissionNote(v.admission_note)) return false;
         row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);
@@ -10294,7 +10325,7 @@ export class ControlPlaneDO extends DurableObject {
         `SELECT s.tenant_id, s.scope_id, s.status AS scope_status, t.status AS tenant_status, r.delivered,
                 ${epoch} AS epoch, COALESCE(rs.revision, 0) AS scope_rev, COALESCE(rt.revision, 0) AS tenant_rev,
                 ${LIFECYCLE_DEPLOYMENT} AS deployment, f.retry_at, r.deployment AS receipt_deployment,
-                r.tenant_recorded, a.asked_at
+                r.tenant_recorded, a.asked_at, t.background_paused_until AS paused_until
            FROM scopes s
            JOIN tenants t ON t.tenant_id = s.tenant_id
            LEFT JOIN verticals v ON v.slug = s.vertical

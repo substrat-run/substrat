@@ -42,8 +42,8 @@ import { holding, type PersonLock } from './person-locks.js';
  * adapter's `transaction` is off), and this adapter does the same: each single query is as
  * atomic as the one partition it runs in, which is what Better Auth relies on.
  *
- * Nothing builds a Better Auth instance on it yet outside the tests: placing partitions in their
- * own Durable Objects, behind a switch, is the next step.
+ * The issuer object builds Better Auth on it, over its partition objects, once its partition
+ * switch is on (`src/partition-switch.ts`, `AuthServerDO` in `src/auth-do.ts`).
  */
 
 /** One partition: its Better Auth adapter, its claims, and its locks on its people. */

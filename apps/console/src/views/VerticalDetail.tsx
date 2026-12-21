@@ -562,13 +562,18 @@ export function VerticalDetail({ api, vertical, onBack, onChanged, onOpenFailure
         const a = effectiveAdmission(v);
         return (
           <span
-            title={a === 'auto-admitted' ? (v.admissionNote ?? undefined) : undefined}
+            title={a === 'auto-admitted' || a === 'platform-built' ? (v.admissionNote ?? undefined) : undefined}
             style={{ display: 'inline-flex', flexDirection: 'column', gap: 2 }}
           >
             <Badge status={admissionTone(a)}>{admissionLabel(a)}</Badge>
             {a === 'auto-admitted' && (
               <span style={{ color: 'var(--text-placeholder)', fontSize: 12 }}>
                 needs a vouch to list
+              </span>
+            )}
+            {a === 'platform-built' && (
+              <span style={{ color: 'var(--text-placeholder)', fontSize: 12 }}>
+                built from source, not reviewed
               </span>
             )}
           </span>

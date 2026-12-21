@@ -305,7 +305,6 @@ export function renderEntry(config: EntryConfig): string {
     if (config.join !== undefined) fail('people: an app that takes its people from another app owns none, so it declares no join');
   }
   if (config.delegations && people !== undefined) fail("delegations: an app that takes its people from another app hands its door the master's delegations there");
-  if (config.offers && people !== undefined) fail('offers: an app that takes its people from another app takes no call for a person through its offers');
   const signUp = config.signUp;
   if (signUp !== undefined) {
     if (!signUp.role) fail('signUp: name the role a newcomer is given');

@@ -3,6 +3,7 @@
  */
 import {
   listsDeclaredBy,
+  offersDeclaredBy,
   manifestEntities,
   manifestOperations,
   moduleManifest,
@@ -57,5 +58,8 @@ export const notesManifest = moduleManifest.parse({
   // D-89 Q3: the contracts it uses from the app it is bound to, as the app and without personal
   // data, read off the model so PERMISSIONS.md shows whom each use acts as.
   ...usesDeclaredBy(notesContracts),
+  // D-89 part C: the contract it offers, the notepad. The install a tenant binds here for it (Todo's,
+  // whose use is as the person) reads and writes with its keys only for the person signed in there.
+  ...offersDeclaredBy(notesOperations, notesContracts),
   entitlementKey: 'notes',
 });

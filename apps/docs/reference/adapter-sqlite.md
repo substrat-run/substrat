@@ -59,8 +59,26 @@ await host.close();
 | `readSignals` · `readSignalLimits` | off | signals for reads (`GET /api/reads` as a socket): a commit that changed a watched read's tables tells its page. The notes are this process's, so a host run as several processes leaves it off and its pages poll |
 | `containerPasses` · `passRecords` | none · off | where the passes of a job placed in a container run (`localContainerPasses(...)` runs each in this process), and whether each pass leaves a record, read back with `jobPasses`. Omitted, a container-placed job runs through the handler `registerJob` gave it |
 
-Three more exist for tests and unusual deployments: `wrapBlobStore` (wrap each per-tenant attachment
-store), `attachmentTextBounds` (only ever tighter than the kernel's) and `streamIdleTimeoutMs`.
+More exist for tests and unusual deployments. Three have defaults of their own; the rest are off
+unless given:
+
+- `streamIdleTimeoutMs` is how long a streamed connector response may go without a byte before it
+  errors, 30 seconds by default (`STREAM_IDLE_TIMEOUT_MS`). `attachmentTextBounds` defaults to the
+  kernel's bounds and can only tighten them. `readSignalLimits` defaults to `READ_SIGNAL_LIMITS`.
+- `wrapBlobStore` wraps each per-tenant attachment store.
+- `secretBoxCanary` makes every seal first prove the `secretBox` holds the directory's key, against
+  a canary kept in the directory.
+- `personProfiles` is where `ctx.personProfile` reads a person's profile, for an app that takes its
+  people from another. Omitted, every read answers null, as it should for an app that owns its people.
+- `readSignals` lets a page's watched reads be told of a commit that
+  changed their tables. The notes are this process's own, so a host run as several processes leaves
+  it off and its pages poll.
+- `ownRoles` makes every scope hold its roles as its own (K-82): each door that gives or takes a
+  person's scope role records the change in the scope, beside a row in the scope's own admin log.
+- `containerPasses` runs the passes of a job placed in a container, and `passRecords` writes a
+  record of each pass.
+- `intentCaps: 'broker'` lets a scope's pending-intent cap give way while its intents are its
+  delivery broker's.
 
 ## How the semantics map
 
@@ -92,8 +110,8 @@ indistinguishable from a real one.
 | `_substrat_schedule_state` | the platform sweep's gating state, one row per *unit* it sweeps, keyed `(kind, schedule_op)`: `kind = 'schedule'` for an operation keyed `module/verb` (when it last ran, how it ended), `kind = 'freshness'` for an expectation keyed `freshness:<eventType>` (when its verdict was last recorded, and what it was — nothing ran). The `kind` column is what tells the two apart, so a schedule operation that happens to be *named* `freshness:…` gets its own row rather than sharing the evaluator's |
 | `_substrat_idempotency` | recorded responses per `(subject, Idempotency-Key)`, with the request fingerprint that tells a replay from a reuse; pruned after 24 hours |
 | `_substrat_job_runs` | one row per long, resumable run: its status, the resume cursor the last committed pass handed forward, a counter bag, start/end and last error. Retained after the run ends — it is what says afterwards what the walk did |
-| `_substrat_scope_membership_fences` | at a scope whose roles are its own (K-82), one row per person: the position of the latest removal of a role from them. An add older than that position is refused, so a removal wins by order, never by time |
-| `_substrat_scope_admin_log` | at such a scope, the trail of each membership write, with the actor and the position of the event it recorded |
+| `_substrat_job_passes` | with `passRecords`, one row per container pass: what it ran on, from when to when, and how it ended |
+| `_substrat_scope_admin_log` · `_substrat_scope_membership_fences` | with `ownRoles`, the scope's own record of each role given or taken, and the fence a take raises against a late admission |
 | `_substrat_job_steps` | the named steps of the pass a run currently has in flight, with each one's committed result — what makes a resumed pass skip the steps that already succeeded. Dropped when a pass commits; a *failed* run keeps its last pass's rows as the record of how far it got. Either way it holds one pass's worth of steps rather than growing with the length of the walk |
 
 The directory database holds the other half — tenants, scopes (with the type each was
@@ -101,10 +119,11 @@ provisioned as), hostnames, apps and their versions and channels, an app's named
 [environments](/concepts/deploying) (`app_environments`, with the record of the script each
 serves from once it has one of its own), peer bindings, orgs, roles, entitlements, identity pools
 and links, connections and their sealed secrets, subject keys, impersonation sessions
-(`_substrat_impersonations`), support grants, the admin, access and ops-failure logs and the
-keys that seal the admin log's archive, the daily meter readings (the scheduled pass's snapshot
-and, beside it, each tenant's own reading on its first wake of a day) and the storage gauge's
-samples, which the [directory lake](/reference/kernel) can capture before they are pruned.
+(`_substrat_impersonations`), the support grants a tenant gives an app's developers to read its
+traces (`_substrat_support_grants`), the admin, access and ops-failure logs, with the keys the
+admin log's archive is sealed under per owner, the daily meter readings (the scheduled pass's
+snapshot and, beside it, each tenant's own reading on its first wake of a day) and the storage
+gauge's samples, which the [directory lake](/reference/kernel) can capture before they are pruned.
 
 ## The host surface
 
@@ -212,6 +231,15 @@ sqlite3 ./data/_directory.sqlite 'SELECT * FROM scopes;'
   same thread can interleave but a writer on another thread or in another process could. Opening
   the files read-only
   with a SQLite tool, as above, is unaffected.
+- **Contract bindings converge like a deployed scope's.** When a tenant binds an install of one
+  app to an install of another for a contract (`host.admin.setPeerBinding`), the host reads the
+  binding list for the target from its own directory and writes the target's markers in the
+  scope's own turn. It reads the list together with the contracts each caller's *running* version
+  uses with personal data or as the person. A use as the person gets a `bound-person:` mark
+  beside the bound marker. The offer's keys are then not seated for the calling app, and the door
+  admits that app to the contract's operations only on a call it makes for a person (D-89). A
+  local test that binds two apps this way needs the caller's version published, admitted and bound
+  in the same directory, or the use is read as the app's own.
 - The directory schema is re-applied on every open **and after a restore**, because a dump
   taken before a directory migration carries the old shape and replaying it verbatim would
   roll the schema backwards.

@@ -29644,6 +29644,25 @@
                         "heldUntil"
                       ],
                       "additionalProperties": false
+                    },
+                    "backgroundPause": {
+                      "type": "object",
+                      "properties": {
+                        "pausedUntil": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pausedUntil"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

@@ -23,6 +23,8 @@ export interface PartitionRpc {
   /** Hold one of this partition's people's lock (`src/person-locks.ts`), and release it. */
   lockAcquire(personId: string): Promise<string>;
   lockRelease(personId: string, token: string): Promise<void>;
+  /** Wipe this partition, with its issuer. */
+  destroyStorage(): Promise<void>;
 }
 
 const METHODS: readonly QueryMethod[] = [

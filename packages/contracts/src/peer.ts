@@ -249,6 +249,13 @@ export const contractBindingTo = z.object({
    * caller only for a contract marked so. Absent from an older platform: none is.
    */
   personal: z.array(z.string().min(1)).optional(),
+  /**
+   * D-89 part C: of `contracts`, those the caller's running version uses as the person signed in to it
+   * (`as: 'person'`). The target marks each beside its bound marker (`bound-person:`), and its offered
+   * keys then reach the caller only on a person's call through it, never on the app's own. Absent from
+   * an older platform: none is, and the install holds the keys as itself, as before.
+   */
+  person: z.array(z.string().min(1)).optional(),
 });
 
 /** What a target's deployment did with the delivered list: markers written new, markers tombstoned. */
