@@ -13478,6 +13478,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     const repairPreviewPin = scope?.kind === 'preview' && Boolean(scope.servingRef);
+    // A version whose archive script the retention deleted routes nowhere: refused before any carry,
+    // snapshot or bind, which would otherwise move data onto a script that no longer exists.
+    {
+      const target = await c.var.admin.getVersion(actor, versionId, scope?.vertical ?? undefined);
+      const pruned = target ? bundlePrunedRefusal(target.verticalSlug, target) : null;
+      if (pruned) throw pruned;
+    }
     // K-65 (#3539 part 3): a scope pinned to one major's script runs that major whatever it is bound
     // to, so a version of another major would name code it does not run. The move is adopt-major.
     if (scope?.vertical && scope.servingRef && !repairPreviewPin) {
@@ -19947,6 +19954,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } else if (body.acknowledge) {
       // #3638: only a named environment has checkpoints; an acknowledgement for any other tag answers nothing.
       return refuse(c, 'validation_failed', `preview '${body.tag}' is no environment, so it has no checkpoints to acknowledge`);
+    }
+    // A preview is served from its version's archive script: one the retention deleted cannot serve it.
+    {
+      const target = await c.var.admin.getVersion(actor, body.versionId, slug);
+      const pruned = target ? bundlePrunedRefusal(slug, target) : null;
+      if (pruned) throw pruned;
     }
     try {
       const denied = await createRefusal(c, tenantId, slug, body.tag, source);

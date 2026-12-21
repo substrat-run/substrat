@@ -21,6 +21,12 @@ export const ARCHIVE_SCRIPT_KEEP_PROMOTED = 5;
 export const ARCHIVE_SCRIPT_DELETES_PER_PASS = 25;
 /** How many apps one scheduled pass visits at most. */
 export const ARCHIVE_SCRIPT_APPS_PER_PASS = 4;
+/**
+ * How long after its mark a version stays a candidate. The sweep marks first and deletes after, so a
+ * marked version whose delete failed, or that a hold read after the mark kept, is tried again on later
+ * visits for this long; past it, a version already pruned costs no delete call per visit.
+ */
+export const ARCHIVE_SCRIPT_RETRY_DAYS = 7;
 
 /** What a guard reads of one app. Read once per app, for every candidate version of it. */
 export interface ArchiveScriptHolds {
@@ -164,10 +170,12 @@ export interface ArchiveScriptPass {
   readonly visited: string[];
   /** The archive scripts the guard let go. In `report` mode none of them is deleted. */
   candidates: number;
-  /** The scripts deleted and marked, in `delete` mode. */
+  /** The scripts deleted (their versions marked first), in `delete` mode. */
   readonly deleted: string[];
-  /** A delete or a mark that failed, left for a later pass. */
+  /** A delete that failed, its version marked and left for a later pass within the retry window. */
   readonly failed: { ref: string; error: string }[];
+  /** Marked, then kept: a hold read after the mark (a bind or preview that landed before it) still needs the script. */
+  readonly held: { ref: string; reason: string }[];
 }
 
 /**
@@ -194,27 +202,52 @@ export async function pruneArchiveScripts(
   const appsPerPass = opts.appsPerPass ?? ARCHIVE_SCRIPT_APPS_PER_PASS;
   const deletesPerPass = opts.deletesPerPass ?? ARCHIVE_SCRIPT_DELETES_PER_PASS;
   const verticals = [...(await admin.listVerticals(actor))].sort((a, b) => (a.slug < b.slug ? -1 : 1));
-  const pass: ArchiveScriptPass = { mode: opts.mode, visited: [], candidates: 0, deleted: [], failed: [] };
+  const pass: ArchiveScriptPass = { mode: opts.mode, visited: [], candidates: 0, deleted: [], failed: [], held: [] };
   if (!verticals.length) return pass;
-  const start = ((opts.rotation % verticals.length) + verticals.length) % verticals.length;
+  // Each pass takes the NEXT `appsPerPass` apps, so consecutive passes visit disjoint apps and a
+  // cycle over N apps takes ⌈N / appsPerPass⌉ passes.
+  const n = verticals.length;
+  const start = (((opts.rotation * appsPerPass) % n) + n) % n;
+  const graceOpt = opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {};
   const graceMs = (opts.graceDays ?? ARCHIVE_SCRIPT_GRACE_DAYS) * 86_400_000;
-  for (let i = 0; i < Math.min(appsPerPass, verticals.length); i++) {
-    if (pass.deleted.length >= deletesPerPass) break;
-    const vertical = verticals[(start + i) % verticals.length]!;
+  const retryMs = ARCHIVE_SCRIPT_RETRY_DAYS * 86_400_000;
+  // The guard judged as if unmarked: a marked version is retried here only within its retry window.
+  const refusal = (slug: string, version: VerticalVersion, holds: ArchiveScriptHolds) =>
+    archiveScriptDeleteRefusal({ slug, version: { ...version, bundlePrunedAt: null }, holds, now: deps.now, ...graceOpt });
+  for (let i = 0; i < Math.min(appsPerPass, n); i++) {
+    if (pass.deleted.length + pass.failed.length >= deletesPerPass) break;
+    const vertical = verticals[(start + i) % n]!;
     pass.visited.push(vertical.slug);
-    // The cheap filters first: an app whose versions are all young, pending or pruned reads nothing more.
+    // The cheap filters first: an app whose versions are all young, pending or long pruned reads nothing more.
+    // A version marked within the retry window is still a candidate: its delete may have failed, or a
+    // hold read after its mark kept it.
     const versions = (await admin.listVersions(actor, vertical.slug)).filter((v) =>
-      v.deploymentRef && !v.bundlePrunedAt && v.admission !== 'pending' && deps.now - Date.parse(v.createdAt) >= graceMs);
+      v.deploymentRef && v.admission !== 'pending' && deps.now - Date.parse(v.createdAt) >= graceMs &&
+      (!v.bundlePrunedAt || deps.now - Date.parse(v.bundlePrunedAt) < retryMs));
     if (!versions.length) continue;
-    const holds = await archiveScriptHoldsOf(admin, actor, vertical);
-    for (const version of versions) {
-      if (archiveScriptDeleteRefusal({ slug: vertical.slug, version, holds, now: deps.now, ...(opts.graceDays !== undefined ? { graceDays: opts.graceDays } : {}) }) !== null) continue;
-      pass.candidates++;
-      if (opts.mode !== 'delete' || pass.deleted.length >= deletesPerPass) continue;
+    const before = await archiveScriptHoldsOf(admin, actor, vertical);
+    const room = deletesPerPass - pass.deleted.length - pass.failed.length;
+    const chosen = versions.filter((v) => refusal(vertical.slug, v, before) === null);
+    pass.candidates += chosen.length;
+    if (opts.mode !== 'delete') continue;
+    const batch = chosen.slice(0, room);
+    if (!batch.length) continue;
+    // The mark is the fence: from here a promote, backout, bind, environment serve or preview of the
+    // version is refused, so nothing new can come to run on the script.
+    for (const version of batch) {
+      if (!version.bundlePrunedAt) await admin.markVersionBundlePruned(actor, vertical.slug, version.id);
+    }
+    // What landed between the first read and the mark is seen now, and keeps its script.
+    const after = await archiveScriptHoldsOf(admin, actor, vertical);
+    for (const version of batch) {
       const ref = version.deploymentRef!;
+      const kept = refusal(vertical.slug, version, after);
+      if (kept !== null) {
+        pass.held.push({ ref, reason: kept });
+        continue;
+      }
       try {
         await deps.deleteScript(ref);
-        await admin.markVersionBundlePruned(actor, vertical.slug, version.id);
         pass.deleted.push(ref);
       } catch (err) {
         pass.failed.push({ ref, error: err instanceof Error ? err.message : String(err) });

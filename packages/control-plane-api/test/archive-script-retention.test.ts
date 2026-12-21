@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
-import { platformActorId, tenantId, type ChannelHistoryEntry } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, type ChannelHistoryEntry } from '@substrat-run/contracts';
 import {
   archiveScriptDeleteRefusal,
   deploymentRefFor,
@@ -87,7 +87,9 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     dir = mkdtempSync(join(tmpdir(), 'cp-archive-retention-'));
     host = new SqliteScopeHost({ dir });
     app = createControlPlaneApi({ host, authenticate: UNSAFE_devPlatformActorAuth(), deployVertical, fetchVerticalModules, deleteVerticalScript: deleteScript });
-    await host.admin.registerVertical(staff, { slug, name: 'Ledger', source: 'cli' });
+    const owner = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug, name: 'Ledger', source: 'cli', ownerTenant: owner });
     for (let i = 0; i < 3; i++) {
       const id = ulid();
       await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${i}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
@@ -108,7 +110,7 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(deleteScript).not.toHaveBeenCalled();
   });
 
-  it('deletes at most its bound a pass, marks each version after its delete, and keeps the promoted one', async () => {
+  it('deletes at most its bound a pass, marks each version before its delete, and keeps the promoted one', async () => {
     const first = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
     const second = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0, deletesPerPass: 1 });
     const third = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() }, { mode: 'delete', rotation: 0 });
@@ -117,14 +119,38 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(pruned).toEqual([false, true, true]);
   });
 
-  it('leaves a version unmarked when its delete fails, so a later pass asks again', async () => {
+  it('keeps a marked version a candidate while its delete fails, and deletes it on a later pass', async () => {
     const id = ulid();
     await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.9', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
     await host.admin.admitVersion(staff, id);
+    const ref = deploymentRefFor(slug, id);
     const failing = vi.fn(async () => { throw new Error('upstream 503'); });
-    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: failing, now: later() }, { mode: 'delete', rotation: 0 });
-    expect(pass.failed).toEqual([{ ref: deploymentRefFor(slug, id), error: 'upstream 503' }]);
-    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt ?? null).toBeNull();
+    // No grace, so the mark lands inside the retry window of the next pass.
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript: failing, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
+    expect(pass.failed).toContainEqual({ ref, error: 'upstream 503' });
+    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt).toEqual(expect.any(String));
+    const retried = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: Date.now() + 1000 }, { mode: 'delete', rotation: 0, graceDays: 0 });
+    expect(retried.deleted).toContain(ref);
+  });
+
+  it('keeps the script of a version a scope came onto between the first read and the mark', async () => {
+    const id = ulid();
+    await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: '1.0.10', manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+    await host.admin.admitVersion(staff, id);
+    const ref = deploymentRefFor(slug, id);
+    const real = host.admin.listScopes.bind(host.admin);
+    let reads = 0;
+    const spy = vi.spyOn(host.admin, 'listScopes').mockImplementation(async (...args: Parameters<typeof real>) => {
+      const scopes = await real(...args);
+      // The second read is the one after the mark: a bind that landed before the mark shows up there.
+      return ++reads === 2 ? [...scopes, { id: scopeId.parse(ulid()), status: 'active', servingRef: null, verticalVersionId: id, provisionedVersionId: id } as unknown as (typeof scopes)[number]] : scopes;
+    });
+    deleteScript.mockClear();
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: later() + 1000 }, { mode: 'delete', rotation: 0 });
+    spy.mockRestore();
+    expect(pass.held.map((h) => h.ref)).toEqual([ref]);
+    expect(deleteScript).not.toHaveBeenCalledWith(ref);
+    expect((await host.admin.getVersion(staff, id))?.bundlePrunedAt).toEqual(expect.any(String));
   });
 
   it('refuses to promote a pruned version, naming the retention, before anything moves', async () => {
@@ -136,6 +162,28 @@ describe('the retention and the refusals it leads to, over the pure host', () =>
     expect(((await res.json()) as { detail: string }).detail).toMatch(/bundle was deleted on .* by the archive-script retention/);
     expect((await host.admin.listChannels(staff, slug)).find((c) => c.channel === 'prod')?.versionId).toBe(versions[0]);
     expect(fetchVerticalModules).not.toHaveBeenCalled();
+  });
+
+  it('refuses to bind a scope to a pruned version, or to preview one, before anything moves', async () => {
+    const bind = await app.request(`/tenants/${tenantId.parse(ulid())}/scopes/${scopeId.parse(ulid())}/version`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ versionId: versions[1] }),
+    });
+    expect(bind.status).toBe(409);
+    expect(((await bind.json()) as { detail: string }).detail).toMatch(/bundle was deleted on/);
+    const preview = await app.request(`/verticals/${slug}/previews`, {
+      method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: JSON.stringify({ tag: 'pr-1', versionId: versions[1], empty: true }),
+    });
+    expect([preview.status, ((await preview.json()) as { detail?: string }).detail]).toEqual([409, expect.stringMatching(/bundle was deleted on/)]);
+  });
+});
+
+describe('the rotation', () => {
+  it('visits disjoint apps on consecutive passes', async () => {
+    const slugs = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+    const admin = { listVerticals: async () => slugs.map((s) => ({ slug: s })), listVersions: async () => [] } as unknown as HostAdmin;
+    const run = (rotation: number) => pruneArchiveScripts({ admin, actor: platformActorId.parse(ulid()), deleteScript: async () => ({ deleted: true }), now: 0 }, { mode: 'report', rotation, appsPerPass: 4 });
+    const [one, two, three] = await Promise.all([run(0), run(1), run(2)]);
+    expect([one.visited, two.visited, three.visited]).toEqual([['a', 'b', 'c', 'd'], ['e', 'f', 'g', 'h'], ['i', 'a', 'b', 'c']]);
   });
 });
 

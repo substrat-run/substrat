@@ -2769,9 +2769,9 @@ async function pruneArchiveScriptsPass(env: Env, admin: HostAdmin): Promise<void
   if (!mode || !deleteScript) return;
   const now = Date.now();
   const pass = await pruneArchiveScripts({ admin, actor: SWEEP_ACTOR, deleteScript, now }, { mode, rotation: Math.floor(now / 900_000) });
-  if (pass.candidates || pass.failed.length) {
+  if (pass.candidates || pass.failed.length || pass.held.length) {
     console.log(JSON.stringify({ substrat: 'archive-script-retention', mode: pass.mode, visited: pass.visited, candidates: pass.candidates,
-      deleted: pass.deleted.length, failed: pass.failed }));
+      deleted: pass.deleted.length, failed: pass.failed, held: pass.held }));
   }
 }
 
