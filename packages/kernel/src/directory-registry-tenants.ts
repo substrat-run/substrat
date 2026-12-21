@@ -33,10 +33,20 @@ export const REGISTRY_TENANTS_DDL: readonly string[] = [
     scope_count           INTEGER NOT NULL,
     hostname_count        INTEGER NOT NULL,
     version               INTEGER NOT NULL,
-    as_of                 TEXT NOT NULL
+    as_of                 TEXT NOT NULL,
+    deleting_at           TEXT
   )`,
   'CREATE INDEX IF NOT EXISTS _substrat_registry_tenants_slug ON _substrat_registry_tenants (slug)',
   'CREATE INDEX IF NOT EXISTS _substrat_registry_tenants_provisioned_by ON _substrat_registry_tenants (provisioned_by_tenant)',
+];
+
+/**
+ * Columns added to `_substrat_registry_tenants` after its first build, as `[table, column definition]`:
+ * a registry built before them takes each with `ALTER TABLE … ADD COLUMN`, tolerating one it has.
+ */
+export const REGISTRY_TENANTS_COLUMNS: readonly (readonly [string, string])[] = [
+  // K-68 step 3f, part B3: when the tenant entered `deleting`, so the staff list read here can stand in for the copy's.
+  ['_substrat_registry_tenants', 'deleting_at TEXT'],
 ];
 
 /** The status a tenant that is gone keeps in the list, so an older summary cannot bring it back. */
@@ -54,6 +64,11 @@ export interface RegistryTenant {
   provisionedByTenant: string | null;
   scopeCount: number;
   hostnameCount: number;
+  /**
+   * When the tenant last entered `deleting`, or null. Optional: a tenant object built before it sends
+   * none, which is read as null until that object's next summary.
+   */
+  deletingAt?: string | null;
 }
 
 /** A whole summary of one tenant, as its directory object sends it. `tenant: null` says it is gone. */
@@ -93,7 +108,7 @@ export function applyRegistryTenantSummaryIn(sql: SwitchSql, s: RegistryTenantSu
     if (before) {
       // A tombstone keeps the last name and slug it had, so a staff read can still say what was removed.
       sql.run(
-        `UPDATE _substrat_registry_tenants SET status = ?, scope_count = 0, hostname_count = 0, version = ?, as_of = ? WHERE tenant_id = ?`,
+        `UPDATE _substrat_registry_tenants SET status = ?, scope_count = 0, hostname_count = 0, deleting_at = NULL, version = ?, as_of = ? WHERE tenant_id = ?`,
         REGISTRY_TENANT_DELETED, s.version, asOf, s.tenantId,
       );
     } else {
@@ -110,14 +125,14 @@ export function applyRegistryTenantSummaryIn(sql: SwitchSql, s: RegistryTenantSu
   const t = s.tenant;
   sql.run(
     `INSERT INTO _substrat_registry_tenants
-       (tenant_id, slug, name, name_search, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, version, as_of)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       (tenant_id, slug, name, name_search, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, version, as_of, deleting_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (tenant_id) DO UPDATE SET slug = excluded.slug, name = excluded.name, name_search = excluded.name_search,
        status = excluded.status, jurisdiction = excluded.jurisdiction, created_at = excluded.created_at,
        provisioned_by_tenant = excluded.provisioned_by_tenant, scope_count = excluded.scope_count,
-       hostname_count = excluded.hostname_count, version = excluded.version, as_of = excluded.as_of`,
+       hostname_count = excluded.hostname_count, version = excluded.version, as_of = excluded.as_of, deleting_at = excluded.deleting_at`,
     s.tenantId, t.slug, t.name, searchFold(t.name), t.status, t.jurisdiction, t.createdAt, t.provisionedByTenant,
-    t.scopeCount, t.hostnameCount, s.version, asOf,
+    t.scopeCount, t.hostnameCount, s.version, asOf, t.deletingAt ?? null,
   );
   return { applied: true };
 }
@@ -181,7 +196,7 @@ export function listRegistryTenantsIn(sql: SwitchSql, q: RegistryTenantQuery): R
     params.push(q.after);
   }
   const rows = sql.all(
-    `SELECT tenant_id, slug, name, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, as_of
+    `SELECT tenant_id, slug, name, status, jurisdiction, created_at, provisioned_by_tenant, scope_count, hostname_count, as_of, deleting_at
      FROM _substrat_registry_tenants WHERE ${where.join(' AND ')} ORDER BY tenant_id LIMIT ?`,
     ...params, q.limit + 1,
   );
@@ -196,6 +211,7 @@ export function listRegistryTenantsIn(sql: SwitchSql, q: RegistryTenantQuery): R
     provisionedByTenant: r.provisioned_by_tenant === null ? null : String(r.provisioned_by_tenant),
     scopeCount: Number(r.scope_count),
     hostnameCount: Number(r.hostname_count),
+    deletingAt: r.deleting_at === null || r.deleting_at === undefined ? null : String(r.deleting_at),
     asOf: String(r.as_of),
   }));
   const asOf = tenants.reduce<string | null>((oldest, t) => (oldest === null || t.asOf < oldest ? t.asOf : oldest), null);

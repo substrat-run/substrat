@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRegistryTenantSummaryIn,
   listRegistryTenantsIn,
+  REGISTRY_TENANTS_COLUMNS,
   REGISTRY_TENANTS_DDL,
   type RegistryTenant,
   type RegistryTenantSummary,
@@ -63,6 +64,23 @@ describe('the registry tenant list (K-68)', () => {
     // The oldest row's time, by instant: T2 was sent as 10:30+02:00, which is before T1's 10:00Z.
     expect(first).toMatchObject({ asOf: '2026-12-10T08:30:00.000Z', consistency: 'eventual', nextCursor: 'T2' });
     expect(listRegistryTenantsIn(sql, { after: first.nextCursor!, limit: 2 })).toMatchObject({ tenants: [{ tenantId: 'T3' }], nextCursor: null });
+  });
+
+  it('carries when a tenant entered deleting, takes the column on a registry built before it, and reads an older sender’s as null (K-68 3f, B3)', () => {
+    const db = new DatabaseSync(':memory:');
+    // The table as it was first built, without `deleting_at`.
+    db.exec(REGISTRY_TENANTS_DDL[0]!.replace(/,\s*deleting_at\s+TEXT/, ''));
+    for (const [table, column] of REGISTRY_TENANTS_COLUMNS) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+    const sql: SwitchSql = {
+      all: (q, ...p) => db.prepare(q).all(...p) as Record<string, unknown>[],
+      run: (q, ...p) => void db.prepare(q).run(...p),
+    };
+    applyRegistryTenantSummaryIn(sql, summary('T1', 1, tenant({ status: 'deleting', deletingAt: '2026-12-09T00:00:00.000Z' })));
+    applyRegistryTenantSummaryIn(sql, summary('T2', 1, tenant({ slug: 'older' })));
+    expect(listRegistryTenantsIn(sql, { limit: 10 }).tenants.map((t) => [t.tenantId, t.deletingAt])).toEqual([['T1', '2026-12-09T00:00:00.000Z'], ['T2', null]]);
+    // A removal clears it with the rest of the row's live fields.
+    applyRegistryTenantSummaryIn(sql, summary('T1', 2, null));
+    expect(listRegistryTenantsIn(sql, { status: 'deleted', limit: 10 }).tenants[0]).toMatchObject({ tenantId: 'T1', deletingAt: null });
   });
 
   it('refuses a malformed summary or page', () => {

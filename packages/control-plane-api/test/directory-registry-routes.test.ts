@@ -65,6 +65,41 @@ describe('/directory-registry (K-68)', () => {
     expect((await api.request('/directory-registry/tenants', { headers: asTenant })).status).toBe(403);
   });
 
+  it('serves the staff team list (`GET /tenants`) from the registry when switched, dated, and from the copy otherwise (K-68 3f, B3)', async () => {
+    const B = tenantId.parse(ulid());
+    applyRegistryTenantSummaryIn(sql, {
+      tenantId: B, version: 1, asOf: '2026-12-10T09:00:00.000Z',
+      tenant: {
+        slug: 'bravo', name: 'Bravo', status: 'deleting', jurisdiction: 'global', createdAt: '2026-12-02T00:00:00.000Z',
+        provisionedByTenant: null, scopeCount: 0, hostnameCount: 0, deletingAt: '2026-12-09T00:00:00.000Z',
+      },
+    });
+    const copy = { id: tenantId.parse(ulid()), slug: `copy-${ulid().toLowerCase()}`, name: 'Copy' };
+    await host.admin.createTenant(actor, copy);
+
+    const switched = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(secret, platformActorId.parse(ulid())),
+      directoryRegistry: registry, fleetListsFrom: 'registry',
+    });
+    const first = await switched.request('/tenants?limit=1', { headers: staff });
+    expect(first.status, await first.clone().text()).toBe(200);
+    const one = (await first.json()) as { entries: { id: string }[]; nextCursor: string };
+    expect(one).toMatchObject({ entries: [{ id: [A, B].sort()[0] }], consistency: 'eventual' });
+    const rest = await (await switched.request(`/tenants?limit=5&cursor=${one.nextCursor}`, { headers: staff })).json();
+    expect(rest).toMatchObject({ entries: [{ id: [A, B].sort()[1] }], nextCursor: null });
+    const all = (await (await switched.request('/tenants?limit=5', { headers: staff })).json()) as { entries: unknown[]; asOf: string };
+    expect(all.asOf).toBe('2026-12-10T09:00:00.000Z');
+    expect(all.entries).toContainEqual({ id: B, slug: 'bravo', name: 'Bravo', status: 'deleting', createdAt: '2026-12-02T00:00:00.000Z', deletingAt: '2026-12-09T00:00:00.000Z', provisionedByTenant: null });
+
+    // A descending page, which the registry's keyset does not serve, and the default, read the copy.
+    for (const api of [switched, apiWith(registry)]) {
+      const path = api === switched ? '/tenants?order=desc' : '/tenants';
+      const body = (await (await api.request(path, { headers: staff })).json()) as { entries: { id: string }[]; asOf?: string };
+      expect(body.entries.map((t) => t.id)).toEqual([copy.id]);
+      expect(body.asOf).toBeUndefined();
+    }
+  });
+
   it('answers 501 where the host has no registry', async () => {
     expect((await apiWith().request('/directory-registry/tenants', { headers: staff })).status).toBe(501);
   });

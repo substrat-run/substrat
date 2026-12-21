@@ -51,6 +51,7 @@ import {
   applyRegistryTenantSummaryIn,
   listRegistryTenantsIn,
   REGISTRY_TENANTS_DDL,
+  REGISTRY_TENANTS_COLUMNS,
   type RegistryTenantPage,
   type RegistryTenantQuery,
   type RegistryTenantSummary,
@@ -228,6 +229,7 @@ abstract class DirectoryObjectBase extends DurableObject {
       if (kind !== 'tenant') for (const [table, column] of CUTOVER_REGISTRY_COLUMNS) addColumn(this.sql, table, column);
       // K-68: the staff team list, one summary row per tenant, projected by each tenant object.
       if (kind !== 'tenant') for (const stmt of REGISTRY_TENANTS_DDL) this.sql.exec(stmt);
+      if (kind !== 'tenant') for (const [table, column] of REGISTRY_TENANTS_COLUMNS) addColumn(this.sql, table, column);
       // D-78: the export's state row and the triggers that count changes, only where it is on.
       if (this.exportConfig) ensureDirectoryObjectExport(this.sql);
       // K-68: the projection's state row and the triggers that count changes to what the summary carries.
@@ -251,7 +253,7 @@ abstract class DirectoryObjectBase extends DurableObject {
   private schemaStatements(): unknown {
     return [
       directoryObjectSchema(this.kind), DIRECTORY_SELF_DDL, MIRROR_TARGET_DDL,
-      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS, REGISTRY_TENANTS_DDL],
+      this.kind === 'tenant' ? [MIRROR_CLAIMS_DDL, CUTOVER_OBJECT_DDL] : [CUTOVER_REGISTRY_DDL, CUTOVER_REGISTRY_COLUMNS, REGISTRY_TENANTS_DDL, REGISTRY_TENANTS_COLUMNS],
     ];
   }
 

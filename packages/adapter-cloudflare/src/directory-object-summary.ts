@@ -195,8 +195,8 @@ export function readDirectorySummarySnapshot(
 ): { changeSeq: number; tenant: RegistryTenant | null } {
   const changeSeq = readRow(sql).change_seq;
   const [t] = sql
-    .exec(`SELECT slug, name, status, created_at, provisioned_by_tenant FROM tenants WHERE tenant_id = ?`, tenantId)
-    .toArray() as { slug: string; name: string; status: string; created_at: string; provisioned_by_tenant: string | null }[];
+    .exec(`SELECT slug, name, status, created_at, provisioned_by_tenant, deleting_at FROM tenants WHERE tenant_id = ?`, tenantId)
+    .toArray() as { slug: string; name: string; status: string; created_at: string; provisioned_by_tenant: string | null; deleting_at: string | null }[];
   if (!t) return { changeSeq, tenant: null };
   const { scopes } = sql.exec(`SELECT COUNT(*) AS scopes FROM scopes WHERE tenant_id = ? AND status != 'reaped'`, tenantId).one() as { scopes: number };
   const { hostnames } = sql.exec(`SELECT COUNT(*) AS hostnames FROM hostnames WHERE tenant_id = ?`, tenantId).one() as { hostnames: number };
@@ -205,6 +205,7 @@ export function readDirectorySummarySnapshot(
     tenant: {
       slug: t.slug, name: t.name, status: t.status, jurisdiction, createdAt: t.created_at,
       provisionedByTenant: t.provisioned_by_tenant, scopeCount: Number(scopes), hostnameCount: Number(hostnames),
+      deletingAt: t.deleting_at ?? null,
     },
   };
 }
