@@ -405,6 +405,13 @@ serves**, not against production: a permission or migration change is refused un
 acknowledge it on this command (`--ack-permissions`, `--ack-migrations`, with the `--review` token
 the refusal prints), and production's acknowledgement does not count.
 
+**An old version may no longer be servable.** The platform keeps each pushed version's bundle for at
+least 14 days, and longer while anything runs or names it: production, an environment, a preview,
+an unfinished data copy, or one of the last five versions a channel was promoted to (so a backout
+target stays). Once a version's bundle has been removed, `environment serve`, `promote` and a
+backout to it are refused with a message that says so, and nothing moves. The version and its
+history stay. Push the same code again to serve it.
+
 **An environment has settings of its own.** A setting your app declares in its `envSpec`, other than
 a model choice, can be given a value for one environment:
 

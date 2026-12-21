@@ -1291,6 +1291,7 @@ import {
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
+import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
 // #2993: the modules a scope of each declared type runs, and the type a provision fixes.
 import {
@@ -2456,6 +2457,8 @@ interface VersionRow {
   bundle_digest?: string | null;
   /** #3374 (c): the version's retirement date; null when none is set. */
   retires_at?: string | null;
+  /** When the archive-script retention deleted the version's archive script; null while it is kept. */
+  bundle_pruned_at?: string | null;
   created_at: string;
 }
 
@@ -3566,6 +3569,8 @@ export class SqliteScopeHost implements ScopeHost {
         bundle_digest     TEXT,
         -- #3374 (c): the date the version stops being served, set by staff (K-58 step 7). NULL = none.
         retires_at        TEXT,
+        -- When the archive-script retention deleted the version's archive script. NULL = kept.
+        bundle_pruned_at  TEXT,
         created_at        TEXT NOT NULL,
         UNIQUE (vertical_slug, version)
       );
@@ -4135,6 +4140,7 @@ export class SqliteScopeHost implements ScopeHost {
       this.ensureColumn(this.directory, 'vertical_versions', 'migrations_extracted', 'migrations_extracted TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'bundle_digest', 'bundle_digest TEXT');
       this.ensureColumn(this.directory, 'vertical_versions', 'retires_at', 'retires_at TEXT');
+      this.ensureColumn(this.directory, 'vertical_versions', 'bundle_pruned_at', 'bundle_pruned_at TEXT');
     }
     this.applyDirectorySchema();
     // #2322: a migration's declared moves and discards, on a table created before they were carried.
@@ -11575,6 +11581,7 @@ export class SqliteScopeHost implements ScopeHost {
         calls: callsOfManifestJson(r.manifest_json),
         bundleDigest: r.bundle_digest ?? null,
         retiresAt: r.retires_at ?? null,
+        bundlePrunedAt: r.bundle_pruned_at ?? null,
         createdAt: r.created_at,
       });
     // #2339: a version stored before the server derived migration digests is derived on its
@@ -13656,6 +13663,38 @@ export class SqliteScopeHost implements ScopeHost {
           return this.directory.prepare('UPDATE vertical_versions SET retires_at = ? WHERE id = ?').run(at, versionId).changes > 0;
         }, () => this.recordAdmin(actor, 'setVersionRetirement', { tenantId: null }, row.before, row.after));
       },
+      // Set once, in the unit that writes: a version already marked keeps its date and records nothing.
+      markVersionBundlePruned: async (actor, verticalSlug: string, versionId: string) => {
+        let row: { before: unknown; after: unknown } = { before: null, after: null };
+        let wrote: string | null = null;
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug, deployment_ref, bundle_pruned_at FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string; deployment_ref: string | null; bundle_pruned_at: string | null } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          if (v.bundle_pruned_at !== null) return false;
+          const at = new Date().toISOString();
+          row = { before: { bundlePrunedAt: null }, after: { versionId, deploymentRef: v.deployment_ref, bundlePrunedAt: at } };
+          const changed = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = ? WHERE id = ? AND bundle_pruned_at IS NULL')
+            .run(at, versionId).changes > 0;
+          if (changed) wrote = at;
+          return changed;
+        }, () => this.recordAdmin(actor, 'pruneVersionBundle', { tenantId: null }, row.before, row.after));
+        return wrote;
+      },
+      // A compare-and-set on the mark's own date, in the unit that writes.
+      clearVersionBundlePruned: async (actor, verticalSlug: string, versionId: string, markedAt: string) => {
+        let cleared = false;
+        this.directoryWriteAndAudit(() => {
+          const v = this.directory.prepare('SELECT vertical_slug FROM vertical_versions WHERE id = ?')
+            .get(versionId) as { vertical_slug: string } | undefined;
+          if (!v || v.vertical_slug !== verticalSlug) throw substratError('not_found', `unknown version ${versionId} for app '${verticalSlug}'`);
+          cleared = this.directory.prepare('UPDATE vertical_versions SET bundle_pruned_at = NULL WHERE id = ? AND bundle_pruned_at = ?')
+            .run(versionId, markedAt).changes > 0;
+          return cleared;
+        }, () => this.recordAdmin(actor, 'unpruneVersionBundle', { tenantId: null },
+          { versionId, bundlePrunedAt: markedAt }, { bundlePrunedAt: null }));
+        return cleared;
+      },
       promotionImpact: async (actor, verticalSlug: string, channel, versionId: string): Promise<ExportBreak[]> => {
         const incoming = await readVersion(versionId);
         if (!incoming || incoming.verticalSlug !== verticalSlug) {
@@ -13845,6 +13884,8 @@ export class SqliteScopeHost implements ScopeHost {
             .prepare('SELECT version_id FROM vertical_channels WHERE vertical_slug = ? AND channel = ?')
             .get(verticalSlug, channel) as { version_id: string } | undefined;
           if ((now?.version_id ?? null) !== (outgoing?.id ?? null)) return false;
+          // The archive-script retention's mark, in the unit that moves the channel.
+          this.assertNotBundlePruned(versionId);
           // #2565: the listing's rule and the builder's door, read where the listing could land.
           const listed = readVertical(verticalSlug)?.listed;
           if (listed && options?.unlistedOnly) throw listedPromoteRefusal();
@@ -14043,6 +14084,9 @@ export class SqliteScopeHost implements ScopeHost {
         // serves, in the write that moves it, so a push carried onto it before its first own-script serve
         // is held to the checkpoints too.
         const judge = () => {
+          // The archive-script retention's mark, read in the unit that moves the scope: a bind and the
+          // mark serialize, so a scope never comes onto a script the retention is about to delete.
+          this.assertNotBundlePruned(versionId);
           const refusal = environmentBindRefusalIn(switchSqlOf(this.directory), tenantId, scopeId, versionId, envAck);
           if (refusal) throw refusal;
         };
@@ -14265,6 +14309,7 @@ export class SqliteScopeHost implements ScopeHost {
           this.directoryWriteAndAudit(() => {
             const now = this.directory.prepare('SELECT earlier_majors FROM verticals WHERE slug = ?')
               .get(verticalSlug) as { earlier_majors: string | null } | undefined;
+            this.assertNotBundlePruned(parsed.versionId);
             const held = earlierMajorsOf(now?.earlier_majors).find((m) => m.major === major);
             was = held ? { ref: held.ref, versionId: held.versionId } : null;
             const earlier = releasedEarlierMajorJson({
@@ -14313,6 +14358,8 @@ export class SqliteScopeHost implements ScopeHost {
           before = now.serving_ref ? { ref: now.serving_ref, versionId: now.serving_version_id } : null;
           raced = !servesAsFrom(now, servedFromRow(r));
           if (raced) return false;
+          // The archive-script retention's mark, in the unit that moves what production serves.
+          this.assertNotBundlePruned(parsed.versionId);
           const earlier = supersede
             ? supersededMajorsJson({
                 vertical: verticalSlug,
@@ -18014,6 +18061,16 @@ export class SqliteScopeHost implements ScopeHost {
   }
 
   /** #2347: whether a lineage's serving script still runs the version a rebind was judged against. */
+  /**
+   * The archive-script retention's mark, read in the unit that moves a scope, a channel or the serving
+   * record onto the version: the mark and the move serialize (`bundlePrunedMoveRefusal`).
+   */
+  private assertNotBundlePruned(versionId: string): void {
+    const pruned = (this.directory.prepare('SELECT bundle_pruned_at FROM vertical_versions WHERE id = ?').get(versionId) as
+      { bundle_pruned_at: string | null } | undefined)?.bundle_pruned_at;
+    if (pruned) throw bundlePrunedMoveRefusal(versionId, pruned);
+  }
+
   private servesNow(expected: ExpectedServing): boolean {
     return this.directory.prepare(`SELECT 1 FROM verticals WHERE ${SERVES_NOW_CONDITION}`).get(...servesNowParams(expected)) !== undefined;
   }

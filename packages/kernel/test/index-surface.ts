@@ -713,6 +713,8 @@ export const INDEX_VALUE_EXPORTS = [
   // B18: the same for a routed connector delivery, which leaves the module reserve free.
   // K-74: a broker's name, one per (tenant, app, environment) (D-83, #3639); production's keeps `<tenant>/<app>`.
   'brokerName',
+  // D-83 retention: a channel, serving or bind move onto a version whose archive script was deleted; both adapters' directories refuse it.
+  'bundlePrunedMoveRefusal',
   'byCheckedNode',
   'bytesStream',
   // K-69 (#3540): when a fixed cadence is next due, and how early the alarm may run it; the Durable Object host times by them.

@@ -409,6 +409,35 @@ const CASES: DirectoryCase[] = [
     },
   },
   {
+    action: 'pruneVersionBundle',
+    write: { table: 'vertical_versions', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const version = await publish(host, staff, slug);
+      return {
+        call: () => host.admin.markVersionBundlePruned(staff, slug, version),
+        state: async () => typeof (await host.admin.getVersion(staff, version))?.bundlePrunedAt,
+        changed: 'string',
+        row: { before: { bundlePrunedAt: null }, after: { versionId: version, deploymentRef: null, bundlePrunedAt: expect.any(String) } },
+      };
+    },
+  },
+  {
+    action: 'unpruneVersionBundle',
+    write: { table: 'vertical_versions', verb: 'UPDATE' },
+    arrange: async (host, staff) => {
+      const slug = await newVertical(host, staff);
+      const version = await publish(host, staff, slug);
+      const at = await host.admin.markVersionBundlePruned(staff, slug, version);
+      return {
+        call: () => host.admin.clearVersionBundlePruned(staff, slug, version, at!),
+        state: async () => (await host.admin.getVersion(staff, version))?.bundlePrunedAt ?? null,
+        changed: null,
+        row: { before: { versionId: version, bundlePrunedAt: at }, after: { bundlePrunedAt: null } },
+      };
+    },
+  },
+  {
     action: 'promoteVersion',
     write: { table: 'vertical_channels', verb: 'INSERT' },
     arrange: async (host, staff) => {
@@ -988,6 +1017,81 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
           await host.admin.setVersionRetirement(staff, slug, version, later);
           expect((await host.admin.getVersion(staff, version))?.retiresAt).toBe(later);
           expect(await rowsSince(host, staff, 'setVersionRetirement', since)).toEqual([]);
+        });
+      });
+
+      it('markVersionBundlePruned is set once: a second mark keeps the first date and records nothing', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const version = await publish(host, staff, slug);
+          const since = new Date().toISOString();
+          await host.admin.markVersionBundlePruned(staff, slug, version);
+          const first = (await host.admin.getVersion(staff, version))?.bundlePrunedAt;
+          await host.admin.markVersionBundlePruned(staff, slug, version);
+          expect((await host.admin.getVersion(staff, version))?.bundlePrunedAt).toBe(first);
+          // Only the first mark is audited (a second written in the same millisecond would otherwise be invisible).
+          expect((await rowsSince(host, staff, 'pruneVersionBundle', since)).filter((r) => (r.after as { versionId?: string } | null)?.versionId === version)).toHaveLength(1);
+          const refused = await refusalOf(host.admin.markVersionBundlePruned(staff, await newVertical(host, staff), version));
+          expect(errorCodeOf(refused)).toBe('not_found');
+        });
+      });
+
+      it('clearVersionBundlePruned takes a mark back only on the date it holds, and records nothing otherwise', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const version = await publish(host, staff, slug);
+          const at = await host.admin.markVersionBundlePruned(staff, slug, version);
+          expect(await host.admin.markVersionBundlePruned(staff, slug, version)).toBeNull();
+          const since = new Date().toISOString();
+          expect(await host.admin.clearVersionBundlePruned(staff, slug, version, '2000-01-01T00:00:00.000Z')).toBe(false);
+          expect((await host.admin.getVersion(staff, version))?.bundlePrunedAt).toBe(at);
+          expect((await rowsSince(host, staff, 'unpruneVersionBundle', since))
+            .filter((r) => (r.before as { versionId?: string } | null)?.versionId === version)).toEqual([]);
+          expect(await host.admin.clearVersionBundlePruned(staff, slug, version, at!)).toBe(true);
+          expect((await host.admin.getVersion(staff, version))?.bundlePrunedAt ?? null).toBeNull();
+        });
+      });
+
+      it('bindScopeVersion refuses a version the retention marked, in the unit that moves the scope', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const owner = await newTenant(host, staff);
+          const scope = scopeId.parse(ulid());
+          const slug = `tenant-a/${slugOf()}`;
+          await host.admin.registerVertical(staff, { slug, name: 'Audit pruned bind', source: 'cli', ownerTenant: owner });
+          const release = async () => {
+            const id = ulid();
+            await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`,
+              manifestDigest: 'm', permissionDigest: 'p', ...(await heldMigrations('g')), deploymentRef: null });
+            return id;
+          };
+          const first = await release();
+          const pruned = await release();
+          await host.provisionScope(staff, { tenantId: owner, scopeId: scope, vertical: slug });
+          await host.admin.activateScope(staff, owner, scope);
+          await host.admin.bindScopeVersion(staff, owner, scope, first);
+          await host.admin.markVersionBundlePruned(staff, slug, pruned);
+          const refused = await refusalOf(host.admin.bindScopeVersion(staff, owner, scope, pruned));
+          expect(errorCodeOf(refused)).toBe('conflict');
+          expect((await host.admin.getScopeRecord(staff, owner, scope))?.verticalVersionId).toBe(first);
+        });
+      });
+
+      it('promoteVersion and setVerticalServing refuse a version the retention marked, and move nothing', async () => {
+        await withFixture(async (_fixture, host, staff) => {
+          const slug = await newVertical(host, staff);
+          const first = await publish(host, staff, slug);
+          const pruned = await publish(host, staff, slug);
+          await host.admin.admitVersion(staff, first);
+          await host.admin.admitVersion(staff, pruned);
+          await host.admin.promoteVersion(staff, slug, 'prod', first);
+          const serving = { ref: `serving-${ulid().toLowerCase()}`, versionId: first, doClasses: [], migrationTag: 'g' };
+          await host.admin.setVerticalServing(staff, slug, serving);
+          await host.admin.markVersionBundlePruned(staff, slug, pruned);
+          expect(errorCodeOf(await refusalOf(host.admin.promoteVersion(staff, slug, 'prod', pruned)))).toBe('conflict');
+          expect((await host.admin.listChannels(staff, slug))[0]?.versionId).toBe(first);
+          const refused = await refusalOf(host.admin.setVerticalServing(staff, slug, { ...serving, versionId: pruned }, serving));
+          expect(errorCodeOf(refused)).toBe('conflict');
+          expect((await host.admin.verticalServing(staff, slug))?.versionId).toBe(first);
         });
       });
 
