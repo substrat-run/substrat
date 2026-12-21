@@ -139,6 +139,48 @@ describe('app install index (K-68 step 3f, part B)', () => {
     });
   });
 
+  it("the directory asks a restarting object again through a new stub each time, and stops at a projection that is off", async () => {
+    const cp = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`install-reproject-${ulid()}`)) as DurableObjectStub<ControlPlaneDO>;
+    await runInDurableObject(cp, async (instance) => {
+      Object.assign(instance, { installReprojectGapMs: () => 0, env: { ...env, DIRECTORY_INSTALL_INDEX: 'on' } });
+      type Ask = (apps: readonly string[], notSession?: string) => Promise<{ outcome: string }>;
+      const reproject = (stubOf: () => { reprojectInstalls: Ask }, apps: string[], notSession?: string) =>
+        (Reflect.get(instance, 'reprojectInstalls') as (...a: unknown[]) => Promise<{ outcome: string; apps: string[] }>).call(instance, stubOf, apps, notSession);
+      // The old instance, then a stub broken by the restart, then the restarted object.
+      const answers: (() => Promise<{ outcome: string }>)[] = [
+        async () => ({ outcome: 'restarting' }),
+        async () => { throw new Error('Durable Object reset because its code was updated'); },
+        async () => ({ outcome: 'due' }),
+      ];
+      const stubs: object[] = [];
+      const stubOf = () => {
+        const stub = { reprojectInstalls: (() => answers[stubs.length - 1]!()) as Ask };
+        stubs.push(stub);
+        return stub;
+      };
+      expect(await reproject(stubOf, ['crm'], 'old-session')).toEqual({ outcome: 'due', apps: ['crm'] });
+      expect(new Set(stubs).size).toBe(3);
+
+      // Every ask fails: the answer says so, for staff to repeat it.
+      let asked = 0;
+      const broken = () => ({ reprojectInstalls: (async () => { asked++; throw new Error('gone'); }) as Ask });
+      expect(await reproject(broken, ['crm'], 'old-session')).toMatchObject({ outcome: 'failed', apps: ['crm'] });
+      expect(asked).toBe(10);
+
+      // Off in the deployment and nothing sent: not asked at all.
+      Object.assign(instance, { env: { ...env } });
+      asked = 0;
+      expect(await reproject(broken, [], 'old-session')).toEqual({ outcome: 'off', apps: [] });
+      expect(asked).toBe(0);
+    });
+  });
+
+  it('a tenant object with the projection off answers off at once, even to the instance that answered the rewind', async () => {
+    await runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, `t-${ulid()}`, 'global'), async (instance) => {
+      expect(instance.reprojectInstalls(['crm'], (await instance.rewindState()).session)).toEqual({ outcome: 'off' });
+    });
+  });
+
   it('an index refuses a send for another app and a row of another tenant', async () => {
     const vertical = app();
     const tenantId = `t-${ulid()}`;
