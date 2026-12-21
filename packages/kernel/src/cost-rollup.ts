@@ -260,6 +260,9 @@ export const CONTAINER_SCRIPT_PREFIX = 'container:';
 export const CONTAINER_OBJECT_CLASS = 'Container';
 /** The script a day's dispatch-namespace script count is recorded under: the platform's, with no tenant. */
 export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
+
+/** The pseudo script a day's count of dispatch-namespace scripts is kept under (`wfp_script_days`), by stem and kind. */
+export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -437,6 +440,38 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
       { script: DISPATCH_SCRIPTS_SCRIPT, scopeId: null, objectClass: null, objectId: null, attribution: 'platform', tenantId: null, vertical: null, kind: 'live', versionId: null, previewTag: null },
       'dispatch_scripts',
       usage.dispatchScripts,
+    );
+  }
+
+  // Dispatch-namespace scripts (`wfp_script_days`): one count per (stem, kind), not one row per
+  // script, since a namespace holds thousands of per-version and preview scripts that differ by a
+  // ULID alone. The stem and the kind sit in the row's script (`script-count:<stem>:<kind>`), which
+  // is also what keeps the two kinds on separate keys; who owns it is the stem's own, as for CPU.
+  const stems = new Map<string, { info: ScriptInfo; stem: string; count: number }>();
+  for (const { script } of usage.scripts ?? []) {
+    const info = scriptInfoOf(script, dir);
+    const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
+    const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
+    const held = stems.get(key);
+    if (held) held.count += 1;
+    else stems.set(key, { info, stem, count: 1 });
+  }
+  for (const { info, stem, count } of stems.values()) {
+    add(
+      {
+        script: `${WFP_SCRIPT_COUNT_PREFIX}${stem}:${info.kind}`,
+        scopeId: null,
+        objectClass: null,
+        objectId: null,
+        attribution: info.attribution,
+        tenantId: info.tenantId as TenantId | null,
+        vertical: info.vertical,
+        kind: info.kind,
+        versionId: null,
+        previewTag: null,
+      },
+      'wfp_script_days',
+      count,
     );
   }
 

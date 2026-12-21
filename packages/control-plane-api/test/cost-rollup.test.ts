@@ -70,7 +70,10 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
     },
   });
 
-function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: (page: number, namespace: string) => Response } = {}) {
+/** The dispatch namespace's script list, in pages of the size asked, by cursor. */
+const SCRIPT_NAMES = ['tenant-a-crm', 'tenant-a-crm-01kq0000000000000000000v01', 'substrat-router'];
+
+function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: () => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
@@ -78,10 +81,15 @@ function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => 
       calls.push(`telemetry:${ask.parameters.datasets[0]}`);
       return opts.telemetry ? opts.telemetry(ask) : telemetryAnswer([]);
     }
-    const scripts = /\/workers\/dispatch\/namespaces\/([^/]+)\/scripts\?per_page=100&page=(\d+)/.exec(url);
-    if (scripts) {
-      calls.push(`dispatch:${scripts[1]}:${scripts[2]}`);
-      return opts.dispatch ? opts.dispatch(Number(scripts[2]), scripts[1]!) : Response.json({ result: [] });
+    if (url.includes('/workers/dispatch/namespaces/')) {
+      const u = new URL(url);
+      const from = Number(u.searchParams.get('cursor') ?? 0);
+      const size = Number(u.searchParams.get('per_page'));
+      calls.push(`scripts@${from}`);
+      if (opts.dispatch) return opts.dispatch();
+      const page = SCRIPT_NAMES.slice(from, from + size);
+      const next = from + size < SCRIPT_NAMES.length ? String(from + size) : undefined;
+      return Response.json({ result: page.map((id) => ({ id })), result_info: next ? { cursor: next } : {} });
     }
     if (url.includes('/durable_objects/namespaces')) {
       calls.push('namespaces');
@@ -129,21 +137,23 @@ describe('the cost rollup reader', () => {
     expect(cf.calls.filter((c) => c === 'namespaces')).toHaveLength(1);
   });
 
-  it('counts the dispatch namespace\'s scripts into the day, page by page, and leaves a failed count out rather than failing the day', async () => {
-    const scripts = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ id: `s-${from + i}` }));
-    const read = (cf: ReturnType<typeof cloudflare>, dispatchNamespace?: string) =>
-      createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW, ...(dispatchNamespace ? { dispatchNamespace } : {}) })('2026-11-20');
-    const paged = cloudflare({ dispatch: (page) => Response.json({ result: page === 1 ? scripts(100) : scripts(20, 100) }) });
-    expect((await read(paged, 'substrat-dispatch')).dispatchScripts).toBe(120);
-    expect(paged.calls.filter((c) => c.startsWith('dispatch:'))).toEqual(['dispatch:substrat-dispatch:1', 'dispatch:substrat-dispatch:2']);
-    // An endpoint that ignores the page answers the same 100 again: counted once, not forever.
-    expect((await read(cloudflare({ dispatch: () => Response.json({ result: scripts(100) }) }), 'ns')).dispatchScripts).toBe(100);
-    const failing = cloudflare({ dispatch: () => new Response('no', { status: 403 }) });
-    expect((await read(failing, 'ns')).dispatchScripts).toBeUndefined();
-    // No namespace named: no list is asked for.
+  it("lists the dispatch namespace's scripts by cursor for a day still current, counts them for every day, and leaves a failed list out rather than failing the day (wfp_script_days)", async () => {
+    const cf = cloudflare();
+    const read = (c: ReturnType<typeof cloudflare>, day: string, dispatchNamespace?: string) =>
+      createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: c.fetch, now: NOW, ...(dispatchNamespace ? { dispatchNamespace } : {}) })(day);
+    const current = await read(cf, '2026-11-20', 'ns-d');
+    expect(current.scripts?.map((s) => s.script)).toEqual(SCRIPT_NAMES);
+    expect(current.dispatchScripts).toBe(3);
+    // A day older than the list is current for carries the count, not the names: today's list says nothing of it.
+    const old = await read(cf, '2026-11-10', 'ns-d');
+    expect(old.scripts).toBeUndefined();
+    expect(old.dispatchScripts).toBe(3);
+    // A list Cloudflare refuses leaves the day without either, and does not fail it.
+    const failing = await read(cloudflare({ dispatch: () => new Response('no', { status: 403 }) }), '2026-11-20', 'ns-d');
+    expect([failing.scripts, failing.dispatchScripts]).toEqual([undefined, undefined]);
     const none = cloudflare();
-    expect((await read(none)).dispatchScripts).toBeUndefined();
-    expect(none.calls.some((c) => c.startsWith('dispatch:'))).toBe(false);
+    expect((await read(none, '2026-11-20')).dispatchScripts).toBeUndefined();
+    expect(none.calls.some((c) => c.startsWith('scripts@'))).toBe(false);
   });
 
   it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {

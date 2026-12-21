@@ -595,6 +595,8 @@ export const INDEX_VALUE_EXPORTS = [
   'answerToken',
   'appDeclarations',
   'appDeclarationsOf',
+  // K-68: the team that owns an app, read where the app's row is; a tenant's object is handed it.
+  'appOwnerIn',
   // K-64 (#2995): the name an app's store proof is minted and spent under, which both adapters' child store doors read.
   'appStoreProofMinter',
   // App contracts step 5: the scope's bound markers made the directory's list; both adapters' provisions.
