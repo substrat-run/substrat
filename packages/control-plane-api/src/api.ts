@@ -1205,6 +1205,13 @@ export interface ControlPlaneApiOptions {
    * bytes read back are not the version's `bundleDigest`; and, for a LISTED app, a version pushed
    * before the digest was taken, at its admission, at a promote before anything moves, at its upload,
    * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
+   *
+   * Owner decision 2026-12-21 (plugin-listing Q3): `'enforce'` also says what a published version's
+   * admission rests on, whoever owns the app. A release the platform built from a revision (this
+   * control plane waited on its builder, or the builder handed it over on the service token) is
+   * admitted, noted `PLATFORM_BUILD_ADMISSION_NOTE`, and may serve a listed app's prod; anything else
+   * waits for staff to approve its exact bytes, and a version with no digest is admitted by nobody.
+   * The decision makes this permanent: the switch goes once production has had it on.
    */
   bundleAdmission?: 'enforce';
   /**
@@ -14244,7 +14251,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // made under the push's shared hold (#2816), so a rollout walks this vertical or waits for it.
     await ensureScopeStoresOf(c.var.admin, c.get('actor'), 'deploy', slug, scopeStores, async () => (await ownerOf(c.var.admin, c.get('actor'), slug)) ?? null, async (renew) => {
       await renew();
-      await c.var.admin.publishVersion(c.get('actor'), input);
+      // Owner decision 2026-12-21: no bytes pass through here, so nothing the platform built: with the
+      // switch on, the version waits for staff, whoever owns the app, and no admission of it is possible
+      // without a digest (the admit route), so it is never promoted.
+      await c.var.admin.publishVersion(c.get('actor'), options.bundleAdmission === 'enforce' ? { ...input, admissionBasis: 'upload' } : input);
     });
     const version = await c.var.admin.getVersion(c.get('actor'), input.id, slug);
     return c.json(version, 201);
@@ -14467,9 +14477,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
     // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
+    // Owner decision 2026-12-21: an admission is of exactly the bytes the control plane stored, so a
+    // version without a digest is admitted by nobody, listed or not.
     const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
-    const undigested = version && await undigestedListedRefusal(c.var.admin, c.get('actor'), version.verticalSlug, version);
-    if (undigested) throw undigested;
+    if (version && !version.bundleDigest) {
+      throw substratError(
+        'conflict',
+        `version ${version.id} of '${version.verticalSlug}' carries no digest of its bytes, so no admission can vouch for ` +
+          'them; push the release again and admit the new version',
+        { reason: BUNDLE_NOT_ADMITTED_REASON },
+      );
+    }
     await c.var.admin.admitVersion(c.get('actor'), id, body.review ? { review: body.review } : undefined);
     return c.json(await c.var.admin.getVersion(c.get('actor'), id, slug));
   });
@@ -16558,7 +16576,15 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   const publishRelease = async (
     c: Context<{ Variables: Vars }>,
     form: FormData,
-    { bare, built, requestedVersion, builtForScope }: { bare: string; built?: BuiltSource; requestedVersion?: string; builtForScope?: ScopeId },
+    { bare, built, requestedVersion, builtForScope, fromPlatformBuild }: {
+      bare: string; built?: BuiltSource; requestedVersion?: string; builtForScope?: ScopeId;
+      /**
+       * Owner decision 2026-12-21: the release is the platform's own build of `built.revision`: the
+       * control plane waited on its builder for it, or the builder handed it over on the platform's
+       * service token. Never true for a release a person hands over, staff included.
+       */
+      fromPlatformBuild?: boolean;
+    },
   ): Promise<Response> => {
     const p = c.get('principal');
     const raw = form.get('manifest');
@@ -17038,6 +17064,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         migrationDigest: manifest.digests.migration,
         deploymentRef,
         bundleDigest,
+        // Owner decision 2026-12-21 (#3612, Q3): with the switch on, a release the platform built from a
+        // revision is admitted on publish, listed or not, and any other waits for staff to approve these
+        // exact bytes, whoever owns the app. Off, the rule before it (a private app self-admits).
+        ...(options.bundleAdmission === 'enforce'
+          ? { admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const }
+          : {}),
         ...(origin ? { origin } : {}),
         // Retained for the serving upload (#286): the archive script keeps the module
         // bytes, this keeps their shape (entry, compat, doClasses, bindings).
@@ -17242,7 +17274,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } else {
       return refuseStatus(c, 501, 'platform source builds are not configured');
     }
-    return publishRelease(c, form, { bare: c.req.param('slug'), built, requestedVersion });
+    // `built` here is the answer of the builder this control plane called itself.
+    return publishRelease(c, form, { bare: c.req.param('slug'), built, requestedVersion, fromPlatformBuild: built !== undefined });
   });
 
   // -- where this platform runs (ops ergonomics) -----------------------------
@@ -21230,6 +21263,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // would be had they waited. The control plane verified them then, and takes the name back from the
     // builder alone (`serviceActor`). A build accepted before the name was kept names nobody.
     const pushedBy = c.req.header(PUSHED_BY_HEADER);
+    // Owner decision 2026-12-21: only the builder's own hand-over, on the platform's service token, is a
+    // platform build; a person's (staff's) hand-over of a release is an upload and waits for approval.
+    const fromBuilder = options.serviceActor !== undefined && c.get('actor') === options.serviceActor;
     if (pushedBy !== undefined && c.get('actor') === options.serviceActor) c.set('actor', platformActorIdSchema.parse(pushedBy));
     if (!(await c.var.admin.getTenant(c.get('actor'), tenantId as TenantId))) return refuse(c, 'not_found', 'unknown workspace');
     const resultPart = form.get('buildResult');
@@ -21271,7 +21307,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const startup = startupHeapWarning(built.startupHeapMB);
       return c.json({ ...taken.version, projectId: built.projectId, revision: built.revision, dataLoss: built.dataLoss, ...(startup ? { warnings: [startup] } : {}), replayed: true }, 200);
     }
-    return publishRelease(c, form, { bare: slug, built, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
+    return publishRelease(c, form, { bare: slug, built, fromPlatformBuild: fromBuilder, ...(builtForScope ? { builtForScope } : {}), ...(typeof requested === 'string' && requested ? { requestedVersion: requested } : {}) });
   });
 
   // -- sweep runs (#1232): the durable record of what a sweep pass touched -------

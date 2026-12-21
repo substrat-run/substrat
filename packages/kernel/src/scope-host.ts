@@ -2733,6 +2733,12 @@ export interface HostAdmin {
    * vertical's pushes land pending, and `setVerticalListed` refuses an auto-admitted
    * prod version.
    *
+   * That is the rule when `input.admissionBasis` is absent. With one (owner decision
+   * 2026-12-21, set by the control plane alone), the basis decides whoever owns the app:
+   * `platform-build` lands **admitted**, noted `PLATFORM_BUILD_ADMISSION_NOTE`, which
+   * holds no listed prod back; `upload` lands **pending** for staff to approve its exact
+   * bytes (`publishedAdmission` in contracts).
+   *
    * The digests are what promotion compares. `boundary-lint` and the migration and
    * permission diffs are the admission gates, and binding a scope is a separate step
    * (`bindScopeVersion`), so the two human checkpoints fire where the blast radius is

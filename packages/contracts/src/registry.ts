@@ -344,6 +344,43 @@ export type AdmissionStatus = z.infer<typeof admissionStatus>;
 export const AUTO_ADMISSION_NOTE = 'auto-admitted: private vertical';
 
 /**
+ * Owner decision 2026-12-21 (#3612, plugin-listing Q3): a release the platform itself built from a
+ * source revision is admitted on publish, listed or not, and is noted so. Unlike
+ * {@link AUTO_ADMISSION_NOTE} it does not hold a listed app's prod back: the platform built those
+ * bytes from the revision the version names, and every later upload is held to them. A staff
+ * `admitVersion` still upgrades it to a manual vouch.
+ */
+// outward-words-allow: a value stored in vertical_versions.admission_note and compared by equality
+export const PLATFORM_BUILD_ADMISSION_NOTE = 'auto-admitted: built by the platform';
+
+/**
+ * Owner decision 2026-12-21: what a published version's admission rests on, set by the control
+ * plane alone (never parsed from a request). `platform-build`: the release came from the platform's
+ * own build of a source revision, so it is admitted. `upload`: anything else, whose bytes wait for a
+ * staff approval of exactly those bytes, whoever owns the app. Absent: the rule before the decision,
+ * where a private app's version admits itself (D-36) and a listed app's waits.
+ */
+export const versionAdmissionBasis = z.enum(['platform-build', 'upload']);
+export type VersionAdmissionBasis = z.infer<typeof versionAdmissionBasis>;
+
+/** The admission a version lands with, judged on its basis and the owning app as the insert reads it. */
+export function publishedAdmission(
+  basis: VersionAdmissionBasis | undefined,
+  owning: { readonly ownerTenant: string | null; readonly listed: boolean },
+): { admission: 'admitted' | 'pending'; note: string | null } {
+  if (basis === 'platform-build') return { admission: 'admitted', note: PLATFORM_BUILD_ADMISSION_NOTE };
+  if (basis === 'upload') return { admission: 'pending', note: null };
+  return owning.ownerTenant !== null && !owning.listed
+    ? { admission: 'admitted', note: AUTO_ADMISSION_NOTE }
+    : { admission: 'pending', note: null };
+}
+
+/** Whether a staff `admitVersion` upgrades this admitted version's note to a manual vouch. */
+export function isAutoAdmissionNote(note: string | null | undefined): boolean {
+  return note === AUTO_ADMISSION_NOTE || note === PLATFORM_BUILD_ADMISSION_NOTE;
+}
+
+/**
  * #3612: what an admission adds to its admin-log line about the bytes it vouched for: the version
  * and its `bundleDigest`, the digest the control plane took of the module bytes it stores. The
  * line's actor and time say who and when. A version pushed before the digest was taken adds
@@ -517,6 +554,8 @@ export type PublishVersionInput = z.infer<typeof publishVersionInput>;
  */
 export const storedVersionInput = publishVersionInput.extend({
   bundleDigest: verticalVersion.shape.bundleDigest,
+  /** Owner decision 2026-12-21: what the admission rests on (`versionAdmissionBasis`); control plane only. */
+  admissionBasis: versionAdmissionBasis.optional(),
 });
 export type StoredVersionInput = z.infer<typeof storedVersionInput>;
 

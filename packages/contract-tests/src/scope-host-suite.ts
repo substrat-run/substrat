@@ -16,6 +16,7 @@ import {
   moduleManifest,
   orgId,
   AUTO_ADMISSION_NOTE,
+  PLATFORM_BUILD_ADMISSION_NOTE,
   permissionKey,
   platformActorId,
   platformRequestId,
@@ -9392,6 +9393,28 @@ export function scopeHostContractSuite(
       // exists only where the author and the audience are the same tenant.
       const versions = await host.admin.listVersions(staff, 'callout');
       expect(versions.find((v) => v.version === '9.9.9')?.admission).toBe('pending');
+    });
+
+    it('with an admission basis (owner decision 2026-12-21), a platform build admits and an upload waits, whoever owns the app', async () => {
+      const publish = async (slug: string, version: string, admissionBasis: 'platform-build' | 'upload') => {
+        const id = ulid();
+        await host.admin.publishVersion(staff, {
+          id, verticalSlug: slug, version, manifestDigest: `man-${version}`, permissionDigest: 'pp',
+          ...(await heldMigrations('gg')), deploymentRef: null, admissionBasis,
+        });
+        return (await host.admin.getVersion(staff, id))!;
+      };
+      await host.admin.registerVertical(staff, { slug: 'basis-platform', name: 'Basis platform', source: 'cli' });
+      await host.admin.registerVertical(staff, { slug: 'tenant-a/basis', name: 'Basis private', source: 'cli', ownerTenant: t2 });
+      // The platform's own app, which waits without a basis, is admitted on a platform build.
+      const built = await publish('basis-platform', '1.0.0', 'platform-build');
+      expect([built.admission, built.admissionNote]).toEqual(['admitted', PLATFORM_BUILD_ADMISSION_NOTE]);
+      // A private app's upload, which admitted itself without a basis, waits.
+      const uploaded = await publish('tenant-a/basis', '1.0.0', 'upload');
+      expect([uploaded.admission, uploaded.admissionNote ?? null]).toEqual(['pending', null]);
+      // A staff vouch upgrades the build's admission to a manual one, as it does an auto-admission.
+      await host.admin.admitVersion(staff, built.id);
+      expect((await host.admin.getVersion(staff, built.id))?.admissionNote ?? null).toBeNull();
     });
 
     it('promotion appends to the channel history — the go-live timeline rollback picks from', async () => {

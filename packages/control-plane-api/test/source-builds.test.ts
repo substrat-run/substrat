@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
+import { BUILD_ID_HEADER, BUILT_FOR_SCOPE_HEADER, PLATFORM_BUILD_ADMISSION_NOTE, PUSHED_BY_HEADER, migrationDigestOf, permissionDigestOf, platformActorId, tenantId, type SourceBuildRecord, type SourceBuildService, type TeamBillingAllowance } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { PAYMENT_REQUIRED_REASON } from '../src/billing-allowance.js';
 import { submittedSourceBytes } from '../src/source-builds.js';
@@ -555,6 +555,51 @@ describe('platform source releases', () => {
     expect(released.status, await released.clone().text()).toBe(201);
     const rows = await host.admin.auditLog(staff, { action: ['registerVertical', 'publishVersion'], limit: 10 });
     expect(rows.map((r) => r.actor)).toEqual(service ? [pushedBy, pushedBy] : [staff, staff]);
+  });
+
+  // Owner decision 2026-12-21 (#3612, plugin-listing Q3): with bundle admission enforced, the platform's
+  // own build of a revision is admitted, listed app or not, and goes to a listed app's prod; a release a
+  // person hands over, staff included, waits for an approval of its exact bytes.
+  it.each([
+    ['the builder', 'admitted', true, PLATFORM_BUILD_ADMISSION_NOTE, 200],
+    ['a person on staff', 'pending', false, null, 409],
+  ] as const)('enforce: a listed app’s release handed over by %s lands %s', async (_who, admission, service, note, promoted) => {
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy, bundleAdmission: 'enforce',
+      // What the archive script gives back: the very modules the build produced.
+      fetchVerticalModules: async () => {
+        const { form: built } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
+        const modules = [];
+        for (const [name, value] of built.entries()) {
+          if (typeof value === 'string') continue;
+          modules.push({ name, content: new Uint8Array(await value.arrayBuffer()), contentType: value.type });
+        }
+        return modules;
+      },
+      ...(service ? { serviceActor: staff } : {}),
+    });
+    const handOver = async (version: string, buildId: string) => {
+      const { form, ...result } = await build(tenant, 'acme/demo', { version, revision } as never);
+      const manifest = JSON.parse(form.get('manifest') as string);
+      form.set('manifest', JSON.stringify({ ...manifest, version, build: { ...manifest.build, id: buildId } }));
+      form.set('buildResult', JSON.stringify({ ...result, usage: { ...result.usage!, buildId } }));
+      form.set('tenant', tenant);
+      return app.request(`/verticals/${encodeURIComponent('acme/demo')}/builds/${buildId}/release`, {
+        method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff }, body: form,
+      });
+    };
+    // The first release registers the app; staff then list it, and the release under test is the next.
+    expect((await handOver('1.0.0', 'build-1')).status).toBe(201);
+    await host.admin.setVerticalListed(staff, 'acme/demo', true);
+    const released = await handOver('1.0.1', 'build-2');
+    expect(released.status, await released.clone().text()).toBe(201);
+    const { id } = (await released.json()) as { id: string };
+    expect(await host.admin.getVersion(staff, id)).toMatchObject({ admission, admissionNote: note });
+    const promote = await app.request(`/verticals/${encodeURIComponent('acme/demo')}/channels/prod/promote`, {
+      method: 'POST', headers: { [DEV_ACTOR_HEADER]: staff, 'content-type': 'application/json' }, body: JSON.stringify({ versionId: id }),
+    });
+    expect(promote.status, await promote.clone().text()).toBe(promoted);
   });
 
   it('sends an accepted build to the builder once, and holds its answer to the contract (#2951)', async () => {

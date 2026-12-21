@@ -78,7 +78,7 @@ import {
   hostnameBinding,
   storedVersionInput,
   storedDeployManifest,
-  AUTO_ADMISSION_NOTE,
+  publishedAdmission,
   registerVerticalInput,
   vertical as verticalSchema,
   verticalServingState,
@@ -11061,7 +11061,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // publish seam can tell a staff vouch from this shortcut. The DO judges it again on the
         // vertical as the insert's unit reads it, and that is what the row and the version carry
         // (#2528); this read answers an older DO, which takes what it is sent.
-        const selfAdmits = owning.owner_tenant !== null && !owning.listed;
+        const { admission: landing, note: landingNote } = publishedAdmission(parsed.admissionBasis, { ownerTenant: owning.owner_tenant, listed: !!owning.listed });
         // The manifest is retained for the serving upload (#286), not audited — a whole
         // manifest per publish would drown the admin log in bundle metadata.
         const { manifestJson, origin, ...audited } = parsed;
@@ -11078,15 +11078,15 @@ export class CloudflareScopeHost implements ScopeHost {
           manifestJson: split.manifestJson,
           migrations: split.migrations,
           originJson: origin ? JSON.stringify(origin) : null,
-          admission: selfAdmits ? 'admitted' : 'pending',
-          admissionNote: selfAdmits ? AUTO_ADMISSION_NOTE : null,
+          admission: landing,
+          admissionNote: landingNote,
           createdAt: new Date().toISOString(),
         }, this.adminEntry(actor, 'publishVersion', { tenantId: null }, null, {
           ...audited,
           // The digest the registry holds, which differs from the pushed one only for an unheld version.
           migrationDigest,
           ...(origin ? { origin } : {}),
-          admission: selfAdmits ? 'admitted' : 'pending',
+          admission: landing,
         }));
       },
       verticalScopeStores: async (actor, verticalSlug: string) => {
