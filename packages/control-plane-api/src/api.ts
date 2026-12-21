@@ -10763,6 +10763,23 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
   });
 
+  // A scope's whole copy ledger (#1722, #3353), read and never acted on: every script the ledger names
+  // as holding a copy of the scope, in every state (`retained` is a copy made before the ledger existed,
+  // which #2133's backfill recorded and the sweep never wipes). Staff only, on neither allowlist. It is
+  // how the scripts a scope may still hold data in are read before any of them is deleted: the ledger
+  // lives in the directory, and no other route answers it for a scope that is not a snapshot fork.
+  // A reaped scope is answered too, since its entries that are not `done` still name its data.
+  app.get('/tenants/:tenantId/scopes/:scopeId/copies', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
+    const actor = c.get('actor');
+    const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
+    if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const copies = (await listAllScopeScriptCopies(c.var.admin, actor, tenantId, scopeId))
+      .map(({ scriptRef, moveId, state, role }) => ({ scriptRef, moveId, state, role }));
+    return c.json({ tenantId, scopeId, status: scope.status, copies });
+  });
+
   // Where a snapshot handed to a job is (D-69, #2854), read and never acted on: staff only (on no
   // tenant or builder allowlist), wherever a job can be (`storeMoveJobs`), whether or not the opt-in
   // still admits its tenant and app. It reads the job record
