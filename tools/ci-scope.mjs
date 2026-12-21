@@ -393,6 +393,14 @@ export const BUILD_READS = [
     packages: ['@substrat-run/adapter-cloudflare'],
     suite: 'apps/vertical-egress/test/child-store-hop.workerd.test.ts',
   },
+  // The source-clone cases import the builder's `project-repository.ts` by path, which imports
+  // `@substrat-run/builder-workspace`'s built `edge` entry (#4680). Building the builder app
+  // builds that package with it.
+  {
+    reader: '@substrat-run/dashboard',
+    packages: ['@substrat-run/builder'],
+    suite: 'apps/dashboard/test/deployments-role-gate.test.ts',
+  },
 ];
 
 /**

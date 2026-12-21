@@ -67,6 +67,12 @@
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 		"PLATFORM_CP_URL": "https://console.substrat.net",
 		"PLATFORM_CONNECT_URL": "https://app.substrat.net",
+		// D-91 (#3476): CREDENTIAL_RESOLVER is deliberately NOT stated here: production's is a secret,
+		// `on` since 2026-12-21 by the owner's decision, so a var of the same name would make the deploy refuse
+		// it. The egress worker asks this worker for the value of a credential an app's request names, and adds
+		// it at the exit, so the app's code never holds it; CREDENTIAL_INJECTION in apps/vertical-egress is the
+		// other side, also a secret in production. Only a connector field that declares `injectAs` uses either.
+		// Off again: `wrangler secret put CREDENTIAL_RESOLVER` with `off` (anything but `on`). TEST states it.
 		"SCRIVE_BASE_URL": "https://scrive.com",
 		// Inbound mail (#2611): Email Routing is enabled on this subdomain ONLY — the apex
 		// keeps its own MX. A subdomain takes no catch-all rule (Cloudflare allows one on the
@@ -149,6 +155,13 @@
 		//   the pass box, so a container pass's public reads count against the (tenant, app) budget.
 		//   Unset is off: a pass-box script is uploaded without the binding and reads unbudgeted.
 		// TEST states both below.
+		// D-91 (broker RFC §8.1, owner decision 2026-12-08): EGRESS_GATE_SERVICE, the egress worker's
+		// service, whose `EgressGate` entrypoint the uploader binds into every pushed script as
+		// `SUBSTRAT_EGRESS_GATE`, with the app, the version and its declared hosts as props. Naming it also
+		// writes `SUBSTRAT_OUTBOUND_HOSTS` on every upload and in-place serve. Not stated here either, so
+		// production's is a secret and its rollback a `secret delete`; unset, no script gets the binding.
+		// The egress worker must export the entrypoint before an upload binds to it, and CI deploys this
+		// worker before that one, so the setting is named only after a deploy that already carries it.
 		// #3420: `substrat dev` reaches Workers AI through this plane (POST /api/model-access), over
 		// the gateway keys the review reader uses, with each call on the caller's workspace ledger.
 		// The kill switch: anything but "on", and both routes answer 501.
@@ -522,6 +535,10 @@
 				// #4038 makes them the only path.
 				"ENVIRONMENT_OWN_MAIL": "on", // differs
 				"ENVIRONMENT_OWN_CONNECTION_RECONCILE": "on", // differs
+				// #3530 step 5, D-90, TEST only: a named environment's queued peer call (`peer-invoke`) is placed
+				// through the router at the pair of that environment, so the proof on examples/environment-edge
+				// can read a receipt and an outcome. Production leaves it unset (off): settled inert.
+				"ENVIRONMENT_QUEUED_PEER_CALLS": "on", // differs
 				// #4361 row 6, TEST only: every app pushed here gets SUBSTRAT_READ_SIGNALS=on at its next upload,
 				// so its scopes open the signal socket and run the shadow counters. Production leaves it unset
 				// (off) until the TEST proof is in (docs/rfc/live-client.md §14).
@@ -530,6 +547,18 @@
 				// the tenants' alarms. Production leaves both unset (off) until this has run here.
 				"PROVISION_RECONCILE_WARMUP": "on", // differs
 				"RECONCILE_OWNER": "tenant", // differs
+				// K-69 (#3540), TEST only (owner decision 2026-12-21): a custom domain's issuance steps, the platform-hostname
+				// heal and the orphan-attachment visits run from the tenants' alarms; the pass only hands them over.
+				// Production leaves all three unset (off) until 48 hours here show no missed or doubled work.
+				"HOSTNAME_OWNER": "tenant", // differs
+				"HOSTNAME_HEAL_OWNER": "tenant", // differs
+				"ORPHAN_ATTACHMENT_OWNER": "tenant", // differs
+				// #2314: the visits those alarms make are dry runs here (nothing is deleted); 'delete' needs a dry run first per scope.
+				"ORPHAN_ATTACHMENT_SWEEP": "dry-run", // differs
+				// K-69 (owner decision 2026-12-21): each tenant's due-work object reads its meter on its first alarm of a
+				// UTC day, beside the pass's snapshot, which keeps running; GET /meters/days/compare reads the two. Production
+				// leaves it unset (off) until the owner says yes.
+				"METER_ON_WAKE": "on", // differs
 				"MAIL_IN_DOMAIN": "in-test.substrat.run", // differs
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; console-test.substrat.net must be on its origin list
 				// #1904: TEST's router has written blobs 6–9 since 2026-09-29T06:52:47Z.
@@ -562,6 +591,10 @@
 				// D-86: see the prod entry. TEST's own egress worker (`--env test` suffixes the name), so a
 				// TEST pass box counts its reads against TEST's budget objects, never prod's.
 				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
+				// D-91: see the prod entry. TEST's own egress worker, so a TEST script's gate is TEST's fence. Each
+				// push and in-place serve from here on binds it; a script uploaded before keeps none until then.
+				// Off again: remove the line; a script keeps its binding until its next upload.
+				"EGRESS_GATE_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// See the prod entry. On for TEST, off in production until the owner turns it on.
@@ -625,10 +658,7 @@
 				// platform connector's (who refused, and with which status) instead of always being retried. Production
 				// leaves it unset until TEST has proven it. Off again: remove the line.
 				"VERTICAL_CONNECTOR_FAILURE_FACTS": "1", // differs
-				// D-91 (#3476), TEST only: the egress worker asks this worker for the value of a credential an app's
-				// request names, and adds it at the exit, so the app's code never holds it. Both sides are switched:
-				// CREDENTIAL_INJECTION in apps/vertical-egress's test env is the other. Only a connector that declares
-				// it uses either. Production leaves it unset. Off again: remove the line.
+				// D-91 (#3476): see the prod entry; production's is a secret.
 				"CREDENTIAL_RESOLVER": "on", // differs
 				// D-73 phase 1, TEST only (docs/rfc/connector-scripts.md §3.7): Bolagsverket's probes go to its own
 				// script, `substrat-connector-bolagsverket` in this environment's dispatch namespace, and the hop

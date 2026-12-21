@@ -2,11 +2,12 @@
  * The egress gate's entry (broker RFC §8.1, Track D, #3476): the app's common exit to the internet,
  * judged by contracts' `judgeEgress`, as an entrypoint a facet's `fetch` can be pointed at.
  *
- * **Bound nowhere.** No supervisor points a facet's `globalOutbound` at it yet, no platform entry
- * exports it, and nothing reaches it in any environment: every facet the platform loads still has
- * `globalOutbound: null`, and a worker's calls still reach the fence (`apps/vertical-egress`)
- * directly, judged as they are today. It exists so the gate's shape is held in workerd before
- * anything is wired to it (`egress-gate/gate.test.ts`).
+ * **Deployed as an entrypoint of the fence's worker** (`apps/vertical-egress`'s `EgressGate`, reached
+ * from this package's `./egress-gate` subpath), whose admitted calls go to the fence in the same
+ * isolate (which refuses them until a call can show it comes from the install, #2005). An upload binds a script to it only when the control plane names that worker in
+ * `EGRESS_GATE_SERVICE`. A worker's own calls still reach the fence directly, judged as they are
+ * today. Its shape is held in workerd here (`egress-gate/gate.test.ts`) and the deployed chain in
+ * the fence's suite (`gate-hop.workerd.test.ts`).
  *
  * **Who is calling comes from the loader, never the caller.** The calling tenant, app and version,
  * and the hosts that version declares, are the entrypoint's `ctx.props`, which only the script that
@@ -25,7 +26,7 @@
  * the platform as a stranger. Every address literal is refused besides (`judgeEgress`). A `platformDeny`
  * passed in replaces the list, for a host that judges with its own. There is no tenant policy, and no
  * rate limit unless a limiter is passed. Where an admitted call goes (`forward`) is the caller's: in
- * an app's script, the script's own `fetch`, which the dispatch namespace sends through the fence.
+ * the fence's worker, the fence's own judgement of a gated call (`fenceGatedCall`).
  *
  * Each verdict is one `egress-gate` log line: the verdict, the caller, the host and the method, and
  * nothing else.

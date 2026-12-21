@@ -91,6 +91,7 @@
       // K-69's safety net (#3540): the tenant due index, and due-work objects noting into it.
       { "name": "TENANT_DUE_INDEX_TEST", "class_name": "TenantDueIndexTestDO" },
       { "name": "TENANT_DUE_INDEXED_WORK", "class_name": "TenantDueIndexedWorkDO" },
+      { "name": "TENANT_DUE_METER_WORK", "class_name": "TenantDueMeterWorkDO" },
       { "name": "TENANT_DUE_BROKEN_INDEX_WORK", "class_name": "TenantDueBrokenIndexWorkDO" },
       { "name": "TENANT_DUE_NUDGE_FLEET", "class_name": "TenantDueNudgeFleetDO" },
       { "name": "TENANT_DUE_NUDGE_BOUNDS", "class_name": "TenantDueNudgeBoundsDO" },
@@ -389,6 +390,10 @@
     },
     {
       "tag": "v51",
+      "new_sqlite_classes": ["TenantDueMeterWorkDO"]
+    },
+    {
+      "tag": "v52",
       "new_sqlite_classes": ["AppInstallIndexDO"]
     }
   ],

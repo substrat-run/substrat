@@ -94,6 +94,13 @@ describe('a vertical’s project repository', () => {
     ]);
   });
 
+  it('passes on which hosted project the owner chose to replace, and the builder’s answer to it (D-66)', async () => {
+    answer = { status: 200, body: { outcome: 'repointed', status: { state: 'github', projectId: 'P2', ...garden } } };
+    const res = await associate(asAcme, 'acme/live', acme, { ...garden, replaces: 'P2' });
+    expect(await res.json()).toEqual(answer.body);
+    expect(asked).toEqual([{ tenant: acme, method: 'PUT', url: '/internal/project-repository', body: { slug: 'acme/live', association: { ...garden, replaces: 'P2' } } }]);
+  });
+
   it.each([
     ['another team’s vertical under its prefix', () => associate(asAcme, 'acme/foreign'), 403],
     ['an unregistered vertical outside its prefix', () => associate(asAcme, 'other/new'), 403],

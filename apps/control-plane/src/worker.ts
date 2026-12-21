@@ -1712,6 +1712,12 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   ORPHAN_ATTACHMENT_OWNER?: string;
   /**
+   * K-69 (owner decision 2026-12-21): `on` makes each tenant's due-work object read its tenant's meter
+   * on its first alarm of a UTC day (`_substrat_meter_days_woken`), beside the pass's snapshot, which
+   * keeps running. Unset (off) in production until the owner says yes; on in TEST.
+   */
+  METER_ON_WAKE?: string;
+  /**
    * #1877: where closed blocks of log counts are kept — one object per deployed script.
    * Absent, every aggregate read counts its span live (and a long window can time out).
    */
@@ -4462,6 +4468,7 @@ function tenantOwnsDueWork(env: Env, kind: TenantDueKind): boolean {
   if (kind === 'hostname-heal') return env.HOSTNAME_HEAL_OWNER === 'tenant' && !!env.CF_API_TOKEN && !!env.CF_SAAS_ZONE_ID;
   if (kind === 'reconcile') return reconcileOwnedByTenant(env);
   if (kind === 'orphans') return env.ORPHAN_ATTACHMENT_OWNER === 'tenant' && reach;
+  if (kind === 'meter') return env.METER_ON_WAKE === 'on';
   return true;
 }
 
@@ -4757,6 +4764,7 @@ export const TenantDueIndexDO = defineTenantDueIndexDO<Env>();
 
 export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
   owned: (env, kind, tenant) => kind === 'copies' ? scopeCopyOwnedByTenant(env, tenant) : tenantOwnsDueWork(env, kind),
+  meterOnWake: (env) => tenantOwnsDueWork(env, 'meter'),
   index: tenantDueIndexFor,
   noteFirstFor: (env, tenant) => noteFirstSelected(env.TENANT_DUE_INDEX_NOTE_FIRST_TENANT, tenant),
   async run(env, tenant, row) {
@@ -4765,6 +4773,13 @@ export const TenantDueWorkDO = defineTenantDueWorkDO<Env>({
     const admin = host.admin;
     const nowMs = Date.now();
     const now = new Date(nowMs).toISOString();
+    if (row.kind === 'meter') {
+      // The tenant's meter reading of the day, on its object's first alarm of it. Idempotent per day,
+      // so a retry after a lost answer writes nothing twice.
+      if (!admin.recordWokenMeterDay) return 'done';
+      await admin.recordWokenMeterDay(SWEEP_ACTOR, { tenantId: t, at: now });
+      return 'done';
+    }
     if (row.kind === 'hostname') {
       const provisioner = provisionHostnameFor(env);
       if (!provisioner) return 'done';
@@ -5515,7 +5530,7 @@ export class LakeSealerCalls extends WorkerEntrypoint<Env> implements LakeSealer
  * worker's `CREDENTIALS` binding (`resolveInjectedCredential`). It opens only the caller's own
  * connection, the one a connection-level connector call is made for, or the typed credential a trial
  * carries sealed, of a vertical-defined connector its running version declares, and answers the value with the field's D-81 binding and the
- * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`, and bound by the egress worker in TEST only.
+ * scheme the field declares (`injectAs`), or a refusal naming no value. Off unless `CREDENTIAL_RESOLVER=on`; the egress worker binds it in every environment.
  */
 export class CredentialResolverCalls extends WorkerEntrypoint<Env> implements CredentialResolver {
   async resolve(caller: unknown, ref: unknown): Promise<CredentialResolution> {
@@ -8259,7 +8274,7 @@ export default {
         githubCheckRuns: async (input) => {
           const cfg = githubConfig(env);
           if (!cfg) throw new ControlPlaneError(503, 'GitHub check runs are not configured');
-          return writeGithubCheckRuns(cfg, input);
+          return writeGithubCheckRuns(cfg, input, env.PLATFORM_CONNECT_URL);
         },
         githubChanges: async ({ owner, repo, installationId }) => {
           const cfg = githubConfig(env);

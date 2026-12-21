@@ -1,3 +1,4 @@
+import { BUILD_PAGE } from '@substrat-run/contracts';
 import { sortApps } from './lib/name-order';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SupportWidget, useAutoRefresh } from '@substrat-run/ui';
@@ -39,18 +40,21 @@ import { Billing } from './views/Billing';
 import { Observability } from './views/Observability';
 import { AuditLog } from './views/Audit';
 import { Settings } from './views/Settings';
+import { BuildPage } from './views/BuildPage';
 import { PreviewRequest } from './views/PreviewRequest';
 import { SupportTrace } from './views/SupportTrace';
 
 /** The path route, parsed. `section` maps to the sidebar; `app`/`tab`/`vertical` drive detail. */
 interface Route {
-  section: NavKey | 'verticals' | 'new' | 'preview-request' | 'support-trace';
+  section: NavKey | 'verticals' | 'new' | 'preview-request' | 'build' | 'support-trace';
   /**
    * For `preview-request`, the pull request a "No preview yet" comment links to. `team` is
    * the team's id: the link is written by the repo's link DO, which knows the team's id and
    * not its URL slug, so it rides the query string.
    */
   request?: { team?: string; repo: string; pr: number };
+  /** For `build`, the platform build a check run links to; `team` is the tenant's id, as above. */
+  build?: { team?: string; id: string };
   /**
    * For `support-trace` (D-92 Q3), the support grant another team gave one of this team's apps:
    * the link that team's admin sends names that team's id and the grant's, and may name the trace.
@@ -109,7 +113,7 @@ function parsePath(): Route {
   // `/analytics` would otherwise be read as a team called "analytics" and land on the
   // overview, and the alias would be unreachable.
   let team: string | undefined;
-  if (parts[0] && !SECTIONS.includes(parts[0] as Route['section']) && !['invite', 'deployments', 'analytics', 'api', 'preview-request', 'support-trace'].includes(parts[0])) {
+  if (parts[0] && !SECTIONS.includes(parts[0] as Route['section']) && !['invite', 'deployments', 'analytics', 'api', 'preview-request', BUILD_PAGE, 'support-trace'].includes(parts[0])) {
     team = parts[0];
     parts = parts.slice(1);
   }
@@ -127,6 +131,12 @@ function parsePath(): Route {
     const repo = q.get('repo') ?? '';
     if (repo && Number.isInteger(pr) && pr > 0) return { section: 'preview-request', team, request: { team: q.get('team') ?? undefined, repo, pr } };
     return { section: 'verticals', team };
+  }
+  // One platform build: where its check runs on GitHub link (`buildPagePath`). `team` is the tenant it is for.
+  if (parts[0] === BUILD_PAGE) {
+    const q = new URLSearchParams(window.location.search);
+    const id = q.get('id');
+    return id ? { section: 'build', team, build: { team: q.get('team') ?? undefined, id } } : { section: 'apps', team };
   }
   // The tab may carry a sub-section (settings/environment); AppDetail parses it.
   // D-83 (#3648): the environment rides the query string, a filter on the app's page; no
@@ -1128,7 +1138,7 @@ export function App() {
   // One object, the app (#3530): an install, an app across its installs and a preview request
   // are all under Apps.
   const activeNav: NavKey =
-    route.section === 'new' || route.section === 'preview-request' || route.section === 'verticals' ? 'apps' : route.section === 'support-trace' ? 'observability' : route.section;
+    route.section === 'new' || route.section === 'preview-request' || route.section === 'build' || route.section === 'verticals' ? 'apps' : route.section === 'support-trace' ? 'observability' : route.section;
 
   const authServers = apps.filter((a) => oidcProviderSlugs.has(a.vertical_slug) && a.status === 'active' && a.hostname);
 
@@ -1137,6 +1147,7 @@ export function App() {
   if (route.section === 'new') crumbs.push({ label: 'New app' });
   if (route.section === 'apps' && openApp) crumbs.push({ label: openApp.name });
   if (route.section === 'preview-request') crumbs.push({ label: 'Apps', onClick: () => go('/apps') }, { label: 'Build preview' });
+  if (route.section === 'build') crumbs.push({ label: 'Apps', onClick: () => go('/apps') }, { label: 'Build' });
   if (route.section === 'support-trace') crumbs.push({ label: 'Support trace' });
   if (route.section === 'verticals') {
     crumbs.push({ label: 'Apps', onClick: route.vertical ? () => go('/apps') : undefined });
@@ -1327,6 +1338,12 @@ export function App() {
           teamId={route.request.team ?? me.currentTeamId}
           repo={route.request.repo}
           pr={route.request.pr}
+        />
+      ) : route.section === 'build' && route.build ? (
+        <BuildPage
+          key={`${route.build.team ?? me.currentTeamId}/${route.build.id}`}
+          teamId={route.build.team ?? me.currentTeamId}
+          buildId={route.build.id}
         />
       ) : route.section === 'settings' ? (
         <Settings org={org} teamId={me.currentTeamId} slug={currentTeam?.slug ?? ''} name={me.name} email={me.email} isTeamAdmin={isTeamAdmin} apps={apps} />
