@@ -441,11 +441,20 @@ it('says how far over the free allowance a team is, and when usage over it is ch
 it.each([
   ['warns a team near the serving ceiling', { usedUsd: '42', servingCeiling: { ceilingUsd: '50', heldUntil: null } }, 'status', 'has used at least $42.00 of the $50.00 limit'],
   ['says a held team is paused and when it resumes', { usedUsd: '51', servingCeiling: { ceilingUsd: '50', heldUntil: '2027-01-01T00:00:00.000Z' } }, 'alert', 'resume on January 1'],
+  ['says a paused team what is paused and how to lift it', { usedUsd: '5.5', backgroundPause: { pausedUntil: '2027-01-01T00:00:00.000Z' } }, 'alert', 'Background work and new builds are paused'],
 ] as const)('%s (D-88)', async (_, over, role, text) => {
   readAllowance.mockResolvedValue(allowanceReading(over));
   await render();
   const section = container.querySelector('[aria-label="Free allowance"]');
   expect(section?.querySelector(`[role="${role}"]`)?.textContent).toContain(text);
+});
+
+it('shows no pause notice when the pause is not set or the plane predates it', async () => {
+  for (const over of [{}, { backgroundPause: { pausedUntil: null } }]) {
+    readAllowance.mockResolvedValue(allowanceReading(over));
+    await render();
+    expect(container.querySelector('[aria-label="Free allowance"] [role="alert"]')).toBeNull();
+  }
 });
 
 it('shows no ceiling banner to a team well under it', async () => {

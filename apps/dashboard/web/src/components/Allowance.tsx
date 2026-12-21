@@ -61,6 +61,13 @@ export function Allowance({ teamId }: { teamId: string }) {
           on file. Add a card and they resume within about five minutes, or they resume on {dateName(ceiling.heldUntil)}.
         </div>
       )}
+      {reading.backgroundPause?.pausedUntil && (
+        <div role="alert" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-warning-fg)' }}>
+          <strong>Background work and new builds are paused.</strong> This month reached the free allowance and this team has no card
+          on file. Your apps still answer reads and nothing is deleted. Add a card (see Card on file below) and the pause is lifted,
+          or it lifts on {dateName(reading.backgroundPause.pausedUntil)}.
+        </div>
+      )}
       {nearCeiling && (
         <div role="status" style={{ ...card, padding: 12, marginBottom: 12, borderColor: 'var(--status-warning-fg)' }}>
           This month has used {atLeast}{usd(reading.usedUsd)} of the {usd(ceiling.ceilingUsd)} limit for teams with no card on file.
