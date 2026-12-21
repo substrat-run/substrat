@@ -51,6 +51,11 @@
 		// #4846: every domain of the platform's own, which the address a connection's customer typed in may
 		// never name. Unset: no such address is reached.
 		"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net"
+		// D-91 (#3476): CREDENTIAL_INJECTION is deliberately NOT stated here: production's is a secret, `on`
+		// since 2026-12-21 by the owner's decision (a var of the same name would make the deploy refuse it). A
+		// request that names a credential gets it added here, at the exit; the control plane's
+		// CREDENTIAL_RESOLVER answers the value. Off again: `wrangler secret put CREDENTIAL_INJECTION` with
+		// `off`. TEST states it below.
 	},
 
 	// Egress metering (#303, D-30 "meter, don't bill"): one datapoint per subrequest
@@ -96,8 +101,7 @@
 				"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 				// D-86: see the prod entry. On in TEST, for the evidence the prod switch waits on.
 				"PUBLIC_READ": "on", // differs
-				// D-91 (#3476): a request that names a credential gets it added here, at the exit. The control plane's
-				// CREDENTIAL_RESOLVER answers the value. Unset in prod. Off again: remove the line.
+				// D-91 (#3476): see the prod entry; production's is a secret.
 				"CREDENTIAL_INJECTION": "on" // differs
 			},
 			"analytics_engine_datasets": [{ "binding": "ANALYTICS", "dataset": "substrat_egress_test" }], // differs: test data stays out of prod charts
