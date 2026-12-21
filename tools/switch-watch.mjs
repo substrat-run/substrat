@@ -22,8 +22,20 @@ export const WATCHED_CLASSES = ['ControlPlaneDO', 'TenantDirectoryDO', 'Director
  * the switch brings to life (a tenant object reads nothing before its mirror is on) has a baseline near
  * zero, so any hour of work would be "more than 10 times" it; with it, such a namespace is held to the
  * ceiling, which is where a cost leak shows anyway (at 0.001 USD per million rows, 5 million is half a cent).
+ *
+ * `aboveBaseline` names the namespaces held to the ceiling ABOVE their own hour before (agreed 2026-12-21):
+ * the directory itself (`ControlPlaneDO`) reads 15 to 90 million rows an hour with every switch off, so a
+ * flat 50 million would STOP every hour; what a switch may add to it is the 50 million.
  */
-export const DEFAULT_RULE = { factor: 10, ceiling: 50_000_000, floor: 5_000_000 };
+export const DEFAULT_RULE = { factor: 10, ceiling: 50_000_000, floor: 5_000_000, aboveBaseline: ['ControlPlaneDO'] };
+
+/**
+ * The classes that must exist for a verdict to mean anything. A namespace the list leaves out is judged as
+ * reading nothing, so missing one of these is an error, never a pass: in December 2026 a paged list that
+ * stopped at its first page hid both directory objects, and the watch would have called a STOP "ok".
+ * `AppInstallIndexDO` is left out because a deploy binds it before any object of it exists.
+ */
+export const REQUIRED_CLASSES = ['ControlPlaneDO', 'TenantDirectoryDO', 'DirectoryRegistryDO'];
 
 export const HOUR_MS = 3_600_000;
 
@@ -60,12 +72,13 @@ export function judge({ rows, switchedAt, now = new Date().toISOString(), rule: 
   for (const namespace of namespaces) {
     const baseline = read(namespace, baselineHour);
     const against = Math.max(baseline, rule.floor);
+    const ceiling = rule.aboveBaseline.includes(namespace) ? baseline + rule.ceiling : rule.ceiling;
     const hours = [];
     for (let t = Date.parse(firstHour); t <= Date.parse(lastHour); t += HOUR_MS) {
       const hour = new Date(t).toISOString();
       const rowsRead = read(namespace, hour);
       const reasons = [];
-      if (rowsRead > rule.ceiling) reasons.push(`over ${rule.ceiling.toLocaleString('en-US')} rows an hour`);
+      if (rowsRead > ceiling) reasons.push(`over ${ceiling.toLocaleString('en-US')} rows an hour${ceiling > rule.ceiling ? ' (the hour before plus the ceiling)' : ''}`);
       if (rowsRead > rule.factor * against) reasons.push(`over ${rule.factor}× the hour before the switch (${baseline.toLocaleString('en-US')}${against > baseline ? `, counted as ${against.toLocaleString('en-US')}` : ''})`);
       hours.push({ hour, rowsRead, partial: sameHour(hour, lastHour), ratio: baseline > 0 ? rowsRead / baseline : null, verdict: reasons.length > 0 ? 'stop' : 'ok', reasons });
       if (reasons.length > 0) stop = true;
