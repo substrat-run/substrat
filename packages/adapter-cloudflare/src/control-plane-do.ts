@@ -738,7 +738,7 @@ import type {
   ErrorCode,
 } from '@substrat-run/contracts';
 import type { DependentErasure, OutsideConnectorStart, OutsideConnectorStartAsk, OwedDependentErasure, RouteTarget } from '@substrat-run/contracts';
-import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
+import { admittedBundleAudit, assertReplayableDump, AUTO_ADMISSION_NOTE, isAutoAdmissionNote, publishedAdmission, type VersionAdmissionBasis, instant, isRuntimeTable, isSubstratError, membershipCopyInput, opsFailureFingerprint, ROUTE_SCOPE_HOSTNAMES_MAX, SCOPE_DUMP_PAGE_MAX_BYTES, SCOPE_GATE_REASONS, substratError, toWireFailure } from '@substrat-run/contracts';
 import type { AccessLogMethod, DeploymentWireAuth, FindingEntry, FindingFilter, FindingRuleEntry, FindingRuleInput, FindingStatusInput, SupportGrantEntry, SupportGrantInput, SupportReadInput, SupportReadOpening } from '@substrat-run/contracts';
 import type { ConnectLink, ConnectLinkConsume } from '@substrat-run/contracts';
 
@@ -6884,6 +6884,8 @@ export class ControlPlaneDO extends DurableObject {
     migrations: DeclaredMigration[] | null;
     /** #3612: absent from a caller older than the digest, which stores none. */
     bundleDigest?: string | null;
+    /** Owner decision 2026-12-21: what the admission rests on; absent, the rule before it. */
+    admissionBasis?: VersionAdmissionBasis;
     createdAt: string;
   }, audit?: AdminEntryInput): void {
     // #2528: whether it self-admits is judged on the vertical as this unit reads it — a PRIVATE
@@ -6893,8 +6895,10 @@ export class ControlPlaneDO extends DurableObject {
     this.writeAndAudit(() => {
       const owning = this.readVertical(v.verticalSlug);
       if (!owning) throw substratError('not_found', `unknown app '${v.verticalSlug}'`);
-      const selfAdmits = owning.owner_tenant !== null && !owning.listed;
-      admission = selfAdmits ? 'admitted' : 'pending';
+      // Owner decision 2026-12-21: with a basis, a platform build admits and an upload waits,
+      // whoever owns the app (`publishedAdmission`).
+      const landed = publishedAdmission(v.admissionBasis, { ownerTenant: owning.owner_tenant, listed: !!owning.listed });
+      admission = landed.admission;
       this.sql.exec(
         `INSERT INTO vertical_versions
            (id, vertical_slug, version, manifest_digest, permission_digest,
@@ -6902,7 +6906,7 @@ export class ControlPlaneDO extends DurableObject {
             origin_json, migration_count, migrations_split, migration_digest_derived, bundle_digest, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?)`,
         v.id, v.verticalSlug, v.version, v.manifestDigest, v.permissionDigest,
-        v.migrationDigest, v.deploymentRef, admission, selfAdmits ? AUTO_ADMISSION_NOTE : null, v.manifestJson,
+        v.migrationDigest, v.deploymentRef, admission, landed.note, v.manifestJson,
         v.originJson, v.migrations?.length ?? null, v.bundleDigest ?? null, v.createdAt,
       );
       writeVersionMigrations(this.kernelSql, v.id, v.migrations);
@@ -7458,7 +7462,7 @@ export class ControlPlaneDO extends DurableObject {
     this.writeAndAudit(() => {
       const v = this.versionAdmission(id);
       if (v.admission === 'admitted') {
-        if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
+        if (!isAutoAdmissionNote(v.admission_note)) return false;
         row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(id, v.bundle_digest), ...reviewed } };
       } else if (v.admission === 'rejected') {
         throw substratError('conflict', `version ${id} was rejected — publish a new one`);

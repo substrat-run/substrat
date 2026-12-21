@@ -103,6 +103,8 @@ import {
   hostnameBinding,
   storedVersionInput,
   AUTO_ADMISSION_NOTE,
+  isAutoAdmissionNote,
+  publishedAdmission,
   admittedBundleAudit,
   publicReadOfJson,
   routeTarget,
@@ -13413,7 +13415,9 @@ export class SqliteScopeHost implements ScopeHost {
         // sandbox contract is the gate and the version self-admits, noted so the
         // publish seam can tell a staff vouch from this shortcut. Judged in the insert's
         // transaction (#2528), on the vertical as it reads it there.
-        let selfAdmits = false;
+        // Owner decision 2026-12-21: with an `admissionBasis`, the control plane says what the admission
+        // rests on (a platform build admits, an upload waits), whoever owns the app (`publishedAdmission`).
+        let landed: { admission: 'admitted' | 'pending'; note: string | null } = { admission: 'pending', note: null };
         // The manifest is retained for the serving upload (#286), not audited — a whole
         // manifest per publish would drown the admin log in bundle metadata.
         const { manifestJson, origin, ...audited } = parsed;
@@ -13427,7 +13431,7 @@ export class SqliteScopeHost implements ScopeHost {
         this.directoryWriteAndAudit(() => {
           const owning = readVertical(parsed.verticalSlug);
           if (!owning) throw unknownVertical();
-          selfAdmits = owning.ownerTenant !== null && !owning.listed;
+          landed = publishedAdmission(audited.admissionBasis, owning);
           this.directory
             .prepare(
               `INSERT INTO vertical_versions
@@ -13444,8 +13448,8 @@ export class SqliteScopeHost implements ScopeHost {
               audited.permissionDigest,
               migrationDigest,
               audited.deploymentRef,
-              selfAdmits ? 'admitted' : 'pending',
-              selfAdmits ? AUTO_ADMISSION_NOTE : null,
+              landed.admission,
+              landed.note,
               split.manifestJson,
               origin ? JSON.stringify(origin) : null,
               split.migrations?.length ?? null,
@@ -13461,7 +13465,7 @@ export class SqliteScopeHost implements ScopeHost {
           // The digest the registry holds, which differs from the pushed one only for an unheld version.
           migrationDigest,
           ...(origin ? { origin } : {}),
-          admission: selfAdmits ? 'admitted' : 'pending',
+          admission: landed.admission,
         }));
       },
       verticalScopeStores: async (actor, verticalSlug: string) => {
@@ -13613,7 +13617,7 @@ export class SqliteScopeHost implements ScopeHost {
           if (v.admission === 'admitted') {
             // Idempotent — except an AUTO-admitted version, which this upgrades to a
             // manual vouch by clearing the note (what the publish seam requires).
-            if (v.admission_note !== AUTO_ADMISSION_NOTE) return false;
+            if (!isAutoAdmissionNote(v.admission_note)) return false;
             row = { before: { admission: v.admission, note: v.admission_note }, after: { admission: 'admitted', note: null, ...admittedBundleAudit(versionId, v.bundle_digest), ...reviewed } };
             return this.directory.prepare('UPDATE vertical_versions SET admission_note = NULL WHERE id = ?').run(versionId).changes > 0;
           }

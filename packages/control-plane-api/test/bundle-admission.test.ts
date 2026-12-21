@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, tenantId, type VerticalVersion } from '@substrat-run/contracts';
+import { AUTO_ADMISSION_NOTE, PLATFORM_BUILD_ADMISSION_NOTE, platformActorId, tenantId, type VerticalVersion } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import {
   BUNDLE_NOT_ADMITTED_REASON,
@@ -55,7 +55,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
   });
 
   /** A staff push pinned to a workspace: the app is that tenant's, private until listed. */
-  const push = async (workspace: string, name: string, version: string): Promise<VerticalVersion> => {
+  const push = async (workspace: string, name: string, version: string, via = () => off): Promise<VerticalVersion> => {
     const fd = new FormData();
     fd.set('manifest', JSON.stringify({
       version,
@@ -68,7 +68,7 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     }));
     fd.set('tenant', workspace);
     fd.set('worker.js', new Blob([SOURCE], { type: 'application/javascript+module' }), 'worker.js');
-    const res = await off.request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
+    const res = await via().request(`/verticals/${name}/deploy`, { method: 'POST', headers: auth, body: fd });
     expect(res.status, await res.clone().text()).toBe(201);
     return (await res.json()) as VerticalVersion;
   };
@@ -169,6 +169,30 @@ describe('a release admitted on the bytes the control plane stores (#3612)', () 
     deployVertical.mockClear();
     expect((await promote(on, slug, id)).status).toBe(409);
     expect(deployVertical).not.toHaveBeenCalled();
+  });
+
+  it('enforce: a platform build is admitted, noted as one; a version whose bytes no build produced waits and is admitted by nobody (owner decision 2026-12-21)', async () => {
+    const { workspace, name, slug, first } = await tenantApp(false);
+    // A push is a source build here: the platform built these bytes.
+    const built = await push(workspace, name, '0.2.0', () => on);
+    expect([first.admissionNote, built.admission, built.admissionNote]).toEqual([AUTO_ADMISSION_NOTE, 'admitted', PLATFORM_BUILD_ADMISSION_NOTE]);
+    // Staff may still vouch for it by hand, which clears the note.
+    expect((await admit(on, slug, built.id)).status).toBe(200);
+    expect((await host.admin.getVersion(staff, built.id))?.admissionNote ?? null).toBeNull();
+
+    const id = ulid();
+    const registered = await on.request(`/verticals/${encodeURIComponent(slug)}/versions`, {
+      method: 'POST',
+      headers: json,
+      body: JSON.stringify({
+        id, verticalSlug: slug, version: `0.0.${id.toLowerCase()}`, manifestDigest: 'm0', permissionDigest: 'p1',
+        migrationDigest: 'g1', deploymentRef: first.deploymentRef,
+      }),
+    });
+    expect(registered.status, await registered.clone().text()).toBe(201);
+    expect(((await registered.json()) as VerticalVersion).admission).toBe('pending');
+    const refused = await admit(on, slug, id);
+    expect([refused.status, ((await refused.json()) as { reason?: string }).reason]).toEqual([409, BUNDLE_NOT_ADMITTED_REASON]);
   });
 
   it('enforce: a listed app’s version pushed before the digest is refused at admission, promote and listing; off admits it as before', async () => {

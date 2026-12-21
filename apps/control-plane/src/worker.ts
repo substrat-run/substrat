@@ -1936,6 +1936,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * #3612: `enforce` holds a listed release to the bytes the control plane stored at its push
    * (`bundleAdmission` in control-plane-api). Unset, every push still records the digest and every
    * upload from an archive script logs what it found, and nothing is refused on this account.
+   * `enforce` also admits a release the platform built from a revision and holds every other one for
+   * staff to approve its exact bytes (owner decision 2026-12-21; the switch goes once prod has it on).
    */
   BUNDLE_ADMISSION?: string;
   /**
