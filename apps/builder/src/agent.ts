@@ -45,6 +45,7 @@ import {
 	type Workspace,
 } from '@substrat-run/builder-workspace/edge';
 import { beforeDeadline, BUILD_LIFETIME_MS, BuildQueue, BuildWaitExpired, busyDetail, busyRefusal, commandBudget, type Occupant } from './build-queue.js';
+import { paymentPause } from './billing-standing.js';
 import { abandonedRecord, AcceptedBuilds, ACCEPTED_ATTEMPTS, ACCEPTED_HEARTBEAT_MS, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AbandonReason, type AcceptedBuild, type DeliveryOutcome } from './accepted-builds.js';
 import { dropRelease, keepRelease, keptRelease } from './kept-release.js';
 import { CheckRunReporter, CheckRunsRefused, checkRunTarget } from './check-runs.js';
@@ -245,6 +246,12 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (outcome === 'finished') void this.#flushCheckRuns();
 			return outcome;
 		},
+		// D-88: a build whose team's changes are paused is held, not started (billing-standing.ts).
+		paused: (build) => paymentPause((path, init) => {
+			const headers = new Headers(init?.headers);
+			headers.set('x-service-token', this.env.CP_SERVICE_TOKEN ?? '');
+			return this.env.CONTROL_PLANE_SVC.fetch(`https://control-plane/api${path}`, { ...init, headers });
+		}, build.tenant),
 		abandon: async (build, reason) => {
 			try {
 				await this.#abandonAccepted(build, reason);

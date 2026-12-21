@@ -3,7 +3,8 @@
  * preview run, a production-data preview, a release and a new project. The control plane refuses a
  * team's own credential on its change routes; the studio reaches those routes as the platform, so it
  * asks `GET /tenants/:tenantId/billing/change-standing` instead and hands the person the plane's own
- * refusal (`forbidden`, reason `payment_required`).
+ * refusal (`forbidden`, reason `payment_required`). The agent asks it too, before it starts a build
+ * it accepted (accepted-builds.ts), and holds the build while the team is refused.
  *
  * Fails open, as the plane's gate does: an answer that is not that refusal (the plane unreachable,
  * an older plane without the route, any other status) lets the change through. A team is never
@@ -27,6 +28,18 @@ export async function paymentRefusal(cp: ControlPlaneCall, tenantId: string, now
 	const refusal = hit && hit.until > now ? hit.refusal : await readRefusal(cp, tenantId);
 	if (!hit || hit.until <= now) standingCache.set(tenantId, { refusal, until: now + STANDING_TTL_MS });
 	return refusal ? new Response(refusal.body, { status: refusal.status, headers: { 'content-type': 'application/problem+json' } }) : null;
+}
+
+/**
+ * Why `tenantId`'s changes are paused, in the plane's own sentence, or null to go ahead: the same
+ * read, cache and failing open as `paymentRefusal`. What an accepted build's start is held on
+ * (accepted-builds.ts), and what its record says when it waits out its window.
+ */
+export async function paymentPause(cp: ControlPlaneCall, tenantId: string, now = Date.now()): Promise<string | null> {
+	const refusal = await paymentRefusal(cp, tenantId, now);
+	if (!refusal) return null;
+	const { detail } = (await refusal.json()) as { detail?: unknown };
+	return typeof detail === 'string' && detail ? detail : 'this team\u2019s changes are paused.';
 }
 
 async function readRefusal(cp: ControlPlaneCall, tenantId: string): Promise<{ status: number; body: string } | null> {
