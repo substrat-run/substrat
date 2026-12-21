@@ -630,8 +630,7 @@ stage. So a view revalidates on focus, on visibility and on a slow poll
 refetches instead of being a no-op same-route link, and a read that comes back 403
 **replaces** the content with the wall rather than leaving it underneath — every read the
 screen makes, the next page of a walk and the detail of one row as much as the refetch.
-`demos/todo/app/src/App.tsx` (`ListView`) and `demos/shop/app/src/App.tsx` (the nav tabs)
-are the reference.
+`demos/todo/app/src/App.tsx` (`ListView`) is the reference.
 
 ## Sharing by link: capabilities
 

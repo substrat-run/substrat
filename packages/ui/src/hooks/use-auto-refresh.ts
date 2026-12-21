@@ -25,7 +25,7 @@ import { browserEnv, startAutoRefresh } from './auto-refresh';
  *   so nothing else would refetch. Wire it to `revalidate()` (or bump a reload key)
  *   instead of letting it be a no-op same-route link.
  *
- * `demos/todo/app` (`ListView`) and `demos/shop/app` (the nav tabs) are the reference.
+ * `demos/todo/app` (`ListView`) is the reference.
  */
 export interface AutoRefreshOptions {
   /** Poll period while the tab is visible. Default 30s. */
