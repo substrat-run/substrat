@@ -81,7 +81,6 @@ function registerIssuerDeliveryBroker(): void {
 registerIssuerDeliveryBroker();
 
 export { AuthServerDO };
-// K-71: a shared issuer's partition, addressed by nothing until an issuer runs on its partitions,
-// and bound by nothing in `wrangler.jsonc` until then (its class migration is permanent).
+// K-71: a shared issuer's partition, addressed only by an issuer switched onto its partitions.
 export { AuthPartitionDO } from './auth-do.js';
 export default app;
