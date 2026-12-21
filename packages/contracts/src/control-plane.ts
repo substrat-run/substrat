@@ -1107,7 +1107,7 @@ export type AccessLogEntry = z.infer<typeof accessLogEntry>;
  * removed still parse.
  */
 export const ACCESS_LOG_METHODS = [
-  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'contractBindingTargets', 'contractBindingsTo',
+  'accessLog', 'assistantAsk', 'auditLog', 'auditedOperations', 'bindingImpact', 'brokerDeadLetters', 'brokerQueue', 'compareMeterDays', 'contractBindingTargets', 'contractBindingsTo',
   'deadLetters', 'directoryLakeBackfill', 'directoryLakeCapture', 'directoryLakeCensus', 'directoryOutbox',
   'dueDependentErasures', 'entityHistory', 'eventCause', 'eventEffects', 'exportDirectory', 'exportScope', 'facetEvents',
   'fleetEntitlements',

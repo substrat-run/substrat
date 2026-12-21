@@ -569,6 +569,8 @@ import {
   listMeterDayRows,
   listMeterDayTakeRows,
   pruneMeterDayRows,
+  recordWokenMeterDayRows,
+  compareMeterDayRows,
   recordMeterDayRows,
   type MeterDayFilter,
   type MeterDayTakeFilter,
@@ -17809,6 +17811,14 @@ export class SqliteScopeHost implements ScopeHost {
         this.directory.transaction(() =>
           pruneMeterDayRows(redactionSqlOf(this.directory), Date.now(), limit, retentionMonths),
         )(),
+      // K-69 dual run (owner decision 2026-12-21): one tenant's reading on its first wake of a day.
+      recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) =>
+        this.directory.transaction(() => recordWokenMeterDayRows(redactionSqlOf(this.directory), input))(),
+      compareMeterDays: async (actor, window: { since: string; until: string }) => {
+        const reading = compareMeterDayRows(redactionSqlOf(this.directory), window);
+        this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);
+        return reading;
+      },
       // #3313: the report reads and writes in one transaction, so its findings are one instant's.
       recordStaleScopes: async (_actor, input: StaleScopeTakeInput) =>
         this.directory.transaction(() => recordStaleScopeRows(redactionSqlOf(this.directory), input))(),

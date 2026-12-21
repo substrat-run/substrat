@@ -75,6 +75,8 @@ import {
   listMeterDayRows,
   listMeterDayTakeRows,
   pruneMeterDayRows,
+  recordWokenMeterDayRows,
+  compareMeterDayRows,
   recordMeterDayRows,
   DIRECTORY_LAKE_DDL,
   ackDirectoryOutbox,
@@ -106,6 +108,8 @@ import {
   type MeterDayTakeFilter,
   type MeterDayTakeInput,
   type MeterDayTakeResult,
+  type WokenMeterDayResult,
+  type MeterDayComparisonReading,
   CONNECT_LINKS_DDL,
   OUTSIDE_CONNECTOR_HOLD_DDL,
   OUTSIDE_CONNECTOR_RELEASES_DDL,
@@ -8434,6 +8438,16 @@ export class ControlPlaneDO extends DurableObject {
     return this.ctx.storage.transactionSync(() =>
       pruneMeterDayRows(doRedactionSql(this.sql), Date.now(), limit, retentionMonths),
     );
+  }
+
+  // K-69 dual run (owner decision 2026-12-21): one tenant's reading on its due-work object's first wake
+  // of a day, read from this directory as the pass's snapshot is, so the two compare like for like.
+  recordWokenMeterDay(input: { tenantId: TenantId; at: string }): WokenMeterDayResult {
+    return this.ctx.storage.transactionSync(() => recordWokenMeterDayRows(doRedactionSql(this.sql), input));
+  }
+
+  compareMeterDays(window: { since: string; until: string }): MeterDayComparisonReading {
+    return compareMeterDayRows(doRedactionSql(this.sql), window);
   }
 
   // -- the daily stale-scopes report (#3313) — kernel `stale-scopes.ts` ------------

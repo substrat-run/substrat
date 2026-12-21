@@ -301,6 +301,7 @@ import {
   BILLING_ROLLUP_RETENTION_MONTHS,
   METER_DAYS_LIMIT_DEFAULT,
   METER_DAYS_LIMIT_MAX,
+  METER_DAY_COMPARE_MAX_DAYS,
   STALE_SCOPES_LIMIT_DEFAULT,
   STALE_SCOPES_LIMIT_MAX,
   SIBLING_OF_HOME_REASON,
@@ -5429,6 +5430,29 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(
       meterDaysReading.parse({ since, until: q.until, rows: rows.slice(0, q.limit), truncated: rows.length > q.limit, days }),
     );
+  });
+
+  // K-69's dual run of the meter reading (owner decision 2026-12-21): the pass's snapshot beside the
+  // tenants' first-wake readings, summed per day and over the window, and how their tenants line up.
+  // What the owner compares before the pass's snapshot is removed. Staff-only like `/meters/days`.
+  app.get('/meters/days/compare', async (c) => {
+    const admin = c.var.admin;
+    if (!admin.compareMeterDays) return refuseStatus(c, 501, 'this control plane keeps no first-wake meter readings');
+    const today = new Date().toISOString().slice(0, 10);
+    const q = z
+      .object({ since: utcDay.optional(), until: utcDay.default(today) })
+      .parse({ since: c.req.query('since') || undefined, until: c.req.query('until') || undefined });
+    // The default window starts before a far-past `until` can name a day (`-000001-12`), so the
+    // computed start is held to the same format as a given one.
+    const start = utcDay.safeParse(q.since ?? windowSince(q.until));
+    if (!start.success) return refuse(c, 'validation_failed', '`until` leaves no day to start the window on');
+    const since = start.data;
+    if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
+    const span = (Date.parse(`${q.until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86_400_000 + 1;
+    if (!Number.isFinite(span) || span > METER_DAY_COMPARE_MAX_DAYS) {
+      return refuse(c, 'validation_failed', `a comparison reads at most ${METER_DAY_COMPARE_MAX_DAYS} days`);
+    }
+    return c.json(await admin.compareMeterDays(c.get('actor'), { since, until: q.until }));
   });
 
   // The daily stale-scopes report (#3313): the scopes nothing will clean up, as the latest daily

@@ -75,6 +75,7 @@ declare namespace Cloudflare {
     /** K-69's safety net (#3540): the tenant due index, and due-work objects noting into it (tenant-due-index.test.ts). */
     TENANT_DUE_INDEX_TEST: DurableObjectNamespace;
     TENANT_DUE_INDEXED_WORK: DurableObjectNamespace;
+    TENANT_DUE_METER_WORK: DurableObjectNamespace;
     TENANT_DUE_BROKEN_INDEX_WORK: DurableObjectNamespace;
     /** …and the nudge's two fleets, each noting into an index of its own (tenant-due-nudge.test.ts). */
     TENANT_DUE_NUDGE_FLEET: DurableObjectNamespace;

@@ -39,10 +39,13 @@ import type { TenantDueIndexDo } from './tenant-due-index-do.js';
  * yet, a receipt that left something open, a wake that was lost or never asks). Before the reading of
  * its storage, and before the reaps for the gauge's reason. `orphans` (#3540) is one scope's
  * orphan-attachment visit (#2314), its unit the scope, handed over by the pass's window in place of the
- * visit: before the reaps, so a scope reaped in the same alarm is not swept.
+ * visit: before the reaps, so a scope reaped in the same alarm is not swept. `meter` (K-69, owner
+ * decision 2026-12-21) is the tenant's meter reading of the day, its unit the tenant: never handed
+ * over, the object adds it itself on its first alarm of a UTC day ({@link METERED_KEY}), and runs it
+ * first, so the reading is the day's earliest this object can take.
  */
-export type TenantDueKind = 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
-const KIND_ORDER: readonly TenantDueKind[] = ['copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
+export type TenantDueKind = 'meter' | 'copies' | 'hostname' | 'hostname-heal' | 'lifecycle' | 'reconcile' | 'gauge' | 'orphans' | 'snapshot' | 'retention' | 'tenant';
+const KIND_ORDER: readonly TenantDueKind[] = ['meter', 'copies', 'hostname', 'hostname-heal', 'lifecycle', 'reconcile', 'gauge', 'orphans', 'snapshot', 'retention', 'tenant'];
 
 /** One piece of due work as the pass hands it over. */
 export interface TenantDueItem {
@@ -190,6 +193,12 @@ export interface TenantDueWorkConfig<Env> {
    * probe's allowlist, #3540); a deployment that owns a kind for every tenant ignores it.
    */
   owned(env: Env, kind: TenantDueKind, tenantId: string): boolean;
+  /**
+   * K-69's meter reading (owner decision 2026-12-21): whether this object adds its tenant's `meter` row
+   * on its first alarm of a UTC day. Read on every alarm, like `owned`, which still decides whether the
+   * row runs. Absent: never, so a deployment opts in by name and owning every kind is not enough.
+   */
+  meterOnWake?(env: Env, tenantId: string): boolean;
   /** One run of one row. CODE-TIME: the authority is the deployment's; this object decides only when. */
   run(env: Env, tenantId: string, row: TenantDueRow): Promise<TenantDueRun>;
   /** Default {@link TENANT_DUE_OVERDUE_MS}. */
@@ -257,7 +266,15 @@ interface Noted {
   earliestAt: number;
   stamp: number;
 }
+/**
+ * K-69's meter reading (owner decision 2026-12-21): the UTC day this object last read its tenant's
+ * meter. Its first alarm of any other day adds a `meter` row before it runs anything, when the
+ * deployment owns the kind. Kept through a clear, so a tenant whose work ends and starts again on one
+ * day is read once; one short key is what a tenant at rest keeps of it.
+ */
+const METERED_KEY = 'metered';
 const ROW_PREFIX = 'row:';
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const rowKey = (kind: TenantDueKind, unit: string) => `${ROW_PREFIX}${kind}:${unit}`;
 
 /** What an arm left: the earliest row's time, or null once nothing is held. */
@@ -421,6 +438,7 @@ export function defineTenantDueWorkDO<Env>(
       const tenantId = await this.ctx.storage.get<string>(TENANT_KEY);
       if (tenantId === undefined) return;
       const now = Date.now();
+      await this.#meterOnFirstWake(tenantId, now);
       const rows = await this.#rows();
       const due = rows
         .filter((r) => r.nextAt <= now)
@@ -457,6 +475,9 @@ export function defineTenantDueWorkDO<Env>(
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
           } else if (run === 'done') {
             await this.ctx.storage.delete(key);
+            // The day this alarm began, never later than the day the run read: a run that crosses
+            // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
+            if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
           } else {
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
           }
@@ -561,6 +582,21 @@ export function defineTenantDueWorkDO<Env>(
         if (config.onIndexError) config.onIndexError(err, this.env, tenantId);
         else console.error('tenant due work: the index note failed; the alarm and the pass still hold the work', { tenantId, err });
       }
+    }
+
+    /**
+     * The first alarm of a UTC day adds the day's `meter` row, due now, unless the day is read or a
+     * row is already held (one retrying on its back-off keeps it). The run that ends it `done` marks
+     * the day read; a run past midnight reads, and marks, the day it ran in.
+     */
+    async #meterOnFirstWake(tenantId: string, now: number): Promise<void> {
+      if (!config.meterOnWake?.(this.env, tenantId) || !config.owned(this.env, 'meter', tenantId)) return;
+      await this.ctx.blockConcurrencyWhile(async () => {
+        if ((await this.ctx.storage.get<string>(METERED_KEY)) === utcDay(now)) return;
+        const key = rowKey('meter', tenantId);
+        if (await this.ctx.storage.get<TenantDueRow>(key)) return;
+        await this.ctx.storage.put(key, { kind: 'meter', unit: tenantId, dueAt: now, nextAt: now, attempts: 0, generation: 1 } satisfies TenantDueRow);
+      });
     }
 
     async #armRecovery(now: number): Promise<void> {

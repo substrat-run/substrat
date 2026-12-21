@@ -797,6 +797,8 @@ import {
   type StaleScopeTakeInput,
   type StaleScopeTakeResult,
   type MeterDayTakeResult,
+  type WokenMeterDayResult,
+  type MeterDayComparisonReading,
   verticalOwnerNow,
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
@@ -1491,6 +1493,8 @@ export interface ControlPlaneStub {
   recordScopeObject(input: ScopeObjectReadInput): Promise<void>;
   /** #2501: the daily meter snapshot — kernel `meter-days.ts`, run inside the directory DO. */
   recordMeterDay(input: MeterDayTakeInput): Promise<MeterDayTakeResult>;
+  recordWokenMeterDay(input: { tenantId: TenantId; at: string }): Promise<WokenMeterDayResult>;
+  compareMeterDays(window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
   listMeterDays(filter?: MeterDayFilter): Promise<MeterDay[]>;
   listMeterDayTakes(filter?: MeterDayTakeFilter): Promise<MeterDayTake[]>;
   pruneMeterDays(limit: number, retentionMonths: number | null): Promise<number>;
@@ -14055,6 +14059,12 @@ export class CloudflareScopeHost implements ScopeHost {
       },
       pruneMeterDays: async (_actor, limit: number, retentionMonths: number | null) =>
         this.cp.pruneMeterDays(assertRowLimit('limit', limit), retentionMonths),
+      recordWokenMeterDay: async (_actor, input: { tenantId: TenantId; at: string }) => this.cp.recordWokenMeterDay(input),
+      compareMeterDays: async (actor, window: { since: string; until: string }) => {
+        const reading = await this.cp.compareMeterDays(window);
+        await this.recordAccess(actor, 'compareMeterDays', { tenantId: null }, window, reading.days.length);
+        return reading;
+      },
       recordStaleScopes: async (_actor, input: StaleScopeTakeInput) => this.cp.recordStaleScopes(input),
       listStaleScopes: async (actor, filter?: StaleScopeFilter) => {
         const rows = (await this.cp.listStaleScopes(filter)).map((r) => staleScope.parse(r));

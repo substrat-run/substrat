@@ -276,7 +276,14 @@ import type { FindingPruneReport } from './findings.js';
 import type { ScopeStorageAttempt, ScopeStorageFilter, ScopeStorageReadingInput } from './storage-gauge.js';
 import type { RequestDayFilter, RequestDayReadInput, RequestRollupDayFilter, TenantRequestMeterRow, RequestMeterDayRow } from './request-rollup.js';
 import type { CostContainersInput, CostContainersResult, CostDayFilter, CostDayReadInput, CostDayTotals, CostDayTotalsFilter, CostRollupDayFilter, ScopeObjectReadInput, ScopeObjectTarget } from './cost-rollup.js';
-import type { MeterDayFilter, MeterDayTakeFilter, MeterDayTakeInput, MeterDayTakeResult } from './meter-days.js';
+import type {
+  MeterDayComparisonReading,
+  MeterDayFilter,
+  MeterDayTakeFilter,
+  MeterDayTakeInput,
+  MeterDayTakeResult,
+  WokenMeterDayResult,
+} from './meter-days.js';
 import type { StaleScopeFilter, StaleScopeTakeFilter, StaleScopeTakeInput, StaleScopeTakeResult } from './stale-scopes.js';
 import type { SealedSecret } from './secret-box.js';
 import type { EnvironmentSettingWrite } from './app-environments.js';
@@ -5685,6 +5692,17 @@ export interface HostAdmin {
    * went. Not audited, like `pruneRequestDays`.
    */
   pruneMeterDays?(actor: PlatformActorId, limit: number, retentionMonths: number | null): Promise<number>;
+  /**
+   * K-69's meter reading (owner decision 2026-12-21): one tenant's reading of the UTC day of `at`, taken
+   * on its due-work object's first wake of that day, beside the pass's snapshot of the fleet. The first
+   * wake of a day stands. Not audited, like `recordMeterDay`. Optional, as the snapshot methods are.
+   */
+  recordWokenMeterDay?(actor: PlatformActorId, input: { tenantId: TenantId; at: string }): Promise<WokenMeterDayResult>;
+  /**
+   * The dual run of the two readings over a window of UTC days (`compareMeterDayRows`): the sums the
+   * owner compares before the pass's snapshot is removed. Access-logged (K-24).
+   */
+  compareMeterDays?(actor: PlatformActorId, window: { since: string; until: string }): Promise<MeterDayComparisonReading>;
   /**
    * The daily stale-scopes report (#3313): record one attempt at the report of the UTC day of
    * `input.at`. Without an error it takes the report, in one directory transaction, unless the day
