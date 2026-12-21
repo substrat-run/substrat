@@ -475,7 +475,9 @@ export function defineTenantDueWorkDO<Env>(
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(current.nextAt, Date.now() + MIN_GAP_MS) });
           } else if (run === 'done') {
             await this.ctx.storage.delete(key);
-            if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(Date.now()));
+            // The day this alarm began, never later than the day the run read: a run that crosses
+            // midnight leaves the new day unmarked, so its next wake reads it (a repeat is a no-op).
+            if (row.kind === 'meter') await this.ctx.storage.put(METERED_KEY, utcDay(now));
           } else {
             await this.ctx.storage.put(key, { ...current, attempts: 0, nextAt: Math.max(run.at, Date.now() + MIN_GAP_MS) });
           }
