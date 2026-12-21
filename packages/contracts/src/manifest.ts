@@ -103,13 +103,14 @@ export function offerDelegations(
     for (const k of o.permissions) held.add(k);
     keys.set(o.contract, held);
   }
+  // A stored row a delegation cannot carry (a name or key that does not parse, more keys than one
+  // carries) implies none: its contract's offer is withheld, and every other entry still stands.
   return [...keys.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([contract, held]) => ({
-      contract,
-      permissions: [...held].sort().map((k) => permissionKey.parse(k)),
-      channels: ['peer' as const],
-    }));
+    .flatMap(([contract, held]) => {
+      const entry = manifestDelegation.safeParse({ contract, permissions: [...held].sort(), channels: ['peer'] });
+      return entry.success ? [entry.data] : [];
+    });
 }
 
 export const permissionDeclaration = z.object({

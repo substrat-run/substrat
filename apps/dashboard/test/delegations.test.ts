@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { delegationGrants, scopeId, type ManifestDelegation } from '@substrat-run/contracts';
+import { delegationGrants, scopeId, tenantId, type ManifestDelegation } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import {
@@ -12,6 +12,7 @@ import {
   runningVersionReader,
 } from '../src/delegations.js';
 import type { DashboardAppRow } from '../src/module.js';
+import { TenantNarrowedControlPlane } from '../src/authority.js';
 
 /**
  * The dashboard's half of delegation (#3161): what a host app's running version declares,
@@ -175,6 +176,24 @@ describe('the grants an offer implies', () => {
       skipped: [],
     });
     expect(delegationGrantsFor(input)).toEqual({ grants: [], skipped: [] });
+  });
+
+  it('carries the same keys on both channels when an install is named and bound for them, and keeps apart keys that differ', () => {
+    const CONTRACT = '@todo/people@1';
+    const notes = row({ vertical_slug: 'notes' });
+    const grantsFor = (named: string[]) =>
+      delegationGrantsFor({
+        declared: [{ actor: 'notes', permissions: named, channels: ['mcp'] }] as ManifestDelegation[],
+        offered: [{ contract: CONTRACT, permissions: ['person:read'], channels: ['peer'] }] as ManifestDelegation[],
+        hostIssuerScopeId: ISSUER_A,
+        apps: [notes],
+        tenantSlug: null,
+        issuerOfApp: new Map([[notes.app_scope_id, ISSUER_A]]),
+        boundTo: [{ callerScopeId: notes.app_scope_id, contracts: [CONTRACT] }],
+        personUsesOf: new Map([[notes.app_scope_id, new Set([CONTRACT])]]),
+      }).grants;
+    expect(grantsFor(['person:read'])).toEqual([{ actor: notes.app_scope_id, permissions: ['person:read'], channels: ['mcp', 'peer'] }]);
+    expect(grantsFor(['person:write'])).toEqual([{ actor: notes.app_scope_id, permissions: ['person:write'], channels: ['mcp'] }]);
   });
 });
 
@@ -386,6 +405,32 @@ describe("the running version's declaration", () => {
     await expect(reader(async (_s, onError) => (onError === 'throw' ? Promise.reject(new ControlPlaneError(503, 'down')) : []))).rejects.toThrow('down');
     await expect(reader(() => Promise.reject(new ControlPlaneError(404, 'not found')))).resolves.toBeNull();
     await expect(reader(async () => [{ channel: 'preview', versionId: 'v1' }])).resolves.toBeNull();
+  });
+
+  it('starts no prod read for an app pinned to a version, so a failing one cannot reject unawaited', async () => {
+    let asked = 0;
+    const read = runningVersionReader({
+      releaseNotice: async () => null,
+      boundVersionId: async () => 'v1',
+      listChannels: async () => {
+        asked += 1;
+        throw new ControlPlaneError(503, 'down');
+      },
+    } as never);
+    await expect(read(row({ vertical_slug: 'notes' }))).resolves.toBe('v1');
+    expect(asked).toBe(0);
+  });
+
+  it("drops an offered row a delegation cannot carry, and keeps the version's others", async () => {
+    const good = { contract: '@todo/people@1', permissions: ['person:read'], channels: ['peer'] };
+    const cp = new TenantNarrowedControlPlane({
+      baseUrl: 'https://cp/api',
+      credential: 'secret-token',
+      tenantId: tenantId.parse(ulid()),
+      fetch: (async () =>
+        Response.json({ offerDelegations: [{ ...good, contract: '@Todo/people@1' }, good], personUses: [] })) as typeof fetch,
+    });
+    expect(await cp.versionPersonCalls('todo', 'v1')).toEqual({ offered: [good], personUses: [] });
   });
 
   it('is what the serving script runs when a rollback left the pointer ahead, and a failed notice read throws', async () => {

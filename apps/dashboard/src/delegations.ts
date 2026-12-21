@@ -119,8 +119,16 @@ export function delegationGrantsFor(input: {
   // for all its keys, and `own` beside a list would hand the actor keys only the list consented to.
   const sameChannels = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
     JSON.stringify([...(a ?? ['mcp'])].sort()) === JSON.stringify([...(b ?? ['mcp'])].sort());
+  const sameKeys = (a: DelegationGrant['permissions'], b: ManifestDelegation['permissions']) =>
+    a === OWN_KEYS || b === OWN_KEYS ? a === b : JSON.stringify([...new Set(a)].sort()) === JSON.stringify([...new Set(b)].sort());
   const merged = (g: DelegationGrant, d: ManifestDelegation): DelegationGrant | null => {
-    if (!sameChannels(g.channels, d.channels)) return null;
+    if (!sameChannels(g.channels, d.channels)) {
+      // The same keys on other channels: both entries consented to every key on its own channels, so
+      // the one grant carries them on both. Different keys would hand each set to the other's channels.
+      if (!sameKeys(g.permissions, d.permissions)) return null;
+      const channels = [...new Set([...(g.channels ?? ['mcp']), ...(d.channels ?? ['mcp'])])].sort();
+      return { ...g, channels: channels as DelegationGrant['channels'] };
+    }
     if (g.permissions === OWN_KEYS || d.permissions === OWN_KEYS) return g.permissions === d.permissions ? g : null;
     const keys = [...new Set([...g.permissions, ...d.permissions])];
     return keys.length > MAX_DELEGATED_PERMISSIONS ? null : { ...g, permissions: keys as DelegationGrant['permissions'] };
@@ -254,6 +262,8 @@ export function runningVersionReader(
         if (serving) return serving;
         // Strict: a failed read must not be taken for "follows prod".
         const bound = await cp.boundVersionId(scopeIdSchema.parse(app.app_scope_id), { strict: true });
+        // Before the prod read is started: one nobody awaits would reject unhandled.
+        if (bound) return bound;
         const slug = app.vertical_slug;
         let prod = prodOf.get(slug);
         if (!prod) {
@@ -268,7 +278,7 @@ export function runningVersionReader(
           );
           prodOf.set(slug, prod);
         }
-        return bound ?? (await prod);
+        return await prod;
       })();
       runningOf.set(app.app_scope_id, running);
     }

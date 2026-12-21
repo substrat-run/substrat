@@ -2472,7 +2472,12 @@ export class TenantNarrowedControlPlane extends TenantPlane {
       `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(versionId)}/flow`,
     );
     if (res?.offerDelegations == null || res.personUses == null) return null;
-    return { offered: z.array(manifestDelegation).parse(res.offerDelegations), personUses: z.array(z.string()).parse(res.personUses) };
+    // Row by row: one offer a delegation cannot carry withholds its own keys, never the host's other grants.
+    const offered = z.array(z.unknown()).parse(res.offerDelegations).flatMap((o) => {
+      const row = manifestDelegation.safeParse(o);
+      return row.success ? [row.data] : [];
+    });
+    return { offered, personUses: z.array(z.string()).parse(res.personUses) };
   }
 
   // -- read-only scope-DB introspection (§5.4 admin-query RPC; the Data tab) ---

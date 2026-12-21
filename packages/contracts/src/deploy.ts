@@ -2605,10 +2605,10 @@ export function pushedDelegationProblems(
  */
 export function pushedOfferProblems(
   modules: readonly DeployModuleDeclaration[] | undefined,
-  registry: Pick<PermissionRegistry, 'offers'>,
+  registry: Pick<PermissionRegistry, 'offers'> & Partial<Pick<PermissionRegistry, 'delegations'>>,
 ): string[] {
   // Judged on every push, an older CLI's too: the row is what a delegation pass reads.
-  const counted = offerKeyCountProblems(registry.offers ?? []);
+  const counted = offerKeyCountProblems(registry.offers ?? [], registry.delegations ?? []);
   if (modules === undefined || !modules.every((m) => m.offers !== undefined)) return counted;
   const expected = offerRowsOf(modules.map((m) => ({ manifest: m })));
   const rows = registry.offers ?? [];
@@ -2881,7 +2881,7 @@ export function buildPermissionRegistry(input: PermissionsInput): PermissionRegi
   const delegations = delegationRowsOf(input.modules);
   const uses = widenedUsesOf(input.modules);
   const offers = offerRowsOf(input.modules);
-  const offerProblems = offerKeyCountProblems(offers);
+  const offerProblems = offerKeyCountProblems(offers, delegations);
   if (offerProblems.length > 0) throw new Error(`buildPermissionRegistry: ${offerProblems.join('; ')}`);
   // #2996: every store key is one a module declares, as `definePermissions` holds at load.
   const storeProblems = storeOperationKeyOffences(input);
@@ -3081,10 +3081,24 @@ const sortedKeys = (p: readonly string[] | typeof OWN_KEYS): readonly string[] |
  * and no delegation carries more, so such a row would leave the host's every grant undelivered. Each
  * module's offer is bounded on its own; it is their union across modules that can pass the bound.
  */
-function offerKeyCountProblems(rows: readonly Pick<PermissionRegistryOffer, 'contract' | 'permissions' | 'declaredBy'>[]): string[] {
-  return rows
-    .filter((r) => new Set(r.permissions).size > MAX_DELEGATED_PERMISSIONS)
-    .map((r) => `offers '${r.contract}': ${r.declaredBy.join(', ')} offer ${new Set(r.permissions).size} keys together, more than ${MAX_DELEGATED_PERMISSIONS}, the most the delegation it implies can carry`);
+function offerKeyCountProblems(
+  rows: readonly Pick<PermissionRegistryOffer, 'contract' | 'permissions' | 'declaredBy'>[],
+  delegations: readonly { readonly contract?: string | undefined }[],
+): string[] {
+  // As `offerDelegations` reads them: a contract a declared delegation names implies none, and two
+  // rows for one contract (a pushed registry need not be one per contract) are one delegation.
+  const named = new Set(delegations.flatMap((d) => (d.contract !== undefined ? [d.contract] : [])));
+  const merged = new Map<string, { permissions: Set<string>; declaredBy: Set<string> }>();
+  for (const r of rows) {
+    if (named.has(r.contract)) continue;
+    const m = merged.get(r.contract) ?? { permissions: new Set<string>(), declaredBy: new Set<string>() };
+    for (const k of r.permissions) m.permissions.add(k);
+    for (const id of r.declaredBy) m.declaredBy.add(id);
+    merged.set(r.contract, m);
+  }
+  return [...merged.entries()]
+    .filter(([, m]) => m.permissions.size > MAX_DELEGATED_PERMISSIONS)
+    .map(([contract, m]) => `offers '${contract}': ${[...m.declaredBy].join(', ')} offer ${m.permissions.size} keys together, more than ${MAX_DELEGATED_PERMISSIONS}, the most the delegation it implies can carry`);
 }
 
 function offerRowsOf(modules: readonly { manifest: Pick<ModuleManifest, 'id' | 'offers'> }[]): PermissionRegistryOffer[] {
