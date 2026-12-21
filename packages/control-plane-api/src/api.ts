@@ -5442,10 +5442,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const q = z
       .object({ since: utcDay.optional(), until: utcDay.default(today) })
       .parse({ since: c.req.query('since') || undefined, until: c.req.query('until') || undefined });
-    const since = q.since ?? windowSince(q.until);
+    // The default window starts before a far-past `until` can name a day (`-000001-12`), so the
+    // computed start is held to the same format as a given one.
+    const start = utcDay.safeParse(q.since ?? windowSince(q.until));
+    if (!start.success) return refuse(c, 'validation_failed', '`until` leaves no day to start the window on');
+    const since = start.data;
     if (since > q.until) return refuse(c, 'validation_failed', '`since` is after `until`');
     const span = (Date.parse(`${q.until}T00:00:00Z`) - Date.parse(`${since}T00:00:00Z`)) / 86_400_000 + 1;
-    if (span > METER_DAY_COMPARE_MAX_DAYS) return refuse(c, 'validation_failed', `a comparison reads at most ${METER_DAY_COMPARE_MAX_DAYS} days`);
+    if (!Number.isFinite(span) || span > METER_DAY_COMPARE_MAX_DAYS) {
+      return refuse(c, 'validation_failed', `a comparison reads at most ${METER_DAY_COMPARE_MAX_DAYS} days`);
+    }
     return c.json(await admin.compareMeterDays(c.get('actor'), { since, until: q.until }));
   });
 

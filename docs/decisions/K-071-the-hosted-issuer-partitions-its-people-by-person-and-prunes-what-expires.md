@@ -38,6 +38,12 @@ tracking: []
 >   that one person may then have several accounts, and no one list of their places.
 >
 > The work is taken up again if an issuer nears a limit.
+>
+> **Owner's note, 2026-12-21: the partition class goes into wrangler config.** It is bound and migrated
+> ([#4780](https://github.com/substrat-run/substrat/pull/4780)), and the migration only adds a class:
+> nothing is removed or renamed. Nothing addresses the class yet, and no issuer runs on partitions. The
+> switch that would run one there is not built. When it is, it is off by default, and is turned on only
+> when an issuer reaches half of a limit. The pause of 2026-12-18 otherwise stands.
 
 **An issuer that serves many tenants' people keeps them in partitions, not in one object.** The
 hosted auth server (`demos/auth-server`) keeps one Durable Object per issuer today, holding every
