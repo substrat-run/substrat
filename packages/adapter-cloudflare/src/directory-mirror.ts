@@ -110,8 +110,10 @@ const LIFECYCLE_SUBJECT = target(
         WHEN ${ref}."subject" GLOB 'scope:*' THEN '${tenantPrefix}' || (SELECT s.tenant_id FROM scopes s WHERE s.scope_id = substr(${ref}."subject", 7))
    END`,
   {
+    // One IN on the key, not an OR of two: SQLite walks an IN list in key order, so a page ends at its
+    // LIMIT; an OR of two lookups is sorted whole on every page (K-68 A2).
     tenant: (ref) => ({
-      sql: `(${ref}."subject" = '${tenantPrefix}' || ? OR ${ref}."subject" IN (SELECT 'scope:' || s.scope_id FROM scopes s WHERE s.tenant_id = ?))`,
+      sql: `${ref}."subject" IN (SELECT '${tenantPrefix}' || ? UNION ALL SELECT 'scope:' || s.scope_id FROM scopes s WHERE s.tenant_id = ?)`,
       binds: 2,
     }),
   },
@@ -119,6 +121,12 @@ const LIFECYCLE_SUBJECT = target(
 
 export interface MirrorRoute {
   targets: readonly TargetSql[];
+  /**
+   * 3c's indexed filter for the whole route, in place of the OR of its targets' (`mirrorOwnerRowsSql`):
+   * for a route of several targets whose OR no index reads in key order. It may name more rows than the
+   * targets do, never fewer; `? IN (targets)` beside it decides.
+   */
+  rows?: TargetSql['rows'];
   /** Why the route is not the placement's default, for the PR's owner list. */
   note?: string;
 }
@@ -143,6 +151,21 @@ const ROUTE_OVERRIDES: Readonly<Record<string, MirrorRoute | { notMirrored: stri
   },
   peer_bindings: {
     targets: [TENANT, viaScope('target_scope_id')],
+    // K-68 A2: the tenant's own bindings and those of every tenant that binds into one of its scopes, as
+    // one IN on the key's first column, so a page is read in key order: the OR of the two targets was
+    // sorted whole on every page. The other tenants' bindings into elsewhere are read and left out, from
+    // the page's cursor on: a page that fills before another tenant's key range never reaches it, so a
+    // fill walks such a tenant's bindings once (again only for a page ending inside its range, which takes
+    // a page of its bindings into this tenant). No key-ordered read is narrower: a binding into this
+    // tenant may sit anywhere in its owner's key order, and a row-value IN is not read as an index lookup.
+    rows: {
+      tenant: (ref) => ({
+        sql:
+          `${ref}."tenant_id" IN (SELECT ? UNION ALL SELECT p.tenant_id FROM peer_bindings p` +
+          ` WHERE p.target_scope_id IN (SELECT s.scope_id FROM scopes s WHERE s.tenant_id = ?))`,
+        binds: 2,
+      }),
+    },
     note: 'a cross-tenant binding lives in both tenants’ objects (placement: "both" read as both tenants)',
   },
   // Each object ships its own logs to the lake (K-70): copying the directory's queue would ship twice.
@@ -194,6 +217,9 @@ export function mirrorTargetsSql(table: string, ref: string): string[] {
 export function mirrorOwnerRowsSql(table: string, ref: string, kind: DirectoryObjectKind): { sql: string; binds: number } | null {
   const route = mirrorRouteOf(table);
   if (!route) throw new Error(`directory mirror: ${table} is not mirrored`);
+  const whole = route.rows?.[kind];
+  if (whole) return whole(ref);
+  if (route.rows) return null;
   const filters = route.targets.map((t) => t.rows[kind]?.(ref)).filter((f): f is { sql: string; binds: number } => f !== undefined);
   if (filters.length === 0) return null;
   return { sql: filters.map((f) => `(${f.sql})`).join(' OR '), binds: filters.reduce((n, f) => n + f.binds, 0) };
@@ -220,6 +246,51 @@ export function parseDirectoryMirror(value: unknown): string[] {
 // ---------------------------------------------------------------------------
 // The directory's half: tables, triggers, the flush.
 // ---------------------------------------------------------------------------
+
+/**
+ * K-68 A2: the indexes a tenant's page of a mirrored table is read on (`readOwnerRows`, 3c's backfill
+ * and 3d's comparison). A page is `WHERE <the owner filter> AND (key) > (cursor) ORDER BY key LIMIT ?`,
+ * and without an index on (tenant_id, key) each page either sorted all of the tenant's rows in the table
+ * or walked the key's index rejecting other tenants' rows on the way. With one, a page is an index range
+ * that ends at its LIMIT. The plan probe (`test/directory-query-plans.test.ts`) found 26 such reads and
+ * refuses any of them coming back; the two these do not answer, `lifecycle_revisions` and `peer_bindings`,
+ * were an OR of two lookups and are one IN on the key instead (their `rows` above).
+ *
+ * Built by the directory only, after its schema (`buildDirectorySchema`), never in a directory object:
+ * an object holds one tenant, so its pages are its own rows already. Each is `IF NOT EXISTS`, so a
+ * directory that holds them builds nothing, and one that does not reads each table once, and once more
+ * for the sort that feeds the index, and writes an entry per row (`test/directory-page-indexes.test.ts`
+ * measures it). No table is rewritten.
+ *
+ * A key column equal to the filter (`_substrat_meter_days_woken`'s `tenant_id`) is not repeated: equality
+ * on it orders nothing. `_substrat_connection_grants` is keyed by an expression
+ * (`MIRROR_DECLARED_KEYS`), so its index names the same expression. The three tables a connection holds
+ * (`_substrat_connection_secrets`, `_keys`, `_connector_state`) carry no tenant: their page finds the
+ * tenant's connections through `_substrat_connections_mirror_page` and then searches their own key.
+ */
+export const MIRROR_PAGE_INDEXES: readonly string[] = [
+  ['_substrat_markup_schedule', 'tenant_id, id'],
+  ['scope_studio_admissions', 'tenant_id, scope_id'],
+  ['orgs', 'tenant_id, org_id'],
+  ['_substrat_model_usage', 'tenant_id, id'],
+  ['_substrat_build_usage', 'tenant_id, build_id'],
+  ['_substrat_connect_links', 'tenant_id, id'],
+  ['_substrat_findings', 'tenant_id, id'],
+  ['_substrat_finding_rules', 'tenant_id, id'],
+  ['_substrat_support_grants', 'tenant_id, id'],
+  ['_substrat_scope_storage', 'tenant_id, scope_id, day'],
+  ['_substrat_scope_attachment_storage', 'tenant_id, scope_id, day'],
+  ['_substrat_scope_store_storage', 'tenant_id, scope_id, binding, day'],
+  ['scope_reconcile_marks', 'tenant_id, scope_id'],
+  ['pass_receipt_priors', 'tenant_id, receipt_admin_id'],
+  ['hostnames', 'tenant_id, hostname'],
+  ['_substrat_connections', 'tenant_id, id'],
+  ['_substrat_connection_grants', "tenant_id, connection_id, permission, COALESCE(scope_id, '')"],
+  ['_substrat_subject_keys', 'tenant_id, scope_id, subject_id'],
+  ['_substrat_scope_storage_attempts', 'tenant_id, scope_id'],
+  ['_substrat_scope_objects', 'tenant_id, object_id'],
+  ['_substrat_meter_days_woken', 'tenant_id, day'],
+].map(([table, columns]) => `CREATE INDEX IF NOT EXISTS ${table}_mirror_page ON ${table} (${columns})`);
 
 const OUTBOX = 'directory_mirror_outbox';
 const STATE = 'directory_mirror_state';

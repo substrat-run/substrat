@@ -165,7 +165,7 @@ describe('/directory-registry (K-68)', () => {
     };
 
     const all = await read('/connections/health');
-    expect(asked[0]).toMatch(/^SELECT .* FROM kernel\.directory WHERE dataset = 'connections' ORDER BY row_key ASC LIMIT \d+$/);
+    expect(asked[0]).toMatch(/FROM kernel\.directory WHERE dataset = 'connections'\) AS latest WHERE version_rank = 1 ORDER BY row_key ASC LIMIT \d+$/);
     expect(all).toMatchObject({ asOf: '2026-12-21T10:00:00.000Z', consistency: 'eventual', nextCursor: null, summary: { total: 2, healthy: 1, erroring: 1, expiring: 1 } });
     expect(all.entries).toEqual([
       expect.objectContaining({ id: c1, tenantId: T, provider: 'scrive', health: 'healthy', label: null, lastError: null, externalAccountRef: null, expiryWarning: null }),

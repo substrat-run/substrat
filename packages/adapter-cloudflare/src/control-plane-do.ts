@@ -364,7 +364,7 @@ import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
-import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
+import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads } from './directory-objects.js';
 import {
   appInstallIndexNamespaceOf,
@@ -3512,6 +3512,8 @@ export class ControlPlaneDO extends DurableObject {
     this.addColumn('_substrat_model_usage', 'quantity INTEGER');
     // #3175: the foundation version a store-driver release brings; NULL on every older approval.
     this.addColumn('store_driver_approvals', 'foundation INTEGER');
+    // K-68 A2: a tenant's page of a mirrored table is an index range (3c, 3d). The directory's alone.
+    for (const stmt of MIRROR_PAGE_INDEXES) this.sql.exec(stmt);
   }
 
   /**
