@@ -53,15 +53,18 @@ await host.close();
 | `purgeDue` | `'cadence'` | `'event'` makes a derived purge schedule run when its earliest binned row falls due, rather than on its cadence, as the hosted adapter does with `SUBSTRAT_PURGE_DUE=event` |
 | `deliveryBroker` · `brokerTelemetry` · `deliveryHandoff` | off | the delivery broker each scope hands its committed messages to (K-74), where each handoff round is reported, and whether every commit is handed off or only a scope whose mode says so. Omitted, nothing is handed off |
 
-More exist for tests and unusual deployments, each off or empty unless given:
+More exist for tests and unusual deployments. Three have defaults of their own; the rest are off
+unless given:
 
-- `wrapBlobStore` wraps each per-tenant attachment store; `attachmentTextBounds` is only ever
-  tighter than the kernel's; `streamIdleTimeoutMs`.
+- `streamIdleTimeoutMs` is how long a streamed connector response may go without a byte before it
+  errors, 30 seconds by default (`STREAM_IDLE_TIMEOUT_MS`). `attachmentTextBounds` defaults to the
+  kernel's bounds and can only tighten them. `readSignalLimits` defaults to `READ_SIGNAL_LIMITS`.
+- `wrapBlobStore` wraps each per-tenant attachment store.
 - `secretBoxCanary` makes every seal first prove the `secretBox` holds the directory's key, against
   a canary kept in the directory.
 - `personProfiles` is where `ctx.personProfile` reads a person's profile, for an app that takes its
   people from another. Omitted, every read answers null, as it should for an app that owns its people.
-- `readSignals` (with `readSignalLimits`) lets a page's watched reads be told of a commit that
+- `readSignals` lets a page's watched reads be told of a commit that
   changed their tables. The notes are this process's own, so a host run as several processes leaves
   it off and its pages poll.
 - `ownRoles` makes every scope hold its roles as its own (K-82): each door that gives or takes a
