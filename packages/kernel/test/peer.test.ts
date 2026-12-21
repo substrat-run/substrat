@@ -34,6 +34,7 @@ import {
   peerCallerAt,
   resolveVerticalInstanceFrom,
   seatScopeTuple,
+  seatedContractsOf,
   switchPeer,
   ulid,
   withoutPersonal,
@@ -477,6 +478,48 @@ describe('the directory’s contract bindings converge a target scope’s marker
     expect(db.prepare("SELECT COUNT(*) AS n FROM _substrat_tuples WHERE relation LIKE 'bound:%' AND revoked_at IS NULL").get()).toEqual({ n: 2 });
     expect(apply({ ...binding, personal: [CONTRACT] }, 't3')).toEqual({ bound: 0, unbound: 0 });
     expect(personal()).toEqual([{ relation: `bound-personal:${CONTRACT}`, object: `scope:${live}`, revoked_at: null }]);
+  });
+
+  // D-89 part C (owner decision 2026-12-21): a contract the caller's running use takes as the person.
+  it('marks a contract used as the person, seats none of its keys, and gives the app none as itself, only a person through it', () => {
+    const { db, sql } = fresh();
+    const caller = { vertical: 'acme/notes', scope: live };
+    const binding = { callerScopeId: live, vertical: 'acme/notes', contracts: [CONTRACT] };
+    const apply = (b: typeof binding & { person?: string[] }, at: string) =>
+      applyContractBindings(sql, { scopeId: S, bindings: [b], peers: new Map(), offers, at });
+    const rows = () =>
+      db.prepare("SELECT relation, revoked_at FROM _substrat_tuples WHERE relation NOT LIKE 'bound-app:%' ORDER BY relation").all() as Record<string, unknown>[];
+    const outcome = (operation: string | null, opts?: { forPerson: true }) => {
+      try {
+        admitPeer(sql, new Map(), caller, operation, offers, opts);
+        return 'admitted';
+      } catch (e) {
+        return errorCodeOf(e);
+      }
+    };
+    expect(apply({ ...binding, person: [CONTRACT] }, 't1')).toEqual({ bound: 1, unbound: 0 });
+    expect(rows()).toEqual([
+      { relation: `bound-person:${CONTRACT}`, revoked_at: null },
+      { relation: `bound:${CONTRACT}`, revoked_at: null },
+    ]);
+    expect([outcome('person/list'), outcome(null), outcome(null, { forPerson: true })]).toEqual(['forbidden', 'forbidden', 'admitted']);
+    expect(seatedContractsOf([{ ...binding, person: [CONTRACT] }])).toEqual([`v2 acme/notes ${live} ${CONTRACT} person`]);
+
+    // Used as the app first, its key is seated; once the use is as the person the key stays as evidence,
+    // and counts for the app nowhere: not at the door, not in the checker, not in the status read.
+    const other = fresh();
+    const applyOther = (b: typeof binding & { person?: string[] }, at: string) =>
+      applyContractBindings(other.sql, { scopeId: S, bindings: [b], peers: new Map(), offers, at });
+    applyOther(binding, 't1');
+    expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual(['person:read']);
+    expect(peerGrantsStatus(other.sql, 't1', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'on' }]);
+    applyOther({ ...binding, person: [CONTRACT] }, 't2');
+    expect(other.db.prepare("SELECT revoked_at FROM _substrat_tuples WHERE relation = 'granted:person:read'").get()).toEqual({ revoked_at: null });
+    expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual([]);
+    expect(peerGrantsStatus(other.sql, 't2', new Map(), offers)).toEqual([{ vertical: 'acme/notes', calls: 'ungranted' }]);
+    // The use back as the app: the mark goes, and the key it kept counts again.
+    applyOther(binding, 't3');
+    expect([...boundOfferedKeys(other.sql, offers, caller)]).toEqual(['person:read']);
   });
 
   it('replaces the registered identity when an install changes name under the same declaration', () => {

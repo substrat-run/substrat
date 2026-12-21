@@ -22,8 +22,21 @@ const registryUses = z.array(permissionRegistryUse);
  * does not parse, or a uses list that does not, names none: the fields stay withheld.
  */
 export function personalUsesIn(sql: SwitchSql, callerScopeIds: readonly string[]): ReadonlyMap<string, ReadonlySet<string>> {
+  return usesIn(sql, callerScopeIds).personal;
+}
+
+/**
+ * D-89 part C: the same read, naming as well the contracts each caller uses as the person signed in to
+ * it (`as: 'person'`). A manifest that does not parse names none: the install keeps the keys as itself,
+ * which it held before the use was carried at all.
+ */
+function usesIn(
+  sql: SwitchSql,
+  callerScopeIds: readonly string[],
+): { personal: Map<string, Set<string>>; person: Map<string, Set<string>> } {
   const out = new Map<string, Set<string>>();
-  if (callerScopeIds.length === 0) return out;
+  const person = new Map<string, Set<string>>();
+  if (callerScopeIds.length === 0) return { personal: out, person };
   const rows = sql.all(
     `SELECT r.scope_id, CASE WHEN json_valid(r.manifest) THEN json_extract(r.manifest, '$.registry.uses') END AS uses_json
        FROM (SELECT s.scope_id,
@@ -49,16 +62,26 @@ export function personalUsesIn(sql: SwitchSql, callerScopeIds: readonly string[]
     if (!uses.success) continue;
     const contracts = new Set(uses.data.filter((u) => u.personalData).map((u) => u.contract));
     if (contracts.size > 0) out.set(row.scope_id, contracts);
+    const asPerson = new Set(uses.data.filter((u) => u.as === 'person').map((u) => u.contract));
+    if (asPerson.size > 0) person.set(row.scope_id, asPerson);
   }
-  return out;
+  return { personal: out, person };
 }
 
-/** `bindings`, each naming the contracts its caller's running version uses with personal data. */
+/**
+ * `bindings`, each naming the contracts its caller's running version uses with personal data
+ * (`personal`), and those it uses as the person signed in to it (`person`, D-89 part C).
+ */
 export function withPersonalUses(sql: SwitchSql, bindings: readonly ContractBindingTo[]): ContractBindingTo[] {
-  const personal = personalUsesIn(sql, bindings.map((b) => b.callerScopeId));
+  const { personal, person } = usesIn(sql, bindings.map((b) => b.callerScopeId));
   return bindings.map((b) => {
     const named = b.contracts.filter((c) => personal.get(b.callerScopeId)?.has(c));
-    return named.length > 0 ? { ...b, personal: named } : b;
+    const asPerson = b.contracts.filter((c) => person.get(b.callerScopeId)?.has(c));
+    return {
+      ...b,
+      ...(named.length > 0 ? { personal: named } : {}),
+      ...(asPerson.length > 0 ? { person: asPerson } : {}),
+    };
   });
 }
 

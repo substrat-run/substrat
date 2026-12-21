@@ -841,13 +841,16 @@ export function verticalResolutionContractSuite(
       const ofTargets = async () =>
         ((await host.admin.contractBindingTargets(staff)).find((x) => x.targetScopeId === primary)?.bindings ?? []).filter((b) => b.callerScopeId === caller);
       expect((await listed()).map((b) => b.personal)).toEqual([[CONTRACT]]);
+      // D-89 part C: and the contracts it uses as the person, read off the same version.
+      expect((await listed()).map((b) => b.person)).toEqual([[CONTRACT]]);
       expect(await ofTargets()).toEqual(await listed());
       // A receipt that delivered it says so, so a version that changes it makes the install due again.
-      expect(seatedContractsOf(await listed())).toEqual([`v2 ${app} ${caller} ${LISTS}`, `v2 ${app} ${caller} ${CONTRACT} personal`].sort());
+      expect(seatedContractsOf(await listed())).toEqual([`v2 ${app} ${caller} ${LISTS}`, `v2 ${app} ${caller} ${CONTRACT} personal person`].sort());
 
       await serve(not);
       expect(await listed()).toEqual([expect.not.objectContaining({ personal: expect.anything() })]);
       expect((await ofTargets()).map((b) => b.personal)).toEqual([undefined]);
+      expect((await listed()).map((b) => b.person)).toEqual([[CONTRACT]]);
       await host.admin.setPeerBinding(staff, t, caller, slug, null);
       await host.admin.archiveScope(staff, t, caller);
     });

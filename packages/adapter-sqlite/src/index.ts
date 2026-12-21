@@ -8707,7 +8707,7 @@ export class SqliteScopeHost implements ScopeHost {
           // allowlist is refused `forbidden` before anything opens; no key was checked.
           // #3161: a person's call arriving through a peer passes that peer's admission too, on the
           // same terms and in the same place: declared, and switched on. No allowlist: the ceiling governs.
-          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+          if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations(), { forPerson: true });
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this task; without such keys the stub's ceiling stands.
           // The resolved delegation is also the call's idempotency keyspace: a replay runs no check, so a
@@ -9100,7 +9100,7 @@ export class SqliteScopeHost implements ScopeHost {
     rt.rowTally = tally;
     const signals = rt.signals;
     try {
-      if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations());
+      if (delegation?.via) admitPeer(switchSqlOf(rt.db), this.peerDeclarations(), delegation.via, null, this.offerDeclarations(), { forPerson: true });
       const at = watch?.clock ?? this.clock();
       const records = new Map<string, ReadRecord>();
       /** The read being recorded now, handed to every context its pages build. */
@@ -9842,7 +9842,7 @@ export class SqliteScopeHost implements ScopeHost {
       try {
         const via = startedUnderOf(run.started_under)?.via;
         const peers = this.peerDeclarations();
-        if (via) admitPeer(switchSqlOf(rt.db), peers, peerCallerAt(peers, via), null, this.offerDeclarations());
+        if (via) admitPeer(switchSqlOf(rt.db), peers, peerCallerAt(peers, via), null, this.offerDeclarations(), { forPerson: true });
         return null;
       } catch (error) {
         if (errorCodeOf(error) !== 'forbidden') throw error;

@@ -83,9 +83,16 @@ export function localContractBindings(served: readonly ServedContracts[], scopeI
     }
     // D-89 (row 14 step 3-3): the uses that take personal data, as a hosted binding carries them.
     const personalOf = (contracts: string[]) => contracts.filter((c) => caller.contracts.uses![c]!.personalData === true);
+    // D-89 part C: the uses that act as the person, whose offered keys the caller holds only for one.
+    const personOf = (contracts: string[]) => contracts.filter((c) => caller.contracts.uses![c]!.as === 'person');
     for (const [app, contracts] of bound) {
       const personal = personalOf(contracts);
-      to.get(app)!.push({ callerScopeId: scopeId, vertical: caller.slug, contracts, ...(personal.length > 0 ? { personal } : {}) });
+      const person = personOf(contracts);
+      to.get(app)!.push({
+        callerScopeId: scopeId, vertical: caller.slug, contracts,
+        ...(personal.length > 0 ? { personal } : {}),
+        ...(person.length > 0 ? { person } : {}),
+      });
     }
   }
   return { to, notes };
