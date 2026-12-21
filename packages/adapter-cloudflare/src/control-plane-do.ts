@@ -4688,6 +4688,11 @@ export class ControlPlaneDO extends DurableObject {
     if (this.lifecycleCutOver(tenantId)) {
       // K-68: counted in the tenant's object first, judged here in the same exclusive step; the row is written there too, or rides the write.
       return this.scopeStep(tenantId, async () => {
+        // K-68 step 3f, part B2: a reap judged in this step before this one marks the tenant retiring, and the
+        // registry is removing it: an un-delete that passed its check before then is refused here.
+        if (status !== 'deleting' && this.retiringTenants.has(tenantId)) {
+          throw substratError('conflict', `tenant ${tenantId} cannot be un-deleted: the registry has removed it, so only its reap can follow`);
+        }
         // K-68 step 3f: judged on the rows its object holds, where they are its object's.
         const held = await this.tenantJudged(tenantId);
         const fenced = held?.status === 'deleting' && status !== 'deleting' && this.scopesCutOver(tenantId)
@@ -4767,10 +4772,20 @@ export class ControlPlaneDO extends DurableObject {
       // K-68 step 3f, part B2: the registry decides the tenant is gone first (its id tombstoned, its slug
       // released); the reap here follows. One refused here is asked again by the reap pass, and the
       // registry's half answers the same the second time.
-      const judged = this.judgeTenantReap(tenantId, deletingBy);
       // Held from the judgement to the end of the reap here: an un-delete crossing the registry's wait is refused.
-      this.retiringTenants.add(tenantId);
-      return claims.retireTenant({ tenantId, slug: judged.slug })
+      // A cut-over tenant's status is its object's, and this copy's row can lag it: judged there, inside the
+      // exclusive step an un-delete's write takes too, so the two are ordered (an un-delete's step refuses a
+      // tenant marked here, and a reap judged after it sees it active).
+      const judgedHere = (held?: Tenant): Tenant => {
+        const judged = this.judgeTenantReap(tenantId, deletingBy, held);
+        this.retiringTenants.add(tenantId);
+        return judged;
+      };
+      const judged: Promise<Tenant> = this.lifecycleCutOver(tenantId)
+        ? this.scopeStep(tenantId, async () => judgedHere(await this.tenantJudged(tenantId)))
+        : Promise.resolve(judgedHere()); // judged now, as before the switch: a refusal throws here
+      return judged
+        .then((tenant) => claims.retireTenant({ tenantId, slug: tenant.slug }))
         .then((retired) => {
           if (retired.id === 'held' || retired.slug === 'held') {
             console.error(JSON.stringify({ msg: 'directory: another tenant holds a removed tenant’s claim in the registry', tenantId, retired }));
@@ -4794,8 +4809,8 @@ export class ControlPlaneDO extends DurableObject {
     return this.reapTenantHere(tenantId, audit, deletingBy);
   }
 
-  private judgeTenantReap(tenantId: string, deletingBy?: string): Tenant {
-    const before = this.readTenant(tenantId);
+  private judgeTenantReap(tenantId: string, deletingBy?: string, held: Tenant | undefined = this.readTenant(tenantId)): Tenant {
+    const before = held;
     if (!before) throw substratError('not_found', `unknown tenant: ${tenantId}`);
     if (before.status !== 'deleting') {
       throw substratError('conflict',
