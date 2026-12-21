@@ -341,8 +341,9 @@ for (const { rel, dir, outDir, name, pkg, decl } of opted) {
   // D-89 (row 14): an entry naming a contract names none, and the door asks the calling install instead.
   const delegated = onPeer.length > 0;
   // D-89 (row 14 step 3-2): an offer that opens keys lets an install bound to it, whose use is as the
-  // person, read for that person with them; the door is handed every module's offers.
-  const offered = people === undefined &&
+  // person, read for that person with them; the door is handed every module's offers. A dependent's too
+  // (D-89 part C): its master's install bound to the offer acts with them for a person.
+  const offered =
     (provision.MODULES as { manifest?: { offers?: { permissions: unknown[] }[] } }[])
       .some((m) => (m.manifest?.offers ?? []).some((o) => o.permissions.length > 0));
   const unasked = onPeer.flatMap((d) => (d.actor !== undefined ? [d.actor] : [])).find((actor) => !calls.includes(actor));

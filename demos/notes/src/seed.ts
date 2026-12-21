@@ -34,9 +34,16 @@ import { NOTES_CLIENT_ID, TODO_CLIENT_ID } from './delegations.js';
 
 export { DEV_PROVIDER };
 
-export function buildHost(dir: string): SqliteScopeHost {
-  const host = new SqliteScopeHost({ dir, permissions });
-  for (const m of MODULES) host.registerModule(m);
+/**
+ * Notes' host over `dir`. `modules` (with the `permissions` naming them) stands in for the registered
+ * ones, for a suite that holds a version Notes has not shipped yet: one with no entry naming Todo.
+ */
+export function buildHost(
+  dir: string,
+  modules: { modules: typeof MODULES; permissions: typeof permissions } = { modules: MODULES, permissions },
+): SqliteScopeHost {
+  const host = new SqliteScopeHost({ dir, permissions: modules.permissions });
+  for (const m of modules.modules) host.registerModule(m);
   return host;
 }
 
@@ -84,9 +91,10 @@ export interface Pair {
 /** The hosts over `dir`, and the broker between them. Seeds nothing. */
 export function buildPair(
   dir: string,
+  notesModules?: Parameters<typeof buildHost>[1],
 ): Pick<Pair, 'todo' | 'notes' | 'todoClientFor' | 'servePeople' | 'serveOwner'> & { peerFor(node: Pair['node']): LocalVerticalClient } {
   const todo = buildTodoHost(join(dir, 'todo'));
-  const notes = buildHost(join(dir, 'notes'));
+  const notes = buildHost(join(dir, 'notes'), notesModules);
   let served: { people: Pick<DevPeople, 'delegated'>; node: Pair['node'] } | undefined;
   let owner: { door: DevOwnerDelegated; node: Pair['node'] } | undefined;
   const broker = createLocalVerticalBroker(
@@ -102,7 +110,15 @@ export function buildPair(
           }
           const answer = await served.people.delegated({ token, callerVertical: caller.vertical, install: caller.scopeId });
           if ('refused' in answer) return { admitted: false, reason: answer.refused };
-          return { admitted: true, principal: answer.caller.principal, scope: answer.scope, actor: answer.actor, roles: answer.roles };
+          return {
+            admitted: true,
+            principal: answer.caller.principal,
+            scope: answer.scope,
+            // D-89 part C: keys delegated through a contract Notes offers, for the install bound here for it.
+            ...(answer.bound ? { bound: answer.bound } : {}),
+            actor: answer.actor,
+            roles: answer.roles,
+          };
         },
       },
       todo: {
@@ -130,8 +146,8 @@ export function buildPair(
 }
 
 /** A fresh pair: Todo's world seeded, Notes installed beside it. */
-export async function seedPair(dir: string): Promise<Pair> {
-  const { peerFor, ...pair } = buildPair(dir);
+export async function seedPair(dir: string, notesModules?: Parameters<typeof buildHost>[1]): Promise<Pair> {
+  const { peerFor, ...pair } = buildPair(dir, notesModules);
   const world = await seedTodo(pair.todo);
   const node = await installNotes(pair.notes, world);
   // Todo admits this install by its binding for the contracts Notes uses, never by name.

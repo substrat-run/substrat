@@ -203,13 +203,19 @@ const PEOPLE = {
   delegations: [{ actor: 'todo', permissions: ['notes:read', 'notes:write'], channels: ['peer'] }],
 };
 
-function dependent(directory = directoryOf(), host = hostOf(), people: Parameters<typeof workerDoor>[0]['people'] = PEOPLE) {
+function dependent(
+  directory = directoryOf(),
+  host = hostOf(),
+  people: Parameters<typeof workerDoor>[0]['people'] = PEOPLE,
+  offers?: Parameters<typeof workerDoor>[0]['offers'],
+) {
   const door = workerDoor<object>({
     directory: () => directory as never,
     nodeFor: () => node,
     hostFor: () => host as never,
     envSpec: [],
     people,
+    ...(offers ? { offers } : {}),
   });
   return { door, directory, host };
 }
@@ -352,6 +358,20 @@ describe('a dependent takes a call made for a person (#3161)', () => {
     expect(host.getScope).not.toHaveBeenCalled();
   });
 
+  // D-89 part C: an offer of the dependent's admits its master's call with no entry naming it, the keys
+  // handed on as `bound` for the scope host to count only for the master's install bound for the contract.
+  it('from its master through an offer: no named keys, the offer’s keys handed on as bound, and a write once it is the bound host', async () => {
+    identity = { mode: 'oidc', issuer: ISSUER, clientId: 'notes-client' };
+    const offers = [{ contract: '@notes/notepad@1', permissions: ['notes:read', 'notes:write'] }];
+    const { door } = dependent(undefined, undefined, { ...PEOPLE, delegations: [] }, offers);
+    const from = caller('todo');
+    expect(await door.platform.delegatedPeer!({}, node, from, GOOD, { boundHost: true })).toEqual({
+      admitted: true, principal: ada, scope: [], bound: [{ contract: '@notes/notepad@1', keys: ['notes:read'] }], actor: 'todo-client', roles: ['editor'],
+    });
+    expect(await door.platform.delegatedPeer!({}, node, from, GOOD)).toMatchObject({ readOnly: true });
+    expect(await door.platform.delegatedPeer!({}, node, caller('acme/stranger'), GOOD)).toEqual({ admitted: false, reason: 'not-master' });
+  });
+
   it('the token’s keys are capped to what this version declares for the master on the peer channel', async () => {
     identity = { mode: 'oidc', issuer: ISSUER, clientId: 'notes-client' };
     // The token still carries notes:read (the issuer's copy lags); this version declares notes:write only.
@@ -467,7 +487,6 @@ describe('an app that owns its people takes a call made for one of them (D-96)',
       admitted: true, principal: ada, scope: [], bound: [{ contract: '@todo/lists@1', keys: ['notes:read'] }], actor: 'todo-client', readOnly: true,
     });
     expect(await offered([{ contract: '@todo/lists@1', permissions: ['notes:read'], channels: ['mcp'] }])).toEqual({ admitted: false, reason: 'not-delegated' });
-    expect(() => workerDoor<object>({ directory: () => ({}) as never, nodeFor: () => node, hostFor: () => ({}) as never, envSpec: [], people: PEOPLE, offers: [] })).toThrow(/through its offers/);
   });
 
   it('a login bound to nobody here is unknown, and a token that does not verify token-refused', async () => {

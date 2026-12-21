@@ -223,6 +223,13 @@ export const BOUND_RELATION_PREFIX = 'bound:';
 const BOUND_APP_PREFIX = 'bound-app:';
 // D-89 (row 14 step 3-3): beside a contract's marker, where the caller's running use takes personal data.
 export const BOUND_PERSONAL_PREFIX = 'bound-personal:';
+/**
+ * D-89 part C: beside a contract's marker, where the caller's running use acts as the person signed in
+ * to it (`as: 'person'`). The offer's keys then reach that install only on a person's call through it
+ * (`delegationThroughBindings`), never on its own: the door does not admit the app to the contract's
+ * operations as itself, and the checker does not count the keys as its own (`boundOfferedKeys`).
+ */
+export const BOUND_PERSON_PREFIX = 'bound-person:';
 export const boundRelation = (contract: string): string => `${BOUND_RELATION_PREFIX}${contract}`;
 
 /** One bound marker, as the control plane seats it on the target scope. */
@@ -251,20 +258,34 @@ export function boundContractsOf(db: SwitchSql, caller: VerticalCaller): string[
     .map((r) => String(r.contract));
 }
 
-/** D-89 (row 14 step 3-3): the contracts `caller` is bound to here with personal data (`bound-personal:`). */
-function boundPersonalContractsOf(db: SwitchSql, caller: VerticalCaller): Set<string> {
+/** The contracts `caller` holds a live marker of `prefix` for here, beside its bound ones. */
+function markedContractsOf(db: SwitchSql, caller: VerticalCaller, prefix: string): Set<string> {
   return new Set(
     db
       .all(
-        `SELECT substr(relation, ${BOUND_PERSONAL_PREFIX.length + 1}) AS contract FROM _substrat_tuples
-          WHERE subject = ? AND object = ? AND substr(relation, 1, ${BOUND_PERSONAL_PREFIX.length}) = ?
+        `SELECT substr(relation, ${prefix.length + 1}) AS contract FROM _substrat_tuples
+          WHERE subject = ? AND object = ? AND substr(relation, 1, ${prefix.length}) = ?
             AND revoked_at IS NULL`,
         peerSubjectRef(caller.vertical),
         `scope:${caller.scope}`,
-        BOUND_PERSONAL_PREFIX,
+        prefix,
       )
       .map((r) => String(r.contract)),
   );
+}
+
+/** D-89 (row 14 step 3-3): the contracts `caller` is bound to here with personal data (`bound-personal:`). */
+function boundPersonalContractsOf(db: SwitchSql, caller: VerticalCaller): Set<string> {
+  return markedContractsOf(db, caller, BOUND_PERSONAL_PREFIX);
+}
+
+/**
+ * D-89 part C: the contracts `caller` is bound to here for itself: every bound one but those its use
+ * takes as the person (`bound-person:`), whose keys and operations reach it only for a person.
+ */
+export function boundAppContractsOf(db: SwitchSql, caller: VerticalCaller): string[] {
+  const asPerson = markedContractsOf(db, caller, BOUND_PERSON_PREFIX);
+  return boundContractsOf(db, caller).filter((c) => !asPerson.has(c));
 }
 
 /**
@@ -369,7 +390,8 @@ export function boundContractsOfApp(db: SwitchSql, app: string): string[] {
 export function boundOfferedKeys(db: SwitchSql, offers: OfferDeclarations, caller: VerticalCaller): ReadonlySet<string> {
   if (offers.size === 0) return NO_KEYS;
   const keys = new Set<string>();
-  for (const contract of boundContractsOf(db, caller)) {
+  // D-89 part C: a contract the caller uses as the person gives it no key as itself.
+  for (const contract of boundAppContractsOf(db, caller)) {
     for (const p of offers.get(contract)?.permissions ?? []) keys.add(p);
   }
   return keys;
@@ -396,6 +418,13 @@ export interface ContractBindingTo {
    * narrows a use moves the list, and with it the receipt a reconcile compares (`seatedContractsOf`).
    */
   readonly personal?: readonly string[];
+  /**
+   * D-89 part C: of `contracts`, those the calling install's RUNNING version uses as the person signed
+   * in to it (`as: 'person'`). The target writes a `bound-person:<contract>` marker beside each one's
+   * bound marker and seats none of its offered keys for the app; added by the main directory as
+   * `personal` is (`withPersonalUses`).
+   */
+  readonly person?: readonly string[];
 }
 
 /** Every live contract binding to one install, as the fleet read answers them. */
@@ -456,9 +485,13 @@ export function contractBindingsToIn(sql: SwitchSql, tenantId: string, targetSco
  * contract), sorted. The v2 prefix makes pre-identity receipts due for a normal reconcile.
  */
 export function seatedContractsOf(bindings: readonly ContractBindingTo[]): string[] {
-  // A line with personal data reads ` personal` after it, so only a binding that has it is due again.
+  // A line with personal data reads ` personal` after it, and one used as the person ` person`, so
+  // only a binding that has either is due again.
   return bindings
-    .flatMap((b) => b.contracts.map((c) => `v2 ${b.vertical} ${b.callerScopeId} ${c}${b.personal?.includes(c) ? ' personal' : ''}`))
+    .flatMap((b) =>
+      b.contracts.map(
+        (c) => `v2 ${b.vertical} ${b.callerScopeId} ${c}${b.personal?.includes(c) ? ' personal' : ''}${b.person?.includes(c) ? ' person' : ''}`,
+      ))
     .sort();
 }
 
@@ -584,6 +617,10 @@ export interface ContractBindingsApplied {
  * once its marker goes, the checker no longer counts it (`boundOfferedKeys`). A contract the binding
  * names as `personal` gets a `bound-personal:` marker beside its own, converged the same way: written
  * or brought back while the caller's running use takes personal data, tombstoned once it does not.
+ * D-89 part C: a contract the binding names as `person` gets a `bound-person:` marker the same way, and
+ * its offered keys are not seated: the install's use acts as the person, so it holds them only on a
+ * person's call through it. A key an earlier use as the app seated stays as evidence, inert while the
+ * marker stands (`boundOfferedKeys`).
  *
  * Only ever called with the directory's whole list for the scope. A provision that carries no list
  * (an older platform) does not call it, so markers are left exactly as they are.
@@ -607,14 +644,24 @@ export function applyContractBindings(
         const personal = { ...m, relation: BOUND_PERSONAL_PREFIX + contract };
         wanted.set(`${personal.subject}\u0000${personal.relation}\u0000${personal.object}`, personal);
       }
+      if (b.person?.includes(contract)) {
+        const person = { ...m, relation: BOUND_PERSON_PREFIX + contract };
+        wanted.set(`${person.subject}\u0000${person.relation}\u0000${person.object}`, person);
+      }
     }
   }
+  // The (install, contract) pairs whose use acts as the person: their markers seat no key.
+  const asPerson = new Set(
+    [...wanted.values()]
+      .filter((m) => m.relation.startsWith(BOUND_PERSON_PREFIX))
+      .map((m) => `${m.subject}\u0000${BOUND_RELATION_PREFIX}${m.relation.slice(BOUND_PERSON_PREFIX.length)}\u0000${m.object}`),
+  );
   const live = db.all(
     `SELECT subject, relation, object FROM _substrat_tuples
       WHERE (substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? OR substr(relation, 1, ${BOUND_APP_PREFIX.length}) = ?
-             OR substr(relation, 1, ${BOUND_PERSONAL_PREFIX.length}) = ?)
+             OR substr(relation, 1, ${BOUND_PERSONAL_PREFIX.length}) = ? OR substr(relation, 1, ${BOUND_PERSON_PREFIX.length}) = ?)
         AND revoked_at IS NULL`,
-    BOUND_RELATION_PREFIX, BOUND_APP_PREFIX, BOUND_PERSONAL_PREFIX,
+    BOUND_RELATION_PREFIX, BOUND_APP_PREFIX, BOUND_PERSONAL_PREFIX, BOUND_PERSON_PREFIX,
   ) as { subject: string; relation: string; object: string }[];
   let unbound = 0;
   for (const row of live) {
@@ -633,8 +680,9 @@ export function applyContractBindings(
        ON CONFLICT (subject, relation, object) DO UPDATE SET revoked_at = NULL, expires_at = NULL`,
       m.subject, m.relation, m.object,
     );
-    if (m.relation.startsWith(BOUND_APP_PREFIX) || m.relation.startsWith(BOUND_PERSONAL_PREFIX)) continue;
+    if (m.relation.startsWith(BOUND_APP_PREFIX) || m.relation.startsWith(BOUND_PERSONAL_PREFIX) || m.relation.startsWith(BOUND_PERSON_PREFIX)) continue;
     if (!liveKeys.has(key)) bound += 1;
+    if (asPerson.has(key)) continue;
     const offer = input.offers.get(m.relation.slice(BOUND_RELATION_PREFIX.length));
     for (const permission of [...(offer?.permissions ?? [])].sort()) {
       const seat = seatScopeTuple(m.subject, `granted:${permission}`, `scope:${input.scopeId}`, null);
@@ -857,6 +905,12 @@ export function admitPeer(
   caller: VerticalCaller,
   operation: string | null,
   offers?: OfferDeclarations,
+  /**
+   * D-89 part C: the call is a person's through `caller` (`ScopeDelegation.via`, or a run a person
+   * started through it), not the app's own. Only then does a contract its use takes as the person
+   * (`bound-person:`) admit it; on its own call, or a delivery, such a binding admits nothing.
+   */
+  opts: { forPerson?: boolean } = {},
 ): CheckSubject {
   // #4631: an install no `peers` entry names is read under the name its binding recorded. A person
   // question too, so a switch pulled under that name holds for it.
@@ -871,7 +925,7 @@ export function admitPeer(
   // nothing — the offer is the running code's, the marker only the tenant's choice.
   const bound =
     offers && offers.size > 0
-      ? boundContractsOf(db, caller).flatMap((c) => {
+      ? (opts.forPerson ? boundContractsOf(db, caller) : boundAppContractsOf(db, caller)).flatMap((c) => {
           const offer = offers.get(c);
           return offer ? [offer] : [];
         })
@@ -992,14 +1046,23 @@ export function peerGrantsStatus(db: SwitchSql, now: string, declarations: PeerD
   });
 }
 
-/** The keys of every contract `offers` still names that a live marker binds any install of the app `subject` is for. */
+/**
+ * The keys of every contract `offers` still names that a live marker binds any install of the app
+ * `subject` is for, as itself: a marker with a live `bound-person:` beside it, on the same install, gives
+ * the app none (D-89 part C).
+ */
 function boundKeysOfApp(db: SwitchSql, offers: OfferDeclarations, subject: string): string[] {
   if (offers.size === 0) return [];
   const rows = db.all(
-    `SELECT DISTINCT relation FROM _substrat_tuples
-      WHERE subject = ? AND substr(relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND revoked_at IS NULL`,
+    `SELECT DISTINCT b.relation FROM _substrat_tuples AS b
+      WHERE b.subject = ? AND substr(b.relation, 1, ${BOUND_RELATION_PREFIX.length}) = ? AND b.revoked_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM _substrat_tuples AS p
+           WHERE p.subject = b.subject AND p.object = b.object AND p.revoked_at IS NULL
+             AND p.relation = ? || substr(b.relation, ${BOUND_RELATION_PREFIX.length + 1}))`,
     subject,
     BOUND_RELATION_PREFIX,
+    BOUND_PERSON_PREFIX,
   ) as { relation: string }[];
   return rows.flatMap((r) => [...(offers.get(r.relation.slice(BOUND_RELATION_PREFIX.length))?.permissions ?? [])]);
 }

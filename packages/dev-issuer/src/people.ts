@@ -67,7 +67,8 @@ export interface DevPeopleOptions {
    * This vertical's declared `delegations` (#3161): `notesManifest.delegations`. A call `master`
    * makes for a person is capped to the keys the entries for it on the `peer` channel name, whatever
    * the token's `scope` says; with no such entry, `delegated` refuses every token. As the hosted
-   * door's `people.delegations`.
+   * door's `people.delegations`. An entry naming a contract (D-89 part C: pass the offer's implied one,
+   * `offerDelegations`) admits the master's call too, its keys handed on as `bound`.
    */
   delegations?: readonly { actor?: string; contract?: string; permissions: readonly string[] | 'own'; channels?: readonly string[] }[];
   /** A SQLite database of the dev server's own: `new Database(join(dataDir, 'people.sqlite'))`. */
@@ -110,7 +111,8 @@ export interface DevPeople {
    * verify as a `peer` delegation for this client.
    */
   delegated(call: { token: string; callerVertical: string; install?: string }): Promise<
-    { caller: DevCaller; scope: string[]; actor: string; roles: string[] } | { refused: DelegatedRefusal }
+    | { caller: DevCaller; scope: string[]; actor: string; roles: string[]; bound?: { contract: string; keys: string[] }[] }
+    | { refused: DelegatedRefusal }
   >;
   /**
    * The other app erased this person (K-63): their roles here, their logins' links, their login and
@@ -196,7 +198,14 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
       const entries = (opts.delegations ?? []).filter(
         (d): d is typeof d & { permissions: readonly string[] } => d.actor === opts.master && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
       );
-      if (call.callerVertical === opts.master && entries.length === 0) return { refused: 'token-refused' };
+      // D-89 part C: an entry naming a contract (one this app offers, through `offerDelegations`) delegates
+      // to the master's install bound here for it. Its keys go on as `bound`, and the scope host counts them
+      // only once it finds that install's live marker.
+      const throughContracts = (opts.delegations ?? []).filter(
+        (d): d is typeof d & { contract: string; permissions: readonly string[] } =>
+          d.contract !== undefined && (d.channels ?? []).includes('peer') && d.permissions !== 'own',
+      );
+      if (call.callerVertical === opts.master && entries.length === 0 && throughContracts.length === 0) return { refused: 'token-refused' };
       const ceiling = new Set(entries.flatMap((d) => d.permissions));
       const verify = opts.login.resolveOnBehalf;
       // The verified subject, kept for the caller's name and address.
@@ -209,6 +218,9 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
       if (!answer.admitted) return { refused: answer.reason };
       // Admitted only after `verify` answered this subject.
       const person = seen.subject!;
+      const bound = throughContracts
+        .map((d) => ({ contract: d.contract, keys: answer.scope.filter((k) => d.permissions.includes(k)) }))
+        .filter((b) => b.keys.length > 0);
       return {
         caller: {
           principal: answer.principal,
@@ -221,6 +233,7 @@ export function devPeople(opts: DevPeopleOptions): DevPeople {
           verifiedEmail: null,
         },
         scope: answer.scope.filter((k) => ceiling.has(k)),
+        ...(bound.length > 0 ? { bound } : {}),
         actor: answer.actor,
         roles: answer.roles,
       };

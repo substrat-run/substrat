@@ -141,6 +141,10 @@ const door = workerDoor<Env>({
     // What the master may do here for a person, as this version declares it: the token is capped to it.
     delegations: MODULES.flatMap((m) => m.manifest.delegations ?? []),
   },
+  // A call an install bound here makes for a person whose use is as the person (D-89): the keys each
+  // contract this app offers opens, as the modules declare it. It only reads, unless one owner holds
+  // both apps (D-96).
+  offers: MODULES.flatMap((m) => m.manifest.offers ?? []),
   // Each session keeps its refresh token, so a route can call another app as the person (`door.peerAs`).
   refreshTokens: true,
 });

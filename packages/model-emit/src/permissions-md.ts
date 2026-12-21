@@ -744,10 +744,12 @@ function render(name: string, pkg: string, src: Surface, regenerate: string, ent
       // the person signed in to it, so the table is that reach too; said only where an offer holds keys.
       ...(offers.some((o) => o.permissions.length > 0)
         ? [
-            `An install whose use of a contract acts **as the person** may also read here for the person`,
-            `signed in to it, with the keys shown and within what that person holds here. It writes with them`,
-            `only when one owner holds both apps. Where the delegations section names the contract, its keys`,
-            `stand instead.`,
+            // D-89 part C: such an install holds none of them as itself, and is admitted to no operation.
+            `An install whose use of a contract acts **as the person** holds none of them as itself and`,
+            `invokes nothing as itself: it acts here only for the person signed in to it, with the keys shown`,
+            `and within what that person holds here. It writes with them only when one owner holds both apps,`,
+            `or when this app takes its people from it. Where the delegations section names the contract, its`,
+            `keys stand instead.`,
           ]
         : []),
       ...(receives

@@ -4773,7 +4773,7 @@ function scopeClass(
     ): Promise<{ answers: TogetherAnswer[]; failures: TogetherFailure[]; records: Map<string, ReadRecord>; rows: Map<string, number>; at: Instant }> {
       if (delegated?.via !== undefined) {
         this.assertPeerDoor(delegated.via.vertical, doorInstance);
-        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+        admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
       }
       // D-89 (row 14): as on invoke, the keys delegated through a binding count only for a bound install.
       const readCeiling = delegationCeilingOf(delegationThroughBindings(this.switchSql(), this.peers, delegated));
@@ -5568,7 +5568,7 @@ function scopeClass(
         let keyedDelegation = delegated;
         if (delegated?.via !== undefined) {
           this.assertPeerDoor(delegated.via.vertical, systemDoorInstance);
-          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers);
+          admitPeer(this.switchSql(), this.peers, delegated.via, null, this.offers, { forPerson: true });
           // D-89 (row 14): keys delegated through a binding count once the admitted install is found bound
           // here for their contract, read now, in this call's serialized turn.
           if (delegated.bound) {
@@ -9593,7 +9593,7 @@ function scopeClass(
         // A callback may act before its first invoke, or never invoke the scope at all.
         try {
           const via = startedUnderOf(run.started_under)?.via;
-          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers);
+          if (via) admitPeer(this.switchSql(), this.peers, peerCallerAt(this.peers, via), null, this.offers, { forPerson: true });
           return null;
         } catch (error) {
           if (errorCodeOf(error) !== 'forbidden') throw error;
