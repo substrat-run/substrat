@@ -7199,6 +7199,7 @@ const routeHandlers = {
   'dashboard/github-repo-link': async (ctx, input) => githubRepoLinkIn(ctx, input),
   'dashboard/set-github-push-builds': async (ctx, body) => setGithubPushBuildsIn(ctx, body),
   'dashboard/github-preview-request': async (ctx, input) => githubPreviewRequestIn(ctx, input),
+  'dashboard/team-build': async (ctx, input) => teamBuildIn(ctx, input),
   'dashboard/request-github-preview': async (ctx, input) => requestGithubPreviewIn(ctx, input),
 } satisfies RouteImpl<typeof dashboardRoutes, TeamContext>;
 
@@ -7892,6 +7893,23 @@ async function githubPreviewRequestIn(ctx: TeamContext, { repo, pr }: { repo: st
     requested: pull.labels.includes(PREVIEW_LABEL),
     previewUrl: row?.url ?? null,
     canRequest: await assertMayManageApps(ctx.host, ctx.node).then(() => true, () => false),
+  };
+}
+
+/**
+ * One build of the team's, for the page its check runs link to (#2957). Every member reads how far it
+ * got and how it ended; what the team's code printed, which a failure's sentence can quote, is for
+ * whoever may manage the apps, as the push that started it was told it.
+ */
+async function teamBuildIn(ctx: TeamContext, { buildId }: { buildId: string }) {
+  const build = await teamPlane(ctx).teamBuild(buildId);
+  if (!build) throw new HTTPException(404, { message: 'This team has no such build, or it is too old: the latest 50 builds are kept.' });
+  if (await assertMayManageApps(ctx.host, ctx.node).then(() => true, () => false)) return { ...build, outputHidden: false };
+  return {
+    ...build,
+    detail: null,
+    steps: build.steps.map((s) => ({ ...s, commands: s.commands.map((c) => ({ ...c, output: null })) })),
+    outputHidden: true,
   };
 }
 

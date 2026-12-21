@@ -267,6 +267,38 @@ describe('platform source releases', () => {
     expect((await read('b1', builderHeaders)).status).toBe(403);
   });
 
+  it('reads a build to its own team alone, without what is staff\'s (#2957)', async () => {
+    const signing = 'tenant-token-test';
+    app = createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateTenantService: tenantTokenAuth(signing, staff),
+      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy,
+    });
+    const at = '2026-12-20T10:00:00.000Z';
+    record.mockImplementation(async (_tenant, id) => (id === 'failed'
+      ? { buildId: id, slug: 'acme/demo', outcome: 'failed', detail: 'the test script failed', steps: [
+          { step: 'clone the repository', startedAt: at, commands: [{ command: 'git fetch the-remote', exitCode: 0, ms: 20 }] },
+          { step: "run the project's checks", startedAt: at, commands: [{ command: 'pnpm run typecheck', exitCode: 0, ms: 30, output: '' }, { command: 'pnpm run test', exitCode: 1, ms: 40, output: 'expected 3, got 4' }] },
+        ] }
+      : id === 'reset' ? { buildId: id, slug: null, outcome: 'interrupted', steps: [], detail: 'runtime text', interruption: 'runtime text' } : null));
+    const credential = { 'x-service-token': await mintTenantToken(signing, { tenantId: tenant }) };
+    const read = (of: string, id: string) => app.request(`/tenants/${of}/builds/${id}`, { headers: credential });
+
+    expect(await (await read(tenant, 'failed')).json()).toEqual({
+      buildId: 'failed', slug: 'acme/demo', outcome: 'failed', startedAt: at, detail: 'the test script failed', version: null,
+      steps: [
+        // The platform's own work on the repository: how long it took, and no command.
+        { step: 'clone the repository', startedAt: at, ms: 20, failed: false, commands: [] },
+        { step: "run the project's checks", startedAt: at, ms: 70, failed: true, commands: [
+          { command: 'pnpm run typecheck', exitCode: 0, ms: 30, output: '' },
+          { command: 'pnpm run test', exitCode: 1, ms: 40, output: 'expected 3, got 4' },
+        ] },
+      ],
+    });
+    expect(await (await read(tenant, 'reset')).text()).not.toContain('runtime text');
+    expect((await read(tenant, 'none')).status).toBe(404);
+    expect((await read(tenantId.parse(ulid()), 'failed')).status).toBe(403);
+  });
+
   it('accepts a pinned revision or submitted source for staff alone, answers its id at once, and builds nothing while it waits (#2951)', async () => {
     let ids = 0;
     const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: `b${++ids}` }));
