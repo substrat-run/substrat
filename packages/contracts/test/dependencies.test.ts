@@ -4,7 +4,7 @@
  * nothing those fields do not.
  */
 import { describe, expect, it } from 'vitest';
-import { appDependenciesOfManifestJson, deployManifest, foldDependencies, pushedDependencyProblems } from '../src/index.js';
+import { appContractsOfManifestJson, appDependenciesOfManifestJson, deployManifest, foldDependencies, pushedDependencyProblems } from '../src/index.js';
 
 describe('foldDependencies', () => {
   it('leaves an app that declares none exactly as it was', () => {
@@ -126,5 +126,17 @@ describe('appDependenciesOfManifestJson (D-89: the one reader)', () => {
       needs: ['oidc-issuer', 'scrive'],
     });
     expect(appDependenciesOfManifestJson('{')).toBeNull();
+  });
+});
+
+describe('appContractsOfManifestJson: the app each named use is bound with (D-89 Q2)', () => {
+  const use = { operations: { read: { input: { type: 'object' }, output: { type: 'object' } } } };
+  it('reads the app an entry names each used contract under, and nothing the model does not use', () => {
+    const read = (dependencies: unknown) =>
+      appContractsOfManifestJson(JSON.stringify({ dependencies, model: { uses: { '@todo/lists@1': use, '@acme/tags@1': use } } }))?.usedWith;
+    expect(read([{ app: 'todo', uses: ['@todo/lists@1', '@acme/unused@1'] }, { app: 'acme' }])).toEqual({ '@todo/lists@1': 'todo' });
+    // An app that names no contract, or writes no dependencies, has no entry here: its uses bind as before.
+    expect(read([{ app: 'todo' }])).toBeUndefined();
+    expect(read(undefined)).toBeUndefined();
   });
 });
