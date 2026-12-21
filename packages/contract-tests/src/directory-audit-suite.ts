@@ -1009,12 +1009,13 @@ export function directoryAdminAuditTransactionSuite(adapterName: string, makeFix
         await withFixture(async (_fixture, host, staff) => {
           const slug = await newVertical(host, staff);
           const version = await publish(host, staff, slug);
-          await host.admin.markVersionBundlePruned(staff, slug, version);
-          const first = (await host.admin.getVersion(staff, version))?.bundlePrunedAt;
           const since = new Date().toISOString();
           await host.admin.markVersionBundlePruned(staff, slug, version);
+          const first = (await host.admin.getVersion(staff, version))?.bundlePrunedAt;
+          await host.admin.markVersionBundlePruned(staff, slug, version);
           expect((await host.admin.getVersion(staff, version))?.bundlePrunedAt).toBe(first);
-          expect(await rowsSince(host, staff, 'pruneVersionBundle', since)).toEqual([]);
+          // Only the first mark is audited (a second written in the same millisecond would otherwise be invisible).
+          expect((await rowsSince(host, staff, 'pruneVersionBundle', since)).filter((r) => (r.after as { versionId?: string } | null)?.versionId === version)).toHaveLength(1);
           const refused = await refusalOf(host.admin.markVersionBundlePruned(staff, await newVertical(host, staff), version));
           expect(errorCodeOf(refused)).toBe('not_found');
         });
