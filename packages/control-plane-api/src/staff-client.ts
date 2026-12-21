@@ -64,6 +64,7 @@ import type {
   RequestRollupReading,
   CostRollupReading,
   StaffPlatformCosts,
+  CostAnomalies,
   StaleScopeFindingKind,
   StaleScopesReading,
   ReconcileProgressReading,
@@ -481,6 +482,10 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
   // tenant is charged for, over `days` closed UTC days (default 30) ending `until` (default yesterday).
   readPlatformCosts = (q: { days?: number; until?: string } = {}): Promise<StaffPlatformCosts> =>
     this.call(`/meters/platform-costs${query({ ...q })}`);
+  // Cost anomalies (#3316): Durable Object rows read and written per class and closed UTC day, each
+  // against the day before and a ceiling, over `days` days (default 8) ending `until` (default yesterday).
+  readCostAnomalies = (q: { days?: number; until?: string } = {}): Promise<CostAnomalies> =>
+    this.call(`/meters/cost-anomalies${query({ ...q })}`);
   // #4374: the platform's mail over the last 24 hours against its daily quota; `null` while none is set.
   readMailQuota = (): Promise<PlatformMailQuota | null> => this.call('/mail-quota');
   // The daily stale-scopes report (#3313): every scope nothing will clean up, as the latest daily

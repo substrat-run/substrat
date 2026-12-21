@@ -152,6 +152,8 @@ export interface CostDayFilter {
   scopeId?: ScopeId;
   vertical?: string;
   attribution?: CostAttribution;
+  /** Only rows of these billed dimensions (the anomaly read asks for rows read and written alone). */
+  dimensions?: readonly CostDimension[];
   since?: string;
   until?: string;
   limit?: number;
@@ -624,6 +626,13 @@ export function listCostDayRows(sql: RedactionSql, filter: CostDayFilter = {}): 
     if (value === undefined) continue;
     where.push(`${column} = ?`);
     params.push(value);
+  }
+  if (filter.dimensions !== undefined) {
+    if (filter.dimensions.length === 0) where.push('0');
+    else {
+      where.push(`dimension IN (${filter.dimensions.map(() => '?').join(', ')})`);
+      params.push(...filter.dimensions);
+    }
   }
   pushDayWindow(filter, where, params);
   params.push(Math.min(assertRowLimit('limit', filter.limit ?? COST_ROLLUP_LIMIT_DEFAULT), COST_ROLLUP_LIMIT_MAX));

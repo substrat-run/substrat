@@ -206,6 +206,15 @@ describe('the Cloudflare cost rollup', () => {
     expect(attributed([...observability].reverse())).toEqual(rows);
   });
 
+  it('reads only the dimensions asked for', async () => {
+    const { sql, host } = directory();
+    await sweep(host, { cloudflareCosts: costs(async () => USAGE) });
+    const dims = (d?: readonly ('do_rows_read' | 'do_rows_written')[]) => [...new Set(listCostDayRows(sql, d ? { dimensions: d } : {}).map((r) => r.dimension))].sort();
+    expect(dims()).toContain('worker_cpu_us');
+    expect(dims(['do_rows_read', 'do_rows_written'])).toEqual(['do_rows_read', 'do_rows_written']);
+    expect(dims([])).toEqual([]);
+  });
+
   it('attributes a day read before its scopes were known once their object ids are recorded', async () => {
     const { sql, host } = directory();
     await sweep(host, { cloudflareCosts: costs(async () => USAGE) });

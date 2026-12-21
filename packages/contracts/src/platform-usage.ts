@@ -418,6 +418,69 @@ export const staffPlatformCosts = z.object({
 });
 export type StaffPlatformCosts = z.infer<typeof staffPlatformCosts>;
 
+/**
+ * What flags a Durable Object class's day on `GET /meters/cost-anomalies` (#3316): the day's rows
+ * read or written against the day before, or against an absolute ceiling. The ratio flag needs a
+ * floor under the day's own figure, so a class going from nothing to a few thousand rows is not one.
+ * The first two numbers are the owner's decision of 2026-12-21 (5x the day before, or a ceiling);
+ * the floors and ceilings are read off Cloudflare's own list rates and the 2026-12-19 incident.
+ */
+export const COST_ANOMALY_THRESHOLDS = {
+  ratio: 5,
+  /** A day under this many rows read never trips the ratio flag. */
+  minRowsRead: 100_000_000,
+  /** A day under this many rows written never trips the ratio flag. */
+  minRowsWritten: 1_000_000,
+  /** A class-day over this many rows read is flagged whatever the day before did: 2 billion, about $2 at list rate. */
+  absRowsRead: 2_000_000_000,
+  /** A class-day over this many rows written is flagged whatever the day before did. */
+  absRowsWritten: 40_000_000,
+} as const;
+
+/** The days one anomaly read covers, at most; the first is only what the second is compared with. */
+export const COST_ANOMALY_DAYS_MAX = 31;
+
+/**
+ * `GET /meters/cost-anomalies` (#3316), staff only: per Durable Object class and UTC day, the rows
+ * read and written, the day before's, their ratio, and which thresholds the day crossed. Quantities
+ * only: the same inputs as the cost rollup, summed over every script and object of the class. A day
+ * the rollup has not read has no row; a day compared with an unread day has no ratio (`previous`
+ * null), and can still trip the ceiling.
+ */
+export const costAnomalies = z.object({
+  since: utcDay,
+  until: utcDay,
+  readAt: instant,
+  thresholds: z.object({
+    ratio: z.number().positive(),
+    minRowsRead: z.number().int().nonnegative(),
+    minRowsWritten: z.number().int().nonnegative(),
+    absRowsRead: z.number().int().positive(),
+    absRowsWritten: z.number().int().positive(),
+  }),
+  /** The rollup's record of each day in the window. */
+  days: z.array(z.object({ day: utcDay, read: z.boolean(), truncated: z.boolean(), error: z.string().nullable() })),
+  /** Every (class, day, dimension) with rows, oldest day first, then the largest figure first. */
+  rows: z.array(
+    z.object({
+      day: utcDay,
+      /** The class; null for objects Cloudflare no longer lists a class for. */
+      objectClass: z.string().min(1).nullable(),
+      dimension: z.enum(['do_rows_read', 'do_rows_written']),
+      quantity: z.number().nonnegative(),
+      /** The day before's figure; null when that day was not read. A read day with no rows is 0. */
+      previous: z.number().nonnegative().nullable(),
+      /** quantity / previous; null when there is no previous figure or it is 0. */
+      ratio: z.number().nonnegative().nullable(),
+      /** `ratio`: over the ratio and the floor. `absolute`: over the ceiling. `new`: previous 0, over the floor. */
+      flags: z.array(z.enum(['ratio', 'absolute', 'new'])),
+    }),
+  ),
+  /** A day's rows hit the read cap: its figures are a lower bound. */
+  truncated: z.boolean(),
+});
+export type CostAnomalies = z.infer<typeof costAnomalies>;
+
 /** Re-exported for the fold: the attributions a residual splits by. */
 export const RESIDUAL_ATTRIBUTIONS = ['unmapped', 'platform', 'unknown'] as const satisfies readonly z.infer<typeof costAttribution>[];
 

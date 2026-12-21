@@ -282,7 +282,7 @@ export function rollupReads(deps: DirectoryHistoryDeps, page = PAGE): RollupRead
                 ...(filter.scopeId !== undefined ? { scopeId: filter.scopeId } : {}),
               },
               // The envelope's `kind` is a cost row's dimension, so these two are judged on the row.
-              keep: (e) => (filter.vertical === undefined || e.vertical === filter.vertical) && (filter.attribution === undefined || e.attribution === filter.attribution),
+              keep: (e) => (filter.vertical === undefined || e.vertical === filter.vertical) && (filter.attribution === undefined || e.attribution === filter.attribution) && (filter.dimensions === undefined || filter.dimensions.includes(e.dimension)),
               entryOf: (row) => costDayOfRow(row as unknown as CostDayRow),
             }),
         }
