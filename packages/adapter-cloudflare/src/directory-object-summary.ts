@@ -16,6 +16,7 @@
 import type { RegistryTenant, RegistryTenantSummary } from '@substrat-run/kernel';
 import type { Jurisdiction } from '@substrat-run/contracts';
 import { INSTALL_PROJECTION_STATE_TABLE } from './app-install-index.js';
+import { CONNECTIONS_LAKE_STATE_TABLE } from './directory-connections-lake.js';
 
 /** Shortest time between two summaries of one object: one minute inside D-77's five. */
 const DEFAULT_INTERVAL_MS = 4 * 60_000;
@@ -137,12 +138,12 @@ const EXPORT_STATE_TABLE = '_substrat_directory_export';
 
 /**
  * Set the object's one alarm to the earliest due time any job holds (the D-78 export's next one and
- * the expiry of the exports it replaced, this projection's, the install index's), or leave it alone when none is due. Each job's own arm sets the alarm to its own
+ * the expiry of the exports it replaced, this projection's, the install index's, the connections' send to the lake), or leave it alone when none is due. Each job's own arm sets the alarm to its own
  * time, so this runs after them and wins.
  */
 export function armDirectoryObjectAlarm(storage: DurableObjectStorage): void {
   const due: number[] = [];
-  for (const table of [EXPORT_STATE_TABLE, DIRECTORY_SUMMARY_STATE_TABLE, INSTALL_PROJECTION_STATE_TABLE]) {
+  for (const table of [EXPORT_STATE_TABLE, DIRECTORY_SUMMARY_STATE_TABLE, INSTALL_PROJECTION_STATE_TABLE, CONNECTIONS_LAKE_STATE_TABLE]) {
     if (!hasTable(storage.sql, table)) continue;
     const [r] = storage.sql.exec(`SELECT * FROM ${table} WHERE id = 1`).toArray();
     for (const at of [r?.due_at, r?.expire_at]) if (typeof at === 'string') due.push(Date.parse(at));
