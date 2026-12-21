@@ -120,7 +120,7 @@ import {
   createOrgInput,
   roleKey as roleKeySchema,
   peerSwitch,
-  repositoryAssociation,
+  repositoryAssociationRequest,
   verticalSlug,
   scopeText,
   systemSwitch,
@@ -200,6 +200,8 @@ import {
   previewTag,
   buildPreviewTagPrefix,
   admissionReview,
+  offerDelegations,
+  personUsesOf,
 } from '@substrat-run/contracts';
 import type {
   ScopeDumpTable,
@@ -408,7 +410,7 @@ import { createPseudonymizer } from './pseudonymize.js';
 import { assembleSubjectAccess, renderSubjectAccessHtml } from './subject-access.js';
 import { SUBJECT_READ_PAGE_MAX, subjectAccessBody, type SubjectReadPage } from '@substrat-run/contracts';
 import { modelReconciliation } from '@substrat-run/contracts';
-import { githubCheckRunsRequest, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
+import { githubCheckRunsRequest, teamBuildOf, type GithubCheckRunsAnswer, type GithubCheckRunsRequest } from '@substrat-run/contracts';
 import { daysBetween, reconcileModelDays, type ModelCostReader } from './model-reconcile.js';
 
 /**
@@ -3072,6 +3074,8 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // handler also holds the vertical to the path's tenant: owned by it, or unregistered under its slug.
   { method: 'GET', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
   { method: 'PUT', re: /\/tenants\/[^/]+\/verticals\/[^/]+\/repository$/, pin: 'path' },
+  // #2957: one of the team's builds, for the page a check run links to.
+  { method: 'GET', re: /\/tenants\/[^/]+\/builds\/[^/]+$/, pin: 'path' },
   // #1334: the team's own lake events. The handler adds the window rule for this credential.
   { method: 'GET', re: /\/tenants\/[^/]+\/lake\/events$/, pin: 'path' },
   // D-85: the team's container passes, priced. The handler returns the price only for this credential.
@@ -14410,6 +14414,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // version cannot say (`delegationsOf`: pushed before the field), which a reader keeps apart
       // from `[]`: it revokes on `[]` and must never revoke on a version that did not say.
       ...(delegations === null ? {} : { delegations }),
+      // D-89 (row 14 step 3-2): the delegations its offers imply (`offerDelegations`): an install bound
+      // here for one of them, whose use is as the person, may read for that person with the offer's keys.
+      // And the contracts THIS version uses as the person (`personUsesOf`), which the dashboard reads off
+      // a calling install. Each `[]` for a version pushed before the field, which grants nothing.
+      ...(parsed === null
+        ? {}
+        : { offerDelegations: offerDelegations(delegations ?? [], parsed.registry?.offers ?? []), personUses: personUsesOf(parsed.registry) }),
     });
   });
 
@@ -16456,8 +16467,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // a `github` project rather than creating a hosted one. The tenant is the path's, which a tenant
   // credential is pinned to; the vertical is that tenant's when the registry says it owns it, or,
   // unregistered, when its slug is under the tenant's own. The builder then checks the repository
-  // is readable through the tenant's GitHub connection before it creates anything, and never
-  // re-points a project that exists. Not on BUILDER_ROUTES: the CLI has no use for it.
+  // is readable through the tenant's GitHub connection before it changes anything. A project that
+  // exists is kept, unless the request names that hosted project as the one it `replaces` (D-66):
+  // whether the caller is the team's owner is the dashboard's to ask, which knows its roles.
+  // Not on BUILDER_ROUTES: the CLI has no use for it.
   const repositoryOf = async (
     c: Context<{ Variables: Vars }>,
   ): Promise<{ tenantId: TenantId; slug: string; repository: NonNullable<SourceBuildService['repository']> } | Response> => {
@@ -16490,7 +16503,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.put('/tenants/:tenantId/verticals/:slug/repository', async (c) => {
     const gate = await repositoryOf(c);
     if (gate instanceof Response) return gate;
-    const association = repositoryAssociation.parse(await c.req.json());
+    const association = repositoryAssociationRequest.parse(await c.req.json());
     return repositoryAnswer(c, () => gate.repository(gate.tenantId, gate.slug, association));
   });
 
@@ -21108,6 +21121,16 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const named = c.req.query('scopeId');
     const record = await options.sourceBuilds.record(c.req.param('tenantId'), c.req.param('buildId'), named === undefined ? undefined : scopeIdSchema.parse(named));
     return record ? c.json(record) : refuse(c, 'not_found', 'no such build');
+  });
+
+  // The same record as the build's own team reads it (#2957), less what is staff's (`teamBuildOf`).
+  // Only the path's tenant's builder is asked, so another team's build id reads as none.
+  app.get('/tenants/:tenantId/builds/:buildId', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    if (outsideTenant(c.get('principal'), tenantId)) return refuse(c, 'forbidden', 'forbidden');
+    if (!options.sourceBuilds) return refuseStatus(c, 501, 'source builds are not configured');
+    const record = await options.sourceBuilds.record(tenantId, c.req.param('buildId'));
+    return record ? c.json(teamBuildOf(record)) : refuse(c, 'not_found', 'no such build');
   });
 
   // -- following an accepted deploy (#2951) ------------------------------------

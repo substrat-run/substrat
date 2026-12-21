@@ -1126,6 +1126,13 @@ export interface DashboardClient {
   githubPreviewRequest(input: { repo: string; pr: number }): Promise<{ repo: string; pr: number; slug: string; title: string; htmlUrl: string; state: "open" | "closed"; requested: boolean; previewUrl: string | null; canRequest: boolean }>;
 
   /**
+   * Which repository a linked repo's app builds from, and whether the caller may move a hosted one to that repo
+   *
+   * `GET /github/project` — `dashboard/github-project`
+   */
+  githubProject(input: { repo: string }): Promise<{ vertical: string; state: string; projectId: string | null; directory: string | null; canRepoint: boolean }>;
+
+  /**
    * Whether one-click setup linked a repo to this team, and the preview mode setup would commit
    *
    * `GET /github/repo-link` — `dashboard/github-repo-link`
@@ -1604,6 +1611,13 @@ export interface DashboardClient {
   removeMember(input: { memberId: string }): Promise<{ removed: boolean; pending: boolean }>;
 
   /**
+   * Build a linked app from its GitHub repository instead of the repository Substrat hosts for it: the team owner's explicit choice
+   *
+   * `POST /github/project` — `dashboard/repoint-github-project`
+   */
+  repointGithubProject(input: { repo: string; branch: string; projectId: string }): Promise<{ outcome: string; reason?: string }>;
+
+  /**
    * Build a PR's preview: label it `preview` through the GitHub App, which starts the repo's preview job
    *
    * `POST /github/preview-request` — `dashboard/request-github-preview`
@@ -1800,6 +1814,13 @@ export interface DashboardClient {
   switchAppPeer(input: { scopeId: string; vertical: string; to: "on" | "off"; reason: string }): Promise<{ operationId: string; vertical: string; calls: string; changed: boolean; permissions: string[]; auditWarning?: string }>;
 
   /**
+   * One platform build of this team: what its check runs on GitHub link to
+   *
+   * `GET /builds/{buildId}` — `dashboard/team-build`
+   */
+  teamBuild(input: { buildId: string }): Promise<{ buildId: string; slug: string | null; outcome: string; startedAt: string | null; steps: ({ step: string; startedAt: string; ms: number; failed: boolean; commands: ({ command: string; exitCode: number; ms: number; output: string | null })[] })[]; detail: string | null; version: { id: string; admitted: boolean } | null; outputHidden: boolean }>;
+
+  /**
    * Zero-filled traffic series for this team's installed apps
    *
    * `GET /observability/traffic` — `dashboard/team-traffic`
@@ -1981,6 +2002,8 @@ export const reads = {
   getTrace: read("dashboard/get-trace", "getTrace"),
   /** One PR of a linked repo and its preview: what the Build preview page shows */
   githubPreviewRequest: read("dashboard/github-preview-request", "githubPreviewRequest"),
+  /** Which repository a linked repo's app builds from, and whether the caller may move a hosted one to that repo */
+  githubProject: read("dashboard/github-project", "githubProject"),
   /** Whether one-click setup linked a repo to this team, and the preview mode setup would commit */
   githubRepoLink: read("dashboard/github-repo-link", "githubRepoLink"),
   /** The deploy workflow to commit by hand, from the same generator one-click setup uses */
@@ -2081,6 +2104,8 @@ export const reads = {
   readMeteredUsage: read("dashboard/read-metered-usage", "readMeteredUsage"),
   /** What this team's apps used of the platform per day, and what it would cost at the platform's price (owner or admin). Price only; usage over the free allowance is charged monthly from January 2027 */
   readPlatformUsage: read("dashboard/read-platform-usage", "readPlatformUsage"),
+  /** One platform build of this team: what its check runs on GitHub link to */
+  teamBuild: read("dashboard/team-build", "teamBuild"),
   /** Zero-filled traffic series for this team's installed apps */
   teamTraffic: read("dashboard/team-traffic", "teamTraffic"),
   /** Bucketed traffic for this team's installed apps */
@@ -2328,6 +2353,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/traces/${encodeURIComponent(String(input.traceId))}`, "GET", undefined, omit(input, ["traceId"])),
     githubPreviewRequest: (input: Args) =>
       send("/github/preview-request", "GET", undefined, input),
+    githubProject: (input: Args) =>
+      send("/github/project", "GET", undefined, input),
     githubRepoLink: (input: Args) =>
       send("/github/repo-link", "GET", undefined, input),
     githubWorkflowPreview: (input: Args) =>
@@ -2464,6 +2491,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/domains/${encodeURIComponent(String(input.hostname))}`, "DELETE", undefined, omit(input, ["hostname"])),
     removeMember: (input: Args) =>
       send(`/members/${encodeURIComponent(String(input.memberId))}`, "DELETE", undefined, omit(input, ["memberId"])),
+    repointGithubProject: (input: Args) =>
+      send("/github/project", "POST", input, undefined),
     requestGithubPreview: (input: Args) =>
       send("/github/preview-request", "POST", input, undefined),
     resendAppBrokerDeadLetter: (input: Args) =>
@@ -2520,6 +2549,8 @@ export function createClient(options: ClientOptions = {}): DashboardClient {
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/subjects/${encodeURIComponent(String(input.subjectId))}/access`, "POST", omit(input, ["scopeId","subjectId"]), undefined),
     switchAppPeer: (input: Args) =>
       send(`/apps/${encodeURIComponent(String(input.scopeId))}/peers/switch`, "POST", omit(input, ["scopeId"]), undefined),
+    teamBuild: (input: Args) =>
+      send(`/builds/${encodeURIComponent(String(input.buildId))}`, "GET", undefined, omit(input, ["buildId"])),
     teamTraffic: (input: Args) =>
       send("/observability/traffic", "GET", undefined, input),
     tenantMetricsSeries: (input: Args) =>

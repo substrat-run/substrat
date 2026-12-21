@@ -785,8 +785,21 @@ describe('the router’s peer entrypoint (#1706)', () => {
       CONTROL_PLANE: directory(),
       DISPATCH: dispatch(403, { error: "vertical 'acme/board-room' may not invoke 'customer/delete'" }) as never,
     }).invoke(caller(), request({ operation: 'customer/delete' }));
-    expect(outcome).toMatchObject({ ok: false, status: 403 });
+    expect(outcome).toMatchObject({ ok: false, status: 403, code: 'unavailable' });
     expect((outcome as { message: string }).message).toMatch(/may not invoke/);
+  });
+
+  it.each([
+    [403, { error: 'no', code: 'permission_denied' }, 'permission_denied'],
+    [403, { error: 'bare' }, 'unavailable'],
+    [401, { error: 'stale' }, 'unavailable'],
+    [422, { error: 'bad input' }, 'refused'],
+  ])('answers a target door’s %i with the code the caller can act on', async (status, body, code) => {
+    const outcome = await entrypoint({ CONTROL_PLANE: directory(), DISPATCH: dispatch(status, body) as never }).invoke(
+      caller(),
+      request(),
+    );
+    expect(outcome).toMatchObject({ ok: false, status, code });
   });
 
   it('a caller that names a tenant of its own gets nowhere: the parse takes only what the platform set', async () => {
