@@ -190,13 +190,17 @@ describe('the serving ceiling (D-88)', () => {
     ]);
   });
 
-  it('does not pause under the allowance, in a month with no allowance, or with the switch off', async () => {
+  it('pauses at the allowance itself, and not under it, in a month with no allowance, or with the switch off', async () => {
     const under = await team('3'); // $3.90
     const over = await team('4');
-    const noAllowance = { readAllowance: async (...a: Parameters<ServingCeilingOptions['readAllowance']>) => {
-      const read = await readTeamAllowanceOf({}, ...a);
-      return read && { ...read, allowanceUsd: null };
-    } };
+    const allowanceOf = (allowanceUsd: (used: string) => string | null) => ({
+      readAllowance: async (...a: Parameters<ServingCeilingOptions['readAllowance']>) => {
+        const read = await readTeamAllowanceOf({}, ...a);
+        return read && { ...read, allowanceUsd: allowanceUsd(read.usedUsd) };
+      },
+    });
+    const noAllowance = allowanceOf(() => null);
+    expect((await pauseCheck(await team('3'), allowanceOf((used) => used))).outcome).toBe('paused');
     expect((await pauseCheck(under)).outcome).toBe('under');
     expect((await pauseCheck(over, noAllowance)).outcome).toBe('under');
     expect((await check(over)).outcome).toBe('under');
