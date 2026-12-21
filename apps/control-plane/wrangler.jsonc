@@ -579,6 +579,10 @@
 				// D-86: see the prod entry. TEST's own egress worker (`--env test` suffixes the name), so a
 				// TEST pass box counts its reads against TEST's budget objects, never prod's.
 				"PASS_PUBLIC_READS_SERVICE": "substrat-vertical-egress-test", // differs
+				// D-91: see the prod entry. TEST's own egress worker, so a TEST script's gate is TEST's fence. Each
+				// push and in-place serve from here on binds it; a script uploaded before keeps none until then.
+				// Off again: remove the line; a script keeps its binding until its next upload.
+				"EGRESS_GATE_SERVICE": "substrat-vertical-egress-test", // differs
 				// #3420: see the prod entry.
 				"DEV_MODEL_ACCESS": "on",
 				// See the prod entry. On for TEST, off in production until the owner turns it on.
