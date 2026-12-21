@@ -1104,6 +1104,7 @@ export { ControlPlaneDO };
 export { ListedControlPlaneDO } from '../src/control-plane-object.js';
 // K-68 (directory split), step 3a.
 export { DirectoryRegistryDO, TenantDirectoryDO } from '../src/directory-objects.js';
+export { AppInstallIndexDO } from '../src/app-install-index.js';
 
 /**
  * #1899: a directory per harness that counts. Two bindings to ONE class share one namespace,
