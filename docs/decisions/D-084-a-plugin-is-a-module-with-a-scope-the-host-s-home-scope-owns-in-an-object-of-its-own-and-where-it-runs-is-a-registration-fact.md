@@ -32,6 +32,13 @@ tracking: ["#3535"]
 > ignored when shapes are compared. A private app's contract can be used only within its owner's
 > workspace. A host's publisher does not limit who builds on what it offers: the store's approval of
 > a listing and the installing admin's confirmation are what protect a tenant.
+>
+> **Owner's answer, 2026-12-21: what is admitted is the exact files, and the admission is permanent.**
+> A person's review of a release covers the exact bytes it was given, and an approval of those bytes does not
+> lapse. A changed byte is a new release and needs its own. A build the platform makes itself is approved
+> automatically, so no person's review is asked for it. This changes nothing in where a plugin runs. What is
+> built is in [target-architecture.md](../target-architecture.md), and only there.
+
 
 **A plugin is a module, not an app.** Its owner publishes and releases it on its own. The owner
 is the app's owner, a tenant, or a third party. A plugin is installed into one app of one tenant.

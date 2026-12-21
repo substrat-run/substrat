@@ -66,6 +66,14 @@ tracking: ["#3325", "#3326", "#1343"]
 > 6. The dashboard's later permission writes are made in the dashboard scope itself, by a scope-level
 >    membership executor. Its shape is a decision record proposed before any code
 >    ([#4765](https://github.com/substrat-run/substrat/pull/4765)).
+>
+> **Owner's answer, 2026-12-21: the installations are indexed per app, and history is read from the lake.**
+> What a walk over one app's installs needs (a promote's reconcile, a notice to every install) is read from an
+> index kept for that app, never found by looking across tenants. What was installed and when is history, and
+> it is read from the lake, not kept in the directory. This is in step with the cross-tenant reads of the
+> decision of 2026-12-10, which have no database of their own. Not built; what is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
+
 
 **On the Cloudflare adapter, the directory is split in two kinds of Durable Object.** A **global
 registry** (one object) holds only what must be unique or the same for every tenant: tenant ids and

@@ -27,6 +27,13 @@ tracking: ["#3326", "#3325", "#3316", "#2501", "#1232"]
 > step. The sealed archive is on `main` behind `DIRECTORY_LAKE_ADMIN_ARCHIVE`, off
 > ([#4770](https://github.com/substrat-run/substrat/pull/4770)). Its backfill and census, the shred on a
 > tenant's deletion and the window are not built.
+>
+> **Owner's answer, 2026-12-21, on the admin log's length.** The directory keeps 13 months of the admin log
+> (397 days), replacing the 35 days of 2026-12-17, and the sealed archive in R2 is kept 7 years, where the
+> answer of 2026-12-17 had it live as long as the tenant. How a tenant's deletion and its key meet that
+> length is not answered here. The window is still a person's step. What is built is in
+> [target-architecture.md](../target-architecture.md), and only there.
+
 
 **No Durable Object or D1 database holds data that grows with tenants times time without a bound**,
 except, for now, the admin log. The owner decided on 2026-12-08 ([#3481](https://github.com/substrat-run/substrat/issues/3481)) not to window it on the strength of
