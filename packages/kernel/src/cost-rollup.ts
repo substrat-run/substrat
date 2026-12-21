@@ -263,6 +263,8 @@ export const DISPATCH_SCRIPTS_SCRIPT = 'dispatch-namespace';
 
 /** The pseudo script a day's count of dispatch-namespace scripts is kept under (`wfp_script_days`), by stem and kind. */
 export const WFP_SCRIPT_COUNT_PREFIX = 'script-count:';
+/** The same count from the platform's own catalog (`wfp_catalog_script_days`), kept under its own pseudo script. */
+export const WFP_CATALOG_COUNT_PREFIX = 'catalog-count:';
 const GIB = 1024 ** 3;
 const GB = 1_000_000_000;
 
@@ -443,37 +445,45 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     );
   }
 
-  // Dispatch-namespace scripts (`wfp_script_days`): one count per (stem, kind), not one row per
-  // script, since a namespace holds thousands of per-version and preview scripts that differ by a
-  // ULID alone. The stem and the kind sit in the row's script (`script-count:<stem>:<kind>`), which
-  // is also what keeps the two kinds on separate keys; who owns it is the stem's own, as for CPU.
-  const stems = new Map<string, { info: ScriptInfo; stem: string; count: number }>();
-  for (const { script } of usage.scripts ?? []) {
-    const info = scriptInfoOf(script, dir);
-    const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
-    const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
-    const held = stems.get(key);
-    if (held) held.count += 1;
-    else stems.set(key, { info, stem, count: 1 });
-  }
-  for (const { info, stem, count } of stems.values()) {
-    add(
-      {
-        script: `${WFP_SCRIPT_COUNT_PREFIX}${stem}:${info.kind}`,
-        scopeId: null,
-        objectClass: null,
-        objectId: null,
-        attribution: info.attribution,
-        tenantId: info.tenantId as TenantId | null,
-        vertical: info.vertical,
-        kind: info.kind,
-        versionId: null,
-        previewTag: null,
-      },
-      'wfp_script_days',
-      count,
-    );
-  }
+  // Dispatch-namespace scripts: one count per (stem, kind), not one row per script, since a namespace
+  // holds thousands of per-version and preview scripts that differ by a ULID alone. The stem and the
+  // kind sit in the row's script (`script-count:<stem>:<kind>`), which is also what keeps the two kinds
+  // on separate keys; who owns it is the stem's own, as for CPU. The list Cloudflare returned
+  // (`wfp_script_days`) and the one the catalog holds (`wfp_catalog_script_days`) take the same path.
+  const countScripts = (list: readonly { script: string }[] | undefined, prefix: string, dimension: CostDimension) => {
+    const stems = new Map<string, { info: ScriptInfo; stem: string; count: number }>();
+    const seen = new Set<string>();
+    for (const { script } of list ?? []) {
+      if (seen.has(script)) continue;
+      seen.add(script);
+      const info = scriptInfoOf(script, dir);
+      const stem = ULID_SUFFIX.exec(script)?.[1] ?? script;
+      const key = `${stem}\u0000${info.attribution}\u0000${info.kind}\u0000${info.tenantId ?? ''}`;
+      const held = stems.get(key);
+      if (held) held.count += 1;
+      else stems.set(key, { info, stem, count: 1 });
+    }
+    for (const { info, stem, count } of stems.values()) {
+      add(
+        {
+          script: `${prefix}${stem}:${info.kind}`,
+          scopeId: null,
+          objectClass: null,
+          objectId: null,
+          attribution: info.attribution,
+          tenantId: info.tenantId as TenantId | null,
+          vertical: info.vertical,
+          kind: info.kind,
+          versionId: null,
+          previewTag: null,
+        },
+        dimension,
+        count,
+      );
+    }
+  };
+  countScripts(usage.scripts, WFP_SCRIPT_COUNT_PREFIX, 'wfp_script_days');
+  countScripts(usage.catalogScripts, WFP_CATALOG_COUNT_PREFIX, 'wfp_catalog_script_days');
 
   // Observability volume (#3358): a script's log lines and spans. A line on a vertical's script is
   // that installation's (`line`) only when it names a scope the directory holds AND that scope's own

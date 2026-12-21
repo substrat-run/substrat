@@ -34,6 +34,9 @@ import {
   platformQuantityOf,
   priceCostRows,
   unbilledListCostOf,
+  wfpChargedQuantity,
+  wfpScriptFeeOf,
+  WFP_SCRIPTS_INCLUDED,
   type CostAttribution,
   type CostDimension,
   type MarkupRow,
@@ -404,6 +407,7 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
       days: [...groupBy(residual, (l) => l.day)].map(([day, of]) => ({ day, costUsd: sum(of.map((l) => l.costUsd)), ...residualSplit(of) })).sort((a, b) => a.day.localeCompare(b.day)),
     },
     truncated: inputs.requests.truncated || inputs.storage.truncated,
+    scripts: scriptCountsOf(inputs, reads),
     unbilled: unbilledOf(inputs, reads),
   };
 }
@@ -415,9 +419,12 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
 function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['unbilled']> {
   const byDimension = new Map<CostDimension, string>();
   const byTenant = new Map<string | null, string>();
+  // The script fee is charged beyond the plan's included scripts, so a day's rows carry only their share of it.
+  const catalog = catalogCountByDay(inputs, reads);
   for (const t of inputs.costs.totals) {
     if (!reads.has(t.day) || COST_DIMENSION_BILLED[t.dimension] !== null) continue;
-    const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
+    const quantity = t.dimension === 'wfp_catalog_script_days' ? wfpChargedQuantity(t.quantity, catalog.get(t.day) ?? 0) : t.quantity;
+    const cost = unbilledListCostOf(t.dimension, quantity, t.day);
     if (cost === null) continue;
     byDimension.set(t.dimension, addDecimal(byDimension.get(t.dimension) ?? '0', cost));
     byTenant.set(t.tenantId, addDecimal(byTenant.get(t.tenantId) ?? '0', cost));
@@ -428,4 +435,27 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
     byDimension: [...byDimension].map(([dimension, costUsd]) => ({ dimension, costUsd })).sort(byCost),
     tenants: [...byTenant].map(([tenantId, costUsd]) => ({ tenantId: tenantId as TenantId | null, costUsd })).sort(byCost),
   };
+}
+
+/** Each read day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. */
+function catalogCountByDay(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const t of inputs.costs.totals) {
+    if (reads.has(t.day) && t.dimension === 'wfp_catalog_script_days') out.set(t.day, (out.get(t.day) ?? 0) + Number(t.quantity));
+  }
+  return out;
+}
+
+/**
+ * The script counts per read day: the catalog's, and Cloudflare's own list's when it was read
+ * (`dispatch_scripts`), the pair the daily reconciliation compares. Days with neither are left out.
+ */
+function scriptCountsOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['scripts']> {
+  const catalog = catalogCountByDay(inputs, reads);
+  const cloudflare = new Map<string, number>();
+  for (const t of inputs.costs.totals) {
+    if (reads.has(t.day) && t.dimension === 'dispatch_scripts') cloudflare.set(t.day, Number(t.quantity));
+  }
+  const days = [...new Set([...catalog.keys(), ...cloudflare.keys()])].sort();
+  return { included: WFP_SCRIPTS_INCLUDED, days: days.map((day) => ({ day, catalog: catalog.get(day) ?? 0, cloudflare: cloudflare.get(day) ?? null, feeUsd: wfpScriptFeeOf(catalog.get(day) ?? 0, day) })) };
 }

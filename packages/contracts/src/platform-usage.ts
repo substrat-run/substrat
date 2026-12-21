@@ -117,6 +117,8 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   // The namespace's script count: Cloudflare bills it and no tenant is charged for it yet, so it is
   // cost the platform carries (`UNBILLED_LIST_RATES`), not a line any price or allowance reads.
   wfp_script_days: null,
+  // The catalog's own count: the basis of the script fee the platform carries (`UNBILLED_LIST_RATES`).
+  wfp_catalog_script_days: null,
 };
 
 /** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
@@ -138,10 +140,12 @@ export function wfpScriptFeeOf(scripts: number, day: string): string {
  * A rollup dimension no tenant is billed on but Cloudflare charges the account for, with its list
  * rate: how the staff reading shows "cost we do not charge for" (`unbilled`). Dated like the other
  * list rates. `usd` is per `per` units a MONTH, charged per day over the month's days, as storage is.
- * The account's first 1,000 scripts are free, an allowance this per-script cost does not subtract.
+ * The account's first 1,000 scripts are free: this per-script rate does not subtract them, the fold that
+ * reads a day's count does (`wfpChargedQuantity`).
  */
 export const UNBILLED_LIST_RATES: readonly { effectiveFrom: string; rates: Readonly<Partial<Record<CostDimension, { usd: string; per: number; unit: string }>>> }[] = [
-  { effectiveFrom: '2000-01-01', rates: { wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
+  // The catalog's count is the basis; Cloudflare's own list (`wfp_script_days`) is what it is reconciled against and has no rate here, or the two would be charged twice.
+  { effectiveFrom: '2000-01-01', rates: { wfp_catalog_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
 ];
 
 /** A cost dimension's list cost where no tenant is billed on it, USD; null when it has none or no rate is in force. */
@@ -156,6 +160,17 @@ export function unbilledListCostOf(dimension: CostDimension, quantity: string, d
     }
   }
   return rate ? mulDivDecimal(quantity, rate.usd, BigInt(rate.per) * BigInt(daysInMonth(day))) : null;
+}
+
+/**
+ * The part of `quantity` scripts held on a day of `scripts` in all that is charged: the plan includes
+ * {@link WFP_SCRIPTS_INCLUDED}, so each script costs `(scripts - included) / scripts` of the list rate,
+ * which spreads the over-allowance cost over the scripts' owners in proportion to what they hold.
+ * One division, so a small owner's share is not rounded away. `0` under the allowance.
+ */
+export function wfpChargedQuantity(quantity: string, scripts: number): string {
+  if (scripts <= WFP_SCRIPTS_INCLUDED) return '0';
+  return mulDivDecimal(quantity, String(scripts - WFP_SCRIPTS_INCLUDED), BigInt(scripts));
 }
 
 /** A rollup quantity in its billed unit: CPU µs become ms; every other unit is kept. */
@@ -471,6 +486,19 @@ export const staffPlatformCosts = z.object({
   }),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
+  /** The scripts in the dispatch namespace, counted from the catalog and reconciled against Cloudflare's list. Absent from a plane from before the count. */
+  scripts: z
+    .object({
+      /** The scripts the plan includes: the count's first this many cost nothing. */
+      included: z.number().int(),
+      /**
+       * Per read day: the scripts the catalog holds live, and the dispatch namespace's own count when
+       * Cloudflare was asked (null: it was not, no token or no namespace, so nothing was reconciled), and
+       * the day's list-price fee on the catalog's count beyond `included` (`wfpScriptFeeOf`).
+       */
+      days: z.array(z.object({ day: utcDay, catalog: z.number().int().nonnegative(), cloudflare: z.number().int().nonnegative().nullable(), feeUsd: usd })),
+    })
+    .optional(),
   /**
    * Cost Cloudflare charges the account that no tenant is billed on (`UNBILLED_LIST_RATES`): the
    * dispatch namespace's scripts. List price, per dimension and per tenant (null: no tenant), the

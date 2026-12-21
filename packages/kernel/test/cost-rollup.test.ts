@@ -282,6 +282,22 @@ describe('the Cloudflare cost rollup', () => {
     ]);
   });
 
+  it("counts the catalog's scripts the same way, under its own dimension and key (wfp_catalog_script_days)", () => {
+    const { sql } = directory();
+    const rows = attributeCostDay(
+      { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }, { script: PER_VERSION }, { script: PER_VERSION }, { script: 'unknown-app' }] },
+      readCostDirectory(sql, DAY),
+    )
+      .map((r) => [r.script, r.dimension, r.tenantId ?? '-', r.kind, r.quantity].join(' '))
+      .sort();
+    // A script named twice is one script.
+    expect(rows).toEqual([
+      `catalog-count:${STABLE}:live wfp_catalog_script_days ${OWNER} live 1`,
+      `catalog-count:${STABLE}:preview wfp_catalog_script_days ${OWNER} preview 1`,
+      'catalog-count:unknown-app:live wfp_catalog_script_days - live 1',
+    ]);
+  });
+
   it('attributes a day read before its scopes were known once their object ids are recorded', async () => {
     const { sql, host } = directory();
     await sweep(host, { cloudflareCosts: costs(async () => USAGE) });

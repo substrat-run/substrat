@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, scopeId, tenantId, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, wfpScriptFeeOf, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
 
@@ -63,7 +63,11 @@ beforeAll(async () => {
       { namespaceId: 'ns-dir', objectId: hex('e'), name: `tenant:${C}`, rowsRead: 0, rowsWritten: 4_000_000, storageWriteUnits: 0, duration: 0 },
     ],
     namespaces: [{ id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' }],
+    // The catalog's count is the basis, and the plan includes 1,000 scripts: 1,002 leave two to pay for.
+    // Cloudflare's own list is the reconciliation's (`dispatch_scripts`), not a second charge.
     scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
+    catalogScripts: Array.from({ length: 1_002 }, (_, i) => ({ script: `stray-app-${i}` })),
+    dispatchScripts: 1_010,
   };
   expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
   const at = `${READ}T06:00:00.000Z`;
@@ -178,8 +182,10 @@ describe('/meters/platform-costs (#3316)', () => {
     // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
     // Two scripts for a month of DAYS_IN_MONTH days is two scripts-days at $0.02 a month each.
     const each = (0.02 / DAYS_IN_MONTH).toFixed(6);
-    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: expect.stringMatching(new RegExp(`^${(Number(each) * 2).toFixed(5)}`)) }]);
+    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_catalog_script_days', costUsd: expect.stringMatching(new RegExp(`^${(Number(each) * 2).toFixed(5)}`)) }]);
     expect(body.unbilled.tenants).toEqual([{ tenantId: null, costUsd: body.unbilled.costUsd }]);
+    // The catalog's count, Cloudflare's beside it, and the day's fee on what is over the plan.
+    expect(body.scripts).toEqual({ included: 1_000, days: [{ day: READ, catalog: 1_002, cloudflare: 1_010, feeUsd: wfpScriptFeeOf(1_002, READ) }] });
     expect(body.totals.priceUsd).toBe('10');
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
