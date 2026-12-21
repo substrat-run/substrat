@@ -98,7 +98,6 @@ Substrat is pre-release (0.x). What exists today:
 | The `substrat` CLI — authenticated deploy (`login`, `push`) | [`@substrat-run/cli`](/guide/deploying) | Working |
 | Platform surfaces — [control plane](/platform/control-plane), [console](/platform/console), [router](/platform/router), [dashboard](/platform/dashboard) | private deployments | Working (self-serve deploy foundation) |
 | Handlebar (bike workshop) — the canonical composition; published module reuse under new vocabulary | [`demos/handlebar`](/verticals/handlebar) | Working |
-| Kallkälla (coffee shop) — two audiences, one API; commerce | [`demos/shop`](/verticals/shop) | Working |
 | Meridian (HR) — leave/absence, time, expenses, onboarding; one role-adaptive app | [`demos/meridian`](/verticals/meridian) | Working |
 | Manyfold (headless CMS) — multi-scope, *site = scope*; the editorial lifecycle as the invariant | [`demos/manyfold`](/verticals/manyfold) | Working |
 | Todo (shared lists) — user-initiated sharing on a record app; no published module, by design | [`demos/todo`](/verticals/todo) | Working |

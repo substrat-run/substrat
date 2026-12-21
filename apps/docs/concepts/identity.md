@@ -122,9 +122,9 @@ app's decision, and the two shapes in the repo make it differently:
 # most verticals — one provider, picked in code
 authProviderFor(env)  →  oidcRpAuthProvider({ issuer, clientId, … })
 
-# demos/shop — the same OIDC session, else an anonymous browse-only fallback:
-# a storefront must answer "what may someone who has not signed in see"
-oidcRpAuthProvider(…), then the public adapter, last
+# demos/start — no sign-in for a visitor at all: its own routes act as one
+# shared anonymous service account, whose keys are useless without a dialog key
+oidcRpAuthProvider(…) for whoever signs in, the `besokare` account for everyone else
 ```
 
 An OIDC-only app has no auth switch at all: the relying party from
@@ -156,9 +156,9 @@ The neutral seam is not hypothetical — the codebase exercises both ends of it 
   ([`@substrat-run/vertical-auth`](/reference/vertical-auth)); locally, through the host's
   identity directory, which the seed fills from the same persona list the issuer shows.
   Hosted, that issuer is whatever the tenant configured; locally it is the
-  [dev issuer](#the-dev-issuer-local). The one deliberate wrinkle is the shop, which also
-  keeps an **anonymous** browse principal — not a credential store, but the storefront's
-  answer to "what may someone who has not signed in see". The design record is
+  [dev issuer](#the-dev-issuer-local). The one deliberate wrinkle is `start`, whose visitors
+  act as one shared **anonymous** service account — not a credential store, but the
+  homepage's answer to "what may someone who has not signed in do". The design record is
   [`oidc-only-demos.md`](https://github.com/substrat-run/substrat/blob/main/docs/architecture/oidc-only-demos.md).
 
 That the same kernel serves all of them, unchanged, is the seam paying out. Better Auth
@@ -339,23 +339,19 @@ real, enforced permissions.
 
 ## In the demo
 
-The [Kallkälla Kaffe](https://github.com/substrat-run/substrat/tree/main/demos/shop) shop
-signs people in through the [dev issuer](#the-dev-issuer-local) — `pnpm dev` starts it, and
-`/authorize` lists the cast below — plus a browse-only anonymous fallback. Picking a persona
-lets you *feel* the permission model; there are no passwords, because the app holds no
-credentials.
+The [Todo](https://github.com/substrat-run/substrat/tree/main/demos/todo) demo signs people
+in through the [dev issuer](#the-dev-issuer-local) — `pnpm todo-demo dev` starts it, and
+`/authorize` lists the cast below. Picking a persona lets you *feel* the permission model;
+there are no passwords, because the app holds no credentials.
 
 | Sign in as | Role | Sees |
 |---|---|---|
-| Astrid Kallkälla | shop-admin | everything — catalogue, stock, orders, invoicing |
-| Gustav (lager) | warehouse | orders + stock; **invoicing is denied** |
-| Elin – Café Pascal | customer | the shop + **only her own** orders |
-| Otto – Kontoret | customer | the shop + only his own orders |
-| Ny Kund | customer | a fresh principal, provisioned on first login |
-| *(not signed in)* | public | browse the catalogue only |
+| Ada | admin | her own lists and the ones shared with her; decides who may use plugins |
+| Björn | member | his own lists and the ones shared with him — none of Ada's until she shares one |
+| Cleo | member, in another tenant | none of Ada's or Björn's lists, whatever id she guesses |
 
-Signing in as Gustav and watching *Invoice basis* disappear from the nav — and 403 if you
-ask for it directly — is the whole thesis in one click: **the issuer authenticated you, the
+Signing in as Björn and getting a 403 on a list Ada has not shared — then seeing it appear
+the moment she shares it — is the whole thesis in one click: **the issuer authenticated you, the
 kernel authorized you.**
 
 ## The caller's verified address
