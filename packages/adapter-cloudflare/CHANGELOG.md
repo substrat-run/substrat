@@ -1,5 +1,57 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.274.0
+
+### Minor Changes
+
+- 489f482: With bundle admission enforced, a published version's admission rests on how it was made (owner decision 2026-12-21): a release the platform built from a source revision is admitted, listed app or not, and may serve a listed app's prod; any other release waits for staff to approve its exact bytes, whoever owns the app, and a version with no digest of its bytes is admitted by nobody. `publishedAdmission`, `versionAdmissionBasis` and `PLATFORM_BUILD_ADMISSION_NOTE` are new in contracts. With the switch off nothing changes.
+- e9c85d9: D-88's hard cap at the free allowance, switched off: with `BILLING_ALLOWANCE_PAUSE=on` (`billingAllowancePause`), a team with no card on file whose month reaches its allowance has its background work paused until a card is added, staff clear it or the month turns. `HostAdmin.setBackgroundPause` writes `tenants.background_paused_until` onto every tenant the payer pays for (a directory column on both hosts), and a tenant provisioned under a paused team is paused too. The control plane's connector sweeps, its scheduled runs and inbound mail delivery skip a paused tenant and leave the work due (`backgroundPauseReader`); mail is still accepted and kept. The owners are mailed once (`pause`), and the allowance read carries `backgroundPause`. Apps keep serving and nothing is deleted.
+- a663d11: D-88's hard cap reaches a hosted app's own scopes: the tenant's background pause rides the lifecycle delivered to each scope (`ScopeLifecycle.pausedUntil`, a change of the pause moving the tenant's revision so the heal sweep delivers it). While it lasts, a CP-less scope runs no background work (its retries, jobs and container passes, its schedules, its freshness checks and its sweeper's pass are held as a suspended scope's are, and left due) and refuses a caller's writes (`ctx.sql` writes and the effecting verbs, `forbidden` with reason `payment_required`) while answering its reads. The lapse is judged by the scope's own clock. Nothing is deleted, and a deployment from before the field runs as it did.
+- 78e4587: The egress gate is exported from its own `./egress-gate` subpath, so the platform's egress worker can deploy it without the rest of the adapter.
+- 0abc9ce: One install index per app (`AppInstallIndexDO`), fed by each tenant's directory object from its alarm, at most every four minutes and only after a write. Where `DIRECTORY_INSTALL_INDEX_READS` is on, the directory answers one app's installs across tenants, the scope types they hold and a promote's reconcile count from it (K-68 step 3f).
+- 3919acb: K-70: the admin log is pruned only row by row, each row's sealed archive read back from the lake, opened and matched against the directory's own row first; the census proves the admin log the same way.
+- 0789a64: A tenant whose directory is cut over keeps K-82's rollback copy positions and its support grants first in its own object, the nineteenth family (K-68). The kernel's `giveSupportGrant` and `openSupportRead` take the app's owner from a store that does not hold the app's row (`appOwnerIn`, `AppOwnerOf`). Off until `DIRECTORY_CUTOVER` is on.
+- 36b724a: A tenant's meter can be read on its due-work object's first alarm of a UTC day (K-69), beside the pass's daily snapshot, and `GET /meters/days/compare` sums the two per day. Behind `METER_ON_WAKE`, on in TEST only.
+- 10a7313: An install whose use of a contract acts as the person holds the offer's keys only for a person, never as itself (D-89 part C). Its contract binding names the contracts its running version uses so (`person`). The offering install marks each one beside its bound marker (`bound-person:`) and seats none of their keys for the app. Neither scope host's door admits the app to those operations on its own call or a delivery, and the checker and the peer status read do not count the keys as the app's. A person's call through the install still reaches them. An app that takes its people from another app may now offer contracts too: its door takes its master's call through an offer, with the keys passed on as `bound`, and `devPeople` does the same locally.
+- 61d6764: K-68 step 3f (B3): the registry's tenant summary carries when a tenant entered `deleting`, and with `fleetListsFrom: 'registry'` (`DIRECTORY_FLEET_LISTS=registry` in the control plane, off by default) the staff team list `GET /tenants` reads that summary instead of the directory's copy, saying when its rows were true (`asOf`, `consistency: 'eventual'`).
+- 1ae03c8: A tenant's alarm can prune its own storage samples past retention after its meter reading of the day, and only once the directory lake holds a copy (`pruneTenantScopeStorage`, three new lake data sets for the samples). Behind `STORAGE_PRUNE_ON_WAKE`, on in TEST only.
+
+### Patch Changes
+
+- 759f984: A directory object reads one page of its parked changes and of its registry releases per apply, through an index, instead of reading and sorting the whole of each table every time.
+- 9519812: The directory reads a tenant's page of a mirrored table (the backfill's and the comparison's) as an index range: an index on (tenant_id, key) for 21 tables, built once by the directory, and one `IN` in place of an `OR` for `lifecycle_revisions` and `peer_bindings`, so no page sorts or walks other tenants' rows (K-68 A2).
+- 9da0245: After a tenant directory object is rewound, the directory asks it to send its apps to their install indexes again through a new stub each time, and an object whose projection is off answers at once (K-68 step 3f).
+- 649ae2c: The scope gate and a scope's erasure epoch read a cut-over tenant's own directory object, so neither needs the directory's copy of it (K-68 step 3f).
+- 2c3aed4: The pass's storage-sample prune now leaves a sample table whole while its lake data set captures and the lake has not confirmed its old rows (`pruneDirectoryScopeStorageRows`). A directory restore from an older export loads only the samples still inside retention.
+- 8cac15a: The wire envelope has one version, `substrat-wire/2` (K-66, W9). The router and the control plane sign it whenever they sign, and the platform entry refuses a version 1 envelope as `malformed`. `WIRE_SIGN_VERSION` (both signers), `MCP_LINE_CALLER` (the router) and `WIRE_ENVELOPE_MIN` (the control plane) are no longer read; the MCP line's delivery always names its caller. An app whose entry predates version 2 is held at `dual` until it is pushed again. Removed from contracts' `wire-signing`: `WIRE_ENVELOPE_VERSIONS`, `WireEnvelopeVersion`, `WIRE_SIGNED_VERSION_DEFAULT`, `wireEnvelopeTag`, `wireEnvelopeMinOf`, `WIRE_ENVELOPE_MIN_VAR`, `v` on the claims and the signer's input, an expectation's `minVersion` and the refusal reason `version`; from control-plane-api: `platformWireVersionOf` and the signer's `version` setting. `version2-preflight` also holds on any envelope refused in the cutover window outside client noise, and on counts it cannot judge (absent, unread, sampled or cut short).
+- Updated dependencies [489f482]
+- Updated dependencies [e9c85d9]
+- Updated dependencies [a663d11]
+- Updated dependencies [49fc167]
+- Updated dependencies [df42c04]
+- Updated dependencies [3035ad1]
+- Updated dependencies [0f2e02b]
+- Updated dependencies [ebce816]
+- Updated dependencies [def1831]
+- Updated dependencies [1967b93]
+- Updated dependencies [09d4bd8]
+- Updated dependencies [3919acb]
+- Updated dependencies [bb4d9bb]
+- Updated dependencies [0789a64]
+- Updated dependencies [36b724a]
+- Updated dependencies [ef46290]
+- Updated dependencies [10a7313]
+- Updated dependencies [14fcab4]
+- Updated dependencies [55f7ff5]
+- Updated dependencies [61d6764]
+- Updated dependencies [3a5d040]
+- Updated dependencies [62b9d50]
+- Updated dependencies [2c3aed4]
+- Updated dependencies [1ae03c8]
+- Updated dependencies [8cac15a]
+  - @substrat-run/contracts@0.268.0
+  - @substrat-run/kernel@0.274.0
+
 ## 0.273.0
 
 ### Minor Changes

@@ -6676,6 +6676,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       vertical: c.req.query('vertical'),
     });
     const page = pageParams(c);
+    // K-68 step 3f, part B3: the whole fleet's scopes, from the apps' install indexes rather than the copy,
+    // dated by the oldest index read. The host answers null where it does not read them, and the copy answers.
+    if (options.fleetListsFrom === 'registry' && !filter.tenantId && !filter.vertical && c.var.admin.listFleetScopes) {
+      const read = await c.var.admin.listFleetScopes(c.get('actor'), {
+        limit: page.limit,
+        ...(filter.status ? { status: filter.status } : {}),
+        ...(page.cursor ? { cursor: page.cursor } : {}),
+        ...(page.order ? { order: page.order } : {}),
+      });
+      if (read) return c.json({ entries: read.entries, nextCursor: read.nextCursor, asOf: read.asOf, consistency: read.consistency });
+    }
     const entries = await c.var.admin.listScopes(c.get('actor'), { ...filter, ...page });
     return c.json(pageOf(entries, page.limit, (s) => s.id));
   });
