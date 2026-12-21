@@ -72,6 +72,7 @@ const WIRE: Record<string, [(c: C) => Promise<unknown>, string, string, unknown?
   ],
   readAllCloudflareCosts: [(c) => c.readAllCloudflareCosts({ since: '2026-09-01' }), 'GET', '/meters/cloudflare-costs?since=2026-09-01'],
   readPlatformCosts: [(c) => c.readPlatformCosts({ days: 7, until: '2026-11-20' }), 'GET', '/meters/platform-costs?days=7&until=2026-11-20'],
+  readCostAnomalies: [(c) => c.readCostAnomalies({ days: 8, until: '2026-11-20' }), 'GET', '/meters/cost-anomalies?days=8&until=2026-11-20'],
   readMailQuota: [(c) => c.readMailQuota(), 'GET', '/mail-quota'],
   readStaleScopes: [
     (c) => c.readStaleScopes({ tenantId: T as never, finding: 'no-expiry', limit: 5 }),

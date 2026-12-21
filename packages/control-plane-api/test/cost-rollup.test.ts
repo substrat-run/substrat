@@ -35,8 +35,9 @@ const DATASETS: Record<string, { key: string; rows: Row[] }> = {
   },
   durableObjectsPeriodicGroups: {
     key: 'objectId',
+    // An unnamed object answers its name as an empty string, or not at all.
     rows: ['c', 'a', 'b'].map((c) => ({
-      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64) },
+      dimensions: { namespaceId: 'ns-1', objectId: c.repeat(64), ...(c === 'a' ? { name: 'tenant:01JZ0000000000000000TEN001' } : c === 'b' ? { name: '' } : {}) },
       sum: { rowsRead: 1, rowsWritten: 2, storageWriteUnits: 0, duration: 0.5 },
     })),
   },
@@ -69,13 +70,18 @@ const telemetryAnswer = (groups: Array<{ keys: Record<string, string>; events: n
     },
   });
 
-function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response } = {}) {
+function cloudflare(opts: { refuse?: string; telemetry?: (ask: TelemetryAsk) => Response; dispatch?: (page: number, namespace: string) => Response } = {}) {
   const calls: string[] = [];
   const fetch = async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.includes('/telemetry/query')) {
       const ask = JSON.parse(String(init?.body)) as TelemetryAsk;
       calls.push(`telemetry:${ask.parameters.datasets[0]}`);
       return opts.telemetry ? opts.telemetry(ask) : telemetryAnswer([]);
+    }
+    const scripts = /\/workers\/dispatch\/namespaces\/([^/]+)\/scripts\?per_page=100&page=(\d+)/.exec(url);
+    if (scripts) {
+      calls.push(`dispatch:${scripts[1]}:${scripts[2]}`);
+      return opts.dispatch ? opts.dispatch(Number(scripts[2]), scripts[1]!) : Response.json({ result: [] });
     }
     if (url.includes('/durable_objects/namespaces')) {
       calls.push('namespaces');
@@ -110,7 +116,7 @@ describe('the cost rollup reader', () => {
       { script: 'substrat-router', cpuTimeUs: 99 },
       { script: 'tenant-a-crm', cpuTimeUs: 1500, lower: 1400.5, upper: 1599.5 },
     ]);
-    expect(day.doObjects.map((o) => o.objectId[0])).toEqual(['a', 'b', 'c']);
+    expect(day.doObjects.map((o) => `${o.objectId[0]} ${o.name ?? '-'}`)).toEqual(['a tenant:01JZ0000000000000000TEN001', 'b -', 'c -']);
     expect(day.namespaces).toEqual([{ id: 'ns-1', script: 'tenant-a-crm', class: 'ScopeDO' }]);
     await read('2026-11-19');
     // Three objects in pages of two: a second page after `b`. One namespace list for both days.
@@ -121,6 +127,23 @@ describe('the cost rollup reader', () => {
       'durableObjectsPeriodicGroups>b',
     ]);
     expect(cf.calls.filter((c) => c === 'namespaces')).toHaveLength(1);
+  });
+
+  it('counts the dispatch namespace\'s scripts into the day, page by page, and leaves a failed count out rather than failing the day', async () => {
+    const scripts = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ id: `s-${from + i}` }));
+    const read = (cf: ReturnType<typeof cloudflare>, dispatchNamespace?: string) =>
+      createCloudflareUsageDayReader({ accountId: 'acct', apiToken: 't', fetch: cf.fetch, now: NOW, ...(dispatchNamespace ? { dispatchNamespace } : {}) })('2026-11-20');
+    const paged = cloudflare({ dispatch: (page) => Response.json({ result: page === 1 ? scripts(100) : scripts(20, 100) }) });
+    expect((await read(paged, 'substrat-dispatch')).dispatchScripts).toBe(120);
+    expect(paged.calls.filter((c) => c.startsWith('dispatch:'))).toEqual(['dispatch:substrat-dispatch:1', 'dispatch:substrat-dispatch:2']);
+    // An endpoint that ignores the page answers the same 100 again: counted once, not forever.
+    expect((await read(cloudflare({ dispatch: () => Response.json({ result: scripts(100) }) }), 'ns')).dispatchScripts).toBe(100);
+    const failing = cloudflare({ dispatch: () => new Response('no', { status: 403 }) });
+    expect((await read(failing, 'ns')).dispatchScripts).toBeUndefined();
+    // No namespace named: no list is asked for.
+    const none = cloudflare();
+    expect((await read(none)).dispatchScripts).toBeUndefined();
+    expect(none.calls.some((c) => c.startsWith('dispatch:'))).toBe(false);
   });
 
   it('reads a day older than Cloudflare keeps container usage without it, rather than having the day refused (#3316)', async () => {
