@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
+import { foldProtocolContracts } from '@substrat-run/contracts';
 import { AUTH_SERVER_ENV, AUTH_SERVER_PROVIDES } from '../src/manifest.js';
 
 /**
@@ -22,10 +23,14 @@ describe('envSpec is declared once (#1206)', () => {
     expect(pkg.substrat?.envSpec).toBeUndefined();
   });
 
-  it('package.json substrat.provides matches AUTH_SERVER_PROVIDES (#427)', () => {
+  // D-89: package.json offers the issuer as `@substrat/oidc-issuer@1`, which push folds into
+  // `provides`; the fold is what the manifest has to agree with.
+  it('package.json, as push folds it, provides AUTH_SERVER_PROVIDES (#427)', () => {
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-      substrat?: { provides?: string[] };
+      substrat?: { provides?: unknown; offers?: unknown };
     };
-    expect(pkg.substrat?.provides ?? []).toEqual(AUTH_SERVER_PROVIDES);
+    const folded = foldProtocolContracts({ provides: pkg.substrat?.provides, offers: pkg.substrat?.offers });
+    expect(folded.problems).toEqual([]);
+    expect(folded.provides ?? []).toEqual(AUTH_SERVER_PROVIDES);
   });
 });

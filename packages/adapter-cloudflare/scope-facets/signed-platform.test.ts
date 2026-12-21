@@ -6,8 +6,7 @@
  * `platform`, naming the tenant, the scope and the app).
  *
  * What it holds, for the methods `PLATFORM_SIGNED_SCOPE_CALLS` names:
- *   - a call with no proof (the app's own code holds the scope namespace) is refused for now, and so
- *     is one with only a version 1 signature;
+ *   - a call with no proof (the app's own code holds the scope namespace) is refused for now;
  *   - exactly the control plane's call, through a door route that reaches the method, for this
  *     deployment, tenant and scope, runs once; its replay is refused;
  *   - another deployment (audience), tenant or scope, a route that does not reach the method, the router's signature
@@ -38,7 +37,6 @@ interface Call {
 }
 
 interface Change {
-  readonly v?: 1 | 2;
   readonly iss?: 'platform' | 'router';
   readonly tenantId?: string;
   readonly scopeId?: string;
@@ -49,11 +47,9 @@ interface Change {
 
 /** The door call `call` to scope `s` of tenant `t`, signed as the control plane signs one, with any one fact changed. */
 async function signed(t: string, s: string, call: Call, change: Change = {}): Promise<SignedPlatformProof> {
-  const v = change.v ?? 2;
   const iss = change.iss ?? 'platform';
   const body = call.body ?? '';
   const issued = await signWireEnvelope(await importWireSigningKey(iss === 'platform' ? e.SIGNED_PLATFORM_PRIVATE : e.SIGNED_RELAY_ROUTER_PRIVATE), {
-    v,
     iss,
     kind: 'call',
     aud: change.aud ?? SIGNED_RELAY_AUDIENCE,
@@ -61,8 +57,8 @@ async function signed(t: string, s: string, call: Call, change: Change = {}): Pr
     scopeId: change.scopeId ?? s,
     // The control plane's call names no app; the router's names the one it calls.
     ...(iss === 'router' ? { vertical: PLATFORM_APP } : {}),
-    // Away from the peer invocation, both issuers' version 2 call carries the platform caller row.
-    ...(v === 2 ? { actor: 'platform' as const } : {}),
+    // Away from the peer invocation, both issuers' call carries the platform caller row.
+    actor: 'platform' as const,
     method: call.method,
     target: call.target,
     body,
@@ -107,7 +103,7 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
     await expect(host.withPlatformProof(proof).exportScopeLocal(s)).rejects.toThrow(FINALLY);
   });
 
-  it('refuses a call signed for another instance, route, issuer or body, finally, and a version 1 one for now', async () => {
+  it('refuses a call signed for another instance, route, issuer or body, finally', async () => {
     const { t, s } = await freshScope();
     const refusals: [string, Promise<SignedPlatformProof>, RegExp][] = [
       ['another scope', signed(t, s, exportCall(s), { scopeId: ulid() }), FINALLY],
@@ -115,7 +111,6 @@ describe("the control plane's calls, held at the supervisor (#3466, Track B row 
       ["another deployment's audience", signed(t, s, exportCall(s), { aud: 'dispatch-another-app' }), FINALLY],
       ['a route that does not reach the method', signed(t, s, { method: 'POST', target: '/internal/rewind', body: '{}' }), FINALLY],
       ["the router's signature", signed(t, s, exportCall(s), { iss: 'router' }), FINALLY],
-      ['version 1', signed(t, s, exportCall(s), { v: 1 }), FOR_NOW],
     ];
     for (const [why, proof, refused] of refusals) {
       await expect(host.withPlatformProof(await proof).exportScopeLocal(s), why).rejects.toThrow(refused);

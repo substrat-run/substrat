@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canonicalContractName } from './app-contracts.js';
 import { verticalSlug } from './ids.js';
 import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from './people.js';
 
@@ -14,7 +15,12 @@ import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from '.
  *
  * - `{ "app": "todo" }` is a peer call to `todo`, as `substrat.calls: ["todo"]` is;
  * - `{ "app": "todo", "people": { "ttlSeconds": 30 } }` also takes this app's people from `todo`,
- *   as `substrat.people: { "master": "todo", "ttlSeconds": 30 }` does (K-63).
+ *   as `substrat.people: { "master": "todo", "ttlSeconds": 30 }` does (K-63);
+ * - `{ "app": "todo", "uses": ["@todo/lists@1"] }` also says which of the contracts this app's model
+ *   uses it uses with `todo` (D-89 Q2). The contracts are what name the operations, and the model says
+ *   how each is used, so the entry repeats neither. It is a record a reviewer reads, held to the model
+ *   at push ({@link dependencyUseProblems}): it folds into no field and admits nothing. What admits a
+ *   call is the tenant's binding of the use, as it is for a use no entry names.
  *
  * An entry is per PAIR of apps. Exported events, `provides` and `requires` name no other app, so
  * they have no entry here: they are the offers and uses of `docs/rfc/app-contracts.md`. The serving
@@ -23,12 +29,17 @@ import { PEOPLE_TTL_SECONDS, peopleDeclaration, type PeopleDeclaration } from '.
 /** The most apps one version may call (`calls` on the deploy manifest), legacy and folded alike. */
 export const PEER_CALLS_MAX = 32;
 
+/** The most contracts one entry names. */
+export const DEPENDENCY_USES_MAX = 64;
+
 const appDependency = z
   .object({
     /** The other app of the tenant, by registry slug. This app makes peer calls to it. */
     app: verticalSlug,
     /** This app takes its people from `app` (K-63), keeping the master's answer at most this long. */
     people: z.object({ ttlSeconds: peopleDeclaration.shape.ttlSeconds }).strict().optional(),
+    /** The contracts this app uses with `app`, each one its model uses. Absent says nothing about them. */
+    uses: z.array(canonicalContractName).min(1).max(DEPENDENCY_USES_MAX).optional(),
   })
   .strict();
 
@@ -44,6 +55,15 @@ export const appDependencies = z
     if (deps.filter((d) => d.people).length > 1) {
       ctx.addIssue({ code: 'custom', message: "more than one dependency takes this app's people: an app has one master (K-63)" });
     }
+    // A use is bound to one install (app-contracts §6), so it belongs to one app.
+    const usedWith = new Map<string, string>();
+    deps.forEach((d, i) =>
+      d.uses?.forEach((contract, j) => {
+        const first = usedWith.get(contract);
+        if (first === undefined) usedWith.set(contract, d.app);
+        else ctx.addIssue({ code: 'custom', path: [i, 'uses', j], message: `contract ${contract} is named twice, for '${first}' and '${d.app}': a use is bound to one app` });
+      }),
+    );
   });
 export type AppDependencies = z.infer<typeof appDependencies>;
 export type AppDependency = AppDependencies[number];
@@ -127,18 +147,39 @@ export function foldDependencies(input: DependencyFoldInput): DependencyFold {
   };
 }
 
+/** The contracts an app's model uses, as far as a dependency entry is judged by them. */
+export interface ModelUses {
+  readonly uses?: Readonly<Record<string, unknown>> | undefined;
+}
+
+/**
+ * Each contract a dependency entry names that the app's model does not use. The model is where a use
+ * is declared, with its operations and how they are called, so an entry naming another contract would
+ * show a reviewer a use the app does not have. The CLI asks before upload, and both push routes do
+ * through {@link pushedDependencyProblems}.
+ */
+export function dependencyUseProblems(dependencies: AppDependencies | undefined, model: ModelUses | undefined): string[] {
+  return (dependencies ?? []).flatMap((d) =>
+    (d.uses ?? [])
+      .filter((contract) => !Object.hasOwn(model?.uses ?? {}, contract))
+      .map((contract) => `app '${d.app}' names ${contract}, which this app's model does not use: declare it in \`uses\` in spec/model.ts, or drop it here`),
+  );
+}
+
 /**
  * A pushed manifest's `dependencies` against the fields a push folds them into, so a stored
  * dependency never names an app or a master the enforced declarations do not: what runs is
- * `calls` and `people`, and the dependency is a record of the same thing. Both push routes call it
+ * `calls` and `people`, and the dependency is a record of the same thing. The contracts an entry
+ * names are held to the model pushed with it. Both push routes call it
  * beside the parse, as they call `pushedConnectorProblems`.
  */
 export function pushedDependencyProblems(manifest: {
   dependencies?: AppDependencies | undefined;
   calls?: readonly string[] | undefined;
   people?: PeopleDeclaration | undefined;
+  model?: ModelUses | undefined;
 }): string[] {
-  const problems: string[] = [];
+  const problems = dependencyUseProblems(manifest.dependencies, manifest.model);
   for (const d of manifest.dependencies ?? []) {
     if (!(manifest.calls ?? []).includes(d.app)) problems.push(`app '${d.app}' is not in calls`);
     if (d.people && (manifest.people?.master !== d.app || !sameTtl(manifest.people.ttlSeconds, d.people.ttlSeconds))) {

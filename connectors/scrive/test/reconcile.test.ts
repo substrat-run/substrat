@@ -485,7 +485,8 @@ describe('scrive connector — return path (record signatures back)', () => {
 
     // getConnectorScope admits the connection (right tenant, right vertical), but
     // record-signature's own permission check fails closed without the grant.
-    await expect(reconcile(instanceId)).rejects.toThrow();
+    // Answered, and rebuilt by the return door with whose refusal it was (#3377): ours, never Scrive's.
+    await expect(reconcile(instanceId)).rejects.toMatchObject({ name: 'ConnectorCallFailed', origin: 'platform', status: 403 });
     expect((await detail(instanceId)).signatures).toHaveLength(0);
   });
 
@@ -546,6 +547,7 @@ describe('scrive connector — return path (record signatures back)', () => {
       return url.endsWith(`/documents/${a.docId}/get`) ? new Response('unavailable', { status: 503 }) : scrive.fetch(input, init);
     };
     const swept = await sweepOn(host, connId, { fetch: failingA, baseUrl: BASE });
+    await expect(reconcileOn(host, connId, a.instanceId, { fetch: failingA, baseUrl: BASE })).rejects.toMatchObject({ name: 'ConnectorCallFailed', origin: 'provider', status: 503 });
     expect(swept).toMatchObject({ polled: 1, completed: [b.instanceId], failed: [{ instanceId: a.instanceId, error: expect.stringContaining('503') }] });
     expect((await detail(a.instanceId)).instance.status).toBe('pending_signature');
     expect((await detail(b.instanceId)).instance.status).toBe('signed');

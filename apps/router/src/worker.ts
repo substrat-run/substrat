@@ -41,12 +41,15 @@ import {
   servingHeldRetryAfter,
   type ConnectionLevelConnectorRole,
   connectorCallRequest,
+  CONNECTOR_CALL_FRAME_CONTENT_TYPE,
+  connectorCallFrame,
   connectorCallTarget,
   connectorScriptCallRequest,
   connectorScriptCallTarget,
   connectorScriptDescribeTarget,
   connectorScriptName,
   type ConnectorCallRequest,
+  type ConnectorCallByteStream,
   type ConnectorCallTransportResult,
   decodeInvocationRecord,
   EXPORTED_EVENTS_HEADER,
@@ -98,7 +101,7 @@ import { wireEndpoint, wireSignerOf, type WireSignResult } from '@substrat-run/c
 import { fieldCoverageSampled, fieldCoverageSampleRate, mintDispatchId } from './field-coverage-sample.js';
 import { lengthOf, responseSizeOf, type ResponseSize } from './response-size.js';
 import { selectRateLimits, type RateLimitEnv } from './rate-limit-policy.js';
-import { routerCall, routerWireVersionOf, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
+import { routerCall, sendRouterCall, wireCallerLinesOf, WireVersionRefused, type RouterCallIdentity } from './wire-version.js';
 import { bearerTokenOf, decideMcpLine } from './mcp-line.js';
 
 export interface Env {
@@ -138,13 +141,6 @@ export interface Env {
    * line is refused before anything is read or resolved, so the fleet runs as it did before the line.
    */
   MCP_LINE?: string;
-  /**
-   * #4149 (K-66 amended): `on` makes a line delivery's route envelope name its caller, the master's
-   * app and scope and the person whose bearer it carries. Unset (the default) or anything else, a
-   * delivery's envelope names none, as a route off the internet does. Turn it on only once every
-   * deployment's entry verifies the row: an entry built before it refuses the envelope as malformed.
-   */
-  MCP_LINE_CALLER?: string;
   /**
    * D-83 (#3530): `on` carries a relay between two environments' brokers: a named environment's message
    * goes to the broker of its pair (`targetEnvironment`), dispatched as no install. Unset, or anything
@@ -230,15 +226,6 @@ export interface Env {
    * unset or unusable then, nothing is signed and an alarm line is written per request.
    */
   WIRE_ROUTER_KEY?: string;
-  /**
-   * The envelope version the router signs (K-66, #3372; `src/wire-version.ts`): exactly `2` asks for
-   * `substrat-wire/2`, which names a peer call's caller app, caller scope and actor from the
-   * dispatch; anything else, absent included, is version 1, as before. On version 2 a call that
-   * cannot be signed as version 2 (`WIRE_SIGN` off included) is refused, never sent without the
-   * envelope. Not set in any committed config: a person sets it once the readiness report's
-   * `version2` blockers are empty (`secrets/wire-keys.md`).
-   */
-  WIRE_SIGN_VERSION?: string;
   /**
    * Tenant-keyed request metering (design/observability.md §4.2). The router is the
    * one place that knows which TENANT a request belonged to — Cloudflare's own
@@ -885,7 +872,7 @@ async function dispatch(
   /**
    * #3360: the request goes on the envelope alone — version 2, and WITHOUT the shared router
    * credential, which K-58 retires and to which the MCP line must add no caller. One that cannot be
-   * signed so is never sent: no fallback to the legacy headers, and no version 1.
+   * signed so is never sent: no fallback to the legacy headers.
    */
   signedOnly = false,
   /**
@@ -923,17 +910,14 @@ async function dispatch(
   // is signed, since only those deployments carry the platform's entry; and a request to a path the
   // entry reads as the internal surface is never signed, as a route or as a call.
   const signer = aud === null ? null : routerSignerOf(env);
-  // K-66: on version 2 a route changes only its tag, since it names no caller and no actor in either
-  // version; one the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`).
-  // A signed-only request is version 2 whatever the setting, and is refused rather than sent unsigned.
-  const version = signedOnly ? 2 : routerWireVersionOf(env.WIRE_SIGN_VERSION);
+  // A route the signer cannot sign still goes with its legacy headers (`src/wire-version.ts`); a
+  // signed-only request is refused rather than sent unsigned.
   const forward = async (): Promise<Request> => {
     if (aud === null || !signer || wireEndpoint(new URL(request.url).pathname).kind !== 'route') {
       if (signedOnly) throw new WireVersionRefused(aud === null ? 'no-deployment' : !signer ? 'unsigned' : 'not-a-route');
       return make();
     }
     const result = await signer(make(), {
-      ...(version === 2 ? { v: 2 as const } : {}),
       iss: 'router',
       kind: 'route',
       aud,
@@ -941,7 +925,7 @@ async function dispatch(
       scopeId: target.scopeId,
       surface: target.surface,
       vertical: target.verticalSlug,
-      // Only ever beside `signedOnly`, which is version 2 whatever the setting.
+      // Only ever beside `signedOnly`: the MCP line's delivery.
       ...(signedOnly && lineCaller ? await wireCallerLinesOf(lineCaller) : {}),
     });
     signing.outcome = result.outcome;
@@ -1369,7 +1353,6 @@ export async function handlePeerCall(
   const invocation = (): Promise<Request> =>
     routerCall({
       signer,
-      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
       unsigned,
       claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
       identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId, ...(request.onBehalf ? { onBehalfToken: request.onBehalf.token } : {}) },
@@ -1463,9 +1446,9 @@ export async function handleMcpLine(
   // Off is first, before anything is parsed or read: with the switch off the line does not exist.
   if (env.MCP_LINE !== 'on') return refuse(503, 'unavailable', 'the internal MCP line is not open in this environment (#3360)');
   // The line delivers on the K-66 envelope alone, never the shared credential K-58 retires, so it
-  // opens only where the router signs version 2 for everything it sends (a person's switch, read off
-  // the readiness report). Asked here as well as at the dispatch, so a closed router reads nothing.
-  if (routerWireVersionOf(env.WIRE_SIGN_VERSION) !== 2 || routerSignerOf(env) === null) {
+  // opens only where the router signs (`WIRE_SIGN`, a person's switch). Asked here as well as at the
+  // dispatch, so a closed router reads nothing.
+  if (routerSignerOf(env) === null) {
     return refuse(503, 'unavailable', 'the internal MCP line needs this router to sign substrat-wire/2, and it does not (#3360)');
   }
   const caller = mcpLineCaller.safeParse(rawCaller);
@@ -1502,10 +1485,10 @@ export async function handleMcpLine(
   const delivered = new Request(decision.resource, { method: 'POST', headers, body: request.body, duplex: 'half' } as RequestInit);
   // #4149 (K-66 amended): the envelope names the master's app and scope as the dispatch proved them,
   // and the person as the digest of the very bearer delivered, so the target can hold the envelope
-  // to its token. Behind its own switch: an entry that predates the row refuses it.
+  // to its token.
   const token = bearerTokenOf(request.headers.get('authorization'));
   const lineCaller: RouterCallIdentity | undefined =
-    env.MCP_LINE_CALLER === 'on' && token !== null
+    token !== null
       ? { row: 'peer', callerApp: caller.data.vertical, callerScope: caller.data.scopeId, onBehalfToken: token }
       : undefined;
   return serveRouted(env, delivered, decision.target, decision.hostname, ctx, {
@@ -1639,7 +1622,6 @@ export async function carryRelay(
   const invocation = (): Promise<Request> =>
     routerCall({
       signer,
-      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
       unsigned,
       claims: { iss: 'router', kind: 'call', aud: decision.deploymentRef, tenantId: decision.tenantId, scopeId: decision.scopeId, vertical: decision.vertical },
       identity: { row: 'peer', callerApp: caller.vertical, callerScope: caller.scopeId },
@@ -1774,7 +1756,6 @@ export async function handleConnectorCall(
   const call = (): Promise<Request> =>
     routerCall({
       signer,
-      version: routerWireVersionOf(env.WIRE_SIGN_VERSION),
       unsigned,
       claims: {
         iss: 'router',
@@ -1826,8 +1807,13 @@ export async function handleConnectorCall(
  * worker meters the connector under its own name; the empty scope gives it no identity at the
  * relay, a peer or a store. Nothing is sent but the call: no platform secret and no signed
  * envelope, because the script holds nothing a caller could reach through it. Every value it uses
- * arrives in the request, which only the control plane makes. Connection-level roles only: a
- * scoped role would hand a script a scope's binding, which phase 1 does not do.
+ * arrives in the request, which only the control plane makes.
+ *
+ * Connection-level roles, and one scoped role: a `dispatch` the platform opened everything for
+ * (`opened`, #3377), since such a call is handed no door and is answered from what it carries. Its
+ * attachments' bytes come beside it, one stream per attachment it declares and in that order, and go
+ * on to the script in the call's own body (`connectorCallFrame`), never held here. Every other scoped
+ * role needs a door into a scope, which no hop carries.
  */
 export async function handleConnectorScriptCall(
   env: Env,
@@ -1835,32 +1821,47 @@ export async function handleConnectorScriptCall(
   rawRequest: unknown,
   /** #3368: as {@link handleConnectorCall}'s. */
   rawContext?: unknown,
+  /** The bytes of each attachment a `dispatch` declares opened, in the order declared. */
+  attachments: readonly ConnectorCallByteStream[] = [],
 ): Promise<ConnectorCallTransportResult> {
+  const refused = async (answer: ConnectorCallTransportResult): Promise<ConnectorCallTransportResult> => {
+    // Nobody reads what came beside a refused call: let each sender go.
+    for (const stream of attachments) await stream.getReader().cancel().catch(() => {});
+    return answer;
+  };
   if (!env.DISPATCH) {
     console.error('router: DISPATCH is not bound — refusing every connector script call');
-    return { status: 503, body: { error: 'this router cannot dispatch connector calls' } };
+    return refused({ status: 503, body: { error: 'this router cannot dispatch connector calls' } });
   }
   const parsedTarget = connectorScriptCallTarget.safeParse(rawTarget);
-  if (!parsedTarget.success) return refusedShape('target', parsedTarget.error.issues);
+  if (!parsedTarget.success) return refused(refusedShape('target', parsedTarget.error.issues));
   const parsedRequest = connectorScriptCallRequest.safeParse(rawRequest);
-  if (!parsedRequest.success) return refusedShape('request', parsedRequest.error.issues);
+  if (!parsedRequest.success) return refused(refusedShape('request', parsedRequest.error.issues));
   const target = parsedTarget.data;
   const request = parsedRequest.data;
-  // Connection-level roles only: a probe, and (phase 2, Planima's sweep) a whole connection's sweep,
-  // whose answer the control plane lands. A scoped role needs a door into a scope, which no hop carries.
-  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection') {
-    return { status: 400, body: { error: `connector call refused: a connector script serves connection-level calls only, not ${request.role}` } };
+  // A probe, a whole connection's sweep (phase 2, Planima's), whose answer the control plane lands, and a
+  // dispatch that carries what was opened for it. Any other scoped role needs a door into a scope.
+  const opened = request.role === 'dispatch' ? request.opened : undefined;
+  if (request.role === 'dispatch' && !opened) {
+    return refused({ status: 400, body: { error: 'connector call refused: a connector script is handed no door, so a dispatch to one carries what was opened for it (opened)' } });
   }
-  if ((request.role === 'probe' || request.role === 'sweep-connection') && request.connection.tenantId !== target.tenantId) {
-    return { status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } };
+  if (request.role !== 'probe' && request.role !== 'probe-candidate' && request.role !== 'sweep-connection' && request.role !== 'dispatch') {
+    return refused({ status: 400, body: { error: `connector call refused: a connector script serves connection-level calls and a dispatch only, not ${request.role}` } });
+  }
+  const declared = opened?.attachments ?? [];
+  if (attachments.length !== declared.length) {
+    return refused({ status: 400, body: { error: `connector call refused: the call declares ${declared.length} attachments and ${attachments.length} came beside it` } });
+  }
+  if (request.role !== 'probe-candidate' && request.connection.tenantId !== target.tenantId) {
+    return refused({ status: 400, body: { error: 'connector call refused: the connection belongs to another tenant than the target' } });
   }
   // A candidate is probed before any connection exists, so it belongs to no tenant yet, and egress
   // must not meter it to one.
   if (request.role === 'probe-candidate' && target.tenantId !== null) {
-    return { status: 400, body: { error: 'connector call refused: a probe-candidate call belongs to no tenant, and its target names one' } };
+    return refused({ status: 400, body: { error: 'connector call refused: a probe-candidate call belongs to no tenant, and its target names one' } });
   }
   if (target.script !== connectorScriptName(request.provider)) {
-    return { status: 400, body: { error: `connector call refused: ${target.script} is not the script of ${request.provider}` } };
+    return refused({ status: 400, body: { error: `connector call refused: ${target.script} is not the script of ${request.provider}` } });
   }
   const policy: OutboundPolicy = {
     slug: target.script,
@@ -1874,20 +1875,40 @@ export async function handleConnectorScriptCall(
   };
   const script = env.DISPATCH.get(target.script, {}, { outbound: { OUTBOUND_POLICY: policy } });
   const body = JSON.stringify(request);
-  const headers = { 'content-type': 'application/json', [TRACEPARENT_HEADER]: traceparentFor(rawContext) };
-  const call = () => script.fetch(new Request(`https://connector${CONNECTOR_PROBE_PATH}`, { method: 'POST', headers, body }));
-  // The one retry the vertical path takes, for the same reason: a script not found ran nothing.
+  const framed = attachments.length > 0;
+  const headers = {
+    'content-type': framed ? CONNECTOR_CALL_FRAME_CONTENT_TYPE : 'application/json',
+    [TRACEPARENT_HEADER]: traceparentFor(rawContext),
+  };
+  // A scoped role takes the call path and a connection-level one the probe path, as a vertical's do.
+  const path = request.role === 'dispatch' ? CONNECTOR_CALL_PATH : CONNECTOR_PROBE_PATH;
+  const call = () =>
+    script.fetch(
+      new Request(`https://connector${path}`, {
+        method: 'POST',
+        headers,
+        body: framed ? (connectorCallFrame(body, attachments.map((stream, i) => ({ stream, length: declared[i]!.length }))) as ReadableStream<Uint8Array>) : body,
+        // Node's `Request` takes a streamed body only with this; workerd reads past it.
+        ...(framed ? { duplex: 'half' } : {}),
+      }),
+    );
+  const notFound = (): ConnectorCallTransportResult => {
+    console.error(`router: connector script '${target.script}' not found`);
+    return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+  };
+  // The one retry the vertical path takes, for the same reason: a script not found ran nothing. A framed
+  // call is not repeated here, because its streams are read once: the delivery it serves is.
   let response: Response;
   try {
     response = await call();
   } catch (e) {
     if (!isTransientDispatchFailure(e)) throw e;
+    if (framed) return notFound();
     try {
       response = await call();
     } catch (retryError) {
       if (!isTransientDispatchFailure(retryError)) throw retryError;
-      console.error(`router: connector script '${target.script}' not found on retry`);
-      return { status: 503, body: { error: `the connector script '${target.script}' did not answer: it is not deployed, or a deploy is still propagating. Nothing ran.` } };
+      return notFound();
     }
   }
   const answered: unknown = await response.json().catch(() => null);

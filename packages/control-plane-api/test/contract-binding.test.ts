@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { EmittedAppContracts, EmittedContractOffer } from '@substrat-run/contracts';
+import type { EmittedAppContracts, EmittedContractOffer, StoredAppContracts } from '@substrat-run/contracts';
 import {
   choiceHeld,
   contractBindingPlan,
@@ -83,7 +83,7 @@ describe('useMisfits — an offer against a use, member by member', () => {
 });
 
 describe('contractBindingPlan — what an install would bind, and what it would be refused for', () => {
-  const plan = (declared: EmittedAppContracts, installs: OfferingInstall[], builtForScope: string | null = null) =>
+  const plan = (declared: StoredAppContracts, installs: OfferingInstall[], builtForScope: string | null = null) =>
     contractBindingPlan(declared, installs, builtForScope);
 
   it('lists every offering install as a candidate, fitting or not, and refuses nothing when one fits', () => {
@@ -145,6 +145,31 @@ describe('contractBindingPlan — what an install would bind, and what it would 
 
   it("lets an app use a plugin's offer, as a host calls its plugin", () => {
     expect(plan({ uses: { [PERSON]: use({ id: 'string' }) } }, [board]).refusals).toEqual([]);
+  });
+
+  it('binds a use a dependency entry names to an install of that app alone, its pinned copy included (D-89 Q2)', () => {
+    const uses = { [LISTS]: use({ id: 'string' }) };
+    // Unnamed, two apps fit and the admin chooses; named, the other app's install is a candidate that does not fit.
+    expect(contractBindingTargets(plan({ uses }, [todoA, crm]))).toMatchObject({ refused: { code: 'choice_required' } });
+    const named = plan({ uses, usedWith: { [LISTS]: 'crm' } }, [todoA, crm]);
+    expect(named.uses[0]!.candidates).toEqual([
+      { scopeId: 's-crm', app: 'crm', plugin: false, misfits: [] },
+      { scopeId: 's-todo-a', app: 'todo', plugin: false, misfits: [{ path: 'dependencies', reason: `this app uses ${LISTS} with 'crm', and this install runs 'todo'` }] },
+    ]);
+    expect(contractBindingTargets(named)).toEqual({ bind: [{ app: 'crm', targetScopeId: 's-crm', contracts: [LISTS] }] });
+    expect(contractBindingTargets(named, { uses: { [LISTS]: 's-todo-a' } })).toMatchObject({ refused: { code: 'choice_invalid' } });
+    // Only the other app offers it: refused, as a use nothing fits is.
+    expect(plan({ uses, usedWith: { [LISTS]: 'crm' } }, [todoA]).refusals).toEqual([{ code: 'contract_not_offered', contract: LISTS }]);
+    // The tenant's own pinned copy of the named app is that app, as the push check reads it; another
+    // tenant's (a listed app may be registered so), or a copy whose tenant is unknown, is not.
+    const pinned = { ...install('s-pinned', 'acme/crm', crm.offers), tenantSlug: 'acme' };
+    const foreign = { ...install('s-foreign', 'other/crm', crm.offers), tenantSlug: 'acme' };
+    const unknown = install('s-unknown', 'acme/crm', crm.offers);
+    expect(plan({ uses, usedWith: { [LISTS]: 'crm' } }, [pinned, foreign, unknown]).uses[0]!.candidates.map((c) => [c.scopeId, c.misfits.length])).toEqual([
+      ['s-foreign', 1],
+      ['s-pinned', 0],
+      ['s-unknown', 1],
+    ]);
   });
 });
 
@@ -327,6 +352,8 @@ describe('hostUsesBoundBy — the optional uses a new install would be bound for
     ['leaves an app built for one scope (D-94)', notes, [], todo({ builtForScope: 's-elsewhere' }), []],
     ['binds no use to a child scope', install('s-notes', 'notes', notes.offers, false, true), [], todo(), []],
     ['never binds a plugin backwards', notes, [], todo({ declared: { plugin: true, uses: { [LISTS]: optional } } }), []],
+    ['leaves a use the host names under another app (D-89 Q2)', notes, [], todo({ declared: { uses: { [LISTS]: { ...optional, as: 'person', personalData: true } }, usedWith: { [LISTS]: 'crm' } } }), []],
+    ['binds a use the host names under this app beside another app that fits', notes, [crm], todo({ declared: { uses: { [LISTS]: { ...optional, as: 'person', personalData: true } }, usedWith: { [LISTS]: 'notes' } } }), bound],
   ])('%s', (_, offering, others, host, expected) => {
     expect(hostUsesBoundBy(offering, others, [host])).toEqual(expected);
   });

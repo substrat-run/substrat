@@ -1,5 +1,11 @@
 # create-substrat
 
+## 0.21.13
+
+### Patch Changes
+
+- a7c7fcf: The scaffold's `AGENTS.md` says that an app sends each model call's usage line to the platform in the same transaction as the answer, with an example.
+
 ## 0.21.12
 
 ### Patch Changes

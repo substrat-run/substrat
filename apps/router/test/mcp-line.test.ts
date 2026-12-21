@@ -112,7 +112,7 @@ beforeAll(async () => {
 });
 
 /** The router's v2 signer, which the line requires. */
-const V2 = { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: '', WIRE_SIGN_VERSION: '2' };
+const V2 = { WIRE_SIGN: 'on', WIRE_ROUTER_KEY: '' };
 
 /**
  * A directory over `ROUTES`, counting reads, and a namespace whose every deployment sits behind the
@@ -203,7 +203,6 @@ const forward = (resource: string, authorization: string, extra: Record<string, 
 describe('handleMcpLine (#3360)', () => {
   it.each([
     ['the line is not switched on', { MCP_LINE: undefined }],
-    ['the router does not sign version 2', { WIRE_SIGN_VERSION: undefined }],
     ['the router does not sign at all', { WIRE_SIGN: undefined }],
   ])('is closed when %s: nothing is resolved or dispatched', async (_why, over) => {
     const w = world();
@@ -229,7 +228,6 @@ describe('handleMcpLine (#3360)', () => {
     const out = w.sent[0]!;
     expect([...out.headers.keys()].filter((h) => h.startsWith('x-substrat-')).sort()).toEqual([WIRE_ENVELOPE_HEADER, WIRE_SIGNATURE_HEADER].sort());
     expect(decodeWireEnvelope(out.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
-      v: 2,
       iss: 'router',
       kind: 'route',
       aud: 'crm-01',
@@ -250,12 +248,12 @@ describe('handleMcpLine (#3360)', () => {
     expect(request.headers.get(MCP_LINE_RESOURCE_HEADER)).toBeNull();
   });
 
-  it('names the master app, its scope and the person on the delivery only behind its switch (K-66 amended, #4149)', async () => {
+  it('names the master app, its scope and the person on every delivery (K-66 amended, #4149)', async () => {
     const token = bearer({ aud: CRM });
-    // On: the envelope carries the caller lines, the target's entry verifies them against the
-    // amended row and records them on the request it hands the vertical.
+    // The envelope carries the caller lines, the target's entry verifies them against the amended row
+    // and records them on the request it hands the vertical.
     const on = world();
-    expect((await handleMcpLine({ ...on.env, MCP_LINE_CALLER: 'on' } as Env, caller(), forward(CRM, token))).status).toBe(200);
+    expect((await handleMcpLine(on.env, caller(), forward(CRM, token))).status).toBe(200);
     expect(on.lines[0]).toMatchObject({ outcome: 'signed-accepted', envelope: 2 });
     expect(decodeWireEnvelope(on.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({
       kind: 'route',
@@ -268,11 +266,6 @@ describe('handleMcpLine (#3360)', () => {
       callerScope: HUB_SCOPE,
       actor: await wirePersonActor(token.replace(/^Bearer /, '')),
     });
-    // Off (the default): a caller-free route, exactly as an older entry admits it.
-    const off = world();
-    expect((await handleMcpLine(off.env, caller(), forward(CRM, token))).status).toBe(200);
-    expect(decodeWireEnvelope(off.sent[0]!.headers.get(WIRE_ENVELOPE_HEADER) ?? '')?.claims).toMatchObject({ callerApp: null, actor: null });
-    expect(wireVerifiedCallerOf(off.handed[0]!.request)).toBeNull();
   });
 
   it('a delivery the router cannot sign is refused, never sent on the legacy credential', async () => {
