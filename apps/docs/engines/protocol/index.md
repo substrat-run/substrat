@@ -12,9 +12,9 @@ employee's **onboarding checklist**, all three shipping in the demo apps — and
 module never knows the app's vocabulary. (The HR app even signs onboarding as the
 *employee*, not a supervisor: same module, the app's grant decides who signs.)
 
-Both content kinds ship in [Meridian](/verticals/meridian#engines-composed): onboarding as a
-`checklist`, and the **anställningsavtal** as a `document` signed by an employer principal
-and a new hire who has no account yet. It is the worked example for everything below.
+Both content kinds have a typical use in an HR app: onboarding as a `checklist`, and an
+employment contract as a `document` signed by an employer principal and a new hire who has no
+account yet.
 
 ## At a glance
 

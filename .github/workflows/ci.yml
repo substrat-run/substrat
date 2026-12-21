@@ -105,7 +105,7 @@ jobs:
           corner() {
             if [ "$changed" = '*' ] || grep -qE "$2" <<< "$changed"; then echo "$1=true"; else echo "$1=false"; fi | tee -a "$GITHUB_OUTPUT"
           }
-          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/(auth-server|meridian)/region\.ts$|tools/vitest/|package\.json$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
+          corner celld '^(apps/router/|packages/(adapter-cloudflare|contract-tests|contracts|kernel)/|demos/auth-server/region\.ts$|tools/vitest/|package\.json$|pnpm-(lock|workspace)\.yaml$|\.github/workflows/ci\.yml$)'
           corner mtls_wasm '^(apps/social-relay/mtls-wasm/|apps/social-relay/src/mtls-wasm/|tools/mtls-wasm-emit\.mjs$)'
           corner woocommerce_live '^(connectors/woocommerce/|packages/contracts/src/commerce-source\.ts$)'
           corner plugin_hooks '^(plugin/|\.github/workflows/ci\.yml$)'
@@ -194,7 +194,7 @@ jobs:
       - run: pnpm test:worker-node-imports
       - run: pnpm lint:worker-node-imports
       - run: pnpm lint:worker-entry-exports
-      # The module scope of the dashboard, the control plane, the router and meridian, held to a heap
+      # The module scope of the dashboard, the control plane and the router, held to a heap
       # budget (tools/worker-startup.mjs). Cloudflare refuses a Worker whose startup takes too much CPU
       # (validation 10021) and nothing else runs a bundle that way, so a refused upload was the first
       # thing to say one had grown over. Its own step: it runs wrangler in each worker's directory and
@@ -209,7 +209,7 @@ jobs:
         run: |
           node tools/ci-parallel.mjs <<'GATES'
           # The judge that skips a deploy workflow's preview when a PR changes nothing the vertical
-          # uploads (meridian-deploy.yml, substrat-deploy.yml). After the build, because one test holds
+          # uploads (start-deploy.yml, substrat-deploy.yml). After the build, because one test holds
           # its closure rule to the CLI's own built `collectSourceSnapshot` on both verticals.
           pnpm test:preview-scope
           # The deploy workflows' wait for the builder a release ships (#3503): what each answer means.
@@ -325,7 +325,7 @@ jobs:
           # cron iterates only its own module-less host's schedules, so a CP-less vertical
           # has to bring its own timer. This loads the SAME module registrations
           # lint:permissions does — a text rule cannot see a composed engine's schedules
-          # (meridian's only schedule is engine-absence's, never named in meridian's own
+          # (an engine's schedule is declared on its manifest, never in the vertical's own
           # source) — and refuses a worker entry with no sweeper wired. Needs the build
           # above, same reason lint:permissions does.
           pnpm test:schedule-sweeper
@@ -867,8 +867,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # The CLI and what it imports, plus what its suites read off disk: the kernel and
-      # adapter-sqlite the push links into a fixture vertical, and the engines the two
-      # demos' permission entries import (tools/ci-scope.mjs READS has the same edges).
+      # adapter-sqlite the push links into a fixture vertical, and what the two demos'
+      # permission entries import (tools/ci-scope.mjs READS has the same edges).
       - env:
           TURBO_TOKEN: ${{ github.event_name == 'pull_request' && secrets.TURBO_READ_TOKEN || (github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '') }}
           TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY }}
@@ -877,7 +877,7 @@ jobs:
           --filter "@substrat-run/cli..."
           --filter "@substrat-run/kernel..."
           --filter "@substrat-run/adapter-sqlite..."
-          --filter "@substrat-run/demo-meridian^..."
+          --filter "@substrat-run/demo-tock^..."
           --filter "@substrat-run/demo-ticket0..."
       - name: test
         env:
