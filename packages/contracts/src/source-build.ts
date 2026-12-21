@@ -115,6 +115,15 @@ export const repositoryAssociation = z.object({
 export type RepositoryAssociation = z.infer<typeof repositoryAssociation>;
 
 /**
+ * An association as it is asked for. Without `replaces`, a project that exists is kept as it is.
+ * `replaces` is the team owner's explicit answer to that (D-66, #2953): the id of the hosted project
+ * they were shown, which then builds from the named repository instead. It says nothing about a
+ * project that already builds from a GitHub repository, which stays refused.
+ */
+export const repositoryAssociationRequest = repositoryAssociation.extend({ replaces: z.string().min(1).max(100).optional() }).strict();
+export type RepositoryAssociationRequest = z.infer<typeof repositoryAssociationRequest>;
+
+/**
  * Which repository a vertical's project builds from. `none`: the vertical has no project yet, and a
  * submitted source's first build would create a hosted one. `github`: the team's own repository.
  * `artifacts`: a hosted repository, which a connected GitHub repository does not replace.
@@ -128,11 +137,12 @@ export type ProjectRepositoryStatus = z.infer<typeof projectRepositoryStatus>;
 
 /**
  * What an association did. `created`: the vertical had no project, and now has a `github` one.
- * `unchanged`: its project already builds from that repository, branch and directory. `refused`:
- * its project builds from another repository, which is kept as it is; `reason` names it.
+ * `unchanged`: its project already builds from that repository, branch and directory. `repointed`:
+ * its hosted project builds from that repository from now on, which only a request naming the project
+ * (`replaces`) does. `refused`: its project is kept as it is; `reason` says why.
  */
 export const repositoryAssociationResult = z.object({
-  outcome: z.enum(['created', 'unchanged', 'refused']),
+  outcome: z.enum(['created', 'unchanged', 'repointed', 'refused']),
   status: projectRepositoryStatus,
   reason: z.string().optional(),
 });
@@ -365,6 +375,56 @@ export const sourceBuildRecord = z.object({
 export type SourceBuildRecord = z.infer<typeof sourceBuildRecord>;
 
 /**
+ * One build as its own team reads it (D-66, #2957): what a check run's link opens. It is the record
+ * without what is the platform's: what stopped an `interrupted` build is said by the outcome alone,
+ * and a step that keeps no output shows how long it took and not its commands, since those are the
+ * platform's own work on the repository. `detail` and a command's `output` carry what the team's
+ * code printed, so a reader who may not see that is given neither.
+ */
+export const teamBuild = z.object({
+  buildId: z.string().min(1),
+  slug: z.string().nullable(),
+  outcome: z.enum(['building', 'built', 'failed', 'interrupted']),
+  startedAt: z.string().nullable(),
+  steps: z.array(z.object({
+    step: z.string(),
+    startedAt: z.string(),
+    ms: z.number(),
+    failed: z.boolean(),
+    commands: z.array(z.object({ command: z.string(), exitCode: z.number(), ms: z.number(), output: z.string().nullable() })),
+  })),
+  /** Why a failed build failed, as the push that asked for it was told. */
+  detail: z.string().nullable(),
+  /** The version the build was published as, once it was. */
+  version: z.object({ id: z.string(), admitted: z.boolean() }).nullable(),
+});
+export type TeamBuild = z.infer<typeof teamBuild>;
+
+/** A build's record as its team reads it. */
+export function teamBuildOf(record: SourceBuildRecord): TeamBuild {
+  return {
+    buildId: record.buildId,
+    slug: record.slug,
+    outcome: record.outcome,
+    startedAt: record.steps[0]?.startedAt ?? null,
+    steps: record.steps.map(({ step, startedAt, commands }) => ({
+      step,
+      startedAt,
+      ms: commands.reduce((ms, c) => ms + c.ms, 0),
+      failed: commands.some((c) => c.exitCode !== 0),
+      commands: commands.flatMap(({ command, exitCode, ms, output }) => (output === undefined ? [] : [{ command, exitCode, ms, output }])),
+    })),
+    detail: record.outcome === 'failed' ? record.detail ?? null : null,
+    version: record.published ? { id: record.published.versionId, admitted: record.published.admission === 'admitted' } : null,
+  };
+}
+
+/** The dashboard path a build's page is at: what a check run links to, and the dashboard's router reads back. */
+export const BUILD_PAGE = 'build';
+export const buildPagePath = (tenantId: string, buildId: string): string =>
+  `/${BUILD_PAGE}?${new URLSearchParams({ team: tenantId, id: buildId }).toString()}`;
+
+/**
  * The packages a hosted build runs with (#3503). A source build runs the CLI and contracts the
  * builder was deployed with, never the ones in the commit it builds, so what the build decides —
  * the compatibility date, the platform entry, the push gates — is theirs. A deploy that must be
@@ -477,7 +537,7 @@ export interface SourceBuildService {
    * association, the `github` project created for it when there was none. An existing project is
    * never re-pointed. Optional: a control plane given a service without it answers 501.
    */
-  repository?(tenantId: string, slug: string, association?: RepositoryAssociation): Promise<RepositoryAssociationResult>;
+  repository?(tenantId: string, slug: string, association?: RepositoryAssociationRequest): Promise<RepositoryAssociationResult>;
   /**
    * The studio workspace kept for one scope (D-94), which is deleted when the scope is reaped. Both
    * refuse while a turn or a build runs in it, for the caller to repeat, and a workspace that holds

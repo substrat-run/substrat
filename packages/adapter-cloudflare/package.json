@@ -32,6 +32,10 @@
     "./routes-facet": {
       "types": "./dist/routes-live.d.ts",
       "default": "./dist/routes-live.js"
+    },
+    "./egress-gate": {
+      "types": "./dist/egress-gate.d.ts",
+      "default": "./dist/egress-gate.js"
     }
   },
   "files": [

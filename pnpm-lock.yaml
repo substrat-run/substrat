@@ -697,6 +697,9 @@ importers:
 
   apps/vertical-egress:
     dependencies:
+      '@substrat-run/adapter-cloudflare':
+        specifier: workspace:^
+        version: link:../../packages/adapter-cloudflare
       '@substrat-run/contracts':
         specifier: workspace:^
         version: link:../../packages/contracts
