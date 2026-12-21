@@ -504,7 +504,7 @@ import {
   listScopeStorageAttemptRows,
   listScopeStorageRows,
   listScopeStoreStorageRows,
-  pruneScopeStorageRows,
+  pruneDirectoryScopeStorageRows,
   recordScopeStorageRows,
   readBoundedTenantStorageGauge,
   type ScopeStorageFilter,
@@ -17759,7 +17759,8 @@ export class SqliteScopeHost implements ScopeHost {
         this.recordAccess(actor, 'listScopeStorageAttempts', { tenantId: null }, null, rows.length);
         return rows;
       },
-      pruneScopeStorage: async (_actor, limit: number) => pruneScopeStorageRows(redactionSqlOf(this.directory), Date.now(), limit),
+      pruneScopeStorage: async (_actor, limit: number) =>
+        this.directory.transaction(() => pruneDirectoryScopeStorageRows(redactionSqlOf(this.directory), Date.now(), limit))(),
       recordRequestDay: async (_actor, input: RequestDayReadInput) => ({
         recorded: this.directory.transaction(() => recordRequestDayRows(redactionSqlOf(this.directory), input))(),
       }),
