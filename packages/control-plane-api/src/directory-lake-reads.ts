@@ -267,7 +267,7 @@ function latestVersions(answered: readonly Record<string, unknown>[], limit: num
 export const CONNECTIONS_LAKE_DATASET = 'connections';
 
 /**
- * One page of every tenant's connection rows as SQL. Unlike `compileDirectoryLakeQuery` it names no
+ * One page of every tenant's connections as SQL, the latest version of each. Unlike `compileDirectoryLakeQuery` it names no
  * tenant: the fleet's list is the one read that spans them, so it is compiled for this data set only.
  * Every value is a literal from the lake's alphabet, and the data set is the first conjunct.
  */
@@ -275,7 +275,11 @@ export function compileFleetConnectionsLakeQuery(filter: { cursor?: string; limi
   if (!Number.isInteger(filter.limit) || filter.limit < 1) throw new Error('directory lake: limit must be a positive integer');
   const where = [`dataset = ${literal(CONNECTIONS_LAKE_DATASET)}`];
   if (filter.cursor !== undefined) where.push(`row_key > ${literal(filter.cursor)}`);
-  return `SELECT ${COLUMNS.join(', ')} FROM ${DIRECTORY_LAKE_TABLE} WHERE ${where.join(' AND ')} ORDER BY row_key ASC LIMIT ${filter.limit * 2 + 1}`;
+  // Only each connection's latest version is answered: a busy one sends a version every interval, so a
+  // walk over versions would grow with time rather than with connections. The engine ranks them.
+  const latest = `SELECT ${COLUMNS.join(', ')}, ROW_NUMBER() OVER (PARTITION BY row_key ORDER BY captured_at DESC, seq DESC) AS version_rank ` +
+    `FROM ${DIRECTORY_LAKE_TABLE} WHERE ${where.join(' AND ')}`;
+  return `SELECT ${COLUMNS.join(', ')} FROM (${latest}) AS latest WHERE version_rank = 1 ORDER BY row_key ASC LIMIT ${filter.limit * 2 + 1}`;
 }
 
 /** A connection as the lake holds it: the columns its tenant object sends, no more. */
@@ -337,7 +341,12 @@ export async function readFleetConnectionsLake(
       const row = connectionLakeRow.parse(r.row);
       if (row.revoked_at === null) connections.push(row);
     }
-    if (!more || records.length === 0) return { connections, asOf: newest < 0 ? null : new Date(newest).toISOString() };
+    // A full answer of one key's versions alone leaves nothing usable: the walk cannot pass that key, so it
+    // is refused (the route then reads the copy) rather than ended there with the rest of the fleet missing.
+    if (more && records.length === 0) {
+      throw new Error(`directory lake: connection ${String(answered[0]?.['row_key'])} has more versions than one step reads (${scan.page * 2 + 1}); the read is refused rather than cut`);
+    }
+    if (!more) return { connections, asOf: newest < 0 ? null : new Date(newest).toISOString() };
     cursor = records[records.length - 1]!.rowKey;
   }
   throw new Error(`directory lake: the fleet's connections run past ${scan.pages * scan.page} keys; the read is refused rather than cut`);

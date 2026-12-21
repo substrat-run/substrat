@@ -109,6 +109,18 @@ describe('the fleet’s connections from the lake (K-68 3f, B3)', () => {
     const other = lakeOf([], [conn(C[0], NEW, {}, '01JTENANT00000000000000002')]);
     await expect(readFleetConnectionsLake(other.engine)).rejects.toThrow(/outside connection/);
   });
+
+  it('asks for each connection’s latest version only, so a busy connection’s many versions neither cut the walk nor lengthen it', async () => {
+    // A busy connection sends a version each interval: far more than twice the page.
+    const many = Array.from({ length: 9 }, (_, i) => conn(C[1], `2026-11-1${i}T00:00:00.000Z`, { status: i === 8 ? 'expired' : 'active' }));
+    const lake = lakeOf([], [conn(C[0], NEW), ...many, conn(C[2], NEW)]);
+    const read = await readFleetConnectionsLake(lake.engine, { page: 1, pages: 3 });
+    expect(read.connections.map((c) => [c.id, c.status])).toEqual([[C[0], 'active'], [C[1], 'expired'], [C[2], 'active']]);
+    expect(lake.queries).toHaveLength(3);
+    // An engine that answered every version anyway: a step holding one key alone is refused, not taken as the end.
+    const versions = { query: async () => many.slice(0, 3) };
+    await expect(readFleetConnectionsLake(versions, { page: 1, pages: 3 })).rejects.toThrow(new RegExp(`connection ${C[1]} has more versions`));
+  });
 });
 
 describe('admin log history across the window (K-70)', () => {
