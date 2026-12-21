@@ -395,6 +395,8 @@ export const ACCESS_LOG_LAKE_KEEP: { readonly [M in AccessLogMethod]: LakeKeep }
   listWireAuth: FILTER,
   liveStoreDriverApproval: FILTER,
   // D-83 (#3530): its params are the app and the declared keys opened; the lake keeps the method, actor and count alone.
+  // K-70: counts only (owners, rows opened); the lake keeps the receipt's method, actor and count.
+  openAdminArchive: FILTER,
   openEnvironmentSecrets: FILTER,
   openSubjectPayloads: FILTER,
   operationSeries: FILTER,

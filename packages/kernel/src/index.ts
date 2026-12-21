@@ -2125,6 +2125,8 @@ export {
   type DirectoryLakeBackfillPage,
   type DirectoryLakeBackfillReadOptions,
   type DirectoryLakeCensusPage,
+  type DirectoryLakeCensusReadOptions,
+  type DirectoryLakeCensusRow,
   type DirectoryLakeCaptureOptions,
   type DirectoryLakeCaptureResult,
   type DirectoryLakeCaptureState,
@@ -2146,8 +2148,13 @@ export {
   adminArchiveOwnerOf,
   isAdminArchiveOwner,
   sealAdminArchive,
+  verifyAdminArchive,
+  type AdminArchiveCandidate,
   type AdminArchiveKeyRecords,
+  type AdminArchiveOpenItem,
   type AdminArchiveSealItem,
+  type AdminArchiveUnverified,
+  type AdminArchiveVerification,
   type DirectoryLakeArchiveCell,
 } from './directory-lake-archive.js';
 // K-68: the staff team list, read from the registry (owner decision 2026-12-10).

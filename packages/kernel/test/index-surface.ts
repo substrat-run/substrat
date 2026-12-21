@@ -1759,6 +1759,8 @@ export const INDEX_VALUE_EXPORTS = [
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',
+  // K-70: an admin row's sealed archive opened and compared before the prune takes it.
+  'verifyAdminArchive',
   'versionMigrationsExtractedOf',
   'versionMigrationsOf',
   // #3374 decision (c): a version's retirement date, judged once for both adapters.

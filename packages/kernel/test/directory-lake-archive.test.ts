@@ -11,6 +11,7 @@ import {
   directoryLakePruneVerdict,
   pruneDirectoryLakeWindow,
   readDirectoryLakeBackfill,
+  readDirectoryLakeCensus,
   readDirectoryOutbox,
   setDirectoryLakeCapture,
   sweepDirectoryLake,
@@ -55,8 +56,14 @@ function directory() {
     ackDirectoryOutbox: async (_a, upTo, _ref, keep) => ackDirectoryOutbox(sql, upTo, keep),
     sealAdminArchive: async (_a, items) => keys().sealMany(items.map((i) => ({ subjectId: i.owner, plaintext: i.plaintext }))),
     shredAdminArchive: async (_a, owner) => adminArchiveKeyRecords(sql).tombstone(owner, NOW),
-    pruneDirectoryLakeWindow: async (_a, ds, before, limit) => pruneDirectoryLakeWindow(sql, ds, before, limit),
+    pruneDirectoryLakeWindow: async (_a, ds, before, limit, options) => pruneDirectoryLakeWindow(sql, ds, before, limit, options),
+    directoryLakeCensus: async (_a, ds, before, after, limit, options) => readDirectoryLakeCensus(sql, ds, before, after, limit, options),
+    openAdminArchive: async (_a, items) =>
+      keys().openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } }))),
   } as Partial<HostAdmin> as HostAdmin;
+  /** What the sink shipped, as the lake holds it: every version of each key's `row`. */
+  const lake = new Map<string, string[]>();
+  const lookup = async (keys: readonly string[]) => new Map(keys.filter((k) => lake.has(k)).map((k) => [k, lake.get(k)!]));
   /** Open a shipped row's sealed whole copy with the directory's key, or null where none opens it. */
   const open = async (row: DirectoryLakeRow): Promise<string | null> => {
     const cell = JSON.parse(row.row)._archive as DirectoryLakeArchiveCell;
@@ -64,13 +71,18 @@ function directory() {
     const [plain] = await keys().openMany([{ subjectId: cell.owner, sealed: { keyId: cell.keyId, ciphertext: cell.ciphertext } }]);
     return plain ?? null;
   };
-  return { sql, link, admin, open };
+  return { sql, link, admin, open, lake, lookup };
 }
 
 async function pass(d: ReturnType<typeof directory>, archiveAdminLog = true) {
   const shipped: DirectoryLakeRow[] = [];
   const out = report();
-  await sweepDirectoryLake(d.admin, actor, { sink: { ship: async (rows) => (shipped.push(...rows), { ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog }, out);
+  const ship = async (rows: DirectoryLakeRow[]) => {
+    shipped.push(...rows);
+    for (const r of rows) d.lake.set(r.rowKey, [...(d.lake.get(r.rowKey) ?? []), r.row]);
+    return { ref: 'r' };
+  };
+  await sweepDirectoryLake(d.admin, actor, { sink: { ship }, capture: ['admin_log'], archiveAdminLog }, out);
   return { shipped, out };
 }
 
@@ -191,26 +203,60 @@ describe('the admin log\'s whole archive in the lake (K-70)', () => {
     expect(() => advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 4, done: true, archive: fresh.archive! }, CUT)).toThrow(/archive is off/);
   });
 
-  it('prunes the admin log only to its own window, never the default, and only once its archive is whole', async () => {
+  it('prunes the admin log only to its own window, only once its archive is whole, and only rows proven in the lake', async () => {
     const d = directory();
+    await pass(d);
     d.link('A1', 'T1');
     await pass(d);
-    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 1, done: true }, NOW);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 0, done: true }, NOW);
     const nowMs = Date.parse(NOW) + 50 * 86_400_000;
-    const prune = async (windows?: { admin_log: number }) => {
+    const prune = async (windows?: { admin_log: number }, lake = true) => {
       const out = report();
       await sweepDirectoryLake(d.admin, actor, {
         sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'], nowMs,
-        ...(windows ? { windows } : {}),
+        ...(windows ? { windows } : {}), ...(lake ? { adminArchiveLake: d.lookup } : {}),
       }, out);
       return out.pruned;
     };
     // 50 days on, the default window would take A1; the admin log has none until one is chosen.
     expect(await prune()).toEqual({ admin_log: 'no-window' });
     expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 'not-archived' });
-    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 1, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 0, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
     expect(await prune({ admin_log: 60 })).toEqual({ admin_log: 0 });
+    // With nothing to read the lake through, nothing is verified, so nothing goes.
+    expect(await prune({ admin_log: 40 }, false)).toEqual({ admin_log: 'not-verified' });
+    expect(pruneDirectoryLakeWindow(d.sql, 'admin_log', new Date(nowMs).toISOString(), 10)).toEqual({ pruned: 0, refused: 'not-verified' });
     expect(await prune({ admin_log: 40 })).toEqual({ admin_log: 1 });
     expect(d.sql(`SELECT id FROM _substrat_admin_log`, [])).toEqual([]);
+  });
+
+  it('keeps every admin row whose sealed copy the lake lacks, cannot open or does not match, and prunes the rest', async () => {
+    const d = directory();
+    await pass(d);
+    for (const [id, tenant] of [['B1', 'T1'], ['B2', 'T1'], ['B3', 'T1'], ['B4', 'T2'], ['B5', 'T1']] as const) d.link(id, tenant);
+    await pass(d);
+    advanceDirectoryLakeBackfill(d.sql, 'admin_log', { after: 0, next: 5, done: true }, NOW);
+    advanceDirectoryLakeArchiveBackfill(d.sql, { after: 0, next: 0, done: true, archive: readDirectoryLakeBackfill(d.sql, 'admin_log', 0, 10, { archive: true }).archive! }, NOW);
+    const cellOf = (key: string) => JSON.parse(d.lake.get(key)![0]!)._archive;
+    // B1: the lake committed its projection and not its sealed version.
+    d.lake.set('B1', d.lake.get('B1')!.map((t) => { const r = JSON.parse(t); delete r._archive; return JSON.stringify(r); }));
+    // B2: no version at all.
+    d.lake.delete('B2');
+    // B3: a sealed cell that opens, but to another row (B5's, under the same owner).
+    d.lake.set('B3', [JSON.stringify({ ...JSON.parse(d.lake.get('B3')![0]!), _archive: cellOf('B5') })]);
+    // B4: its owner's key is shredded since it shipped.
+    await d.admin.shredAdminArchive!(actor, 'tenant:T2');
+
+    const out = report();
+    await sweepDirectoryLake(d.admin, actor, {
+      sink: { ship: async () => ({ ref: 'r' }) }, capture: ['admin_log'], archiveAdminLog: true, prune: ['admin_log'],
+      nowMs: Date.parse(NOW) + 50 * 86_400_000, windows: { admin_log: 40 }, adminArchiveLake: d.lookup,
+    }, out);
+
+    expect(out.pruned).toEqual({ admin_log: 1 });
+    expect(out.archiveVerify).toEqual({ verified: 1, unverified: { 'no-archive': 1, missing: 1, differs: 1, unopenable: 1 } });
+    expect(d.sql(`SELECT id FROM _substrat_admin_log ORDER BY id`, [])).toEqual([{ id: 'B1' }, { id: 'B2' }, { id: 'B3' }, { id: 'B4' }]);
+    // A rowid named as verified that is not older than the cut is kept all the same.
+    expect(pruneDirectoryLakeWindow(d.sql, 'admin_log', '2026-01-01T00:00:00.000Z', 10, { verified: [1, 2, 3, 4] })).toEqual({ pruned: 0, refused: null });
   });
 });

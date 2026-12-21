@@ -769,7 +769,8 @@ export function prunableDirectoryDatasets(
  * The admin log's window, as the environment spells it (`DIRECTORY_LAKE_ADMIN_WINDOW_DAYS`): unset,
  * empty or `off` is no window, so nothing of the admin log is pruned. Otherwise a whole number of days,
  * at least the window every other data set keeps (`DIRECTORY_LAKE_WINDOW_DAYS`) and at most ten years.
- * The owner chose 35 days (2026-12-17, K-70); anything else is refused, so a typo cannot read as a window.
+ * The owner chose 13 months (2026-12-21, K-70), set as 397 days, the longest 13 calendar months can be;
+ * anything outside the bounds is refused, so a typo cannot read as a window.
  */
 export function parseDirectoryLakeAdminWindow(value: string | undefined): number | null {
   const v = (value ?? '').trim();
