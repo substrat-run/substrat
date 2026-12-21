@@ -187,6 +187,14 @@ describe('/meters/platform-costs (#3316)', () => {
     // The catalog's count, Cloudflare's beside it, and the day's fee on what is over the plan.
     expect(body.scripts).toEqual({ included: 1_000, days: [{ day: READ, catalog: 1_002, cloudflare: 1_010, feeUsd: wfpScriptFeeOf(1_002, READ) }] });
     expect(body.totals.priceUsd).toBe('10');
+    // The chart's cuts by dimension and by app each add up to the day's cost and price (attributed + residual); only billed lines carry a price.
+    const [day] = body.series.days;
+    const total = (rows: { costUsd: string; priceUsd: string }[], k: 'costUsd' | 'priceUsd') => rows.reduce((n, r) => n + Number(r[k]), 0);
+    for (const rows of [day.byDimension, day.byVertical]) {
+      expect(total(rows, 'costUsd')).toBeCloseTo(11.02, 6);
+      expect(total(rows, 'priceUsd')).toBeCloseTo(10, 6);
+    }
+    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_script_days', tenantId: null, costUsd: expect.any(String) }]);
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
   });

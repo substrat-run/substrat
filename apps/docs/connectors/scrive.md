@@ -162,7 +162,7 @@ idempotent across polls. `sweepScriveReconciliations` is the poll driver over it
 the dispatch ledger (`listConnectorState`) and reconciles every outstanding instance.
 
 The **timer** that calls the sweep now exists for both runtimes: `startPlatformSweeper` (node, a
-self-rescheduling interval — live in the Meridian demo server) and `definePlatformSweeperDO`
+self-rescheduling interval) and `definePlatformSweeperDO`
 (`@substrat-run/adapter-cloudflare`, a self-re-arming Durable Object alarm — chosen over a cron
 because an app pushed into a Workers-for-Platforms dispatch namespace gets no `triggers.crons`).
 Both drive the same `runPlatformSweep` (the kernel's
@@ -188,7 +188,7 @@ Most of the gaps found by building it have since closed. What is done, and what 
    sends an attestation sheet rather than the avtal, and why the real contract's rendering waits on
    the app plus a store.
 5. ~~**Nothing schedules the poll.**~~ **Done — both triggers ship.** `startPlatformSweeper`
-   drives the sweep on node (wired in the Meridian demo server), and `definePlatformSweeperDO`
+   drives the sweep on node, and `definePlatformSweeperDO`
    (`@substrat-run/adapter-cloudflare`) drives it on Workers: a singleton Durable Object whose
    alarm runs one `runPlatformSweep` pass and re-arms only after the pass settles — non-overlap
    by construction, and it works inside a Workers-for-Platforms dispatch namespace, where crons

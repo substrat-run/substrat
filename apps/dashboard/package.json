@@ -1,6 +1,6 @@
 {
   "name": "@substrat-run/dashboard",
-  "version": "0.57.0",
+  "version": "0.57.1",
   "private": true,
   "substrat": {
     "permissions": "src/provision.ts",
@@ -104,7 +104,6 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@substrat-run/adapter-sqlite": "workspace:^",
-    "@substrat-run/demo-meridian": "workspace:^",
     "@substrat-run/engine-absence": "workspace:^",
     "@types/node": "catalog:",
     "esbuild": "^0.28.2",

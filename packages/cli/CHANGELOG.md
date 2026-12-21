@@ -1,5 +1,16 @@
 # @substrat-run/cli
 
+## 0.100.1
+
+### Patch Changes
+
+- 21cfaf3: The Meridian demo vertical is removed. `substrat push`'s `runtimeNeeds` hint now names ticket0's
+  generated entry as the reference, and the docs no longer describe Meridian as a demo.
+- Updated dependencies [4e16fa6]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+
 ## 0.100.0
 
 ### Minor Changes

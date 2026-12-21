@@ -5574,11 +5574,9 @@ export class ControlPlaneDO extends DurableObject {
       for (let i = 0; i < apps.length; i += FLEET_SCOPES_FANOUT) {
         reads.push(...(await Promise.all(apps.slice(i, i + FLEET_SCOPES_FANOUT).map(async (vertical) => {
           const index = appInstallIndexStub(ns, vertical);
-          const [rows, status] = await Promise.all([
-            index.listScopes({ vertical, ...(filter.status ? { status: filter.status } : {}), ...page }) as Promise<ScopeRow[]>,
-            index.status(),
-          ]);
-          return { rows, oldestAsOf: status.oldestAsOf };
+          // One read: two calls could let a projection land between the rows and the time that dates them.
+          const { rows, status } = await index.listScopesWithStatus({ vertical, ...(filter.status ? { status: filter.status } : {}), ...page });
+          return { rows: rows as ScopeRow[], oldestAsOf: status.oldestAsOf };
         }))));
       }
       const merged = reads.flatMap((r) => r.rows).sort((a, b) => (a.scope_id < b.scope_id ? -1 : a.scope_id > b.scope_id ? 1 : 0) * (desc ? -1 : 1));

@@ -14,6 +14,7 @@ import { tenantTone } from '../lib/fleet';
 import type { Api } from '../lib/api';
 import { EXCLUSION_LABEL, gaugeView } from '../lib/storage';
 import { CostAnomalies } from './CostAnomalies';
+import { CostChart } from './CostChart';
 import { PlatformCosts } from './PlatformCosts';
 
 /**
@@ -268,6 +269,9 @@ export function Meters({ api, tenants, onOpenTenant, onToast }: MetersProps) {
           meta={storage.detail}
         />
       </div>
+
+      {/* #3316 — cost and billing per day, above the tables that hold the same figures. */}
+      <CostChart api={api} tenants={tenants} onOpenTenant={onOpenTenant} />
 
       {/* Meter 2 — entitlement flags ARE the SKUs (master-plan §9). */}
       <Card

@@ -245,6 +245,11 @@ export class AppInstallIndexDO extends DurableObject {
   status(): InstallIndexStatus {
     return installIndexStatusIn(this.sql);
   }
+
+  /** A page of scopes and the index's status from one synchronous read, so the status dates exactly those rows. */
+  listScopesWithStatus(filter: ScopeListFilter): { rows: ScopeRow[]; status: InstallIndexStatus } {
+    return { rows: listScopesIn(this.sql, filter), status: installIndexStatusIn(this.sql) };
+  }
 }
 
 /** The scope types held: the one statement the directory and the index both run. */

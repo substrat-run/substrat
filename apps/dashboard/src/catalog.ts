@@ -73,8 +73,8 @@ export const CATALOG: Record<string, CatalogEntry> = {
   // persist for their remaining (archived) scopes but are `installsBlocked`. Their modules
   // are no longer bundled here (#978): an app scope runs on its own vertical deployment, so
   // serving an existing scope never needed this worker to carry the code in the first place.
-  // Callout is retired the same way: the demo is gone from the repo, and its builtin row
-  // stays for any remaining scope but reads as `installsBlocked` and unlisted (`catalogRows`).
+  // Callout and Meridian are also gone from the repo: each builtin row stays for any
+  // remaining scope but reads as `installsBlocked` and unlisted (`catalogRows`).
 };
 
 /**

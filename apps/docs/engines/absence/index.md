@@ -69,11 +69,11 @@ calendar is the app's last mile.
 
 ## Where it came from
 
-The ledger shape was written **app-first** inside the Meridian HR demo, to that
+The ledger shape was written **app-first** inside an HR demo app (since removed), to that
 spec's own extraction plan: freeze the invariants as plain module code, and extract the
 module only when a *second consumer with a different shape* arrives. It did — field-crew
 resource planning, where the subject is a plannable `resource` rather than an employee —
-and the extraction moved the invariants here while Meridian kept its vocabulary and
+and the extraction moved the invariants here while the HR app kept its vocabulary and
 screens. The subject-opacity line above is what made that composition possible, and it is
 load-bearing: it is why the same module serves an HR product and a route planner without
 either forking it.
