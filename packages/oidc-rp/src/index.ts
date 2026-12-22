@@ -614,25 +614,59 @@ export async function verifySession(
  *
  * `sid` is present only on a session minted with one (`completeLogin`'s `keepRefreshToken`);
  * every other session, each one minted before it existed included, reads exactly as before.
- * `issuerSid` is the issuer's session it was signed in from, absent when the issuer names none and
+ * `issuedAt` is when it was minted. `issuerSid` is the issuer's session it was signed in from, absent when the issuer names none and
  * on a session minted before it was carried; such a session is as valid as any other.
  */
 export async function verifySessionEnvelope(
   env: OidcEnv,
   token: string | undefined,
-): Promise<{ user: SessionUser; expiresAt: string; sid?: string; issuerSid?: string } | null> {
+): Promise<{ user: SessionUser; expiresAt: string; issuedAt: string; sid?: string; issuerSid?: string } | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, signingKey(env));
     if (!payload.sub || typeof payload.exp !== 'number') return null;
     const sid = nonEmptyString(payload['sid']);
-    const issuerSid = nonEmptyString(payload['isid']);
+    const { issuedAt, issuerSid } = sessionRefOf(payload);
     return {
       user: userFromClaims(payload),
       expiresAt: new Date(payload.exp * 1000).toISOString(),
+      issuedAt,
       ...(sid ? { sid } : {}),
       ...(issuerSid ? { issuerSid } : {}),
     };
+  } catch {
+    return null;
+  }
+}
+
+/** What a logout is matched against: whose session it is, from when, and which one at the issuer. */
+export interface SessionRef {
+  sub: string;
+  /** When the session was minted, as ISO 8601, to the second. */
+  issuedAt: string;
+  issuerSid?: string;
+}
+
+function sessionRefOf(payload: { sub?: unknown; iat?: unknown } & Record<string, unknown>): SessionRef {
+  const issuerSid = nonEmptyString(payload['isid']);
+  return {
+    sub: String(payload.sub),
+    // Every session is minted with an `iat`; one without is taken as older than any logout.
+    issuedAt: new Date((typeof payload.iat === 'number' ? payload.iat : 0) * 1000).toISOString(),
+    ...(issuerSid ? { issuerSid } : {}),
+  };
+}
+
+/**
+ * The `SessionRef` a session cookie CLAIMS, read without verifying it: anyone can write one. For
+ * asking a store about a session in the same call that fetches the key to verify it with. Use the
+ * answer only for a cookie `verifySessionEnvelope` then accepts, and never as who somebody is.
+ */
+export function peekSessionRef(token: string | undefined): SessionRef | null {
+  if (!token) return null;
+  try {
+    const payload = decodeJwt(token);
+    return nonEmptyString(payload.sub) ? sessionRefOf(payload) : null;
   } catch {
     return null;
   }

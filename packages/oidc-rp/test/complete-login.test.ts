@@ -7,6 +7,7 @@ import {
   mintSession,
   verifySession,
   verifySessionEnvelope,
+  peekSessionRef,
   USERINFO_TIMEOUT_MS,
   type OidcEnv,
 } from '../src/index.js';
@@ -401,6 +402,7 @@ describe('offline access', () => {
     expect(await verifySessionEnvelope(env, result.session)).toEqual({
       user: { id: 'u-1', email: 'a@example.test', name: 'A', emailVerified: undefined },
       expiresAt: expect.any(String),
+      issuedAt: expect.any(String),
     });
   });
 });
@@ -438,5 +440,18 @@ describe('the issuer session a sign-in came from', () => {
       .sign(new TextEncoder().encode(env.SESSION_SECRET));
     expect((await verifySession(env, old))?.id).toBe('u-1');
     expect(await verifySessionEnvelope(env, old)).not.toHaveProperty('issuerSid');
+  });
+});
+
+/** Read before the key to verify with is known, so it must say exactly what the verified read says. */
+describe('peekSessionRef', () => {
+  it('claims what the envelope then verifies', async () => {
+    const session = await mintSession(env, { id: 'u-1' }, 3600, undefined, 'issuer-s-1');
+    const envelope = (await verifySessionEnvelope(env, session))!;
+    expect(peekSessionRef(session)).toEqual({ sub: envelope.user.id, issuedAt: envelope.issuedAt, issuerSid: 'issuer-s-1' });
+  });
+
+  it.each([undefined, '', 'not-a-token', 'a.b.c'])('reads nothing from %j', (token) => {
+    expect(peekSessionRef(token)).toBeNull();
   });
 });

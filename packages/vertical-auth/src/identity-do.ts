@@ -62,6 +62,8 @@ export type { InviteRow, MemberBinding } from './member-directory.js';
 import { PEOPLE_DDL, migratePeople, sqlPeopleStore, type CallLoginCopy, type LoginCopy } from './people.js';
 import type { PersonErasure, PersonProfile } from '@substrat-run/contracts';
 import { SESSION_REFRESH_DDL, sqlRefreshStore, type RefreshEntry } from './session-refresh.js';
+import { ENDED_SESSION_DDL, sqlEndedSessions } from './ended-sessions.js';
+import type { LogoutToken, SessionRef } from '@substrat-run/oidc-rp';
 
 /**
  * Per-tenant identity directory and configuration store. Authentication belongs to
@@ -102,6 +104,9 @@ const SCHEMA_STATEMENTS: string[] = [
   // A master app's refresh tokens, keyed by the session that holds them (`session-refresh.ts`):
   // what lets it obtain a live token of a signed-in person to call a plugin as them.
   ...SESSION_REFRESH_DDL,
+  // The sessions the issuer said have ended (`ended-sessions.ts`), kept while a cookie from before
+  // could still be presented.
+  ...ENDED_SESSION_DDL,
 ];
 
 // The OIDC session secret is generated per tenant and kept in this DO's storage.
@@ -165,8 +170,12 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
    * the scope's delivered config (notably `substrat:auth`) plus this tenant's
    * session-signing secret (minted here on first use, never a worker binding). One method rather than two keeps the
    * per-request cost at a single DO hop.
+   *
+   * `session` is the one the request carries, as its cookie claims it: `endedBy` names the issuers
+   * that ended it. It is asked here, before the cookie can be verified, because the key to verify
+   * it with is what this call returns.
    */
-  async authWiring(scopeId: string): Promise<{ config: Record<string, string>; sessionSecret: string }> {
+  async authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy: string[] }> {
     const config = await this.getScopeConfig(scopeId);
     let secret = ([...this.ctx.storage.sql.exec("SELECT value FROM config WHERE key = 'session_secret'")][0] as { value: string } | undefined)?.value;
     if (!secret) {
@@ -174,7 +183,7 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
       secret = btoa(String.fromCharCode(...bytes));
       this.ctx.storage.sql.exec("INSERT INTO config (key, value) VALUES ('session_secret', ?)", secret);
     }
-    return { config, sessionSecret: secret };
+    return { config, sessionSecret: secret, endedBy: session ? sqlEndedSessions(this.registrySql).endedBy(session) : [] };
   }
 
   /**
@@ -545,6 +554,16 @@ export class IdentityDO extends DurableObject<IdentityDoEnv> {
   async deleteSessionRefresh(sid: string): Promise<void> {
     return sqlRefreshStore(this.registrySql).delete(sid);
   }
+
+  /** `EndedSessions.record`: what a logout token the caller VERIFIED ends. One transaction, all its rows or none. */
+  async recordLogout(token: LogoutToken): Promise<void> {
+    this.ctx.storage.transactionSync(() => sqlEndedSessions(this.registrySql).record(token));
+  }
+
+  /** `EndedSessions.endedBy`, for a session `authWiring` was not asked about. */
+  async sessionEndedBy(session: SessionRef): Promise<string[]> {
+    return sqlEndedSessions(this.registrySql).endedBy(session);
+  }
 }
 
 /** A minimal stub shape — the identity DO's callable surface (avoids leaking the full class type). */
@@ -552,7 +571,7 @@ export type IdentityStub = {
   setScopeConfig(scopeId: string, entries: Array<{ key: string; value: string }>): Promise<void>;
   getScopeConfig(scopeId: string): Promise<Record<string, string>>;
   deleteScopeConfig(scopeId: string): Promise<void>;
-  authWiring(scopeId: string): Promise<{ config: Record<string, string>; sessionSecret: string }>;
+  authWiring(scopeId: string, session?: SessionRef): Promise<{ config: Record<string, string>; sessionSecret: string; endedBy: string[] }>;
   recordSite(scopeId: string, slug: string, name: string): Promise<void>;
   forgetSite(scopeId: string): Promise<void>;
   listSites(): Promise<SiteRow[]>;
@@ -611,6 +630,8 @@ export type IdentityStub = {
   sessionRefresh(sid: string): Promise<RefreshEntry | null>;
   putSessionRefresh(sid: string, entry: RefreshEntry): Promise<void>;
   deleteSessionRefresh(sid: string): Promise<void>;
+  recordLogout(token: LogoutToken): Promise<void>;
+  sessionEndedBy(session: SessionRef): Promise<string[]>;
 };
 
 // Drift pin (#1802): every public IdentityDO method must be on IdentityStub, with the class's
