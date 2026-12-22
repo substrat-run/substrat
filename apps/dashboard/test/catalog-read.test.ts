@@ -70,6 +70,7 @@ describe('the catalog on a directory', () => {
     expect(calls).toEqual(['listVerticals']);
     expect(await host.admin.listVerticals(staff)).toEqual(rowsBefore);
     expect(await host.admin.auditLog(staff)).toEqual(logBefore);
-    expect(offered.sort()).toEqual([...Object.keys(CATALOG), 'acme/hr'].sort());
+    const deployed = Object.entries(CATALOG).filter(([, e]) => e.connected !== false).map(([slug]) => slug);
+    expect(offered.sort()).toEqual([...deployed, 'acme/hr'].sort());
   });
 });

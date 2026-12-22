@@ -4838,6 +4838,10 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
   }
+  // A catalog entry nothing serves is refused before anything is granted or recorded.
+  if (CATALOG[body.verticalSlug]?.connected === false) {
+    throw new HTTPException(400, { message: `'${CATALOG[body.verticalSlug]!.name}' is not available to install` });
+  }
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, body.verticalSlug, cp);
   // The install form's config, narrowed to the DECLARED spec (#426): the spec is the
   // allow-list, and it also carries the secret flag the authoring store needs — the

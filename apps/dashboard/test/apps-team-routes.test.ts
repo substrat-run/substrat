@@ -360,9 +360,26 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(rows.find((r) => r.slug === 'second/shop')).toMatchObject({ owned: true, installable: false });
     expect(rows.some((r) => r.slug === 'first/desk')).toBe(false);
     // The anonymous catalog reads no session or cookie: neither team's own vertical is in it.
+    await host.admin.registerVertical(staff, { slug: 'third/public', name: 'Public', source: 'cli', listed: true });
     const anon = (await (await get('/api/catalog', second)).json()) as Array<{ slug: string; owned: boolean }>;
     expect(anon.length).toBeGreaterThan(0);
     expect(anon.every((r) => !r.owned)).toBe(true);
+  });
+
+  it('neither offers nor installs the catalog app nothing serves, and grants nothing for it', async () => {
+    const offered = (await (await get(`/api/teams/${tenant}/catalog`, tenant)).json()) as Array<{ slug: string }>;
+    expect(offered.map((r) => r.slug)).not.toContain('protocol');
+    planeCalls = [];
+    const res = await app.request(
+      `/api/teams/${tenant}/apps`,
+      { method: 'POST', headers: { cookie: 'sb_session=sub-owner', 'content-type': 'application/json' }, body: JSON.stringify({ verticalSlug: 'protocol', name: 'Docs' }) },
+      env,
+      { waitUntil: (p: Promise<unknown>) => void background.push(p), passThroughOnException: () => undefined },
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ detail: expect.stringContaining('not available to install') });
+    expect(planeCalls.filter((c) => !c.startsWith('GET ') && c !== 'POST /tenant-tokens')).toEqual([]);
+    expect((await json(await get(`/api/teams/${tenant}/apps`))).entries).toHaveLength(apps.length);
   });
 
   it('marks a plugin in the catalog, and behind PLUGIN_CATALOG_HOST_FILTER asks the preflight of it alone (D-84)', async () => {
