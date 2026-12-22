@@ -457,7 +457,7 @@ function MergePanel({ userId, email, onChanged }: { userId: string; email: strin
 /* ---- where they are signed in ---- */
 
 const REVOKE_ALL_WARNING =
-  'End all of this person’s sessions here, and the access apps hold for them? Apps can get nothing new for them until they sign in again, which they can do at once. An app that keeps its own session may stay open until that session ends.';
+  'End all of this person’s sessions here, and the access apps hold for them? Apps can get nothing new for them until they sign in again, which they can do at once. Your own apps on the platform sign them out too; another app may stay open until its own session ends.';
 
 function SessionsPanel({ userId }: { userId: string }) {
   const [sessions, setSessions] = useState<AdminSession[] | null>(null);
