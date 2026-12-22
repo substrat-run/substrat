@@ -1,5 +1,15 @@
 # @substrat-run/control-plane-api
 
+## 0.278.0
+
+### Patch Changes
+
+- Updated dependencies [c580b71]
+- Updated dependencies [96a004a]
+  - @substrat-run/contracts@0.272.0
+  - @substrat-run/kernel@0.278.0
+  - @substrat-run/oidc-rp@0.18.0
+
 ## 0.277.0
 
 ### Minor Changes
