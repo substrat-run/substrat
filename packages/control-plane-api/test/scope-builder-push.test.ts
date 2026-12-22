@@ -116,7 +116,8 @@ describe('a scope builder’s push (D-94)', () => {
   it('publishes a plugin bound to the app serving the scope, records the scope, and takes a later push of it', async () => {
     const first = await push('board', '1.0.0');
     expect(first.status, await first.clone().text()).toBe(201);
-    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'acme/board')?.builtForScope).toBe(store);
+    // D-84: the registry row carries the plugin mark the install catalog asks the preflight by.
+    expect((await host.admin.listVerticals(staff)).find((v) => v.slug === 'acme/board')).toMatchObject({ builtForScope: store, plugin: true });
     expect((await push('board', '1.0.1')).status).toBe(201);
     expect(deploy).toHaveBeenCalledTimes(2);
     // Built from the scope's own studio workspace, never the tenant's, and followed there too.

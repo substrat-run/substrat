@@ -26,7 +26,7 @@ const tenantRow = (id: string) => ({ tenant_id: id, slug: `ab-${id.toLowerCase()
 const hostRow = (t: string, scope: string, host: string) => ({ hostname: host, tenant_id: t, scope_id: scope, vertical_slug: null, surface: 'app', region: null, status: 'active', created_at: NOW });
 
 /** Grow every bookkeeping table an apply touches, in one SQL batch each (never through the public API). */
-function grow(sql: SqlStorage, n: number): void {
+function grow(sql: SqlStorage, n: number, owner: string): void {
   const series = (insert: string) => sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) ${insert}`, n);
   // Changes no retry can apply (a table not placed here): they stay parked, and are what the retry reads a page of.
   series(`INSERT OR IGNORE INTO directory_mirror_parked (tbl, row_key, version, change, error, parked_at)
@@ -40,6 +40,13 @@ function grow(sql: SqlStorage, n: number): void {
   // Settled crossings: the history of every hostname and tenant the object ever claimed.
   series(`INSERT OR IGNORE INTO _substrat_directory_crossings (crossing_id, owner, kind, namespace, claim_key, holder, payload, lease_ms, state, created_at, updated_at)
           SELECT 'x' || i, 'tenant:old', 'k', 'hostname', 'h' || i || '.example', 'old', '{}', 1, 'done', '${OLD}', '${OLD}' FROM n`);
+  // The object's OWN settled crossings, a hostname's per bind: a hostname's release looks its crossing up among them.
+  series(`INSERT OR IGNORE INTO _substrat_directory_crossings (crossing_id, owner, kind, namespace, claim_key, holder, payload, lease_ms, state, created_at, updated_at)
+          SELECT 'own' || i, '${owner}', 'mirror-hostname-bind', 'hostname', 'own' || i || '.example', 'me', '{}', 1, 'done', '${OLD}', '${OLD}' FROM n`);
+  // Every tenant the registry holds: a tenant's row is a parent (`provisioned_by_tenant`), so assigning its key checks them all.
+  if (owner === 'registry') {
+    series(`INSERT OR IGNORE INTO tenants (tenant_id, slug, name, status, created_at) SELECT 'grown' || i, 'grown-' || i, 'G', 'active', '${OLD}' FROM n`);
+  }
 }
 
 /** The batch every size of object is given: a write per kind of table the apply path treats differently. */
@@ -53,6 +60,8 @@ function batch(t: string, version: number): { batch: MirrorBatch; changes: numbe
     { table: 'orgs', key: key(org2), row: null },
     { table: 'scopes', key: key(scope), row: { scope_id: scope, tenant_id: t, status: 'active', created_at: NOW } },
     { table: 'hostnames', key: key(`${scope.toLowerCase()}.budget.test`), row: hostRow(t, scope, `${scope.toLowerCase()}.budget.test`) },
+    // A release of a name bound in an earlier batch: the mirror finds its crossing among the object's own (K-68, the second leak).
+    { table: 'hostnames', key: key(`gone-${scope.toLowerCase()}.budget.test`), row: null },
   ];
   return { batch: { version, changes }, changes: changes.length };
 }
@@ -84,16 +93,28 @@ async function applied(kind: 'tenant' | 'registry') {
   return runInDurableObject(stub, (instance, state) => {
     const sql = state.storage.sql;
     const batchOf = (version: number) =>
-      kind === 'tenant' ? batch(t, version) : { batch: { version, changes: [{ table: 'tenants', key: JSON.stringify([ulid()]), row: tenantRow(ulid()) }] }, changes: 1 };
+      kind === 'tenant'
+        ? batch(t, version)
+        : {
+            batch: {
+              version,
+              changes: [
+                { table: 'tenants', key: JSON.stringify([ulid()]), row: tenantRow(ulid()) },
+                // An update of a tenant the registry holds: the key is not assigned, so no child row is checked (K-68, the second leak).
+                { table: 'tenants', key: JSON.stringify(['grown1']), row: { ...tenantRow('grown1'), slug: 'grown-1', status: `s${version}` } },
+              ],
+            },
+            changes: 2,
+          };
     const measure = (version: number) => {
       const { batch: b, changes } = batchOf(version);
       return { ...rowsReadBy(sql, () => (instance as unknown as Instance).applyMirror(owner, 'global', b)), changes };
     };
     // The object's schema is built by its first call; the registry is one object for the whole file, so it is measured first.
     (instance as unknown as Instance).applyMirror(owner, 'global', { version: 1, changes: [] });
-    grow(sql, SMALL);
+    grow(sql, SMALL, owner);
     const small = measure(2);
-    grow(sql, GROWN);
+    grow(sql, GROWN, owner);
     const big = measure(3);
     return { small, big };
   });

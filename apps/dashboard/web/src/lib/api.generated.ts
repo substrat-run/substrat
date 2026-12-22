@@ -193,6 +193,7 @@ export interface CatalogEntry {
   envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[];
   provides?: string[];
   requires?: string[];
+  plugin?: boolean;
 }
 
 /** `channelHistoryRow` — a published schema, not a stored row. */

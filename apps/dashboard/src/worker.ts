@@ -125,6 +125,7 @@ import { b64urlToBytes } from './b64.js';
 import { cachedTelemetry, telemetryKey, type TelemetryStore } from './telemetry-cache.js';
 import { PROVIDER, ensureIdentityPool, forgetLogin, forgetTenant, loginMemberships, rememberNode, resolveAccountNode, resolveAccountView, resolveMemoFor, type PublishedTeams } from './account.js';
 import { TeamLimitRefused, teamLimitRefusal } from './team-limit.js';
+import { withPluginHosts } from './plugin-catalog.js';
 import { signClaim, verifyClaim, INVITE_TOKEN_PURPOSE, GITHUB_STATE_PURPOSE, CONNECT_LINK_PURPOSE } from './signed-token.js';
 import {
   resolveConnectRound,
@@ -232,6 +233,12 @@ interface Env extends OidcEnv, EmailIdentityEnv {
    * in src/account.ts). Anything else, or no namespace bound, is today's behaviour exactly.
    */
   LOGIN_TEAMS_FROM_KV?: string;
+  /**
+   * D-84 (plugin-listing.md §3, Q8): `'on'` shows a plugin in a team's install catalog only where an
+   * install offers every contract it uses, as the install preflight plans it (`withPluginHosts`).
+   * Anything else is today's catalog, with the plugin marked.
+   */
+  PLUGIN_CATALOG_HOST_FILTER?: string;
   /**
    * The namespace the dashboard's OWN directory publishes its read model to — never the router's,
    * which the control plane's directory writes: one namespace has one writer (`substrat-dashboard-routes`,
@@ -1335,6 +1342,7 @@ async function teamCatalogIn(ctx: TeamContext) {
         ...(v.envSpec?.length ? { envSpec: v.envSpec as EnvVarSpec[] } : {}),
         ...(v.provides?.length ? { provides: v.provides } : {}),
         ...(v.requires?.length ? { requires: v.requires } : {}),
+        ...(v.plugin ? { plugin: true } : {}),
       });
     }
   }
@@ -1342,12 +1350,13 @@ async function teamCatalogIn(ctx: TeamContext) {
   // vertical is installable only once a version is PROMOTED TO PROD — offering it earlier
   // would sell an install that fails at provision time. The UI shows a not-yet-promoted
   // owned vertical disabled, pointing at the Verticals page.
-  return Promise.all(
+  const offered = await Promise.all(
     rows.map(async (v) => ({
       ...v,
       installable: v.source === 'builtin' || (await cp.listChannels(v.slug)).some((ch) => ch.channel === 'prod'),
     })),
   );
+  return ctx.c.env.PLUGIN_CATALOG_HOST_FILTER === 'on' ? withPluginHosts(offered, (slug) => cp.installPreflight(slug)) : offered;
 }
 
 /** What every team-less route runs against: the signed-in login, in no team in particular. */

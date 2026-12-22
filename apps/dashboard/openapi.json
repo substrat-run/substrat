@@ -23585,6 +23585,9 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "plugin": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -37245,6 +37248,9 @@
                         "items": {
                           "type": "string"
                         }
+                      },
+                      "plugin": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

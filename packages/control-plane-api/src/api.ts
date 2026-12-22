@@ -17355,6 +17355,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           // Where the scope lifecycle is held (#1713): `'router'` keeps the vertical's scopes out of
           // the lifecycle delivery. Refreshes on every re-push like the rest of the install spec.
           ...(manifest.lifecycle ? { lifecycle: manifest.lifecycle } : {}),
+          // D-84: whether the pushed model is a plugin, the install catalog's hint to ask the preflight.
+          ...(appContractsOfManifestJson(raw)?.plugin ? { plugin: true } : {}),
           // The declared surfaces (K-26) ride like envSpec: registry metadata for the
           // hostname-binding picker, never behavior. Not part of any admission digest.
           ...(manifest.surfaces ? { surfaces: manifest.surfaces } : {}),

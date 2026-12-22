@@ -172,6 +172,13 @@ export const vertical = z.object({
    */
   lifecycle: lifecycleHold.optional(),
   /**
+   * D-84: the newest push's model declared `plugin: true` (app-contracts §4). A hint, refreshed on
+   * every re-push like the rest of the install_spec bag: the install catalog asks the install
+   * preflight only of a row carrying it, and the preflight, which reads the version an install would
+   * bind, decides. Absent on a row registered before it was carried.
+   */
+  plugin: z.boolean().optional(),
+  /**
    * Holds the EMAIL-SENDER capability (#303) — this vertical's scopes may POST to the control
    * plane's `/internal/email/send` relay and have transactional mail sent on their behalf. A
    * directory-backed owner-managed grant, not deployment config: flipped by `setVerticalEmailSender`,
@@ -300,7 +307,7 @@ export function effectiveTraceSampling(asked: number, platformDefault: number | 
 }
 
 export const registerVerticalInput = vertical
-  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, surfaces: true, listed: true, builtForScope: true })
+  .pick({ slug: true, name: true, source: true, envSpec: true, entitlements: true, ownerGrants: true, provides: true, requires: true, connectors: true, provisions: true, sendsEmail: true, lifecycle: true, plugin: true, surfaces: true, listed: true, builtForScope: true })
   .extend({
   /**
    * #1923: a slug that would deploy under one of the platform's own script names is refused

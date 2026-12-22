@@ -1,5 +1,19 @@
 # @substrat-run/dashboard
 
+## 0.57.2
+
+### Patch Changes
+
+- 1c1f8b2: The install catalog marks a plugin (D-84): a push whose model declares `plugin: true` records `plugin` on the app's registry row, and the tenant plane's `listCatalog` carries it. Behind `PLUGIN_CATALOG_HOST_FILTER=on` on the dashboard, off by default, a team's New-app catalog lists a plugin only where an active install offers every contract it uses, as the install preflight plans it.
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/control-plane-api@0.276.0
+  - @substrat-run/kernel@0.276.0
+  - @substrat-run/adapter-cloudflare@0.276.0
+  - @substrat-run/vertical-host@0.276.0
+
 ## 0.57.1
 
 ### Patch Changes

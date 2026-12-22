@@ -303,9 +303,9 @@ export class TenantPlane {
    * same posture as `listVerticals` above, plus the public (`listed`) tier.
    */
   async listCatalog(): Promise<
-    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>
+    Array<{ slug: string; name: string; source: string; owned: boolean; listed: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[]; plugin?: boolean }>
   > {
-    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[] }>(
+    const all = await this.listAll<{ slug: string; name: string; source: string; ownerTenant: TenantId | null; listed?: boolean; installsBlocked?: boolean; builtForScope?: ScopeId | null; entitlements?: string[]; ownerGrants?: string[]; envSpec?: unknown[]; surfaces?: Array<{ name: string; label: string }>; provides?: string[]; requires?: string[]; connectors?: VerticalConnectorDeclaration[]; plugin?: boolean }>(
       // Same posture as `listVerticals`: ask for the slice, keep the filter.
       `/verticals?visibleTo=${encodeURIComponent(this.tenantId)}`,
     );
@@ -333,6 +333,8 @@ export class TenantPlane {
         // The connectors the latest push declared (vertical-connectors.md §7.2) — the
         // Integrations tab renders their credential forms from these.
         connectors: v.connectors,
+        // D-84: the newest push declared a plugin; the catalog's preflight decides (`vertical.plugin`).
+        ...(v.plugin ? { plugin: true } : {}),
       }));
   }
 
