@@ -582,8 +582,18 @@ If the connection drops during a promotion, its outcome is unknown. The CLI repo
 the channel currently names and, if different, the version serving traffic. Another release may have
 superseded yours. Check again with `substrat versions <app>` before deciding what to do.
 
+People can go on using the app while it is copied. The copy holds the data as it was at one moment.
+
 If a copy cannot be taken, the promote is refused and **nothing has changed**: the old version is
-still running. Run the same promote again, or release the version without a copy:
+still running. The refusal says why, and what to do.
+
+The version that is **running** reads the copy, not the one you release. An app built on
+`@substrat-run/adapter-cloudflare` 0.278.0 or older can be refused while it is busy, if a table has a
+unique index on an expression such as `COALESCE(room, '')`, or if it rewrites thousands of rows every
+second. Rebuild it on a later version with no change to the database and release that first. That
+release needs no copy, and the next one can be copied while the app is used.
+
+You can also run the same promote again at a quieter time, or release the version without a copy:
 
 ```bash
 substrat promote helpdesk --version 01J… --ack-migrations --review 01J…:5f3c… --without-copy

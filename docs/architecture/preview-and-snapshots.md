@@ -84,18 +84,26 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   capture under the stage's id, and from that turn the source logs which rows it writes. Once
   every page is staged, the copy reads those rows as they are now in change batches and stages
   each one after the pages, until a final batch is read in the same turn as the log ran empty. The
-  copy is true at that batch's moment, and the carry's later fences count from it. The final batch
+  copy is true at that batch's moment, and the carry's later fences count from it. A source that
+  writes faster than a batch carries (2,000 rows or 4 MiB) would never run its log empty, so after
+  ten batches it sets the changed rows aside in one turn, a **cut**, and answers the batches left
+  from there. The copy is then true at the cut's moment, whatever is written after it. The cut is
+  the longest turn a copy takes in the source: about 0.4 s for 57 MiB of changed rows on a laptop,
+  against at most 21 ms for a page. It uses that much storage until the copy ends. The final batch
   ends the capture. A copy that stops before it gets there (failed, cancelled, superseded or
   restarted) ends its capture beside the stage it discards, and a capture nobody reads expires.
 
   A copy falls back to a quiet moment when the source cannot capture: an older deployment, one
   that does not echo `captured` on its page (its capture is ended anyway), or a table with a
-  unique expression index, which no row trigger can key (the capture's opening is refused). It
+  unique index whose text it cannot read (the capture's opening is refused). Up to
+  adapter-cloudflare 0.278.0 every unique index on an expression was such a table, and there was no
+  cut. The source's half runs in the app's own code, so an app gets both when it is rebuilt. It
   also falls back when the destination cannot stage a change batch. At a quiet moment the pages
   are one consistent read only while the source's write revision stays where the first page read
   it. A copy is started again, and refused after three attempts, when the revision moves under a
   quiet-moment copy, or when a catch-up loses its capture (it expired, a migration moved the
-  schema, a load replaced the store) or reads 50 batches without a final one.
+  schema, a load replaced the store) or reads 50 batches without a final one. The refusal names
+  which of these it was and what to do.
 
   A preview's copy that needs more than one page runs as a job (#2450, step 2):
   - The request reads and stages the first page and records the move in the copy ledger as

@@ -335,6 +335,19 @@ describe('a promote copies what it migrates before the new code is served (K-79)
     expect((await w.prod()).versionId).toBe(w.v1.id);
   });
 
+  it('a builder is told why a busy install could not be copied, and what to do', async () => {
+    const w = await world();
+    const s = await w.install();
+    const v2 = await w.push('0.2.0', 'g2');
+    const ack = await w.acked(v2.id);
+    const token = await mintPushToken(SECRET, { actor: await pushActorFor(w.t), tenantId: w.t, tenantSlug: w.slug.split('/')[0]! });
+    // The platform's own refusal, as `transferScope` throws it: no answered body.
+    failing.set(s, new ControlPlaneError(409, 'one of its tables has a unique index on an expression. Rebuild the app'));
+    const refused = await w.promote(v2.id, ack, { [SERVICE_TOKEN_HEADER]: token, 'content-type': 'application/json' });
+    expect(refused.status).toBe(412);
+    expect(((await refused.json()) as { detail: string }).detail).toContain('unique index on an expression. Rebuild the app');
+  });
+
   it('a builder is told a copy failed and which install, never what a deployment threw', async () => {
     const w = await world();
     const s = await w.install();

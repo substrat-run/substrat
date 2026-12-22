@@ -99,6 +99,10 @@ function capturingSource(o: {
   lost?: number;
   /** A batch answered with a 412 that is no capture refusal, on every attempt. */
   fails?: number;
+  /** A plain read finds the store written since the page before it. */
+  moves?: boolean;
+  /** `lost` on every attempt, not the first alone. */
+  losesEvery?: boolean;
 }) {
   const reads: { cursor: string | null; capture?: string }[] = [];
   const asked: { copyId: string; seq: number }[] = [];
@@ -121,13 +125,13 @@ function capturingSource(o: {
         next: n + 1 < o.pages ? String(n + 1) : null,
         loadStamp: 'stamp',
         // Busy: a capture needs no quiet moment. A plain read sees the store at rest.
-        revision: captured ? `r${++revision}` : 'r0',
+        revision: captured || o.moves ? `r${++revision}` : 'r0',
         ...(captured ? { captured: true as const } : {}),
       };
     },
     exportScopeChanges: async (_sid: string, copyId: string, seq: number): Promise<ScopeDumpChanges> => {
       asked.push({ copyId, seq });
-      if (attempt === 1 && seq === o.lost) throw new ControlPlaneError(412, CAPTURE_REFUSALS.gone);
+      if ((attempt === 1 || o.losesEvery) && seq === o.lost) throw new ControlPlaneError(412, CAPTURE_REFUSALS.gone);
       if (seq === o.fails) throw new ControlPlaneError(412, 'some other precondition');
       const batch = o.batches[Math.min(seq, o.batches.length - 1)]!;
       return { tables: batch.tables, final: batch.final === true, revision: batch.final ? 'final' : `r${++revision}` };
@@ -323,6 +327,23 @@ describe('transferScope (#2450)', () => {
       // Every attempt's capture ended beside its stage (best effort, so one may be given up twice).
       expect(new Set(discarded).size).toBe(TRANSFER_ATTEMPTS);
       expect(new Set(ended)).toEqual(new Set(discarded));
+    });
+
+    // The refusal reaches the person whose release it stopped (K-79), so it says why and what to do.
+    it.each([
+      ['an expression index the running version cannot follow', 'unique index on an expression', 'Rebuild the app',
+        () => capturingSource({ pages: 2, batches: [], refuseOpen: true, moves: true }).source],
+      ['a version built before captures', 'built before an app could be copied while it writes', 'Rebuild the app',
+        () => pagedSource([[fragment([['a']])], [fragment([['b']])]], (n, attempt) => `r${attempt}.${n}`).source],
+      ['changes that never run out', 'changed more between two reads than one read carries', 'Rebuild the app',
+        () => capturingSource({ pages: 2, batches: [{ tables: [rowChange([[1, 'x']])] }] }).source],
+      ['a capture lost on every attempt', 'the log of its writes ended', 'no migration or restore is running',
+        () => capturingSource({ pages: 2, batches: [], lost: 0, losesEvery: true }).source],
+    ])('a refused copy says why and what to do: %s', async (_, why, todo, source) => {
+      const refused = (await transferScope(source(), stagingDest().dest, { from, to }, { catchUpBatches: 2 }).catch((e: unknown) => e)) as ControlPlaneError;
+      expect(refused.status).toBe(409);
+      expect(refused.message).toContain(why);
+      expect(refused.message).toContain(todo);
     });
   });
 

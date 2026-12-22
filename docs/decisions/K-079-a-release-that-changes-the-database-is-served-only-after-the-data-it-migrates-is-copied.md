@@ -77,3 +77,11 @@ A release that changes the database takes longer, by the time it takes to copy e
 store past one request's budget (300 pages or 20 seconds, D-69) cannot be copied inside the promote, so the
 release is refused and goes on only without a copy. Moving the copies to a job is the next step, when an app
 needs it.
+
+An install that is in use is copied while it is used. The copy is true at one moment and the app is not
+stopped for it
+([how](../architecture/preview-and-snapshots.md)). The copy is read by the code the install **runs**, so an
+app built on adapter-cloudflare 0.278.0 or older can still be refused when it is busy: every copy of an app
+with a unique index on an expression, or of one that keeps rewriting more than one read carries, needed a
+quiet moment. A rebuild on a later version that leaves the database alone is released without a copy, and the
+release after it is copied.
