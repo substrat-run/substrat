@@ -173,10 +173,10 @@ export const WRITE_AND_AUDIT_CALLERS: readonly SiteRow[] = [
   row('recordScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: the sign-in a scope’s instance was delivered, on the scope’s row, with its admin row; its delivery’s hold ' +
     '(`scope_sign_in_holds`, D, beside the row) released or tainted in the same transaction. For a cut-over tenant (step 3e, #4133) ' +
-    'the row is written in its object first and the hold settled here once it has, in one scope step.'),
+    'the holds are its object’s: the judgement, the hold’s settlement and the row are one unit there (`recordSignInIn`).'),
   row('beginScopeSignIn', 'writeAndAudit → D', 'tenant', 'none',
     'K-67: a delivery that changes the scope’s sign-in clears it, with its admin row, as it takes the hold. For a cut-over tenant ' +
-    '(step 3e, #4133) the clear is the object’s, first, and the hold is taken here once it has landed.'),
+    '(step 3e, #4133) the clear and the hold are one unit in its object (`beginSignInIn`).'),
   row('recordDependentErasures', 'writeAndAudit → D', 'tenant', 'none',
     'K-63 (#3624): an erasure owed to a master’s dependents is the erased person’s tenant’s, in one object, with its admin row.'),
   row('markAccessLogDrained', 'writeAndAudit → L', 'lake', 'none', 'Log housekeeping: the access log ships to L (K-70).'),

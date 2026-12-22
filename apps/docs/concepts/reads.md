@@ -95,10 +95,12 @@ If a scope's read volume genuinely outgrows its executor, the **outbox** already
 the way out. Event emission is transactional with the write it describes
 ([Events & audit](/concepts/events)), so a second drain sink can maintain a denormalized
 read model in external storage (D1, KV) without any risk of a write that never reaches it.
-That pump is the control plane's drain by default. A delivery broker per tenant and app, which
-takes custody of a scope's messages right after commit, is being built to take it over. It is
-switched on per tenant or app, and where it is off the drain is the path
-([The platform](/concepts/platform)).
+For the history tier, that pump is the control plane's drain by default. A production install whose
+running version hands its work to the platform's delivery broker, one per tenant and app, has its
+messages taken into custody by that broker right after commit. The history tier can be switched on,
+per tenant or app, to be fed by the broker too, and a named environment with connections of its own
+needs a second opt-in for that. Any other production install, and a preview without connections of
+its own, stays on the drain ([The platform](/concepts/platform)).
 
 ::: warning Read-your-writes does not survive the crossing
 D1's Sessions API provides sequential consistency *within D1's version space* — a
@@ -225,8 +227,8 @@ yielded nothing can say so rather than look like a search with no match. The job
 the upload, so a file is not searchable in the same breath it lands. On a hosted app,
 the scope sweeper drives it when its `runJobs` option is on, which it is not by default: the sweeper
 the platform supplies to an app that exports none leaves it off. A scope with an event-driven
-schedule (`due: 'event'`) can also run its jobs from its own alarm, where the platform has switched
-that on. Files uploaded before a scope had
+schedule (`due: 'event'`) also runs its jobs from its own alarm, once a pass has reached it: the
+platform turns that on for every app it uploads. Files uploaded before a scope had
 extraction are queued by the same driver, once per scope, a batch at a time.
 
 Unlike `ctx.search`, this search **does** check permission. It works out which files the

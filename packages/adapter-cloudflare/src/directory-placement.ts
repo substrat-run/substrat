@@ -51,7 +51,9 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
   scope_sign_in_holds: {
     to: 'tenant',
     rfc: 'not covered (K-67, after the RFC)',
-    ambiguous: 'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored.',
+    ambiguous:
+      'A transient hold on one scope’s sign-in delivery, beside the scope row it records on. Assumed: D, and never mirrored: ' +
+      'a tenant whose scopes are cut over keeps its holds in its object, judged in one unit with the row (step 3e, #4133).',
   },
   outside_connector_starts: {
     to: 'registry',
@@ -78,26 +80,32 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
     rfc: 'not covered (K-70, after the RFC)',
     ambiguous:
       'A live scope’s newest studio admission, taken from the admin rows of the tenant holding it and gone with the scope’s row. ' +
-      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
+      'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   scope_reconcile_marks: {
     to: 'tenant',
     rfc: 'not covered (K-70, after the RFC)',
     ambiguous:
       'A scope’s newest provision receipt or kill-switch row, taken from the admin rows of the tenant holding it. ' +
-      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
+      'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   pass_receipt_priors: {
     to: 'tenant',
     rfc: 'not covered (K-70, after the RFC)',
     ambiguous:
       'The row before each provision receipt the admin log still holds, taken when the receipt is written. ' +
-      'Written where those rows are written, in the same unit. Assumed: D, as the scope is.',
+      'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
+      'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   scope_sign_in_detached: {
     to: 'tenant',
     rfc: 'not covered (#4134, after the RFC)',
-    ambiguous: 'A transient record of a detached sign-in delivery in flight, beside the holds. Assumed: D, and never mirrored.',
+    ambiguous: 'A transient record of a detached sign-in delivery in flight, beside the holds, wherever they are. Assumed: D, and never mirrored.',
   },
   hostnames: {
     to: 'tenant',
