@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CREDENTIAL_REF_HEADER, credentialRefHeader } from '@substrat-run/contracts';
+import { GATED_CALLER_HEADER } from '../src/gated-caller.js';
 import { fenceGatedCall, type Env } from '../src/worker.js';
 
 /**
@@ -59,6 +60,85 @@ describe('a call through the egress gate, at the fence', () => {
     const s = setup();
 
     const res = await fenceGatedCall(new Request('https://api.crm.example/'), props, s.env);
+
+    expect(res.status).toBe(403);
+    expect(s.sent).toEqual([]);
+  });
+});
+
+/**
+ * The trusted half (D-91): only with the fence's switch on AND the upload's `isolated` mark AND a
+ * well-formed platform-written caller is a gated call judged as a dispatch for that caller. No
+ * uploader sets the mark yet; these hold what it unlocks once one does, and that nothing else does.
+ */
+describe('the trusted gate path', () => {
+  const SECRET = 'sk_live_gated_0a1b2c';
+  const REF = credentialRefHeader({ provider: 'acme.crm', field: 'apiKey' });
+  const isolated = { ...caller, isolated: true };
+  const install = JSON.stringify({ tenant: 't1', scope: 's1', primary: true });
+  const granted = () => ({ ok: true, value: SECRET, binding: { hosts: ['api.crm.example'], methods: ['GET'], paths: ['/v1'] }, scheme: { as: 'bearer' } });
+
+  function trusted(over: Partial<Env> = {}) {
+    const asked: unknown[][] = [];
+    const s = setup({ GATED_FENCE: 'on', CREDENTIALS: { resolve: async (...args: unknown[]) => (asked.push(args), granted()) }, ...over } as Partial<Env>);
+    return { ...s, asked };
+  }
+  const gated = (url: string, headers: Record<string, string>, method = 'GET') => new Request(url, { method, headers });
+
+  it('injects for the caller a platform exit wrote, at a declared host its binding admits, and strips both headers', async () => {
+    const s = trusted();
+
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env);
+
+    expect(res.status).toBe(200);
+    expect(s.sent).toHaveLength(1);
+    expect(s.sent[0]!.headers.get('authorization')).toBe(`Bearer ${SECRET}`);
+    expect(s.sent[0]!.headers.has(CREDENTIAL_REF_HEADER)).toBe(false);
+    expect(s.sent[0]!.headers.has(GATED_CALLER_HEADER)).toBe(false);
+    expect(s.asked[0]![0]).toEqual({ vertical: 'acme', tenantId: 't1', scopeId: 's1' });
+  });
+
+  it.each([
+    ['the switch off', { GATED_FENCE: undefined }, isolated, install],
+    ['no isolated mark on the upload', {}, caller, install],
+    ['isolated: a string, not true', {}, { ...caller, isolated: 'true' }, install],
+    ['no caller header', {}, isolated, null],
+    ['a caller header that is not JSON', {}, isolated, 'tenant=t1'],
+    ['a caller header with a key besides the three', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: true, role: 'owner' })],
+    ['a caller header without primary', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1' })],
+    ['a copy (primary false)', {}, isolated, JSON.stringify({ tenant: 't1', scope: 's1', primary: false })],
+    ['a version that declared no hosts', {}, { ...isolated, hosts: null }, install],
+  ])('refuses with %s, sends nothing and asks no resolver', async (_name, over, props, header) => {
+    const s = trusted(over as Partial<Env>);
+    const headers: Record<string, string> = { [CREDENTIAL_REF_HEADER]: REF };
+    if (header !== null) headers[GATED_CALLER_HEADER] = header;
+
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1/contacts', headers), props, s.env);
+
+    expect(res.status).toBe(403);
+    expect(s.sent).toEqual([]);
+    expect(s.asked).toEqual([]);
+    expect(await res.text()).not.toContain(SECRET);
+  });
+
+  it.each([
+    ['the platform', 'https://console.substrat.net/api'],
+    ['an internal line', 'https://peer.substrat.internal/x'],
+    ['an undeclared host', 'https://elsewhere.example/'],
+  ])('refuses a call to %s, sends nothing and asks no resolver', async (_name, url) => {
+    const s = trusted();
+
+    const res = await fenceGatedCall(gated(url, { [CREDENTIAL_REF_HEADER]: REF, [GATED_CALLER_HEADER]: install }), isolated, s.env);
+
+    expect(res.status).toBe(403);
+    expect(s.sent).toEqual([]);
+    expect(s.asked).toEqual([]);
+  });
+
+  it('strips a caller header on the closed path too', async () => {
+    const s = trusted({ GATED_FENCE: undefined } as Partial<Env>);
+
+    const res = await fenceGatedCall(gated('https://api.crm.example/v1', { [GATED_CALLER_HEADER]: install }), caller, s.env);
 
     expect(res.status).toBe(403);
     expect(s.sent).toEqual([]);
