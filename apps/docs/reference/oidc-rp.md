@@ -271,6 +271,23 @@ fails; clear the session cookie *before* calling it, never after. It applies the
 rule above itself: the hint is dropped from a non-HTTPS, non-loopback end-session URL, and
 the redirect still happens without it.
 
+### What a password reset ends
+
+When somebody completes a password reset at the platform's auth server, that person is signed out
+there on every device, and every refresh token an app holds for them stops working. So does every
+access token the auth server is asked about. An app that registered a back-channel logout address
+is told, once for each session it was signed in through. Nobody else is affected, and a reset that
+is not completed ends nothing.
+
+**The app's own session is not ended.** It is this package's signed cookie, and it is not checked
+with the issuer on each request. This package can [check a logout token](#checking-a-logout-token)
+but mounts no endpoint that receives one, so a session that began before the reset lasts until the
+person signs out of that app, or at most seven days from its sign-in. A JWT access token that an API verifies by itself is accepted until it expires,
+within an hour. To shut somebody out of an app at once, block them or remove them in that app.
+
+Changing a password while signed in is not a reset: other sessions stay unless the request asks for
+them to end (`revokeOtherSessions`), and refresh tokens with `offline_access` stay either way.
+
 ## Status
 
 Real and in production — it is what signs you in to the platform apps today. `0.x`: the surface
