@@ -1,5 +1,7 @@
 # @substrat-run/kernel
 
+## 0.279.0
+
 ## 0.278.0
 
 ### Patch Changes

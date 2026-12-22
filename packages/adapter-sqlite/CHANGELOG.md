@@ -1,5 +1,11 @@
 # @substrat-run/adapter-sqlite
 
+## 0.279.0
+
+### Patch Changes
+
+- @substrat-run/kernel@0.279.0
+
 ## 0.278.0
 
 ### Patch Changes

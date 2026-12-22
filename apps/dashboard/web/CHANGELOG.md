@@ -1,5 +1,12 @@
 # @substrat-run/dashboard-web
 
+## 0.23.42
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+  - @substrat-run/oidc-rp@0.19.0
+
 ## 0.23.41
 
 ### Patch Changes

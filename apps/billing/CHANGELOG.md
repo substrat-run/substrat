@@ -1,5 +1,15 @@
 # @substrat-run/billing
 
+## 0.0.21
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+- Updated dependencies [36d51d9]
+  - @substrat-run/vertical-host@0.279.0
+  - @substrat-run/adapter-cloudflare@0.279.0
+  - @substrat-run/kernel@0.279.0
+
 ## 0.0.20
 
 ### Patch Changes

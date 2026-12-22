@@ -1,5 +1,12 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.279.0
+
+### Patch Changes
+
+- 36d51d9: A copy of a scope that keeps taking writes completes, also when a table has a unique index on an expression or when rows are rewritten faster than the copy catches up. The scope's own code reads the copy, so rebuild an app to get this. A copy that is still refused says why and what to do.
+  - @substrat-run/kernel@0.279.0
+
 ## 0.278.0
 
 ### Minor Changes
