@@ -145,6 +145,24 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
     },
   ];
   const failing = reading?.days.filter((d) => !d.read && d.error) ?? [];
+  // Shown on an unread period too: the catalog's count needs no analytics.
+  const scriptCount = reading?.scripts && (
+    <div>
+      <div style={{ fontSize: 13, fontWeight: 600, margin: '4px 0 8px' }}>
+        Script count{' '}
+        <span style={{ fontWeight: 400, ...muted }}>
+          the catalog's live scripts; the first {reading.scripts.included.toLocaleString()} are in the plan, each one beyond costs $0.02 a month
+        </span>
+      </div>
+      {reading.scripts.days.length > 0 && reading.scripts.days.every((d) => d.cloudflare === null) && (
+        <div role="status" style={{ fontSize: 13, marginBottom: 8, color: 'var(--text-secondary)' }}>
+          <Badge status="warning">Not reconciled</Badge>{' '}
+          Cloudflare's own count was not read on any day here (no token with Workers Scripts Read, or no dispatch namespace), so the catalog's count is not checked and no drift alert is sent.
+        </div>
+      )}
+      <Table label="Script count per day" columns={scriptColumns} rows={[...reading.scripts.days].reverse()} paged emptyText="No day has a script count yet." />
+    </div>
+  );
 
   return (
     <Card
@@ -158,6 +176,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
         <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
           <strong>The cost rollup has read no day in this period.</strong> The scheduled pass reads each closed day after 03:00 UTC (and catches up three days per pass); a backfilled day appears once it is loaded. Nothing here means zero usage.
           {failing.length > 0 && <> Last failure: <span style={mono}>{failing[failing.length - 1]!.error}</span></>}
+          {scriptCount}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -214,23 +233,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
             </div>
             <Table label="Unattributed residual per day" columns={residualColumns} rows={[...reading.residual.days].reverse()} paged emptyText="Everything read is attributed to a tenant." />
           </div>
-          {reading.scripts && (
-            <div>
-              <div style={{ fontSize: 13, fontWeight: 600, margin: '4px 0 8px' }}>
-                Script count{' '}
-                <span style={{ fontWeight: 400, ...muted }}>
-                  the catalog's live scripts; the first {reading.scripts.included.toLocaleString()} are in the plan, each one beyond costs $0.02 a month
-                </span>
-              </div>
-              {reading.scripts.days.length > 0 && reading.scripts.days.every((d) => d.cloudflare === null) && (
-                <div role="status" style={{ fontSize: 13, marginBottom: 8, color: 'var(--text-secondary)' }}>
-                  <Badge status="warning">Not reconciled</Badge>{' '}
-                  Cloudflare's own count was not read on any day here (no token with Workers Scripts Read, or no dispatch namespace), so the catalog's count is not checked and no drift alert is sent.
-                </div>
-              )}
-              <Table label="Script count per day" columns={scriptColumns} rows={[...reading.scripts.days].reverse()} paged emptyText="No day has a script count yet." />
-            </div>
-          )}
+          {scriptCount}
           <p style={{ margin: 0, fontSize: 12, ...muted }}>
             List rates: {reading.rates.map((r) => `${r.dimension} $${r.usd} per ${r.per.toLocaleString()} ${r.unit}`).join(' · ')}. Storage write units are not priced: SQLite-backed objects bill rows written.
           </p>

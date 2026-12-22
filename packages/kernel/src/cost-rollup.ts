@@ -38,7 +38,8 @@ import { assertUtcDay, pruneBillingDays, pushDayWindow } from './billing-retenti
  * and a read day cannot be attributed by different rules.
  *
  * `_substrat_cost_day_reads` is the request rollup's day ledger, for the same reason: a day without
- * a successful read has no rows to say anything with. Empty strings stand for "none" in the key
+ * a successful read has no rows to say anything with, except the catalog's script count, which needs
+ * no analytics (`catalogOnly`). Empty strings stand for "none" in the key
  * columns (`scope_id`, `object_class`, `object_id`), which a primary key cannot hold as NULL.
  *
  * Every per-object row keeps its object id, so a day read before its scopes' ids were recorded
@@ -143,7 +144,8 @@ export const SCOPE_OBJECT_RETRY_MS = 86_400_000;
 
 /** One attempt to roll up a day: the raw usage the analytics answered, or why the read failed. */
 export type CostDayReadInput =
-  | { day: string; attemptedAt: string; usage: CloudflareUsageDay }
+  // `catalogOnly`: the usage holds the catalog's script count and no analytics, which were out of reach.
+  | { day: string; attemptedAt: string; usage: CloudflareUsageDay; catalogOnly?: boolean }
   | { day: string; attemptedAt: string; error: string; failingSince?: string; failingCount?: number };
 
 /** Filter for `listCostDays`: inclusive UTC days, at most `limit` rows, in key order. */
@@ -644,7 +646,9 @@ function attributeStoredCopyRows(sql: RedactionSql): void {
 
 /**
  * Record one attempt. A successful read is attributed through the directory, replaces the day's
- * rows in the caller's transaction, and marks the day read. A failed one records only the attempt:
+ * rows in the caller's transaction, and marks the day read. A `catalogOnly` one writes its rows and
+ * leaves the day unread, so its analytics are still asked for; the script count it took stands when
+ * they arrive, being the one taken nearest the day. A failed one records only the attempt:
  * the day's rows and its last successful read stay as they were. The raw day is parsed, and every
  * row it attributes to, before anything is written. Returns how many rows were written.
  */
@@ -668,8 +672,15 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
   }
   const usage = cloudflareUsageDay.parse(input.usage);
   if (usage.day !== day) throw new Error(`the usage is for ${usage.day}, not ${day}`);
-  const rows = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
-  sql('DELETE FROM _substrat_cost_days WHERE day = ?', [day]);
+  const held = sql(
+    `SELECT COUNT(*) AS n FROM _substrat_cost_days d JOIN _substrat_cost_day_reads r ON r.day = d.day
+      WHERE d.day = ? AND d.dimension = 'wfp_catalog_script_days' AND r.read_at IS NULL`,
+    [day],
+  ) as { n: number }[];
+  const kept = Number(held[0]!.n);
+  const attributed = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
+  const rows = kept > 0 ? attributed.filter((r) => r.dimension !== 'wfp_catalog_script_days') : attributed;
+  sql(`DELETE FROM _substrat_cost_days WHERE day = ?${kept > 0 ? " AND dimension <> 'wfp_catalog_script_days'" : ''}`, [day]);
   insertCostRows(sql, day, rows);
   attributeStoredCopyRows(sql);
   attributeStoredInstallationRows(sql);
@@ -679,7 +690,7 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
      ON CONFLICT (day) DO UPDATE SET
        attempted_at = excluded.attempted_at, read_at = excluded.read_at, row_count = excluded.row_count,
        error = NULL, failing_since = NULL, failing_count = NULL`,
-    [day, attemptedAt, attemptedAt, rows.length],
+    [day, attemptedAt, input.catalogOnly ? null : attemptedAt, kept + rows.length],
   );
   return rows.length;
 }

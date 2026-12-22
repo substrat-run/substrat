@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { platformActorId, scopeId, tenantId, wfpScriptFeeOf, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { foldStaffPlatformCosts } from '../src/platform-usage.js';
 
 /**
  * Platform usage, priced (#3316): the tenant's reading (price only) and staff's (cost, markup,
@@ -197,6 +198,24 @@ describe('/meters/platform-costs (#3316)', () => {
     expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_catalog_script_days', tenantId: null, costUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
+  });
+});
+
+describe("the catalog's script count on a day no analytics were read for", () => {
+  it('is shown and priced, while the day stays unread', () => {
+    const out = foldStaffPlatformCosts({
+      since: READ,
+      until: READ,
+      readAt: `${UNREAD}T06:00:00.000Z`,
+      reads: [],
+      costs: { totals: [{ day: READ, tenantId: null, attribution: 'unmapped', vertical: null, kind: 'live', dimension: 'wfp_catalog_script_days', quantity: '1002' }], scopes: [] },
+      requests: { rows: [], truncated: false },
+      storage: { rows: [], truncated: false },
+      schedule: [],
+    });
+    expect(out.state).toBe('not-read');
+    expect(out.scripts?.days).toEqual([{ day: READ, catalog: 1_002, cloudflare: null, feeUsd: wfpScriptFeeOf(1_002, READ) }]);
+    expect(out.unbilled?.costUsd).toBe(wfpScriptFeeOf(1_002, READ));
   });
 });
 

@@ -1245,6 +1245,11 @@ export interface ScopeObjectsSweepReport {
 export interface CostRollupSweepOptions {
   /** One UTC day of raw usage. A throw fails the day; a read that could only answer part of it must throw. */
   read: (day: string) => Promise<CloudflareUsageDay>;
+  /**
+   * `read` answers the catalog's script count alone, with no analytics to ask. Each day is then
+   * counted once and left unread, so a later pass that can read the analytics still takes it.
+   */
+  catalogOnly?: boolean;
   /** The most days read in one pass. Default `COST_ROLLUP_DAYS_PER_PASS`. `0` pauses reading; the prune still runs. */
   batch?: number;
   /** 1 to `COST_ROLLUP_MAX_LOOKBACK_DAYS`. Default `COST_ROLLUP_LOOKBACK_DAYS`. */
@@ -4187,6 +4192,8 @@ async function sweepCostRollup(
     if (batch > 0) {
       const reads = await admin.listCostRollupDays!(actor);
       let previous = previousAttempt(reads);
+      // Counted already, from the catalog alone: without analytics there is nothing more to ask it.
+      const counted = new Set(rollup.catalogOnly ? reads.filter((r) => r.readAt === null && r.error === null).map((r) => r.day) : []);
       const due = requestRollupDueDays({
         nowMs,
         reads,
@@ -4194,14 +4201,14 @@ async function sweepCostRollup(
         settleMs: rollup.settleMs ?? COST_ROLLUP_SETTLE_MS,
         retryMs: rollup.retryMs ?? COST_ROLLUP_RETRY_MS,
         horizon: billingRollupHorizon(nowMs, months),
-      });
+      }).filter((day) => !counted.has(day));
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
       for (const day of take) {
         try {
           const usage = await withinDeadline(rollup.read(day), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the cost rollup read');
-          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
+          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage, ...(rollup.catalogOnly ? { catalogOnly: true } : {}) })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
           if (rollup.onRecorded) {

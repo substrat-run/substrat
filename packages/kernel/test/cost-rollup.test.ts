@@ -375,6 +375,26 @@ describe('the Cloudflare cost rollup', () => {
     expect(due(0)).toEqual([]);
   });
 
+  it('counts a day from the catalog alone once, leaves it unread, and keeps that count when the analytics are read', async () => {
+    const { sql, host } = directory();
+    const counted = () => listCostDayRows(sql).filter((r) => r.dimension === 'wfp_catalog_script_days').map((r) => r.script);
+    let asked = 0;
+    const catalogOnly = {
+      ...costs(async () => (asked++, { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }] })),
+      catalogOnly: true,
+      retryMs: 0,
+    };
+    await sweep(host, { cloudflareCosts: catalogOnly });
+    await sweep(host, { cloudflareCosts: catalogOnly });
+    expect(asked).toBe(1);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, readAt: null, rows: 1, error: null }]);
+    // The credential is back: the day is still due, and the catalog has moved on since it was counted.
+    const later = await sweep(host, { cloudflareCosts: { ...costs(async () => ({ ...USAGE, catalogScripts: [{ script: PER_VERSION }] })), retryMs: 0 } });
+    expect(later.cloudflareCosts).toMatchObject({ due: 1, read: 1 });
+    expect(counted()).toEqual([`catalog-count:${STABLE}:live`]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, readAt: NOW, rows: 15 }]);
+  });
+
   it('keeps a failed day unread and its rows untouched, and asks a failed scope again only after the retry', async () => {
     const { sql, host, db } = directory();
     const failing = await sweep(host, {

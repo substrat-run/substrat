@@ -904,6 +904,10 @@ describe('the Cloudflare cost rollup on the control plane (#3316)', () => {
     for (const off of [{ CLOUDFLARE_COST_ROLLUP: undefined }, { CLOUDFLARE_COST_ROLLUP: 'yes' }, { CF_API_TOKEN: undefined }, { CF_ACCOUNT_ID: undefined }]) {
       expect(cloudflareCostsFor({ ...configured, ...off })).toBeUndefined();
     }
+    // With a catalog to count, a missing credential still counts, and says the analytics were not read.
+    const catalog = { admin: {} as never, actor: platformActorId.parse(ulid()) };
+    expect(cloudflareCostsFor(configured, catalog)).not.toHaveProperty('catalogOnly');
+    expect(cloudflareCostsFor({ ...configured, CF_API_TOKEN: undefined }, catalog)).toMatchObject({ catalogOnly: true });
   });
 
   it('asks the script the directory names for a scope object id, and fails a script that resolves to nothing', async () => {

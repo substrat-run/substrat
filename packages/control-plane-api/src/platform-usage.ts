@@ -442,7 +442,7 @@ function seriesOf(all: readonly PricedLine[], inputs: PlatformUsageInputs, reads
 
 /**
  * What Cloudflare charges the account on dimensions no tenant is billed on (`UNBILLED_LIST_RATES`),
- * per dimension and per tenant on the days the rollup has read. List price, no markup: nothing here is charged.
+ * per dimension and per tenant on the days the rollup has read or counted from the catalog. List price, no markup: nothing here is charged.
  */
 function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['unbilled']> {
   const byDimension = new Map<CostDimension, string>();
@@ -468,15 +468,16 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
  */
 function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] {
   const out: { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] = [];
-  const catalog = catalogCountByDay(inputs, reads);
+  const catalog = catalogCountByDay(inputs);
   const catalogRows = new Map<string, { tenantId: string | null; quantity: string }[]>();
   for (const t of inputs.costs.totals) {
-    if (!reads.has(t.day) || COST_DIMENSION_BILLED[t.dimension] !== null) continue;
+    if (COST_DIMENSION_BILLED[t.dimension] !== null) continue;
+    // The catalog's count needs no analytics, so it is priced on a day the rollup has not read too.
     if (t.dimension === 'wfp_catalog_script_days') {
       catalogRows.set(t.day, [...(catalogRows.get(t.day) ?? []), { tenantId: t.tenantId, quantity: t.quantity }]);
       continue;
     }
-    if (t.dimension === 'wfp_script_days' && catalog.has(t.day)) continue;
+    if (!reads.has(t.day) || (t.dimension === 'wfp_script_days' && catalog.has(t.day))) continue;
     const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
     if (cost !== null) out.push({ day: t.day, dimension: t.dimension, tenantId: t.tenantId, costUsd: cost });
   }
@@ -494,21 +495,21 @@ function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>
   return out;
 }
 
-/** Each read day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. */
-function catalogCountByDay(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): Map<string, number> {
+/** Each counted day's catalog script count: the sum of the day's `wfp_catalog_script_days` rows. */
+function catalogCountByDay(inputs: PlatformUsageInputs): Map<string, number> {
   const out = new Map<string, number>();
   for (const t of inputs.costs.totals) {
-    if (reads.has(t.day) && t.dimension === 'wfp_catalog_script_days') out.set(t.day, (out.get(t.day) ?? 0) + Number(t.quantity));
+    if (t.dimension === 'wfp_catalog_script_days') out.set(t.day, (out.get(t.day) ?? 0) + Number(t.quantity));
   }
   return out;
 }
 
 /**
- * The script counts per read day: the catalog's, and Cloudflare's own list's when it was read
+ * The script counts per day: the catalog's, and Cloudflare's own list's when the day was read
  * (`dispatch_scripts`), the pair the daily reconciliation compares. Days with neither are left out.
  */
 function scriptCountsOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['scripts']> {
-  const catalog = catalogCountByDay(inputs, reads);
+  const catalog = catalogCountByDay(inputs);
   const cloudflare = new Map<string, number>();
   for (const t of inputs.costs.totals) {
     if (reads.has(t.day) && t.dimension === 'dispatch_scripts') cloudflare.set(t.day, Number(t.quantity));

@@ -3042,7 +3042,7 @@ export function cloudflareCostsFor(
   /**
    * The catalog the script count is taken from. With it, every day carries the scripts the platform's
    * own directory holds live (`wfp_catalog_script_days`), and the rollup runs without a Cloudflare
-   * credential too: a day then holds the catalog's count alone.
+   * credential too: a day then holds the catalog's count alone and stays unread (`catalogOnly`).
    */
   catalog?: { admin: HostAdmin; actor: PlatformActorId },
 ): CostRollupSweepOptions | undefined {
@@ -3060,6 +3060,7 @@ export function cloudflareCostsFor(
     : null;
   const catalogScripts = catalog ? createCatalogScriptReader(catalog) : null;
   return {
+    ...(cloudflare ? {} : { catalogOnly: true }),
     read: async (day) => {
       // Without a credential a day holds no analytics: the catalog's count is all of it.
       const usage: CloudflareUsageDay = cloudflare ? await cloudflare(day) : { day, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
