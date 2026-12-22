@@ -65,6 +65,9 @@ export const CATALOG: Record<string, CatalogEntry> = {
     name: 'Documents',
     entitlements: ['protocol'],
     ownerGrants: [PROTO.create, PROTO.read] as PermissionKey[],
+    // Nothing on the shared plane serves `protocol`: it ran inside this worker until #978 took the
+    // module code out, and no deployment replaced it. So it is not offered, and an install is refused.
+    connected: false,
   },
   // Meridian and Manyfold are RETIRED here (#389): their first-party builtin lineages are
   // superseded by the tenant-owned `substrat-9yjbbn/meridian` / `substrat-9yjbbn/manyfold`

@@ -1332,7 +1332,8 @@ async function teamCatalogIn(ctx: TeamContext) {
   const [local, remote] = await Promise.all([readCatalog(host.admin, STAFF), cp.listCatalog()]);
   const rows = availableCatalog(local, { tenantId: ctx.node.tenantId });
   for (const v of remote) {
-    if (!rows.some((r) => r.slug === v.slug)) {
+    // The install refuses a catalog entry marked unserved, whatever the plane lists under its slug.
+    if (CATALOG[v.slug]?.connected !== false && !rows.some((r) => r.slug === v.slug)) {
       rows.push({
         slug: v.slug,
         name: v.name,
@@ -4837,6 +4838,10 @@ async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof
   const registeredVertical = (await readCatalog(host.admin, STAFF)).find((v) => v.slug === body.verticalSlug);
   if (registeredVertical?.installsBlocked) {
     throw new HTTPException(403, { message: `new installs of '${body.verticalSlug}' are blocked` });
+  }
+  // A catalog entry nothing serves is refused before anything is granted or recorded.
+  if (CATALOG[body.verticalSlug]?.connected === false) {
+    throw new HTTPException(400, { message: `'${CATALOG[body.verticalSlug]!.name}' is not available to install` });
   }
   const { entitlements, ownerGrants, envSpec, issuer } = await installSpecFor(host, body.verticalSlug, cp);
   // The install form's config, narrowed to the DECLARED spec (#426): the spec is the
