@@ -11,7 +11,9 @@ import type { MirrorBatch, MirrorChange } from '../src/directory-mirror.js';
  * grown in every table an apply touches, to `GROWN` rows, then one batch is applied: the rows read must
  * stay inside a budget of the batch's size, and must equal what the same batch reads in an object that
  * holds almost nothing, give or take a page. A read that grows with a table fails the second at once, and
- * the first would have too, at any budget under the table's size.
+ * the first would have too, at any budget under the table's size. It counts with the plans of the workerd it
+ * runs in: a statement the SQLite Cloudflare runs plans differently passes here (the tombstone prune did, and
+ * read 0.45 million rows an apply in production), so `sql-plan-guard.ts` refuses that shape by its text.
  */
 const NOW = '2026-12-21T00:00:00.000Z';
 const OLD = '2026-01-01T00:00:00.000Z';
@@ -128,6 +130,6 @@ describe('one apply reads a bounded number of rows, however large the object has
     // The budget, with the statements that spend it named when it is exceeded.
     expect({ kind, rowsRead: big.rowsRead, worst: big.worst }).toEqual({ kind, rowsRead: expect.toSatisfy((n: number) => n <= budgetOf(big.changes)), worst: big.worst });
     // And the shape: growing every table by two orders of magnitude adds no reads beyond the pages it reads.
-    expect(big.rowsRead).toBeLessThanOrEqual(small.rowsRead + 450);
+    expect(big.rowsRead).toBeLessThanOrEqual(small.rowsRead + 250);
   });
 });
