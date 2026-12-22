@@ -203,7 +203,7 @@ An issuer can also tell an app that a session ended, by posting a signed `logout
 address the app registered ([OpenID Connect Back-Channel Logout
 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html)). `verifyLogoutToken(env, token)`
 checks one: the signature against the issuer's keys, `iss`, `aud`, `iat` and `exp` (with 60 seconds
-for clock skew), the logout event, a `sid` or a `sub`, no `nonce`, and a `typ` made for something
+for clock skew), a `jti`, the logout event, a `sid` or a `sub`, no `nonce`, and a `typ` made for something
 else refused. It returns `{ issuer, sid?, sub?, issuedAt }`. A token that must not be acted on throws
 `LogoutTokenRefused`, which is a 400; any other error means the issuer's keys could not be read, so
 the token was never judged and may be sent again.
