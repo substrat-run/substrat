@@ -75,6 +75,7 @@ const instance = await instanceAuthFor({
   scopeId: node.scopeId,
   envSpec: TICKET0_ENV,             // the vertical's declared env spec
   env,                              // the worker's own bindings
+  headers: request.headers,         // answers whether its session has ended, in the same hop
 });
 
 // { identity, sessionSecret, settings, config, provider() }
@@ -175,9 +176,40 @@ Local sign-out happens **first, always**. An issuer that is down, advertises no 
 endpoint, or refuses the redirect URI can only leave its own session standing — never keep
 somebody signed in here.
 
+### When the session ends at the issuer
+
+An issuer that supports [OpenID Connect Back-Channel Logout
+1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) can tell the app that a session
+ended there: a sign-out, a password reset, an administrator ending it. The provider takes that at
+**`POST /api/auth/backchannel-logout`**, on any of the app's hostnames. Register that address as the
+client's `backchannel_logout_uri`. An app on `workerDoor` serves it already.
+
+The session here is a signed cookie, so there is no session row to delete. The directory records what
+ended instead, for the seven days a cookie from before could still be presented, and each request
+asks about its own session in the call that already fetches its configuration.
+
+| The logout token names | What ends |
+|---|---|
+| a `sid` | the sessions signed in from that issuer session |
+| a `sub` and no `sid` | every session of that person made up to the token's `iat` |
+
+A session whose ID token carried no `sid` cannot say which issuer session it came from. When a token
+names both a `sid` and that person, such a session made before it ends too, and they sign in again. A
+record is one issuer's word: another issuer configured in the same tenant ends nothing with it.
+
+The answer is `200` once recorded, `400` for a token that must not be acted on, and `503` when the
+issuer's keys could not be read, which is worth sending again. Repeating a token ends nothing new.
+
+It does not reach what is not a session cookie: an access or ID token already issued is good until it
+expires, and a live-read connection already open stays open until its session would have expired. An app that
+calls `instanceAuthFor` itself passes the request's `headers` to have this answered in the one hop.
+
+**The platform's auth server does not send these to hosted apps yet**, so an app at one behaves as
+before. An issuer of your own that sends them works now.
+
 ## The identity directory
 
-`IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, and the OIDC session-signing secret.
+`IdentityDO` is one Durable Object **per tenant**, running its own SQLite. It stores ownership, invites, sites, scope configuration, the sessions the issuer ended, and the OIDC session-signing secret.
 Credentials belong to the configured OIDC issuer. It is one of the app's own DO classes, so it stays
 [sandbox-clean](/concepts/deploying): the platform refuses cross-script bindings, not an
 app's own.

@@ -798,8 +798,11 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   /** Whether sessions keep their refresh token: declared (`refreshTokens`), or for a person's store call. */
   const keepsRefresh = (env: E): boolean => deps.refreshTokens === true || storeCallsPerson(env);
 
-  /** `delegation` admits a delegated token on the `peer` channel only: the dependent's call door. */
-  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }): Promise<InstanceAuth> => {
+  /**
+   * `delegation` admits a delegated token on the `peer` channel only: the dependent's call door.
+   * `headers` are the request's, where its session is what is being asked about.
+   */
+  const wiring = (env: E, node: DoorNode, delegation?: { actors: readonly string[]; channels: ['peer'] }, headers?: Headers): Promise<InstanceAuth> => {
     const directory = deps.directory(env, node);
     return instanceAuthFor({
       directory,
@@ -811,6 +814,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       ...(deps.refreshTokens || deps.storeCalls ? { refreshStore: identityRefreshStore(directory) } : {}),
       ...(deps.refreshTokens || !deps.storeCalls || keepsRefresh(env) ? {} : { keepRefreshTokens: false as const }),
       ...(delegation ? { delegation } : {}),
+      ...(headers ? { headers } : {}),
     });
   };
 
@@ -929,7 +933,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     }
   };
   const authProvider = async (env: E, req: Request): Promise<AuthProvider> =>
-    providerOf(await wiring(env, deps.nodeFor(req, env)));
+    providerOf(await wiring(env, deps.nodeFor(req, env), undefined, req.headers));
 
   /**
    * The people who have arrived, per isolate. Arriving is safe to repeat, so this only saves the
@@ -964,7 +968,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     const routed = deps.nodeFor(req, env);
     const node = await nodeOf(req, env, routed);
     // Sign-in is the routed scope's (`sites`): one login across a tenant's scopes.
-    const instance = await wiring(env, routed);
+    const instance = await wiring(env, routed, undefined, req.headers);
     const place = node.scopeId === routed.scopeId;
     const subject = await providerOf(instance).resolve(req.headers);
     const directory = deps.directory(env, node);
