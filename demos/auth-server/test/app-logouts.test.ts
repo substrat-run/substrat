@@ -252,6 +252,8 @@ it('a person whose rows are gone is stored as they are noted, not when the reque
   await ended.personEnded('no-apps', []);
   expect(queued().map((r) => r.user_id)).toEqual(['p']);
   expect([[...ended.kept], ended.ends()]).toEqual([['p'], []]);
+  // The platform is still asked to come for them.
+  expect(storeLogouts(writer(), ended, 'https://here.test')).toBe(true);
 });
 
 // An app ends the sessions it made up to `iat`, to the second and by its own clock: 0.8 s ahead on the platform (#4971).
