@@ -1,5 +1,13 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.280.0
+
+### Patch Changes
+
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+  - @substrat-run/kernel@0.280.0
+
 ## 0.279.0
 
 ### Patch Changes

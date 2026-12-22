@@ -1,5 +1,17 @@
 # @substrat-run/control-plane
 
+## 0.22.18
+
+### Patch Changes
+
+- c6125f0: The platform can deliver an issuer's back-channel logout to an app of the same tenant (`deliver-logout`). No issuer asks for it yet.
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+  - @substrat-run/control-plane-api@0.280.0
+  - @substrat-run/kernel@0.280.0
+  - @substrat-run/adapter-cloudflare@0.280.0
+  - @substrat-run/vertical-host@0.280.0
+
 ## 0.22.17
 
 ### Patch Changes
