@@ -324,7 +324,9 @@ export function attributeCostDay(usage: CloudflareUsageDay, dir: CostDirectory):
     value: number,
     interval?: { lower?: number | undefined; upper?: number | undefined },
   ) => {
-    if (value === 0) return;
+    // A zero is no usage and gets no row, except the namespace's count: a list that answered empty
+    // is a reading, and a day without the row says the list was not read.
+    if (value === 0 && dimension !== 'dispatch_scripts') return;
     const quantity = decimalOf(value);
     const sampled = interval?.lower !== undefined && interval.upper !== undefined;
     const lower = sampled ? decimalOf(Math.max(0, interval.lower!)) : null;

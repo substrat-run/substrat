@@ -442,5 +442,7 @@ describe('the dispatch namespace script count (#3316)', () => {
     const rows = attributeCostDay({ ...base, dispatchScripts: 1_200 }, dir);
     expect(rows).toMatchObject([{ script: 'dispatch-namespace', dimension: 'dispatch_scripts', attribution: 'platform', tenantId: null, quantity: '1200' }]);
     expect(attributeCostDay(base, dir)).toEqual([]);
+    // An empty namespace is a reading, not a list that was never read.
+    expect(attributeCostDay({ ...base, dispatchScripts: 0 }, dir)).toMatchObject([{ dimension: 'dispatch_scripts', quantity: '0' }]);
   });
 });

@@ -156,8 +156,8 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
       </div>
       {reading.scripts.days.length > 0 && reading.scripts.days.every((d) => d.cloudflare === null) && (
         <div role="status" style={{ fontSize: 13, marginBottom: 8, color: 'var(--text-secondary)' }}>
-          <Badge status="warning">Not reconciled</Badge>{' '}
-          Cloudflare's own count was not read on any day here (no token with Workers Scripts Read, or no dispatch namespace), so the catalog's count is not checked and no drift alert is sent.
+          <Badge status="warning">No Cloudflare count</Badge>{' '}
+          Cloudflare's count was not recorded for any day here, so this table has nothing to compare the catalog's with. Reading it takes a token with Workers Scripts Read and a dispatch namespace.
         </div>
       )}
       <Table label="Script count per day" columns={scriptColumns} rows={[...reading.scripts.days].reverse()} paged emptyText="No day has a script count yet." />
