@@ -30,7 +30,7 @@ Vocabulary, roles, pricing, screens, workflow, the shape of the API its own scre
 app composes published modules the way an application composes libraries, except the library's
 invariants are enforced from below rather than trusted.
 
-The repo carries eight demo apps, one of them a plugin of another (chapter 8).
+The repo carries six demo apps, one of them a plugin of another (chapter 8).
 Two of them are the reference implementations. They answer different questions, and they
 are references *because they are used*. A demo nobody runs rots, however complete it looks.
 
