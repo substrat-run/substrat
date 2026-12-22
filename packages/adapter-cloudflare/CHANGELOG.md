@@ -1,5 +1,20 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.276.0
+
+### Minor Changes
+
+- 1c1f8b2: The install catalog marks a plugin (D-84): a push whose model declares `plugin: true` records `plugin` on the app's registry row, and the tenant plane's `listCatalog` carries it. Behind `PLUGIN_CATALOG_HOST_FILTER=on` on the dashboard, off by default, a team's New-app catalog lists a plugin only where an active install offers every contract it uses, as the install preflight plans it.
+
+### Patch Changes
+
+- da1c432: A directory object's mirror apply no longer reads a table whole: a hostname's release finds its crossing by an index, and a row's update no longer assigns its own key, which made the registry check every tenant.
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/kernel@0.276.0
+
 ## 0.275.0
 
 ### Minor Changes

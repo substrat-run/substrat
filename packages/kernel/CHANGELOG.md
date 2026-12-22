@@ -1,5 +1,14 @@
 # @substrat-run/kernel
 
+## 0.276.0
+
+### Patch Changes
+
+- da1c432: A directory object's mirror apply no longer reads a table whole: a hostname's release finds its crossing by an index, and a row's update no longer assigns its own key, which made the registry check every tenant.
+- Updated dependencies [63567b2]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+
 ## 0.275.0
 
 ### Minor Changes
