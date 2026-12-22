@@ -1290,6 +1290,7 @@ import {
   type StoreErasureReplay,
   versionRetirementJudgement,
 } from '@substrat-run/kernel';
+import { releaseScopeHostnames } from '@substrat-run/kernel';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { bundlePrunedMoveRefusal } from '@substrat-run/kernel';
 import { readPersonProfile, type PersonProfileReader } from '@substrat-run/kernel';
@@ -11817,8 +11818,8 @@ export class SqliteScopeHost implements ScopeHost {
     // STORAGE goes before the status flip (the ordering deleteSnapshot keeps): a crash
     // between leaves an `archived` row over an emptied file and re-running converges,
     // whereas flipping first would strand a live file under a `reaped` row reap never
-    // revisits. Hostnames were released at archive and the row survives, so — unlike
-    // deleteSnapshot — neither is touched here.
+    // revisits. The row survives, unlike deleteSnapshot's. Archiving releases no hostname:
+    // a reap refuses while one is bound, and a forced one releases them itself.
     const assertReapable = (tenantId: TenantId, scopeId: ScopeId, opts?: { force?: boolean }): void => {
       const rec = this.directory
         .prepare('SELECT tenant_id, status FROM scopes WHERE scope_id = ?')
@@ -11838,7 +11839,7 @@ export class SqliteScopeHost implements ScopeHost {
       // visible, reversible step, and it is the wall that stops the irreversible wipe
       // from ever landing on an app that is still online (§4.4). `force` is the
       // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
-      // being released anyway; the interactive per-scope reap never sets it.
+      // released by `reapOne` instead; the interactive per-scope reap never sets it.
       const bound = opts?.force
         ? undefined
         : (this.directory
@@ -11862,6 +11863,8 @@ export class SqliteScopeHost implements ScopeHost {
       // reading the unlinked bytes, which is the reaped data answering as if it were live.
       const rt = this.scopes.get(`${tenantId}/${scopeId}`);
       if (rt) this.closeRuntime(rt);
+      // Past every refusal, and before the flip: nothing visits a reaped scope again.
+      if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
       await this.wipeScopeStores(tenantId, scopeId);
       rmSync(join(this.dir, `${tenantId}__${scopeId}.sqlite`), { force: true });
       // The recoverable copy the caller stored first (#493), named in the audit entry so
@@ -16193,6 +16196,8 @@ export class SqliteScopeHost implements ScopeHost {
           for (const table of tables) {
             this.directory.prepare(`DELETE FROM ${table} WHERE tenant_id = ?`).run(tenantId);
           }
+          // Each scope's reap released its names; any bound to one since go here.
+          this.directory.prepare('DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)').run(tenantId);
           // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
           // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
           adminArchiveKeyRecords(redactionSqlOf(this.directory)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());

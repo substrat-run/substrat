@@ -218,6 +218,32 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     expect((await host.admin.listHostnames(staff, { tenantId: t, scopeId: scope })).map((h) => h.hostname)).toEqual([hostname]);
   });
 
+  it('a retention reap releases the names and the custom domain at Cloudflare; one that cannot is finished by the retry', async () => {
+    const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
+    const { t, fork: scope, hostname } = await routedFork(host);
+    const custom = `custom-${hostname}`;
+    await host.admin.bindHostname(staff, { hostname: custom, tenantId: t, scopeId: scope, surface: 'app', region: null, canonical: false });
+    await host.admin.setHostnameIssuance(staff, custom, { status: 'active', customHostnameId: 'cf-1', validationRecords: [] });
+    await host.admin.archiveScope(staff, t, scope);
+    const { stores } = witness(host, () => hostname);
+    const removed: string[] = [];
+    let down = true;
+    const provisioner = { remove: async (id: string) => { if (down) throw new Error('cloudflare is down'); removed.push(id); } };
+    const deps = { host, stores, drivers: [graph], provisioner };
+    const bound = async () => await host.admin.listHostnames(staff, { tenantId: t, scopeId: scope });
+
+    await expect(reapRetainedScope(deps, t, scope)).rejects.toThrow(/could not be released: cloudflare is down/);
+    // Not reaped, and the row that names the object is kept: the retry has something to finish.
+    expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('archived');
+    expect((await bound()).find((h) => h.hostname === custom)?.customHostnameId).toBe('cf-1');
+
+    down = false;
+    await reapRetainedScope(deps, t, scope);
+    expect(removed).toEqual(['cf-1']);
+    expect(await bound()).toEqual([]);
+    expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
+  });
+
   it('the wipe sees no route, and the fork is gone after', async () => {
     const host = new CloudflareScopeHost({ scope: env.SCOPE, controlPlane: env.CONTROL_PLANE });
     const { t, fork, hostname } = await routedFork(host);

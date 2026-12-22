@@ -1517,6 +1517,8 @@ export const INDEX_VALUE_EXPORTS = [
   'releaseNoticeVersionIds',
   'releaseRoleSetRefusal',
   'releaseRolesAskScopes',
+  // A scope that ends releases its hostnames: both adapters' forced reap and the control plane's reaps run it.
+  'releaseScopeHostnames',
   'releaseStoreDriverHoldIn',
   'releaseWithinMajorRefusal',
   'releasedEarlierMajorJson',

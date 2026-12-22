@@ -11316,6 +11316,40 @@ export function scopeHostContractSuite(
       expect((await host.admin.getScopeRecord(staff, t3, s))!.status).toBe('reaped');
     });
 
+    it('a forced reap releases every name the scope holds, audited, and the names are free to bind again (§4.4)', async () => {
+      const t = tenantId.parse(ulid());
+      await host.admin.createTenant(staff, { id: t, slug: `names-${t.toLowerCase()}`, name: 'Names' });
+      const s = scopeId.parse(ulid());
+      const next = scopeId.parse(ulid());
+      for (const id of [s, next]) {
+        await host.provisionScope(staff, { tenantId: t, scopeId: id, jurisdiction: 'eu' });
+        await host.admin.activateScope(staff, t, id);
+      }
+      const at = (label: string) => `${label}-${s.toLowerCase()}.example.com`;
+      const bind = async (hostname: string, on: typeof s) => {
+        await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: on, surface: 'app', region: null, canonical: false });
+        await host.admin.setHostnameStatus(staff, hostname, 'active');
+      };
+      await bind(at('platform'), s);
+      await bind(at('custom'), s);
+      await bind(at('kept'), next);
+
+      // Refused before the archive: a scope that is not reaped keeps every name.
+      await expectRefusal(host.admin.reapScope(staff, t, s, { force: true }), 'conflict', /not archived/);
+      expect(await host.admin.listHostnames(staff, { scopeId: s })).toHaveLength(2);
+
+      await host.admin.archiveScope(staff, t, s);
+      await host.admin.reapScope(staff, t, s, { force: true });
+      expect((await host.admin.getScopeRecord(staff, t, s))!.status).toBe('reaped');
+      expect(await host.admin.listHostnames(staff, { scopeId: s })).toEqual([]);
+      const log = await host.admin.auditLog(staff, { scopeId: s, action: 'unbindHostname' });
+      expect(log.map((e) => (e.before as { hostname: string }).hostname).sort()).toEqual([at('custom'), at('platform')]);
+      // Another scope's name is untouched, and a released one routes to its new holder alone.
+      expect((await host.admin.resolveHostname(at('kept')))?.scopeId).toBe(next);
+      await bind(at('platform'), next);
+      expect((await host.admin.resolveHostname(at('platform')))?.scopeId).toBe(next);
+    });
+
     // -- tenant delete lifecycle (control-plane.md §4.8) ----------------------
 
     it('delete stamps deletingAt and fails getScope closed; un-delete restores (§4.8)', async () => {
@@ -11368,6 +11402,8 @@ export function scopeHostContractSuite(
       expect(await host.admin.listFindings(staff, { tenantId: t })).toHaveLength(1);
       expect(await host.admin.listFindingRules(staff, t)).toHaveLength(1);
 
+      // A name bound to a scope that is already reaped: no scope reap is left to release it.
+      const left = `left-${t.toLowerCase()}.example.com`;
       // Reap only follows the reversible delete state.
       await expectRefusal(host.admin.reapTenant(staff, t), 'conflict', /not deleting/);
 
@@ -11376,7 +11412,9 @@ export function scopeHostContractSuite(
       await host.admin.setTenantStatus(staff, t, 'deleting');
       await host.admin.archiveScope(staff, t, s);
       await host.admin.reapScope(staff, t, s);
+      await host.admin.bindHostname(staff, { hostname: left, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: false });
       await host.admin.reapTenant(staff, t);
+      expect(await host.admin.listHostnames(staff, { tenantId: t })).toEqual([]);
 
       // The tenant row SURVIVES as a `reaped` tombstone…
       const tomb = (await host.admin.getTenant(staff, t))!;

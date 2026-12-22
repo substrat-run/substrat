@@ -280,7 +280,7 @@ Three details you will meet in practice:
   underneath fails closed there rather than being reaped on stale information.
 - The retention reap **forces past the bound-hostname guard**. That guard exists to stop an
   interactive per-scope mistake; a retention policy on an already-archived scope is a
-  deliberate decision, not a slip.
+  deliberate decision, not a slip. The names it forces past are released, each one audited.
 
 The tenant reap composes the same seam: for each of the tenant's non-reaped scopes, archive
 if needed, then reap, then clear the tenant's PII and config directory rows. The tenant row
