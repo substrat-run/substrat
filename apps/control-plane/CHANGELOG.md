@@ -1,5 +1,20 @@
 # @substrat-run/control-plane
 
+## 0.22.16
+
+### Patch Changes
+
+- c580b71: Staff can stop the directory's dual-write, its backfill and its comparison at once, without waiting for the directory object to be rebuilt.
+- Updated dependencies [435f2ce]
+- Updated dependencies [c580b71]
+- Updated dependencies [96a004a]
+  - @substrat-run/adapter-cloudflare@0.278.0
+  - @substrat-run/contracts@0.272.0
+  - @substrat-run/kernel@0.278.0
+  - @substrat-run/oidc-rp@0.18.0
+  - @substrat-run/control-plane-api@0.278.0
+  - @substrat-run/vertical-host@0.278.0
+
 ## 0.22.15
 
 ### Patch Changes

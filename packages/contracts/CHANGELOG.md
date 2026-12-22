@@ -1,5 +1,11 @@
 # @substrat-run/contracts
 
+## 0.272.0
+
+### Minor Changes
+
+- c580b71: Staff can stop the directory's dual-write, its backfill and its comparison at once, without waiting for the directory object to be rebuilt.
+
 ## 0.271.0
 
 ### Minor Changes

@@ -1,5 +1,13 @@
 # @substrat-run/contract-tests
 
+## 0.278.0
+
+### Patch Changes
+
+- Updated dependencies [c580b71]
+  - @substrat-run/contracts@0.272.0
+  - @substrat-run/kernel@0.278.0
+
 ## 0.277.0
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @substrat-run/oidc-rp
 
+## 0.18.0
+
+### Minor Changes
+
+- 96a004a: `verifyLogoutToken` checks an issuer's back-channel logout token, and a session carries the issuer's session id as `issuerSid`. Existing sessions stay valid.
+
 ## 0.17.0
 
 ### Minor Changes

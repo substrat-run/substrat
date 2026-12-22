@@ -1,5 +1,13 @@
 # @substrat-run/kernel
 
+## 0.278.0
+
+### Patch Changes
+
+- c580b71: Staff can stop the directory's dual-write, its backfill and its comparison at once, without waiting for the directory object to be rebuilt.
+- Updated dependencies [c580b71]
+  - @substrat-run/contracts@0.272.0
+
 ## 0.277.0
 
 ### Minor Changes
