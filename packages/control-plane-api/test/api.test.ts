@@ -1844,6 +1844,19 @@ describe('control-plane API', () => {
       expect(text, path).toContain('send-email');
       expect(text, path).not.toMatch(/s3cr3t|918273/);
     }
+    // The tenant-wide export takes the same view of each scope; a tenant of its own keeps it small.
+    const own = tenantId.parse(ulid());
+    const ownScope = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `mail-${own.toLowerCase()}`, name: 'Mail' });
+    await host.provisionScope(staff, { tenantId: own, scopeId: ownScope, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, own, ownScope);
+    await (await host.getScope(staff, own, ownScope)).invoke('intents/mail', { kind: 'send-email', payload: mail });
+    for (const full of ['', '?full=true']) {
+      const text = await (await app.request(`/tenants/${own}/export${full}`, { headers: auth })).text();
+      expect(text).toContain('send-email');
+      expect(text).not.toMatch(/s3cr3t|918273/);
+    }
+
     const rows = (await (await app.request(`${base}/intents`, { headers: auth })).json()) as Record<string, unknown>[];
     expect(rows.map((r) => r.status).sort()).toEqual(['failed', 'pending']);
     expect(rows.find((r) => r.status === 'failed')).toMatchObject({ lastError: 'HTTP 400', payload: { to: mail.to } });

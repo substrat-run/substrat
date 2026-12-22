@@ -564,6 +564,29 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
       await host.admin.setScopeServingRef(staff, t, scopeId.parse(sid), null);
     });
 
+    it("an export of a kept copy shows no mail's text, masked or full", async () => {
+      const journal: ScopeDumpTable = {
+        name: '_substrat_platform_requests', ddl: '', columns: ['id', 'kind', 'payload'],
+        rows: [['i1', 'send-email', '{"to":"ada@example.com","text":"s3cr3t"}']],
+      };
+      const holding = {
+        ...deployment(SERVING),
+        keptCopy: async () => ({}),
+        exportScope: async () => [journal],
+        exportScopeStamped: async () => ({ tables: [journal], loadStamp: null }),
+      } as unknown as VerticalClient;
+      const keptApp = createControlPlaneApi({
+        ...baseOptions(), authenticate: UNSAFE_devPlatformActorAuth(), resolveVerticalRef: async () => holding,
+      });
+      for (const full of ['false', 'true']) {
+        const res = await keptApp.request(`/tenants/${t}/scopes/${prod}/kept-copy/export?script=${SERVING}&full=${full}`, { headers: asStaff });
+        const text = await res.text();
+        expect(res.status, text).toBe(200);
+        expect(text).toContain('send-email');
+        expect(text).not.toContain('s3cr3t');
+      }
+    });
+
     // A ledger can name a version script retired since: the dispatch namespace then answers "Worker not
     // found", which the client reports as an app that is down. Nothing will answer for it, so it is a 404.
     it('the kept-copy routes answer a script the dispatch namespace no longer has with a 404 problem, not a 502', async () => {
