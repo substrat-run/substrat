@@ -120,7 +120,7 @@ describe('deliver-logout', () => {
       advance: (ms: number) => (offset += ms),
       ask: (payload: unknown, kind: string = DELIVER_LOGOUT_KIND) => stub.invoke<string>('issuer/ask', { kind, payload }),
       row: async (id: string) => (await host.listPlatformRequestHistory(t1, s)).find((r) => r.id === id) as PlatformRequest,
-      drain: (over: { timeoutMs?: number; passBudgetMs?: number } = {}) =>
+      drain: ({ deadline, ...over }: { timeoutMs?: number; passBudgetMs?: number; deadline?: number } = {}) =>
         drainScopePlatformRequests(
           host as never,
           { tenantId: t1, scopeId: s, vertical: 'issuer', scope: { kind: 'app', forkedFrom: null }, lifecycle: { scope: 'active', tenant: 'active' } },
@@ -131,7 +131,7 @@ describe('deliver-logout', () => {
               return { status: 'done', result: r.id };
             },
           },
-          { recordFailure: (e) => void failures.push(e) },
+          { recordFailure: (e) => void failures.push(e), ...(deadline !== undefined ? { deadline } : {}) },
         ),
     };
   };
@@ -244,6 +244,21 @@ describe('deliver-logout', () => {
     expect(await run(0)).toMatchObject({ status: 'done' });
   });
 
+  it('says logouts follow when one was settled or none could be started, and not when all wait for a dead app', async () => {
+    const app = await scope(t1, ['app.substrat.run']);
+    const w = await world();
+    await w.ask({}, 'mail');
+    expect(await w.drain({ deadline: 0 })).toEqual({ drained: 0, done: 0, failed: 0, pending: 0, more: true });
+    expect(await w.drain()).not.toHaveProperty('logoutsFollow');
+    await w.ask({ scopeId: app, logoutToken: TOKEN });
+    expect(await w.drain({ deadline: 0 })).toMatchObject({ drained: 0, logoutsFollow: true });
+    answers['app.substrat.run'] = (_req, res) => void res.writeHead(503).end();
+    for (let i = 0; i < 2; i++) expect(await w.drain()).not.toHaveProperty('logoutsFollow');
+    delete answers['app.substrat.run'];
+    w.advance(60 * 60_000);
+    expect(await w.drain()).toMatchObject({ done: 1, logoutsFollow: true });
+  });
+
   it('mail listed after a dead app goes first, and the dead app is called once in the pass', async () => {
     const dead = await scope(t1, ['dead.substrat.run']);
     const live = await scope(t1, ['live.substrat.run']);
@@ -265,7 +280,7 @@ describe('deliver-logout', () => {
     await w.ask({ scopeId: slow, logoutToken: TOKEN });
     const id = await w.ask({ scopeId: next, logoutToken: TOKEN });
     // `more`: the drain object comes back soon instead of leaving it to the scheduled pass.
-    expect(await w.drain({ passBudgetMs: 50, timeoutMs: 500 })).toMatchObject({ pending: 2, more: true });
+    expect(await w.drain({ passBudgetMs: 50, timeoutMs: 500 })).toMatchObject({ pending: 2, more: true, logoutsFollow: true });
     expect(calls.map((c) => c.host)).toEqual(['slow.substrat.run']);
     expect(await w.row(id)).toMatchObject({ status: 'pending', attempts: 0 });
     // The slow app's own retry is waiting for its time, which asks for nothing.

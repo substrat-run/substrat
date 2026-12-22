@@ -3,4 +3,4 @@
 '@substrat-run/control-plane': patch
 ---
 
-A drain that ran out of time for logouts is run again soon, not at the next scheduled pass.
+Logouts an issuer has waiting are drained until none are left, not a few at each scheduled pass.

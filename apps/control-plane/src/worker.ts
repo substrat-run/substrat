@@ -6527,6 +6527,9 @@ export default {
         });
         intentCheck?.add(r);
         retiredCheck?.add(r);
+        // The pass lists once, and an issuer hands over its waiting logouts a few at a time: after an app's
+        // outage the rest would take a pass each few. The scope's object drains until none follow.
+        if (r.logoutsFollow) await kickPlatformDrain(env, { tenantId: t, scopeId: s });
         return r;
       });
       // #1232: the durable sweep record. Not awaited where it is made — a recorder failure must
