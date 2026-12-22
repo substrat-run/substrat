@@ -1953,7 +1953,7 @@ export class DirectoryCutover {
 
   /**
    * One scope unit (`runScopeOp`), run first in the tenant's object, then its fallback, inside
-   * `ControlPlaneDO`'s exclusive step (`scopeStep`), after `catchUpScopes`. The tenant is marked behind
+   * `ControlPlaneDO`'s exclusive step (`scopeStep`), after `catchUpScopes` unless it judges nothing there. The tenant is marked behind
    * before the object is asked, and the drain that finds nothing owed clears it.
    */
   async scopeWrite<R extends TupleOpResult>(tenantId: string, op: TupleOp, carried?: CarriedWrite[]): Promise<R> {

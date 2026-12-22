@@ -1665,7 +1665,10 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     expect(await recorded(directory)).toEqual(none);
   });
 
-  it('taints a held delivery in flight in a unit of its own, for a cut-over tenant’s record made without a hold that then fails (#4133)', async () => {
+  it.each([
+    ['its record’s unit is lost', 'record'],
+    ['the catch-up before it cannot be made', 'catch-up'],
+  ] as const)('taints a held delivery in flight for a cut-over tenant’s record made without a hold, though %s (#4133)', async (_what, fails) => {
     const { directory, world } = await verified();
     const t = world.t;
     await flip(directory, t, 'on');
@@ -1674,15 +1677,23 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     const holds = () => runInDurableObject(tenantObject(t), (_i, state) => state.storage.sql.exec(`SELECT tainted FROM scope_sign_in_holds WHERE scope_id = ?`, world.scope).toArray());
     expect(await directory.beginScopeSignIn(t, world.scope, a, entry(t, 'recordScopeSignIn') as never)).toMatchObject({ hold: expect.any(String) });
     expect(await holds()).toEqual([{ tainted: 0 }]);
-    // The unheld delivery already replaced the held one's at the instance; its record's unit then fails.
+    // The unheld delivery already replaced the held one's at the instance; its record is then not made.
     await runInDurableObject(directory, async (instance) => {
-      const own = instance as unknown as { scopeFirst(tenantId: string, op: { kind: string }): Promise<unknown>; recordScopeSignIn(...args: unknown[]): Promise<boolean> };
-      const scopeFirst = own.scopeFirst;
-      own.scopeFirst = (tenantId, op) => (op.kind === 'signInRecord' ? Promise.reject(new Error('the object did not answer')) : scopeFirst.call(own, tenantId, op));
+      const own = instance as unknown as {
+        scopeFirst(tenantId: string, op: { kind: string }): Promise<unknown>;
+        directoryCutover: { catchUpScopes(tenantId: string): Promise<void> };
+        recordScopeSignIn(...args: unknown[]): Promise<boolean>;
+      };
+      const { scopeFirst } = own;
+      const { catchUpScopes } = own.directoryCutover;
+      const lost = () => Promise.reject(new Error('the object did not answer'));
+      if (fails === 'record') own.scopeFirst = (tenantId, op) => (op.kind === 'signInRecord' ? lost() : scopeFirst.call(own, tenantId, op));
+      else own.directoryCutover.catchUpScopes = lost;
       try {
         await expect(() => own.recordScopeSignIn(t, world.scope, { ...a, clientId: 'client-b' }, entry(t, 'recordScopeSignIn'))).rejects.toThrow(/did not answer/);
       } finally {
         own.scopeFirst = scopeFirst;
+        own.directoryCutover.catchUpScopes = catchUpScopes;
       }
     });
     expect(await holds()).toEqual([{ tainted: 1 }]);

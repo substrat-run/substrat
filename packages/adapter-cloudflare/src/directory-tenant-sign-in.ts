@@ -65,7 +65,8 @@ export function sameSignIn(a: ScopeSignIn | null, b: ScopeSignIn | null): boolea
 
 /**
  * #4134: whether a detached delivery into `versionId` may still land there: a row of this store's, or
- * the window after a flip, in which the other side's rows are not seen.
+ * the window after a flip, in which the other side's rows are not seen. Never for a null version: every
+ * detached delivery names the version it goes into, so there is none on either side to miss.
  */
 export function detachedInFlightIn(sql: SqlStorage, scopeId: string, versionId: string | null, now: number, flipUntil: string | null): boolean {
   if (versionId === null) return false;

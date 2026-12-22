@@ -82,7 +82,7 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
       'A live scope’s newest studio admission, taken from the admin rows of the tenant holding it and gone with the scope’s row. ' +
       'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
       'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
-      'it is not dual-written and no flip freezes it in (`CUTOVER_TABLES`).',
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   scope_reconcile_marks: {
     to: 'tenant',
@@ -91,7 +91,7 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
       'A scope’s newest provision receipt or kill-switch row, taken from the admin rows of the tenant holding it. ' +
       'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
       'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
-      'it is not dual-written and no flip freezes it in (`CUTOVER_TABLES`).',
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   pass_receipt_priors: {
     to: 'tenant',
@@ -100,7 +100,7 @@ export const DIRECTORY_PLACEMENT: Readonly<Record<string, TablePlacement>> = {
       'The row before each provision receipt the admin log still holds, taken when the receipt is written. ' +
       'Written where those rows are written, in the same unit. Assumed: D, as the scope is. ' +
       'It moves to the tenant’s object with the admin log’s writer (step 3f, B5), never before: a projection of rows written in the directory, ' +
-      'it is not dual-written and no flip freezes it in (`CUTOVER_TABLES`).',
+      'it is copied by the mirror as they change, and no flip freezes it in (`CUTOVER_TABLES`).',
   },
   scope_sign_in_detached: {
     to: 'tenant',

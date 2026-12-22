@@ -98,8 +98,9 @@ read model in external storage (D1, KV) without any risk of a write that never r
 For the history tier, that pump is the control plane's drain by default. A production install whose
 running version hands its work to the platform's delivery broker, one per tenant and app, has its
 messages taken into custody by that broker right after commit. The history tier can be switched on,
-per tenant or app, to be fed by the broker too. Any other production install, and every preview, stays on the
-drain ([The platform](/concepts/platform)).
+per tenant or app, to be fed by the broker too, and a named environment with connections of its own
+needs a second opt-in for that. Any other production install, and a preview without connections of
+its own, stays on the drain ([The platform](/concepts/platform)).
 
 ::: warning Read-your-writes does not survive the crossing
 D1's Sessions API provides sequential consistency *within D1's version space* — a

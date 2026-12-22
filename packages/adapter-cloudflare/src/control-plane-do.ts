@@ -5900,9 +5900,11 @@ export class ControlPlaneDO extends DurableObject {
    * One exclusive step of a cut-over tenant's scope write. A tenant whose object may hold a scope write
    * this copy does not is drained first (`catchUpScopes`), so what the step reads here meets the object's
    * row; every scope first write runs in one, which is what lets a drain that finds nothing owed clear it.
+   * `before` is a first write that judges nothing here and must be made even when that drain fails.
    */
-  private scopeStep<T>(tenantId: string, fn: () => Promise<T>): Promise<T> {
+  private scopeStep<T>(tenantId: string, fn: () => Promise<T>, before?: () => Promise<unknown>): Promise<T> {
     return this.exclusive(async () => {
+      await before?.();
       await this.directoryCutover!.catchUpScopes(tenantId);
       return fn();
     });
@@ -7325,8 +7327,8 @@ export class ControlPlaneDO extends DurableObject {
    * row: the judgement, the hold's settlement and the row's write are one unit there (`recordSignInIn`).
    * A unit that fails lapses the hold instead (`abandonScopeSignIn`), so the next delivery opens a taint
    * window and records null, since this one may have reached the instance. A write without a hold taints
-   * every hold in a unit of its own first, whatever comes of the record: that delivery has already
-   * replaced what a held one in flight delivered. Inside the window after a flip, the other side's holds
+   * every hold in a unit of its own first, before the step's catch-up and whatever comes of the record:
+   * that delivery has already replaced what a held one in flight delivered. Inside the window after a flip, the other side's holds
    * are not seen: every hold is taken tainted (`directory-tenant-sign-in.ts`).
    */
   recordScopeSignIn(
@@ -7339,7 +7341,6 @@ export class ControlPlaneDO extends DurableObject {
   ): boolean | Promise<boolean> {
     if (this.scopesCutOver(tenantId)) {
       return this.scopeStep(tenantId, async () => {
-        if (heldAs === undefined) await this.scopeFirst<null>(tenantId, { kind: 'signInTaint', scopeId });
         try {
           return await this.scopeFirst<boolean>(tenantId, {
             kind: 'signInRecord', scopeId, signIn, heldAs: heldAs ?? null, versionId: versionId ?? null,
@@ -7351,7 +7352,7 @@ export class ControlPlaneDO extends DurableObject {
           }
           throw err;
         }
-      });
+      }, heldAs === undefined ? () => this.scopeFirst<null>(tenantId, { kind: 'signInTaint', scopeId }) : undefined);
     }
     const now = Date.now();
     const flipUntil = this.signInFlipUntil(tenantId);
