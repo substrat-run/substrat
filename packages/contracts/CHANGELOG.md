@@ -1,5 +1,12 @@
 # @substrat-run/contracts
 
+## 0.273.1
+
+### Patch Changes
+
+- 026fd42: The backups of a deleted app are deleted 30 days after the delete, and the delete dialog says so. `ScopeBackupStore` gains `endAll`, which a custom store must implement.
+- ce328f6: A view of a platform request shows only the fields its kind lists, so a mail's text is never shown to a reader.
+
 ## 0.273.0
 
 ### Minor Changes

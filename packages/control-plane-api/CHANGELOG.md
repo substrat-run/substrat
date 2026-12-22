@@ -1,5 +1,18 @@
 # @substrat-run/control-plane-api
 
+## 0.281.0
+
+### Minor Changes
+
+- 026fd42: The backups of a deleted app are deleted 30 days after the delete, and the delete dialog says so. `ScopeBackupStore` gains `endAll`, which a custom store must implement.
+
+### Patch Changes
+
+- ce328f6: A view of a platform request shows only the fields its kind lists, so a mail's text is never shown to a reader.
+- 1b1c0b2: Reaping a tenant, or an app past its retention, releases its hostnames and custom domains. They stayed `active` in the directory.
+- Updated dependencies [1b1c0b2]
+  - @substrat-run/kernel@0.281.0
+
 ## 0.280.0
 
 ### Minor Changes
