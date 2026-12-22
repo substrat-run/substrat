@@ -20,12 +20,14 @@
  * Config is entirely runtime (secrets), never checked in:
  *   OIDC_ISSUER · OIDC_CLIENT_ID · OIDC_CLIENT_SECRET · SESSION_SECRET
  */
-import { SignJWT, jwtVerify, createRemoteJWKSet, decodeJwt } from 'jose';
+import { SignJWT, jwtVerify, decodeJwt } from 'jose';
 import type { Hono } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { discoverIssuer as discover, isAllowedEndpoint, sameIssuer, type Discovery } from './discovery.js';
+import { jwksFor } from './jwks.js';
 
 export { discoverIssuer, type Discovery as OidcDiscovery } from './discovery.js';
+export { verifyLogoutToken, LogoutTokenRefused, type LogoutToken } from './logout-token.js';
 export {
   identifyEmail,
   emailRefusalOf,
@@ -180,16 +182,6 @@ async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(await crypto.subtle.digest('SHA-256', enc.encode(verifier)));
 }
 
-const jwksCache = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
-function jwksFor(d: Discovery): ReturnType<typeof createRemoteJWKSet> {
-  let j = jwksCache.get(d.jwks_uri);
-  if (!j) {
-    j = createRemoteJWKSet(new URL(d.jwks_uri));
-    jwksCache.set(d.jwks_uri, j);
-  }
-  return j;
-}
-
 const signingKey = (env: OidcEnv): Uint8Array => enc.encode(env.SESSION_SECRET);
 const redirectUri = (env: OidcEnv, origin: string): string =>
   `${(env.BASE_URL ?? origin).replace(/\/$/, '')}/api/auth/callback`;
@@ -316,6 +308,9 @@ export async function beginLogin(
  * when one came back, the session is also given a random `sid` (returned beside it): the key
  * the caller keeps the refresh token under, server-side. The token itself never goes into the
  * session, which is a cookie the browser holds.
+ *
+ * The ID token's own `sid`, the session at the issuer, goes into the session under another name
+ * (`issuerSid` on `verifySessionEnvelope`): it is how a logout token says which session ended.
  */
 export async function completeLogin(
   baseEnv: OidcEnv,
@@ -390,7 +385,7 @@ export async function completeLogin(
   const user = await withUserInfo(d, userFromClaims(payload), tokens.access_token, options.userInfoTimeoutMs ?? USERINFO_TIMEOUT_MS);
   const refreshToken = typeof tokens.refresh_token === 'string' && tokens.refresh_token.length > 0 ? tokens.refresh_token : undefined;
   const sid = options.keepRefreshToken && refreshToken ? randomB64url(32) : undefined;
-  const session = await mintSession(env, user, SESSION_MAXAGE, sid);
+  const session = await mintSession(env, user, SESSION_MAXAGE, sid, nonEmptyString(payload['sid']));
   // The verified ID token travels back out so the caller can keep it for logout. It is
   // returned rather than stored here because this function is stateless — the CLI login
   // broker calls it too, and holds no cookies.
@@ -507,12 +502,14 @@ export async function mintSession(
   maxAgeSec: number = SESSION_MAXAGE,
   /** The session's id, for one whose refresh token is kept server-side under it (`completeLogin`). */
   sid?: string,
+  /** The issuer's session this one was signed in from: the ID token's `sid`. */
+  issuerSid?: string,
 ): Promise<string> {
   // `email_verified` keeps its OIDC spelling in the token so the mint and the read are
   // one function (`userFromClaims` decodes an ID token and a session alike). It is simply
   // absent when the issuer asserted nothing, which is also how every session minted
   // before this field existed reads — indistinguishable, and correctly so.
-  return new SignJWT({ ...sessionClaims(user), ...(sid ? { sid } : {}) })
+  return new SignJWT({ ...sessionClaims(user), ...(sid ? { sid } : {}), ...(issuerSid ? { isid: issuerSid } : {}) })
     .setProtectedHeader({ alg: 'HS256' })
     .setSubject(user.id)
     .setIssuedAt()
@@ -617,21 +614,31 @@ export async function verifySession(
  *
  * `sid` is present only on a session minted with one (`completeLogin`'s `keepRefreshToken`);
  * every other session, each one minted before it existed included, reads exactly as before.
+ * `issuerSid` is the issuer's session it was signed in from, absent when the issuer names none and
+ * on a session minted before it was carried; such a session is as valid as any other.
  */
 export async function verifySessionEnvelope(
   env: OidcEnv,
   token: string | undefined,
-): Promise<{ user: SessionUser; expiresAt: string; sid?: string } | null> {
+): Promise<{ user: SessionUser; expiresAt: string; sid?: string; issuerSid?: string } | null> {
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, signingKey(env));
     if (!payload.sub || typeof payload.exp !== 'number') return null;
-    const sid = typeof payload['sid'] === 'string' && payload['sid'].length > 0 ? payload['sid'] : undefined;
-    return { user: userFromClaims(payload), expiresAt: new Date(payload.exp * 1000).toISOString(), ...(sid ? { sid } : {}) };
+    const sid = nonEmptyString(payload['sid']);
+    const issuerSid = nonEmptyString(payload['isid']);
+    return {
+      user: userFromClaims(payload),
+      expiresAt: new Date(payload.exp * 1000).toISOString(),
+      ...(sid ? { sid } : {}),
+      ...(issuerSid ? { issuerSid } : {}),
+    };
   } catch {
     return null;
   }
 }
+
+const nonEmptyString = (value: unknown): string | undefined => (typeof value === 'string' && value !== '' ? value : undefined);
 
 /** Read one cookie value out of a raw `Cookie` header. */
 export function readCookie(cookieHeader: string | null | undefined, name: string): string | undefined {
