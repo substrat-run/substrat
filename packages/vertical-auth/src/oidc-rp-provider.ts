@@ -25,7 +25,7 @@ import {
   type OidcEnv,
 } from '@substrat-run/oidc-rp';
 import { sameIssuer } from '@substrat-run/oidc-rp/discovery';
-import { isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
+import { BACKCHANNEL_LOGOUT_PATH, isPersonaIssuer, mcpResourceOf, PROBLEM_CONTENT_TYPE, problemForStatus } from '@substrat-run/contracts';
 import type { AuthProvider, AuthSubject, ResolveOptions } from './provider.js';
 import { oidcAuthProvider, type DelegationOption } from './oidc.js';
 import { cookieDomainDecision } from './cookie-domain.js';
@@ -34,7 +34,7 @@ import type { RefreshStore } from './session-refresh.js';
 import type { EndedSessions } from './ended-sessions.js';
 
 /** Where the issuer posts a logout token (OIDC Back-Channel Logout 1.0): this path on any of the app's hostnames. */
-export const BACKCHANNEL_LOGOUT_PATH = '/api/auth/backchannel-logout';
+export { BACKCHANNEL_LOGOUT_PATH };
 
 /**
  * Standard OIDC as a full RELYING PARTY `AuthProvider` — the browser-login counterpart

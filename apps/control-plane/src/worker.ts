@@ -69,6 +69,7 @@ import {
   MODEL_USAGE_KIND,
   SWEEP_RUNS_KIND,
   PROVISION_RECONCILE_KIND,
+  DELIVER_LOGOUT_KIND,
   SEND_EMAIL_KIND,
   verticalSlug,
   type IssuerMailBrokerCallsBinding,
@@ -365,6 +366,7 @@ import {
   RECONCILE_ON_WAKE_ACTOR,
   PLATFORM_SWEEP_ACTOR,
   connectorDispatchHandler,
+  deliverLogoutHandler,
   sendEmailHandler,
   oncePerIntent,
   type ClaimIntent,
@@ -6120,6 +6122,9 @@ async function drainOneScope(
           }),
         ),
       ),
+      // An issuer's back-channel logout, posted to one app of the same tenant at a hostname the
+      // directory holds.
+      [DELIVER_LOGOUT_KIND]: deliverLogoutHandler({ admin: host.admin, actor: SWEEP_ACTOR }),
       // #3374 (K-58 step 6): a consent round a vertical asked for by writing. Redeemed by the
       // platform's page below, never here: the drain leaves a fresh one alone and settles an
       // expired one, so an abandoned request does not hold its pending-intent slot.

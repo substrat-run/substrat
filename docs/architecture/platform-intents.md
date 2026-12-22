@@ -368,6 +368,26 @@ Retry classification follows the drain's rule (`isTerminalDispatchFailure`), rea
 `cause` a tenant send's 502 carries, so the provider's own status decides. Delivery is at least
 once: if a send succeeds but its settle is lost, the mail is sent again on the next pass.
 
+### 3b-2. `deliver-logout` — an issuer's logout, posted to one app
+
+An issuer inside a Durable Object may not reach an app's hostname, and has no retry. So it asks by writing:
+`{ scopeId, logoutToken }`, the app's scope and the signed OpenID Connect logout token for that app's client. The handler
+(`packages/control-plane-api/src/logout-intent.ts`) posts the token to `/api/auth/backchannel-logout` there.
+
+- **No address in the payload.** The scope must belong to the tenant the row was read from; another tenant's and an
+  unknown one are refused with the same words. The hostname is an active one from the directory, a platform name before
+  a custom domain. Redirects are not followed.
+- **Outcomes.** A 2xx is done. So is a 404 (an app not rebuilt since it could take one) and an app with no active
+  scope or hostname. A redirect and any other 4xx are final. A 5xx, a 408, 423, 425 or 429, and no answer are retried
+  after 30 s, doubling to an hour, until `DELIVER_LOGOUT_WINDOW_MS` (24 hours) after the request. No retry starts later,
+  so a token valid for longer than that from the moment its row is written covers them all. Repeating one is harmless:
+  an app ends only sessions made up to the token's `iat`.
+- **Nothing waits for a dead app.** The drain runs these after everything else it listed. One attempt ends after 5 s, an
+  app that is down is not called again in the pass, and past 10 s of logouts the rest wait for a later pass.
+- **The token is shown nowhere.** Every settle clears it, with no flag to ask, and the control plane's intents route
+  hides it while the row is pending (`viewedPlatformRequest`). No error text quotes the app's answer or a thrown message.
+  An issuer with a journal of its own has to clear it in its own settle, with `clearedIntentPayload`.
+
 ### 3c. `provision-reconcile` — a scope asking for its own reconcile (K-69)
 
 A platform-authored kind, like `sweep-runs`: `ctx.requestPlatform` refuses it from module code. The

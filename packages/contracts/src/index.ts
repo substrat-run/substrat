@@ -159,6 +159,7 @@ export * from './payment-source.js';
 export * from './mail-in.js';
 export * from './kernel-events.js';
 export * from './email-intent.js';
+export * from './logout-intent.js';
 export * from './outbox-mail.js';
 export * from './dev-node.js';
 export * from './connect-intent.js';

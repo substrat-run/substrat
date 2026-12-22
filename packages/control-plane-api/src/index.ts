@@ -283,6 +283,14 @@ export {
   type EmailSent,
   type SendEmailDeps,
 } from './email-intent.js';
+export {
+  deliverLogoutHandler,
+  LOGOUT_DELIVERY_TIMEOUT_MS,
+  LOGOUT_PASS_BUDGET_MS,
+  LOGOUT_RETRY_BASE_MS,
+  LOGOUT_RETRY_MAX_MS,
+  type DeliverLogoutDeps,
+} from './logout-intent.js';
 // #1978: moved here from the kernel — the drain is its only reader.
 export {
   isTerminalDispatchFailure,

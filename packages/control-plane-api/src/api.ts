@@ -125,6 +125,7 @@ import {
   peerSwitch,
   repositoryAssociationRequest,
   verticalSlug,
+  viewedPlatformRequest,
   scopeText,
   systemSwitch,
   DEFAULT_DENIAL_LIMIT,
@@ -9026,9 +9027,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * ("requires valid personal number field") sat one hop away.
    *
    * `payload` rides along deliberately: what was SENT next to what came back is the difference
-   * between reading an error and fixing it. Nothing here is a credential — a connector's secret
-   * lives in the sealed directory, never in an intent — and the rows are the tenant's own scope's,
-   * behind the same K-3 addressing as every other scope read.
+   * between reading an error and fixing it. A connector's secret lives in the sealed directory,
+   * never in an intent, and a back-channel logout's signed token is hidden (`viewedPlatformRequest`).
+   * The rows are the tenant's own scope's, behind the same K-3 addressing as every other scope read.
    */
   app.get('/tenants/:tenantId/scopes/:scopeId/intents', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
@@ -9047,11 +9048,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Same delegation ladder as the table reads: the intents live in the DO of the scope's BOUND
     // version, so a hosted scope is asked through its vertical and a co-located one locally.
     const vertical = await verticalForScope(c, scope);
-    return c.json(
-      vertical
-        ? await vertical.listPlatformRequestHistory(tenantId, scopeId, filter)
-        : await c.var.host.listPlatformRequestHistory(tenantId, scopeId, filter),
-    );
+    const entries = vertical
+      ? await vertical.listPlatformRequestHistory(tenantId, scopeId, filter)
+      : await c.var.host.listPlatformRequestHistory(tenantId, scopeId, filter);
+    // Hidden here and not by the app that answered: a pushed bundle can be of any age.
+    return c.json(entries.map(viewedPlatformRequest));
   });
 
   // #332: re-provision a scope stuck at "roles projected, zero tuples" — the enforcement flip

@@ -47,6 +47,7 @@ import {
   MAX_PENDING_PLATFORM_REQUESTS,
   modelUsageLine,
   MODEL_USAGE_KIND,
+  DELIVER_LOGOUT_KIND,
   SEND_EMAIL_KIND,
   SWEEP_RUNS_KIND,
   isUndecodablePlatformRequest,
@@ -797,7 +798,9 @@ export async function drainScopePlatformRequests(
       const hold = opts?.holdFrom !== undefined || brokerHold !== undefined
         ? await holdOf(page.pending, untried, opts?.holdFrom, brokerHold, wokeAt, issuerMailAfter, opts?.brokerOverdueBefore)
         : null;
-      const pending = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      const due = hold ? untried.filter((e) => !hold.held.has(e)) : untried;
+      // A logout calls an app, which can be slow or dead; mail and everything else listed goes first.
+      const pending = [...due.filter((e) => e.kind !== DELIVER_LOGOUT_KIND), ...due.filter((e) => e.kind === DELIVER_LOGOUT_KIND)];
       if (round === 0 && hold) {
         report.pending += hold.held.size;
         if (hold.leftToScope > 0) report.leftToScope = (report.leftToScope ?? 0) + hold.leftToScope;
