@@ -319,7 +319,7 @@ async function verifiedSubject(deps: TokenExchangeDeps, token: string): Promise<
  * boolean. `sub` is the user's id: no pairwise secret is configured (`auth.ts`).
  *
  * The ban is judged here because a subject token is a JWT, which no ban can end: a ban deletes
- * what is stored and the plugin's token endpoint refuses the person (`refuseBlocked` in `auth.ts`),
+ * what is stored and the plugin's token endpoint refuses the person (`refuseEnded` in `auth.ts`),
  * but a JWT issued just before it verifies until it expires, and would otherwise still act for
  * them. A ban whose `ban_expires` (epoch ms) has passed is no ban, as the `admin` plugin reads it.
  */

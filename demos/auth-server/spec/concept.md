@@ -15,7 +15,9 @@ application at — inside Substrat or outside it. It is Better Auth, configured 
 - **`admin`** — user management (list / create / ban / role / impersonate) and the `admin`
   role the dashboard gates on. A ban ends every session of that person and every token applications
   got for them, and no grant gives them a new one while it lasts. Lifting it, or a timed one running
-  out, lets them sign in again and brings nothing back.
+  out, lets them sign in again and brings nothing back. Revoking all of a person's sessions ends the
+  same things and blocks nothing: they can sign in again at once. Revoking one session ends that
+  session, and leaves refresh tokens with `offline_access`.
 
 This was Better Auth's in-core `oidcProvider` until 1.7 removed it (deprecated since 1.6).
 The replacement is a different plugin rather than a rename, and four of its differences are

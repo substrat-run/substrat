@@ -3,6 +3,7 @@ import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/a
 import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider';
 import { cimd } from '@better-auth/cimd';
+import { base64url } from 'jose';
 import { jwt } from 'better-auth/plugins/jwt';
 import { admin } from 'better-auth/plugins/admin';
 import { genericOAuth, type GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
@@ -951,7 +952,7 @@ function betterAuthFor(deps: AuthDeps) {
          * After the window, reuse is detected and revokes the family as before.
          */
         refreshTokenReuseInterval: 30,
-        // Whom the grant is for, for the after-hook to judge (`refuseBlocked`), which takes it off
+        // Whom the grant is for, for the after-hook to judge (`refuseEnded`), which takes it off
         // the answer again. An opaque access token without `openid` names nobody the hook could read.
         customTokenResponseFields: ({ user }) => (user ? { [ISSUED_FOR]: user.id } : {}),
         /**
@@ -1123,7 +1124,7 @@ function betterAuthFor(deps: AuthDeps) {
           /**
            * A ban ends everything the person is signed in with, whichever endpoint wrote it:
            * `/admin/ban-user` and `/admin/update-user` both end the sessions alone. It runs once
-           * the row says banned, which `refuseBlocked` relies on. SCIM writes its ban in SQL and
+           * the row says banned, which `refuseEnded` relies on. SCIM writes its ban in SQL and
            * ends the same rows in the same transaction (`scim-store.ts`).
            */
           after: async (user) => {
@@ -1248,9 +1249,14 @@ function betterAuthFor(deps: AuthDeps) {
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path === '/oauth2/userinfo') return withoutPlaceholderEmail(ctx);
         if (ctx.path === '/oauth2/token') {
-          const answer = await refuseBlocked(ctx);
+          const answer = await refuseEnded(ctx);
           if (deps.recordToken) await recordTokenIssued(ctx, deps.recordToken);
           return answer;
+        }
+        if (ctx.path === '/admin/revoke-user-sessions') {
+          // The endpoint ends the sessions alone. Only once it has: a refusal ends nothing.
+          if ((ctx.context.returned as { success?: unknown } | undefined)?.success !== true) return;
+          return endIssuedTokens(ctx.context.adapter, String((ctx.body as { userId: unknown }).userId));
         }
         const record = deps.recordSignIn;
         if (!record) return;
@@ -1340,28 +1346,42 @@ function betterAuthFor(deps: AuthDeps) {
   return auth;
 }
 
-type TokenStore = Pick<DBAdapter, 'updateMany' | 'deleteMany'>;
+type TokenStore = Pick<DBAdapter, 'findOne' | 'updateMany' | 'deleteMany'>;
 type SignInStore = { adapter: TokenStore; internalAdapter: { deleteUserSessions(userId: string): Promise<void> } };
 
 /**
- * End every token the OAuth plugin stored for a person, whichever session it came from.
+ * End every token the OAuth plugin stored for a person, whichever session it came from; or, given
+ * `refreshId`, that refresh token of theirs and the access tokens issued with it.
  *
  * Ending a session leaves a refresh token with `offline_access` standing, on purpose: it is what an
- * application acts with while the person is away. After a password reset it must not stand.
+ * application acts with while the person is away. After a password reset, a ban or an administrator's
+ * revoke of all their sessions it must not stand.
  *
  * A refresh token is deleted, not marked: presenting a marked one reads as a replay, and the plugin
  * answers that by deleting everything the person holds at that application, so an old device trying
- * again would end the sign-in made after the reset. An access token is marked, and lets go of its
+ * again would end the sign-in made since. An access token is marked, and lets go of its
  * refresh token first (a foreign key): its row is also the issuer's record that the person signed
  * in to that application (`subjectsIssuedTo` in `places.ts`).
  *
  * A JWT access token is not stored. A resource server that verifies one by itself accepts it until
  * it expires, at most an hour.
+ *
+ * Two statements, and no transaction over them (`partitioned-adapter.ts`). A grant writing its pair
+ * between them leaves an access token holding its refresh token, and the delete is refused whole.
+ * Both can be repeated, so they are.
  */
-async function endIssuedTokens(adapter: TokenStore, userId: string): Promise<void> {
-  const where = [{ field: 'userId', value: userId }];
-  await adapter.updateMany({ model: 'oauthAccessToken', where, update: { revoked: new Date(), refreshId: null } });
-  await adapter.deleteMany({ model: 'oauthRefreshToken', where });
+async function endIssuedTokens(adapter: TokenStore, userId: string, refreshId?: string): Promise<void> {
+  const theirs = { field: 'userId', value: userId };
+  const only = (field: string) => (refreshId === undefined ? [theirs] : [theirs, { field, value: refreshId }]);
+  for (let attempt = 1; ; attempt++) {
+    await adapter.updateMany({ model: 'oauthAccessToken', where: only('refreshId'), update: { revoked: new Date(), refreshId: null } });
+    try {
+      await adapter.deleteMany({ model: 'oauthRefreshToken', where: only('id') });
+      return;
+    } catch (error) {
+      if (attempt === 3) throw error;
+    }
+  }
 }
 
 /**
@@ -1373,7 +1393,13 @@ async function endSignIns(store: SignInStore, userId: string): Promise<void> {
   await endIssuedTokens(store.adapter, userId);
 }
 
-/** The field of a token response carrying whom it was issued for, from the plugin to `refuseBlocked`. */
+/** A person's stored refresh token: the plugin keeps its SHA-256, as `storeTokens` is left at its default. */
+async function refreshTokenRow(adapter: TokenStore, userId: string, token: string): Promise<{ id: string } | null> {
+  const stored = base64url.encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))));
+  return adapter.findOne<{ id: string }>({ model: 'oauthRefreshToken', where: [{ field: 'userId', value: userId }, { field: 'token', value: stored }] });
+}
+
+/** The field of a token response carrying whom it was issued for, from the plugin to `refuseEnded`. */
 const ISSUED_FOR = 'substrat_issued_for';
 
 /**
@@ -1389,17 +1415,32 @@ const ISSUED_FOR = 'substrat_issued_for';
  * A timed ban that has run out still counts: the flag stays until the person next signs in, which
  * clears it (the `admin` plugin, as it creates the session), and nothing they were issued before
  * that sign-in may stand.
+ *
+ * A password reset and a revoke of all sessions end the same rows and leave no flag, so a refresh is
+ * also held to the token it presented. The plugin keeps a spent one, so if it is gone, they were
+ * ended while this grant ran, and what the grant wrote since goes too: that alone, because the
+ * person may have signed in again already. A code needs no such check. Its rows name its session,
+ * which ends first, and a row naming an ended session is refused (a foreign key).
  */
-async function refuseBlocked(ctx: {
+async function refuseEnded(ctx: {
+  body?: unknown;
   context: SignInStore & { returned?: unknown; internalAdapter: { findUserById(id: string): Promise<object | null> } };
 }): Promise<Record<string, unknown> | undefined> {
   const returned = ctx.context.returned as Record<string, unknown> | null | undefined;
   const userId = returned?.[ISSUED_FOR];
   if (typeof userId !== 'string') return undefined;
   const user = (await ctx.context.internalAdapter.findUserById(userId)) as { banned?: boolean | null } | null;
+  const refusal = () => new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'the grant is no longer valid' });
   if (user?.banned) {
     await endSignIns(ctx.context, userId);
-    throw new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'the grant is no longer valid' });
+    throw refusal();
+  }
+  const { grant_type, refresh_token: presented } = (ctx.body ?? {}) as { grant_type?: unknown; refresh_token?: unknown };
+  if (grant_type === 'refresh_token' && typeof presented === 'string' && !(await refreshTokenRow(ctx.context.adapter, userId, presented))) {
+    const issued = returned!.refresh_token;
+    const row = typeof issued === 'string' ? await refreshTokenRow(ctx.context.adapter, userId, issued) : null;
+    if (row) await endIssuedTokens(ctx.context.adapter, userId, row.id);
+    throw refusal();
   }
   const { [ISSUED_FOR]: _issuedFor, ...answer } = returned!;
   return answer;
