@@ -42,7 +42,7 @@ import type { SqlExec } from './introspect.js';
  *    operation's loop. The bound is against an unbounded table when the drain is not running,
  *    never a delivery policy. A logout for an app (`app-logouts.ts`) is counted apart, up to
  *    {@link MAX_PENDING_LOGOUTS}: an app that is down keeps its rows pending for a day, and they
- *    must never be why a person's mail is refused.
+ *    must never be why a person's mail is refused. One past that waits in a table of its own.
  *  - **Settled rows are kept {@link SETTLED_RETENTION_DAYS} days**, then pruned on the next write,
  *    a bounded batch at a time, as the sign-in log prunes itself. A settled row keeps the address
  *    it was sent to, which is personal data, and the journal exists to explain a recent failure.

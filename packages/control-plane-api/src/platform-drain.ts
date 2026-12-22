@@ -189,6 +189,8 @@ export interface PlatformRequestOutcome {
    * settled, so no attempt is counted: an attempt is something the provider saw.
    */
   status: 'done' | 'failed' | 'pending' | 'deferred';
+  /** On `deferred`: only this pass's own bound was in the way, so the report says `more`. */
+  more?: true;
   result?: unknown;
   error?: string;
   /**
@@ -255,8 +257,8 @@ export interface PlatformDrainReport {
   };
   /**
    * #3365: the drain stopped at its deadline or its last round with intents it had not reached,
-   * or with new ones arriving. A caller that can come back (`ScopeDrainKickDO`) drains again soon.
-   * Absent otherwise, and always absent from a single-round drain with no deadline.
+   * or with new ones arriving, or a handler deferred one for want of time in this pass alone. A caller
+   * that can come back (`PlatformDrainKickDO`) drains again soon. Absent otherwise.
    */
   more?: true;
   /**
@@ -648,6 +650,7 @@ export async function drainScopePlatformRequests(
     }
     if (outcome.status === 'deferred') {
       report.pending++;
+      if (outcome.more) report.more = true;
       return;
     }
     // The attempt ceiling (#570): `attempts` counts SETTLED passes, so this pass is

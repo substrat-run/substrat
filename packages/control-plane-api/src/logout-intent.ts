@@ -24,7 +24,8 @@ import { isTerminalDispatchFailure } from './provider-error.js';
  *
  * **Other requests do not wait for a dead app.** The drain runs these after everything else it listed
  * (`platform-drain.ts`). One attempt ends at `timeoutMs`, an app that is down is left alone for the
- * rest of the pass (a final refusal is about that one token, so the app's next logout still goes), and past `passBudgetMs` the remaining ones wait for a later pass.
+ * rest of the pass (a final refusal is about that one token, so the app's next logout still goes), and past `passBudgetMs` the remaining ones wait for a later pass, which the drain's
+ * report asks for soon (`more`): a person who was shut out is not left for the next scheduled one.
  *
  * **The token is never repeated.** No error text here quotes the request, the app's answer or a thrown
  * message, since an app can echo what it was sent, and that text reaches logs, the journal and the
@@ -65,7 +66,8 @@ export function deliverLogoutHandler(deps: DeliverLogoutDeps): PlatformRequestHa
     }
     const { scopeId, logoutToken } = parsed.data;
     const ends = Date.parse(request.requestedAt) + DELIVER_LOGOUT_WINDOW_MS;
-    if (failedThisPass.has(scopeId) || spentMs >= (deps.passBudgetMs ?? LOGOUT_PASS_BUDGET_MS)) return { status: 'deferred' };
+    if (failedThisPass.has(scopeId)) return { status: 'deferred' };
+    if (spentMs >= (deps.passBudgetMs ?? LOGOUT_PASS_BUDGET_MS)) return { status: 'deferred', more: true };
 
     const target = await deps.admin.getScopeRecord(deps.actor, ctx.tenantId, scopeId);
     // One answer for a scope that is another tenant's and one that does not exist.

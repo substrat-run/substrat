@@ -217,8 +217,10 @@ app opened from the same sign-in.** A local sign-out still ends that one app's s
   the person signs out there or it expires.
 - **A client that registered a `backchannel_logout_uri` of its own** gets one POST from the auth server,
   not repeated, and none for SCIM, a deleted account or a merge.
-- An auth server nobody can deliver for holds up to 200 logouts, 100 of them for sign-outs and 32 of
-  those for one app. One more than that is dropped, and its log says for which app.
+- **When many people are shut out at once**, or an app is down, the logouts that do not fit in one
+  delivery wait and follow in turn, people who were shut out before ordinary sign-outs. Somebody shut out
+  is kept for an app that does not answer until the app sessions from before have run out, seven days.
+  An ordinary sign-out is given up after the 24 hours.
 - An app ends the sessions it made up to the logout's `iat`. The auth server sets that two seconds
   ahead, because the app's clock may be, and otherwise a session opened just before a ban would stay. A
   sign-in made within two seconds after one may be asked for once more.

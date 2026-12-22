@@ -264,10 +264,12 @@ describe('deliver-logout', () => {
     const w = await world();
     await w.ask({ scopeId: slow, logoutToken: TOKEN });
     const id = await w.ask({ scopeId: next, logoutToken: TOKEN });
-    await w.drain({ passBudgetMs: 50, timeoutMs: 500 });
+    // `more`: the drain object comes back soon instead of leaving it to the scheduled pass.
+    expect(await w.drain({ passBudgetMs: 50, timeoutMs: 500 })).toMatchObject({ pending: 2, more: true });
     expect(calls.map((c) => c.host)).toEqual(['slow.substrat.run']);
     expect(await w.row(id)).toMatchObject({ status: 'pending', attempts: 0 });
-    await w.drain({ passBudgetMs: 50, timeoutMs: 500 });
+    // The slow app's own retry is waiting for its time, which asks for nothing.
+    expect(await w.drain({ passBudgetMs: 50, timeoutMs: 500 })).not.toHaveProperty('more');
     expect(await w.row(id)).toMatchObject({ status: 'done' });
     expect([LOGOUT_DELIVERY_TIMEOUT_MS, LOGOUT_PASS_BUDGET_MS]).toEqual([5_000, 10_000]);
   });

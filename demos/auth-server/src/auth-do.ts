@@ -23,7 +23,7 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
-import { EndedHere, clientsOf, noteClientOrigin, writeLogouts } from './app-logouts.js';
+import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, waitAgain, writeLogouts, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
@@ -605,6 +605,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
           return undefined;
         })
       : undefined;
+    // Logouts that found no room go into the journal as the drain empties it, so this read is their timer.
+    await handOver(this.logoutWriter(tenantId));
     const rows = pendingPlatformRequests(this.ctx.storage.sql);
     return liveAfter === undefined ? rows : { rows, liveAfter };
   }
@@ -726,7 +728,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   /** `null` when the scope is not this issuer's; else whether a row moved (a repeat moves none). */
   async settlePlatformRequest(tenantId: string, scopeId: string, id: string, outcome: IssuerSettle): Promise<boolean | null> {
     if (this.ownsScope(tenantId, scopeId) !== true) return null;
-    return this.ctx.storage.transactionSync(() => settlePlatformRequest(this.ctx.storage.sql, id, outcome, new Date()));
+    return this.ctx.storage.transactionSync(() => {
+      const now = new Date();
+      if (outcome.status === 'failed') waitAgain(this.ctx.storage.sql, tenantId, id, now);
+      return settlePlatformRequest(this.ctx.storage.sql, id, outcome, now);
+    });
   }
 
   async claimSocialRelayHeal(): Promise<HealClaim | null> {
@@ -1350,14 +1356,15 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // Hosted, the platform tells the apps whose session ended here (`app-logouts.ts`). Standalone,
     // there is no platform to ask.
     const meta = this.instanceMeta();
-    const ended = meta ? new EndedHere(this.people()) : undefined;
+    const origin = new URL(request.url).origin;
+    const ended = meta ? this.endedHere(meta, origin) : undefined;
     let response: Response;
-    let logouts = 0;
+    let logouts = false;
     try {
       response = await this.serve(request, transport, ended);
     } finally {
       // On a throw as well: what ended before it has ended.
-      if (meta && ended) logouts = await this.writeLogouts(new URL(request.url).origin, meta, ended);
+      if (meta && ended) logouts = await this.writeLogouts(origin, meta, ended);
     }
     const mailed = transport instanceof IntentEmailTransport && transport.written;
     if (!mailed && !logouts) return response;
@@ -1374,22 +1381,37 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return flagged;
   }
 
-  /** Write what the request ended for the platform to deliver; how many requests were written. */
-  private async writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<number> {
-    // Nearly every request ends nothing, and building an instance to sign with is not free.
-    if (ended.ends().length === 0) return 0;
+  /** What one request ends. A person whose rows are already gone is stored as they are noted. */
+  private endedHere(meta: InstanceMeta, origin: string): EndedHere {
+    return new EndedHere(this.people(), (end) => {
+      try {
+        return this.ctx.storage.transactionSync(() => keepWaiting(this.ctx.storage.sql, meta.tenantId, end, Date.now(), origin));
+      } catch (error) {
+        log.error('back-channel logout: not stored at once; tried again as the request ends', { error });
+        return undefined;
+      }
+    });
+  }
+
+  /** Store what the request ended, for the platform to deliver; whether any app is to be told. */
+  private async writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<boolean> {
+    // Nearly every request ends nothing.
+    if (ended.ends().length === 0 && ended.kept.size === 0) return false;
+    return writeLogouts(this.logoutWriter(meta.tenantId), ended, origin);
+  }
+
+  private logoutWriter(tenantId: string): LogoutWriter {
     const pinned = this.effectiveCfg().PUBLIC_ORIGIN;
+    // Built by the first signature: an instance is not free, and most calls sign nothing.
     let auth: ReturnType<AuthServerDO['auth']> | undefined;
-    return writeLogouts(
-      {
-        sql: this.ctx.storage.sql,
-        tenantId: meta.tenantId,
-        issuerOf: (seenAt) => pinned ?? seenAt ?? origin,
-        sign: (claims) => signLogoutToken((auth ??= this.auth(pinned ?? origin)), claims),
-        now: () => new Date(),
-      },
-      ended,
-    );
+    return {
+      sql: this.ctx.storage.sql,
+      tenantId,
+      ...(pinned ? { pinned } : {}),
+      sign: (claims) => signLogoutToken((auth ??= this.auth(String(claims.iss))), claims),
+      transaction: (fn) => this.ctx.storage.transactionSync(fn),
+      now: () => new Date(),
+    };
   }
 
   private async serve(request: Request, transport: EmailTransport, ended?: EndedHere): Promise<Response> {
