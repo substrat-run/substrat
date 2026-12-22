@@ -1,4 +1,4 @@
-import type { ConnectionBindingHealth, ExportBreak } from '@substrat-run/contracts';
+import type { ConnectionBindingHealth, ExportBreak, PromotionNeeds, StoreClassDiff } from '@substrat-run/contracts';
 
 /**
  * The answers a builder's tooling reads off the control plane — the fields the CLI actually
@@ -29,6 +29,8 @@ export interface VersionRow {
   version: string;
   admission: string;
   deploymentRef?: string;
+  permissionDigest?: string;
+  migrationDigest?: string;
 }
 
 export interface ChannelRow {
@@ -93,6 +95,35 @@ export interface BindHostnameBody {
 export interface ExportBreaks {
   affected: ExportBreak[];
   otherTenants?: number;
+}
+
+/**
+ * #3721: a release that renames the entitlement its installs grant, and the tenants it would move
+ * that hold only the old key: the caller's own by id, any other as a count.
+ */
+export interface EntitlementRename {
+  dropped: string[];
+  added: string[];
+  affected: { tenantId: string; missing: string[] }[];
+  otherTenants?: number;
+}
+
+/** What promoting a version would break, read before promoting. `entitlementRename` is absent when no tenant is stranded. */
+export interface PromotionImpact extends ExportBreaks {
+  entitlementRename?: EntitlementRename;
+  /** Why the renamed entitlement's tenants could not be read. The promote asks for the acknowledgement then too. */
+  entitlementRenameUnavailable?: string;
+}
+
+/** The migrations a version adds over a base, and what else the promote judges of the two. */
+export interface VersionMigrations<M> {
+  /** Null when the version carries no SQL that can be shown. Never "no migrations". */
+  migrations: M | null;
+  /** The Durable Object classes added or removed. Absent without a base, or from a control plane that does not report them. */
+  classes?: StoreClassDiff;
+  /** The digest acknowledgements the promote will ask for. Absent as `classes` is. */
+  needs?: PromotionNeeds;
+  review?: PromoteReviewBinding;
 }
 
 /**
@@ -299,6 +330,8 @@ export interface RebindReview<M> {
    * `migrations: null` with this set, and still the digests-differ fact and the binding.
    */
   migrationsWithheld: boolean;
+  /** The Durable Object classes the target declares over the base's. Null when withheld. */
+  classes?: StoreClassDiff | null;
   review: PromoteReviewBinding;
 }
 

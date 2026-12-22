@@ -923,7 +923,9 @@ self-serve, prod included; a **listed** app's prod promotion is a staff decision
 marketplace gate). A promote whose permission or migration digest differs from what is live is
 refused until you acknowledge the diff (`--ack-permissions` / `--ack-migrations`). The refusal
 prints the permission diff and each migration the version adds on top of the live one, with its
-SQL, so the flag answers something you have read. A version pushed before migrations were carried
+SQL, and each Durable-Object class it adds or removes, which cannot be taken back once served, so
+the flag answers something you have read. `--review-only` prints the same review without promoting,
+and asks for exactly the flags the promote would. A version pushed before migrations were carried
 in the manifest says its SQL is not available, and so does one whose push left its SQL out because it
 is over what a manifest carries: the platform has no migrations to compare for either, so a promote
 to or over it always asks for `--ack-migrations`.

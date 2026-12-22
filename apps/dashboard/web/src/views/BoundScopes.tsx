@@ -408,7 +408,7 @@ export function BoundScopes({
                   The migration histories differ. Their SQL is shown only to the team that owns both apps.
                 </span>
               ) : (
-                <PromoteMigrations section={{ digests: null, sql: r.migrations, enforced: true }} />
+                <PromoteMigrations section={{ digests: null, sql: r.migrations, enforced: true, classes: r.classes }} />
               )}
             </div>
           ))}

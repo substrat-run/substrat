@@ -14,8 +14,8 @@ import type {
   HostnameRow,
   ListingRecord,
   PromoteAcknowledge,
-  PromoteReviewBinding,
   PromoteResult,
+  PromotionImpact,
   ProvisionScopeResult,
   PulledDump,
   RebindScopeBody,
@@ -35,6 +35,7 @@ import type {
   StoreDriverRebuildPassView,
   StoreDriverRebuildView,
   VersionRow,
+  VersionMigrations,
   ModelAccess,
   Whoami,
 } from './builder-types.js';
@@ -166,22 +167,25 @@ export class ControlPlaneBuilderClient extends ControlPlaneTransport {
 
   /**
    * The migrations a version adds over `base`, as the control plane diffs them, and the binding a
-   * promote's acknowledgement of them carries (#2333; absent from a control plane before it).
+   * promote's acknowledgement of them carries (#2333; absent from a control plane before it). Over a
+   * base it also answers the Durable Object classes that changed and the acknowledgements the
+   * promote will ask for.
    */
   getVersionMigrations<M>(
     slug: string,
     versionId: string,
     base: string | null,
-  ): Promise<{ migrations: M | null; review?: PromoteReviewBinding }> {
+  ): Promise<VersionMigrations<M>> {
     return this.read(`/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${base === null ? '' : `?base=${seg(base)}`}`);
   }
 
   /**
    * Which installed apps promoting `versionId` would break (#1705 PR 3), read BEFORE promoting:
    * the caller's own tenant's apps by name, any other tenant's only as a count. The same listing
-   * a refused promote carries, so `substrat promote --review-only` can show the whole review.
+   * a refused promote carries, so `substrat promote --review-only` can show the whole review. Also
+   * names the workspaces a renamed entitlement would strand.
    */
-  promotionImpact(slug: string, channel: string, versionId: string): Promise<ExportBreaks> {
+  promotionImpact(slug: string, channel: string, versionId: string): Promise<PromotionImpact> {
     return this.read(`/verticals/${seg(slug)}/channels/${seg(channel)}/promote-impact?versionId=${seg(versionId)}`);
   }
 

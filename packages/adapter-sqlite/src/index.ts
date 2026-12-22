@@ -96,6 +96,7 @@ import {
   type ModuleManifest,
   createOrgInput,
   promotionAcknowledgement,
+  promotionNeeds,
   environmentServeAcknowledgement,
   bindAcknowledgement,
   bindHostnameInput,
@@ -914,6 +915,7 @@ import {
   versionSummary,
   publishedMigrationDigest,
   migrationChangeRefusal,
+  recordedStoreClasses,
   writeVersionMigrations,
   type SystemSwitchReassert,
   type SystemSwitchReassertOptions,
@@ -13815,13 +13817,16 @@ export class SqliteScopeHost implements ScopeHost {
         const reviewed = (v: VerticalVersion): ReviewedVersion => ({
           ...v,
           migrations: versionMigrationsOf(switchSqlOf(this.directory), v.id)?.migrations ?? null,
+          doClasses: recordedStoreClasses(this.manifestJsonOf(v.id, verticalSlug)),
         });
+        // The one rule the review read answers with too, so the two cannot disagree.
+        const needs = promotionNeeds(outgoing, incoming);
         await assertPromoteReviewCurrent({
           ack,
           channel,
           baseId: outgoing?.id ?? null,
-          permissionsChange: outgoing !== undefined && outgoing.permissionDigest !== incoming.permissionDigest,
-          migrationsChange: outgoing !== undefined && outgoing.migrationDigest !== incoming.migrationDigest,
+          permissionsChange: needs.permissionChange,
+          migrationsChange: needs.migrationChange,
           read: async () => ({ base: outgoing ? reviewed(outgoing) : null, incoming: reviewed(incoming) }),
         });
 
@@ -13829,13 +13834,13 @@ export class SqliteScopeHost implements ScopeHost {
         // has nothing to diff against, so there is nothing to acknowledge — the
         // gate is about change, not about existence.
         if (outgoing) {
-          if (outgoing.permissionDigest !== incoming.permissionDigest && !ack.permissionChange) {
+          if (needs.permissionChange && !ack.permissionChange) {
             throw substratError('conflict',
               `promotion changes the permission surface (${outgoing.permissionDigest} → ` +
                 `${incoming.permissionDigest}) — acknowledge it explicitly to promote`,
             );
           }
-          if (outgoing.migrationDigest !== incoming.migrationDigest && !ack.migrationChange) {
+          if (needs.migrationChange && !ack.migrationChange) {
             throw substratError('conflict', migrationChangeRefusal(outgoing.migrationDigest, incoming.migrationDigest));
           }
           // #1705 PR 3: an export an installed consumer imports, dropped or re-versioned.

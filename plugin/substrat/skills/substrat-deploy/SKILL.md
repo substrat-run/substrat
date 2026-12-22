@@ -78,7 +78,7 @@ is in a workflow log, not in your terminal — read the same review without prom
 
 ```sh
 substrat status                  # what prod serves, the promote waiting and the acks it needs
-substrat promote --review-only   # both diffs, the apps it breaks, and the --review token
+substrat promote --review-only   # both diffs, the store classes, the apps it breaks, and the --review token
 substrat changes                 # the open PRs (or studio chat branches), their checks and previews
 ```
 

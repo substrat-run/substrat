@@ -98,7 +98,7 @@ it('keeps the migration gate when only the class digest changed', () => {
   expect(needs).toEqual(['--ack-migrations']);
   expect(review.needs).toEqual(needs);
   expect(review.command).toContain('--ack-migrations --review v1:');
-  expect(review.text).toContain('classes moved the digest');
+  expect(review.text).toContain('Durable Object classes: not known');
 });
 
 it('shows affected apps when the channel moved but an install could not', () => {

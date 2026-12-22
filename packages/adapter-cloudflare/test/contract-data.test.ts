@@ -13,6 +13,7 @@ import {
   attachmentSweepFenceKey,
   dumpMetaValue,
   promoteReviewDigest,
+  recordedStoreClasses,
   type ContainerPassLauncher,
 } from '@substrat-run/kernel';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -130,6 +131,7 @@ async function reviewFor(host: CloudflareScopeHost, staff: ReturnType<typeof pla
   const side = async (id: string) => ({
     ...(await host.admin.getVersion(staff, id, slug))!,
     migrations: await host.admin.versionMigrations(staff, slug, id),
+    doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)),
   });
   return { base, digest: await promoteReviewDigest(base ? await side(base) : null, await side(incoming)) };
 }

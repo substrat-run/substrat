@@ -18545,6 +18545,94 @@
                         }
                       ]
                     },
+                    "classes": {
+                      "default": null,
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "known": {
+                                  "type": "boolean",
+                                  "const": true
+                                },
+                                "added": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "removed": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  }
+                                },
+                                "relisted": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "known",
+                                "added",
+                                "removed",
+                                "relisted"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "known": {
+                                  "type": "boolean",
+                                  "const": false
+                                },
+                                "unrecorded": {
+                                  "type": "string",
+                                  "enum": [
+                                    "serving",
+                                    "incoming",
+                                    "both"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "known",
+                                "unrecorded"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "needs": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "permissionChange": {
+                              "type": "boolean"
+                            },
+                            "migrationChange": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "permissionChange",
+                            "migrationChange"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "exportBreaks": {
                       "anyOf": [
                         {
@@ -18662,6 +18750,8 @@
                     "servingRegistry",
                     "incomingRegistry",
                     "migrations",
+                    "classes",
+                    "needs",
                     "exportBreaks",
                     "review"
                   ],
@@ -33007,6 +33097,71 @@
                               }
                             ]
                           },
+                          "classes": {
+                            "default": null,
+                            "anyOf": [
+                              {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "known": {
+                                        "type": "boolean",
+                                        "const": true
+                                      },
+                                      "added": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "removed": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string"
+                                        }
+                                      },
+                                      "relisted": {
+                                        "type": "boolean"
+                                      }
+                                    },
+                                    "required": [
+                                      "known",
+                                      "added",
+                                      "removed",
+                                      "relisted"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "known": {
+                                        "type": "boolean",
+                                        "const": false
+                                      },
+                                      "unrecorded": {
+                                        "type": "string",
+                                        "enum": [
+                                          "serving",
+                                          "incoming",
+                                          "both"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "known",
+                                      "unrecorded"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "migrationsWithheld": {
                             "type": "boolean"
                           },
@@ -33043,6 +33198,7 @@
                           "target",
                           "digestsMatch",
                           "migrations",
+                          "classes",
                           "migrationsWithheld",
                           "review"
                         ],

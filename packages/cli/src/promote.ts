@@ -41,11 +41,13 @@ import {
   reviewLine,
   reviewSql,
   reviewText,
+  storeClassNotes,
   unitemisedRegistryChanges,
   type ExportBreak,
   type MigrationDiff,
   type MigrationEntry,
   type PermissionRegistry,
+  type StoreClassDiff,
 } from '@substrat-run/contracts';
 import {
   ControlPlaneError,
@@ -332,14 +334,20 @@ export async function explainAgainst(
     // The token is the one the migrations read answered beside the diff printed here, never one
     // put together from separate reads: the two must describe the same review.
     const token = read.review ? reviewToken(read.review) : null;
+    // A refusal names the first checkpoint it met; the read says which of the two moved.
+    const moved = {
+      permission: refused.permission || read.needs?.permissionChange === true,
+      migration: refused.migration || read.needs?.migrationChange === true,
+    };
     return [
       heading,
       '',
       'permission changes:',
-      ...formatRegistryDiff(from, to, refused.permission).map((l) => `  ${l}`),
+      ...formatRegistryDiff(from, to, moved.permission).map((l) => `  ${l}`),
       '',
       'migration changes:',
-      ...formatMigrationDiff(read.migrations, refused.migration, to?.scopeTypes).map((l) => `  ${l}`),
+      ...formatMigrationDiff(read.migrations, moved.migration, to?.scopeTypes).map((l) => `  ${l}`),
+      ...formatStoreClasses(read.classes, read.migrations, moved.migration).map((l) => `  ${l}`),
       '',
       token === null
         ? '(this control plane hands out no review token, so --review cannot be given)'
@@ -492,10 +500,23 @@ export function formatMigrationDiff(
     ...diff.added.flatMap((m) => entry('+', m)),
   ];
   if (diff.total === 0) {
-    // Not "none": the gate checks permissions first, so a permission refusal says nothing
-    // about whether the migration digest moved too.
-    lines.push(`no SQL migration added or edited${digestMoved ? ' — the Durable-Object classes moved the digest' : ''}`);
+    // Not "none": this is the SQL alone. What else moved the digest is `formatStoreClasses`'s to say.
+    lines.push('no SQL migration added or edited');
   }
   if (diff.truncated) lines.push(`(${diff.added.length + diff.changed.length} of ${diff.total} shown; read the rest in the repository)`);
   return lines;
+}
+
+/**
+ * The Durable Object classes a promote adds or removes, printed under the SQL. `digestMoved` is
+ * whether the promote asks for the migration acknowledgement, so a change neither half shows is
+ * said rather than read as nothing.
+ */
+export function formatStoreClasses(
+  classes: StoreClassDiff | null | undefined,
+  diff: Pick<MigrationDiff, 'total'> | null,
+  digestMoved: boolean,
+): string[] {
+  const mark = { added: '+ ', removed: '- ', note: '' };
+  return storeClassNotes(classes, digestMoved && diff?.total === 0).map((n) => `${mark[n.kind]}${n.text}`);
 }

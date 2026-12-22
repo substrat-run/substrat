@@ -72,6 +72,8 @@ import {
   identityPool,
   createOrgInput,
   promotionAcknowledgement,
+  promotionNeeds,
+  type JudgedVersion,
   bindAcknowledgement,
   bindHostnameInput,
   channelHistoryEntry,
@@ -724,6 +726,7 @@ import {
   splitManifestMigrations,
   publishedMigrationDigest,
   migrationChangeRefusal,
+  recordedStoreClasses,
   type ConnectionUseOutcome,
   type ConnectorCallRecorder,
   unknownRoleError,
@@ -11335,26 +11338,30 @@ export class CloudflareScopeHost implements ScopeHost {
           permissionDigest: v.permission_digest,
           migrationDigest: v.migration_digest,
           migrations: (await this.cp.readVersionMigrations(v.id))?.migrations ?? null,
+          doClasses: recordedStoreClasses(v.manifest_json),
         });
+        // The one rule the review read answers with too, so the two cannot disagree.
+        const digestsOf = (v: VersionRow): JudgedVersion => ({ id: v.id, permissionDigest: v.permission_digest, migrationDigest: v.migration_digest });
+        const needs = promotionNeeds(outgoing && digestsOf(outgoing), digestsOf(incoming));
         await assertPromoteReviewCurrent({
           ack,
           channel,
           baseId: outgoing?.id ?? null,
-          permissionsChange: outgoing !== undefined && outgoing.permission_digest !== incoming.permission_digest,
-          migrationsChange: outgoing !== undefined && outgoing.migration_digest !== incoming.migration_digest,
+          permissionsChange: needs.permissionChange,
+          migrationsChange: needs.migrationChange,
           read: async () => ({ base: outgoing ? await reviewed(outgoing) : null, incoming: await reviewed(incoming) }),
         });
 
         // §4's checkpoints, at the moment of exposure. A first promotion has
         // nothing to diff against — the gate is about change, not existence.
         if (outgoing) {
-          if (outgoing.permission_digest !== incoming.permission_digest && !ack.permissionChange) {
+          if (needs.permissionChange && !ack.permissionChange) {
             throw substratError('conflict',
               `promotion changes the permission surface (${outgoing.permission_digest} → ` +
                 `${incoming.permission_digest}) — acknowledge it explicitly to promote`,
             );
           }
-          if (outgoing.migration_digest !== incoming.migration_digest && !ack.migrationChange) {
+          if (needs.migrationChange && !ack.migrationChange) {
             throw substratError('conflict', migrationChangeRefusal(outgoing.migration_digest, incoming.migration_digest));
           }
           // #1705 PR 3: an export an installed consumer imports, dropped or re-versioned.

@@ -44,7 +44,7 @@ import { planeFor, refusalBody, viaPlane } from './plane.js';
 import { formatScopeEntitlements } from './entitlements.js';
 import type { EntitlementGrant } from '@substrat-run/contracts';
 import { orderTablesByForeignKeys } from './dump-order.js';
-import { exportBreakListing, formatMigrationDiff, idOf, reviewToken, type ExportBreaks } from './promote.js';
+import { exportBreakListing, formatMigrationDiff, formatStoreClasses, idOf, reviewToken, type ExportBreaks } from './promote.js';
 
 interface Backup {
   tables: DumpTable[];
@@ -602,7 +602,10 @@ export async function explainRebind(opts: {
       'migration changes:',
       ...(read.migrationsWithheld
         ? ['the migration digests differ; the SQL is shown only to the owner of both apps']
-        : formatMigrationDiff(read.migrations, !read.digestsMatch)
+        : [
+            ...formatMigrationDiff(read.migrations, !read.digestsMatch),
+            ...formatStoreClasses(read.classes, read.migrations, !read.digestsMatch),
+          ]
       ).map((l) => `  ${l}`),
       '',
       `to acknowledge exactly what is shown above, re-run with --ack-migrations and --review ${idOf(reviewToken(read.review))}`,

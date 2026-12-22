@@ -9,14 +9,14 @@
  * a vertical's CI deploy on merge — left nothing for a person to read locally. This reads the
  * review whoever promoted, including when nothing has.
  *
- * The rules, as the dialog's: a first promotion asks nothing; a registry missing on either side
- * is "cannot diff", which asks; a manifest with no SQL is "not available", which asks; promoting
- * what already serves asks nothing. The registry's gate stays the authority, and the `--review`
- * token printed binds an acknowledgement to exactly these diffs (#2333).
+ * What it asks for is the gate's own answer (`promotionNeeds`, read with the migrations), never
+ * worked out from the diffs: the digests cover more than a diff itemises, a Durable Object class for
+ * one, and a review that inferred it said "nothing" of a change the promote then refused. The
+ * `--review` token printed binds an acknowledgement to exactly what is shown (#2333).
  */
-import { diffRegistries, hasRegistryChange, isPrereleaseVersion, type MigrationDiff, type PermissionRegistry } from '@substrat-run/contracts';
-import type { ExportBreaks, PromoteReviewBinding } from '@substrat-run/control-plane-client';
-import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, idOf, reviewToken, type PromotionWaiting } from './promote.js';
+import { diffRegistries, hasRegistryChange, isPrereleaseVersion, promotionNeeds, reviewLine, type MigrationDiff, type PermissionRegistry, type PromotionNeeds, type StoreClassDiff } from '@substrat-run/contracts';
+import type { EntitlementRename, ExportBreaks, PromoteReviewBinding, VersionRow } from '@substrat-run/control-plane-client';
+import { exportBreakLines, formatMigrationDiff, formatRegistryDiff, formatStoreClasses, idOf, reviewToken, type PromotionWaiting } from './promote.js';
 import { planeFor, viaPlane, walkAll } from './plane.js';
 import { readRefused } from './problem.js';
 
@@ -34,8 +34,14 @@ export interface PromoteReview {
   incomingRegistry: PermissionRegistry | null;
   /** Null: nothing to compare, or the incoming manifest carries no SQL (see `needs`). */
   migrations: MigrationDiff | null;
+  /** The Durable Object classes added or removed. Null: nothing to compare, or the plane does not report them. */
+  classes: StoreClassDiff | null;
   exportBreaks: ExportBreaks | null;
   exportBreakCounts?: { eventTypes: number; apps: number };
+  /** #3721: the workspaces a renamed entitlement would strand. */
+  entitlementRename?: EntitlementRename;
+  /** Why those workspaces could not be read; the promote refuses then too. */
+  entitlementRenameUnavailable?: string;
   /** The `--review` token the acknowledgements answer, or null when the plane hands none out. */
   review: string | null;
   /** The flags a promote of `incoming` needs, in the order the CLI takes them. Empty: it promotes as is. */
@@ -62,17 +68,35 @@ export function newestAdmitted(versions: readonly VersionLike[]): VersionLike | 
     .sort((a, b) => (a.id < b.id ? 1 : -1))[0];
 }
 
-/** Which acknowledgements the review asks for — the dialog's `planPermission`/`planMigration`/`planExportBreak`. */
-export function needsOf(r: Pick<PromoteReview, 'serving' | 'incoming' | 'servingRegistry' | 'incomingRegistry' | 'migrations' | 'exportBreaks'>): AckFlag[] {
+/**
+ * Which acknowledgements the review asks for. `judged` is the gate's own rule over the stored
+ * digests. Null only from a plane that hands out neither its answer nor the digests; then the diffs
+ * are all there is, and a side that cannot be compared asks.
+ */
+export function needsOf(
+  r: Pick<PromoteReview, 'serving' | 'incoming' | 'servingRegistry' | 'incomingRegistry' | 'migrations' | 'exportBreaks' | 'entitlementRename' | 'entitlementRenameUnavailable'>,
+  judged: PromotionNeeds | null,
+): AckFlag[] {
   if (r.serving === null || r.serving.versionId === r.incoming.versionId) return [];
   const needs: AckFlag[] = [];
   const from = r.servingRegistry;
   const to = r.incomingRegistry;
-  if (from === null || to === null || hasRegistryChange(diffRegistries(from, to))) needs.push('--ack-permissions');
-  if (r.migrations === null || r.migrations.total > 0) needs.push('--ack-migrations');
+  if (judged ? judged.permissionChange : from === null || to === null || hasRegistryChange(diffRegistries(from, to))) needs.push('--ack-permissions');
+  if (judged ? judged.migrationChange : r.migrations === null || r.migrations.total > 0) needs.push('--ack-migrations');
   const b = r.exportBreaks;
   if (b && (b.affected.length > 0 || (b.otherTenants ?? 0) > 0)) needs.push('--ack-export-break');
+  if (r.entitlementRename || r.entitlementRenameUnavailable) needs.push('--ack-entitlement-change');
   return needs;
+}
+
+/** The gate's rule over the digests the version list carries, for a plane whose review read does not answer it. */
+function judgedFromRows(serving: VersionRow | undefined, incoming: VersionRow): PromotionNeeds | null {
+  const side = (v: VersionRow | undefined) =>
+    v?.permissionDigest !== undefined && v.migrationDigest !== undefined
+      ? { id: v.id, permissionDigest: v.permissionDigest, migrationDigest: v.migrationDigest }
+      : null;
+  const [from, to] = [side(serving), side(incoming)];
+  return from && to ? promotionNeeds(from, to) : null;
 }
 
 export async function readPromoteReview(opts: {
@@ -112,12 +136,12 @@ export async function readPromoteReview(opts: {
   const migrations = () => get(() => client.getVersionMigrations<MigrationDiff>(opts.slug, incoming.id, servingId));
   if (servingId === null) {
     const binding = opts.copyWaiver ? (await migrations()).review : undefined;
-    const first = { ...base, serving: null, servingRegistry: null, incomingRegistry: null, migrations: null, exportBreaks: null, review: binding ? reviewToken(binding) : null };
+    const first = { ...base, serving: null, servingRegistry: null, incomingRegistry: null, migrations: null, classes: null, exportBreaks: null, review: binding ? reviewToken(binding) : null };
     return { ...first, needs: [], command: commandFor(first, []) };
   }
   const same = servingId === incoming.id;
   const registry = (id: string) => get(() => client.getVersionRegistry<PermissionRegistry>(opts.slug, id)).then((r) => r.registry);
-  const [servingRegistry, incomingRegistry, read, exportBreaks] = await Promise.all([
+  const [servingRegistry, incomingRegistry, read, impact] = await Promise.all([
     registry(servingId),
     same ? undefined : registry(incoming.id),
     same && !opts.copyWaiver ? undefined : migrations(),
@@ -130,10 +154,15 @@ export async function readPromoteReview(opts: {
     servingRegistry,
     incomingRegistry: incomingRegistry === undefined ? servingRegistry : incomingRegistry,
     migrations: same ? null : read?.migrations ?? null,
-    exportBreaks: exportBreaks && (exportBreaks.affected.length > 0 || (exportBreaks.otherTenants ?? 0) > 0) ? exportBreaks : null,
+    classes: same ? null : read?.classes ?? null,
+    exportBreaks: impact && (impact.affected.length > 0 || (impact.otherTenants ?? 0) > 0)
+      ? { affected: impact.affected, ...(impact.otherTenants ? { otherTenants: impact.otherTenants } : {}) }
+      : null,
+    ...(impact?.entitlementRename ? { entitlementRename: impact.entitlementRename } : {}),
+    ...(impact?.entitlementRenameUnavailable ? { entitlementRenameUnavailable: impact.entitlementRenameUnavailable } : {}),
     review: review ? reviewToken(review) : null,
   };
-  const needs = needsOf(partial);
+  const needs = needsOf(partial, read?.needs ?? judgedFromRows(versions.find((v) => v.id === servingId), incoming));
   return { ...partial, needs, command: commandFor(partial, needs) };
 }
 
@@ -182,12 +211,23 @@ export function formatPromoteReview(r: PromoteReview): string[] {
       : formatRegistryDiff(r.servingRegistry, r.incomingRegistry, r.needs.includes('--ack-permissions')).map((l) => `  ${l}`)),
     '',
     'migration changes:',
-    ...formatMigrationDiff(r.migrations, r.migrations?.total === 0 && r.needs.includes('--ack-migrations'), r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
+    ...formatMigrationDiff(r.migrations, r.needs.includes('--ack-migrations'), r.incomingRegistry?.scopeTypes).map((l) => `  ${l}`),
+    ...formatStoreClasses(r.classes, r.migrations, r.needs.includes('--ack-migrations')).map((l) => `  ${l}`),
   ];
   lines.push(...countLines);
   if (r.exportBreaks) {
     lines.push('', 'apps this promotion breaks (an export they import, dropped or re-versioned):', ...exportBreakLines(r.exportBreaks));
   }
+  if (r.entitlementRename) {
+    const e = r.entitlementRename;
+    lines.push(
+      '',
+      `workspaces this promotion strands: it renames the entitlement its installs grant (${e.dropped.map(idOf).join(', ')} → ${e.added.map(idOf).join(', ')})`,
+      ...e.affected.flatMap((t) => t.missing.map((key) => `  grant it first: substrat entitlements grant ${idOf(key)} --tenant ${idOf(t.tenantId)}`)),
+      ...(e.otherTenants ? [`  …and ${e.otherTenants} other workspace(s)`] : []),
+    );
+  }
+  if (r.entitlementRenameUnavailable) lines.push('', `workspaces this promotion strands: not known. ${reviewLine(r.entitlementRenameUnavailable)}`);
   lines.push('');
   if (r.needs.length === 0) {
     lines.push('nothing here needs acknowledging; promote with:', `  ${r.command}`);

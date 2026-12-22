@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { MigrationDiff, PermissionRegistry } from '@substrat-run/contracts';
+import type { MigrationDiff, PermissionRegistry, PromotionNeeds, StoreClassDiff } from '@substrat-run/contracts';
 import { formatPromoteReview, needsOf, readPromoteReview } from '../src/promote-review.js';
 import { formatStatus, readStatus } from '../src/status.js';
 
@@ -35,11 +35,14 @@ function plane(o: {
   serving: string | null;
   registries?: Record<string, PermissionRegistry | null>;
   migrations?: MigrationDiff | null;
+  /** What the review read answers beside the SQL; absent is an older control plane. */
+  judged?: { classes: StoreClassDiff; needs: PromotionNeeds };
+  rename?: { dropped: string[]; added: string[]; affected: { tenantId: string; missing: string[] }[] };
   breaks?: { affected: { scopeId: string; vertical: string; type: string; schemaVersion: number; incoming: number | null }[]; otherTenants?: number };
   /** Versions pushed after v3, as the list carries them. */
   newer?: { id: string; version: string; admission: string }[];
   /** The whole version list, in place of v1–v3 and `newer`. */
-  versions?: { id: string; version: string; admission: string }[];
+  versions?: { id: string; version: string; admission: string; permissionDigest?: string; migrationDigest?: string }[];
 }) {
   const seen: string[] = [];
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
@@ -66,8 +69,8 @@ function plane(o: {
       const id = p.split('/').at(-2)!;
       return Response.json({ registry: o.registries?.[id] ?? reg(['garden:read']) });
     }
-    if (p.endsWith('/migrations')) return Response.json({ migrations: o.migrations === undefined ? migrations(0) : o.migrations, review: REVIEW });
-    if (p.endsWith('/promote-impact')) return Response.json(o.breaks ?? { affected: [] });
+    if (p.endsWith('/migrations')) return Response.json({ migrations: o.migrations === undefined ? migrations(0) : o.migrations, ...o.judged, review: REVIEW });
+    if (p.endsWith('/promote-impact')) return Response.json({ ...(o.breaks ?? { affected: [] }), ...(o.rename ? { entitlementRename: o.rename } : {}) });
     if (p.endsWith('/previews')) return Response.json([{ scopeId: 's1', tag: 'pr-12', versionId: 'v2', forkedFrom: null, expiresAt: null, hostname: 'h', url: 'https://pr-12.example' }]);
     if (p.endsWith('/ops-failures')) {
       return Response.json({
@@ -82,7 +85,7 @@ function plane(o: {
 
 const opts = { controlPlaneUrl: 'http://cp/api', header: {}, slug: 'garden', channel: 'prod' };
 
-describe('the acknowledgements a review needs: the dialog’s rules', () => {
+describe('the acknowledgements a review needs, from a plane that hands out neither its answer nor the digests', () => {
   const v = (versionId: string) => ({ versionId, version: null });
   const base = { serving: v('v1'), incoming: v('v2'), servingRegistry: reg(['a']), incomingRegistry: reg(['a']), migrations: migrations(0), exportBreaks: null };
   it.each([
@@ -95,7 +98,7 @@ describe('the acknowledgements a review needs: the dialog’s rules', () => {
     ['an added migration asks', { ...base, migrations: migrations(1) }, ['--ack-migrations']],
     ['an app counted in another tenant asks', { ...base, exportBreaks: { affected: [], otherTenants: 1 } }, ['--ack-export-break']],
   ])('%s', (_, review, needs) => {
-    expect(needsOf(review)).toEqual(needs);
+    expect(needsOf(review, null)).toEqual(needs);
   });
 });
 
@@ -118,6 +121,41 @@ describe('substrat promote --review-only', () => {
     expect(text).toMatch(/\+ garden:write/);
     expect(text).toMatch(/\+ garden 0002-beds\n {6}CREATE TABLE garden_bed/);
     expect(text).toContain('board (scope s9) imports garden.planted v1 — this version no longer exports it');
+  });
+
+  const ADDED: StoreClassDiff = { known: true, added: ['CounterDO'], removed: ['OldDO'], relisted: false };
+  const MOVED: PromotionNeeds = { permissionChange: false, migrationChange: true };
+
+  it('a class added or removed asks for the migration acknowledgement, is named, and is said to be irreversible', async () => {
+    plane({ serving: 'v1', migrations: migrations(0), judged: { classes: ADDED, needs: MOVED } });
+    const review = await readPromoteReview(opts);
+    // `--json` prints this object.
+    expect(review).toMatchObject({ needs: ['--ack-migrations'], classes: ADDED });
+    expect(review.command).toContain('--ack-migrations');
+    const text = formatPromoteReview(review).join('\n');
+    expect(text).toContain('+ Durable Object class CounterDO is added. A class cannot be taken back once it has been served.');
+    expect(text).toContain('- Durable Object class OldDO is no longer declared.');
+    expect(text).not.toContain('nothing here needs acknowledging');
+  });
+
+  it('classes a version did not record are not known, never nothing', async () => {
+    plane({ serving: 'v1', migrations: migrations(0), judged: { classes: { known: false, unrecorded: 'serving' }, needs: MOVED } });
+    expect(formatPromoteReview(await readPromoteReview(opts)).join('\n')).toContain('Durable Object classes: not known. The serving version did not record its classes');
+  });
+
+  it('an older control plane is judged by the digests its version list carries, and its classes are not known', async () => {
+    const row = (id: string, version: string, migrationDigest: string) => ({ id, version, admission: 'admitted', permissionDigest: 'p', migrationDigest });
+    plane({ serving: 'v1', migrations: migrations(0), versions: [row('v1', '0.0.5', 'm1'), row('v2', '0.0.6', 'm2')] });
+    const review = await readPromoteReview(opts);
+    expect(review.needs).toEqual(['--ack-migrations']);
+    expect(formatPromoteReview(review).join('\n')).toContain('Durable Object classes: not known. This control plane does not report them');
+  });
+
+  it('a renamed entitlement that strands a workspace is asked about, with the grant that settles it', async () => {
+    plane({ serving: 'v1', rename: { dropped: ['garden'], added: ['garden-2'], affected: [{ tenantId: 't1', missing: ['garden-2'] }] } });
+    const review = await readPromoteReview(opts);
+    expect(review.needs).toEqual(['--ack-entitlement-change']);
+    expect(formatPromoteReview(review).join('\n')).toContain('substrat entitlements grant garden-2 --tenant t1');
   });
 
   it('a version prod already serves: nothing to promote, and no diff is read', async () => {

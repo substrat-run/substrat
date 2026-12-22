@@ -1475,6 +1475,7 @@ export const INDEX_VALUE_EXPORTS = [
   // D-93 Q4: the network a recorded connection's connector is handed, the one place a recording answers.
   'recordedConnectorFetch',
   'recordedOffFromWire',
+  'recordedStoreClasses',
   'redactSecretText',
   'redactSecrets',
   'redactSubjectDirectoryText',

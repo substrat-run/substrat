@@ -44,6 +44,8 @@ export interface ReviewedVersion {
         discards?: Readonly<Record<string, string>>;
       }[]
     | null;
+  /** The Durable Object classes its manifest declares (`recordedStoreClasses`). Null = it recorded none. */
+  doClasses: readonly string[] | null;
 }
 
 /** A declaration record as sorted pairs, so key order never moves the digest. */
@@ -52,7 +54,8 @@ const pairs = (r: Readonly<Record<string, string>> | undefined): [string, string
 
 /**
  * Exactly what a review shows, and nothing else: each side's id, its two pushed digests (the
- * gate's own comparison) and its stored migrations with their declared moves and discards. A
+ * gate's own comparison), its stored migrations with their declared moves and discards, and the
+ * Durable Object classes it declares. A
  * version's admission, origin, label or deployment are left out, so changing them never turns a
  * current review stale.
  */
@@ -66,6 +69,7 @@ const sideOf = (v: ReviewedVersion | null) =>
         v.migrations === null
           ? null
           : v.migrations.map((m) => [m.moduleId, m.version, m.sql, pairs(m.moves), pairs(m.discards)]),
+        v.doClasses,
       ];
 
 /** Lowercase hex SHA-256 of a value's JSON. */
@@ -76,7 +80,7 @@ async function digestOf(value: unknown): Promise<string> {
 
 /** The digest of a review of `incoming` over `base` (null: nothing serves). Lowercase hex SHA-256. */
 export async function promoteReviewDigest(base: ReviewedVersion | null, incoming: ReviewedVersion): Promise<string> {
-  return digestOf(['promote-review/1', sideOf(base), sideOf(incoming)]);
+  return digestOf(['promote-review/2', sideOf(base), sideOf(incoming)]);
 }
 
 /**
@@ -90,7 +94,7 @@ export async function rebindReviewDigest(
   target: { vertical: string; version: ReviewedVersion },
 ): Promise<string> {
   return digestOf([
-    'rebind-review/1',
+    'rebind-review/2',
     base === null ? null : [base.vertical, sideOf(base.version)],
     [target.vertical, sideOf(target.version)],
   ]);

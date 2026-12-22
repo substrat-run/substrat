@@ -1,4 +1,4 @@
-import type { ExportBreak, MigrationDiff, PermissionRegistry, PromotionReviewBinding } from '@substrat-run/contracts';
+import type { ExportBreak, MigrationDiff, PermissionRegistry, PromotionNeeds, PromotionReviewBinding, StoreClassDiff } from '@substrat-run/contracts';
 
 /**
  * The installed apps a promotion would break (#1705 PR 3), as the plane lists them to this
@@ -29,10 +29,20 @@ export interface PromotionReview {
    * when there is nothing to compare (a first promotion, or promoting what already serves)
    * or when the incoming version's manifest carries no SQL. Null is never "no migrations":
    * with something serving and a different version incoming, the dialog says the SQL is not
-   * available and asks, whether or not the registry's gate refuses (a version pushed by a CLI
-   * older than 0.38.0 moves no digest on a SQL-only change).
+   * available and asks.
    */
   migrations: MigrationDiff | null;
+  /**
+   * The Durable Object classes the incoming version adds or removes. `null` when there is nothing
+   * to compare, or from a plane that does not report them: "not known", never "none".
+   */
+  classes: StoreClassDiff | null;
+  /**
+   * The acknowledgements the registry's gate will ask for, by its own rule. The dialog asks by this
+   * and not by what the diffs can show: a digest covers more than a diff itemises. `null` from a
+   * plane that does not answer it, or on a first promotion.
+   */
+  needs: PromotionNeeds | null;
   /**
    * #1705 PR 3: whom this promotion breaks, or null when nothing would (a first promotion, or no
    * installed app imports what it drops). Read BEFORE the promote so the dialog asks up front.
@@ -57,8 +67,8 @@ export interface PromotionReviewReader {
   /** The version the `prod` channel points at, or null when no version has been promoted. */
   prodVersionId(): Promise<string | null>;
   registry(versionId: string): Promise<PermissionRegistry | null>;
-  /** What `versionId` adds on top of `baseId` (null when its manifest carries no SQL), and the binding read with it. */
-  migrations(versionId: string, baseId: string | null): Promise<{ migrations: MigrationDiff | null; review: PromotionReviewBinding | null }>;
+  /** What `versionId` adds on top of `baseId` (null when its manifest carries no SQL), and what is read with it. */
+  migrations(versionId: string, baseId: string | null): Promise<Pick<PromotionReview, 'migrations' | 'classes' | 'needs' | 'review'>>;
   /** #1705 PR 3: the plane's impact read for promoting `versionId`. Throws when it did not answer. */
   exportBreaks(versionId: string): Promise<ExportBreaks>;
 }
@@ -77,6 +87,8 @@ export async function readPromotionReview(
       servingRegistry: null,
       incomingRegistry: null,
       migrations: null,
+      classes: null,
+      needs: null,
       exportBreaks: null,
       review: (await reader.migrations(incomingVersionId, null)).review,
     };
@@ -95,6 +107,8 @@ export async function readPromotionReview(
     // Promoting the version prod already serves changes nothing; one read answers both.
     incomingRegistry: incomingRegistry === undefined ? servingRegistry : incomingRegistry,
     migrations: same ? null : migrations.migrations,
+    classes: same ? null : migrations.classes,
+    needs: migrations.needs,
     exportBreaks: breaks && (breaks.affected.length > 0 || (breaks.otherTenants ?? 0) > 0) ? breaks : null,
     review: migrations.review,
   };

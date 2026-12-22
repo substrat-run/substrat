@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react';
 import { Button } from '@substrat-run/ui/wa';
 import { clipReviewText, discardTally, reviewLine, reviewSql, type MigrationEntry } from '@substrat-run/contracts';
-import { migrationScopeTypeLabel, type MigrationSection } from '../lib/promote-review';
+import { classNotesOf, migrationScopeTypeLabel, type MigrationSection } from '../lib/promote-review';
 import { Pill } from './ui';
 
 /**
@@ -13,6 +13,9 @@ import { Pill } from './ui';
  * Each migration names the scope types whose scopes run it (#3649, K-64), when the app declares
  * types: a promote applies a type's migrations to that type's scopes only.
  *
+ * The Durable Object classes the version adds or removes come first: they are the part no SQL shows,
+ * and the part that cannot be taken back.
+ *
  * Draws a `MigrationSection` and nothing else. The acknowledgement box stays in
  * `PromoteDialog`, beside the permission one, so there is still exactly one control per kind.
  */
@@ -20,6 +23,7 @@ export function PromoteMigrations({ section }: { section: MigrationSection }) {
   const { sql } = section;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <StoreClasses section={section} />
       {sql === null ? (
         <div style={muted}>
           SQL not available for this version
@@ -48,12 +52,7 @@ export function PromoteMigrations({ section }: { section: MigrationSection }) {
               listed. A scope runs only the ones it has not already recorded.
             </div>
           )}
-          {sql.total === 0 && (
-            <div style={muted}>
-              No SQL migration is added or edited. The migration digest also covers the app’s Durable-Object classes, and that is what
-              moved.
-            </div>
-          )}
+          {sql.total === 0 && <div style={muted}>No SQL migration is added or edited.</div>}
           {sql.changed.some((e) => e.edited !== 'declarations') && (
             <MigrationGroup
               types={section}
@@ -92,6 +91,14 @@ export function PromoteMigrations({ section }: { section: MigrationSection }) {
 
 const muted: CSSProperties = { fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 };
 const mono: CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: 12 };
+
+function StoreClasses({ section }: { section: MigrationSection }) {
+  return classNotesOf(section).map((n) => (
+    <div key={n.text} style={n.kind === 'note' ? muted : { ...muted, color: 'var(--text-primary)' }}>
+      {n.kind !== 'note' && <Pill kind="danger">{n.kind === 'added' ? 'Class added' : 'Class removed'}</Pill>} {n.text}
+    </div>
+  ));
+}
 
 function DiscardCallout({ tally: { count, atLeast } }: { tally: { count: number; atLeast: boolean } }) {
   if (count === 0) {

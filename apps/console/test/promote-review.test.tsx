@@ -39,9 +39,11 @@ const migrations = wire(
   ),
 );
 
+const UNCHANGED = { known: true as const, added: [], removed: [], relisted: false };
+
 const reader = (over: Partial<ReviewReader> = {}): ReviewReader => ({
   versionRegistry: async (_s, id) => ({ registry: id === 'old' ? registry(['a:read']) : registry(['a:read', 'a:write']) }),
-  versionMigrations: async () => ({ migrations }),
+  versionMigrations: async () => ({ migrations, classes: UNCHANGED }),
   ...over,
 });
 
@@ -73,11 +75,29 @@ describe('the console promote review (#1677)', () => {
   });
 
   it('null migrations is "SQL not available", never "no migrations"', () => {
-    const review = migrationReviewOf(null);
-    expect(review).toEqual({ kind: 'unavailable' });
+    const review = migrationReviewOf(null, UNCHANGED);
+    expect(review).toEqual({ kind: 'unavailable', classes: [] });
     const html = renderToString(createElement(MigrationDiffView, { review }));
     expect(html).toContain('not available');
     expect(html).not.toContain('No migration is new');
+  });
+
+  it('names a class added or removed beside an empty SQL diff, and says so when the classes are not known', async () => {
+    const empty = { ...migrations, added: [], total: 0 };
+    const show = async (classes?: Parameters<typeof migrationReviewOf>[1]) => {
+      const r = await readReview(
+        reader({ versionMigrations: async () => ({ migrations: empty, ...(classes ? { classes } : {}) }) }),
+        'v', 'old', 'new', { permission: false, migration: true },
+      );
+      if (r.kind !== 'ready') throw new Error(r.kind);
+      return renderToString(createElement(MigrationDiffView, { review: r.migration! }));
+    };
+    const named = await show({ known: true, added: ['CounterDO'], removed: ['OldDO'], relisted: false });
+    expect(named).toContain('Durable Object class CounterDO is added. A class cannot be taken back once it has been served.');
+    expect(named).toContain('Durable Object class OldDO is no longer declared.');
+    expect(await show({ known: false, unrecorded: 'incoming' })).toContain('The incoming version did not record its classes');
+    // A control plane that reports none of this.
+    expect(await show()).toContain('Durable Object classes: not known.');
   });
 
   it('marks a key that arrives reserved, a moved reservation, a moved role holder and a new system-held role (#2430)', () => {
@@ -162,7 +182,7 @@ describe('the console promote review (#1677)', () => {
           changed: [],
           total: 300,
           truncated: true,
-        }),
+        }, UNCHANGED),
       }),
     );
     expect(html).toContain('over the read');
@@ -187,7 +207,7 @@ describe('the console promote review (#1677)', () => {
     const r = await readReview(reader({ versionRegistry: async (_s, id) => ({ registry: id === 'new' ? typed : null }) }), 'v', 'old', 'new', { permission: false, migration: true });
     if (r.kind !== 'ready') throw new Error(r.kind);
     expect(renderToString(createElement(MigrationDiffView, { review: r.migration! }))).toContain('scope type: home');
-    expect(renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(migrations) }))).not.toContain('scope type');
+    expect(renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(migrations, UNCHANGED) }))).not.toContain('scope type');
   });
 
   it('keeps the migration-only diff and acknowledgement when the registry read fails', async () => {
@@ -196,11 +216,11 @@ describe('the console promote review (#1677)', () => {
     const review = await readReview(
       reader({
         versionRegistry: async () => { throw new Error('502 bad gateway'); },
-        versionMigrations: async () => ({ migrations, review: binding }),
+        versionMigrations: async () => ({ migrations, classes: UNCHANGED, review: binding }),
       }),
       'v', 'old', 'new', needs,
     );
-    expect(review).toEqual({ kind: 'ready', permission: null, migration: { kind: 'diff', diff: migrations }, binding });
+    expect(review).toEqual({ kind: 'ready', permission: null, migration: { kind: 'diff', diff: migrations, classes: [] }, binding });
     expect(promoteAckSatisfied(needs, {}, review)).toBe(false);
     expect(promoteAckSatisfied(needs, { migrationChange: true }, review)).toBe(true);
   });
@@ -273,7 +293,7 @@ describe('the console promote review (#1677)', () => {
 
 describe('MigrationDiffView: declared moves and discards (#2322)', () => {
   const view = (diff: Parameters<typeof migrationReviewOf>[0]) =>
-    renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(wire(diff)) }));
+    renderToString(createElement(MigrationDiffView, { review: migrationReviewOf(wire(diff), UNCHANGED) }));
 
   it('shows each discard with its reason and each move, counted, and nothing for a migration declaring none', () => {
     const html = view(
