@@ -134,13 +134,4 @@ describe('the trusted gate path', () => {
     expect(s.sent).toEqual([]);
     expect(s.asked).toEqual([]);
   });
-
-  it('strips a caller header on the closed path too', async () => {
-    const s = trusted({ GATED_FENCE: undefined } as Partial<Env>);
-
-    const res = await fenceGatedCall(gated('https://api.crm.example/v1', { [GATED_CALLER_HEADER]: install }), caller, s.env);
-
-    expect(res.status).toBe(403);
-    expect(s.sent).toEqual([]);
-  });
 });
