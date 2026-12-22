@@ -1817,11 +1817,55 @@ describe('control-plane API', () => {
     const [logout] = (await (
       await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })
     ).json()) as Array<Record<string, unknown>>;
-    expect(logout).toMatchObject({ status: 'pending', payload: { scopeId: sI, logoutToken: '[redacted]' } });
+    expect(logout).toMatchObject({ status: 'pending', payload: { scopeId: sI, _substratHidden: true } });
     expect(JSON.stringify(logout)).not.toContain('a.b.c');
     await stub.invoke('intents/enqueue', { kind: 'deliver-logout', payload: { scopeId: { t: 'x.y.z' }, _substratCleared: { t: 'x.y.z' } } });
     const forged = await (await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })).text();
     expect(forged).not.toContain('x.y.z');
+  });
+
+  it("shows a mail's state at every door that reads the journal, and its text at none", async () => {
+    const sM = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t1, scopeId: sM, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, t1, sM);
+    host.defineOperation('intents/mail', (ctx, input: { kind: string; payload: unknown }) => ctx.requestPlatform(input));
+    const stub = await host.getScope(staff, t1, sM);
+    const mail = { to: 'ada@example.com', subject: 'Code 918273', html: '<a href="https://app.example/r?t=s3cr3t">x</a>', text: 's3cr3t' };
+    const settled = (await stub.invoke('intents/mail', { kind: 'send-email', payload: mail })) as string;
+    await host.settlePlatformRequest(t1, sM, settled as never, { status: 'failed', lastError: 'HTTP 400' });
+    await stub.invoke('intents/mail', { kind: 'send-email', payload: mail });
+
+    const base = `/tenants/${t1}/scopes/${sM}`;
+    const journal = '_substrat_platform_requests';
+    for (const path of ['/intents', `/tables/${journal}`, '/export', '/export?full=true']) {
+      const res = await app.request(base + path, { headers: auth });
+      const text = await res.text();
+      expect([path, res.status]).toEqual([path, 200]);
+      expect(text, path).toContain('send-email');
+      expect(text, path).not.toMatch(/s3cr3t|918273/);
+    }
+    // The tenant-wide export takes the same view of each scope; a tenant of its own keeps it small.
+    const own = tenantId.parse(ulid());
+    const ownScope = scopeId.parse(ulid());
+    await host.admin.createTenant(staff, { id: own, slug: `mail-${own.toLowerCase()}`, name: 'Mail' });
+    await host.provisionScope(staff, { tenantId: own, scopeId: ownScope, vertical: 'demo-vert' });
+    await host.admin.activateScope(staff, own, ownScope);
+    await (await host.getScope(staff, own, ownScope)).invoke('intents/mail', { kind: 'send-email', payload: mail });
+    for (const full of ['', '?full=true']) {
+      const text = await (await app.request(`/tenants/${own}/export${full}`, { headers: auth })).text();
+      expect(text).toContain('send-email');
+      expect(text).not.toMatch(/s3cr3t|918273/);
+    }
+
+    const rows = (await (await app.request(`${base}/intents`, { headers: auth })).json()) as Record<string, unknown>[];
+    expect(rows.map((r) => r.status).sort()).toEqual(['failed', 'pending']);
+    expect(rows.find((r) => r.status === 'failed')).toMatchObject({ lastError: 'HTTP 400', payload: { to: mail.to } });
+
+    const refused = await json(`${base}/query`, 'POST', { sql: `SELECT payload FROM ${journal}` });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).not.toContain('s3cr3t');
+    const counted = await json(`${base}/query`, 'POST', { sql: `SELECT status, count(*) AS n FROM ${journal} GROUP BY status` });
+    expect(counted.status).toBe(200);
   });
 
   it("propagates the vertical's own refusal status instead of collapsing to 500", async () => {
@@ -3853,10 +3897,21 @@ describe('control-plane API', () => {
       const order: string[] = [];
       const { store, committed } = fakeStore(order);
       const { t, s } = await archivedScope('backup-co');
+      const journal: ScopeDumpTable = {
+        name: '_substrat_platform_requests',
+        ddl: 'CREATE TABLE _substrat_platform_requests (id TEXT, kind TEXT, payload TEXT)',
+        columns: ['id', 'kind', 'payload'],
+        rows: [['i1', 'send-email', '{"to":"ada@example.com","text":"s3cr3t"}']],
+      };
       const api = createControlPlaneApi({
         host,
         authenticate: UNSAFE_devPlatformActorAuth(),
-        verticals: { 'demo-vert': fakeVerticalFor(order) },
+        verticals: {
+          'demo-vert': {
+            ...fakeVerticalFor(order),
+            exportScope: async () => [...(await fakeVerticalFor(order).exportScope({} as never)), journal],
+          } as unknown as VerticalClient,
+        },
         scopeBackups: store,
       });
 
@@ -3875,7 +3930,7 @@ describe('control-plane API', () => {
 
       // Full fidelity, not the export route's masked default: a masked copy restores a
       // structurally-valid but factually wrong scope, which is not a backup.
-      expect(body.backup).toMatchObject({ tenantId: t, scopeId: s, vertical: 'demo-vert', tables: 1 });
+      expect(body.backup).toMatchObject({ tenantId: t, scopeId: s, vertical: 'demo-vert', tables: 2 });
       const stored = await (await store.get({ tenantId: t, scopeId: s, capturedAt: body.backup.capturedAt }))!.entry(0);
       expect(stored.tables.find((x) => x.name === 'customers')!.rows[0]).toEqual(['c1', 'anna@example.com']);
 
@@ -3895,7 +3950,11 @@ describe('control-plane API', () => {
         { headers: auth },
       );
       expect(fetched.status).toBe(200);
-      expect((await fetched.json()) as ScopeDump).toMatchObject({ tenantId: t, scopeId: s });
+      const served = await fetched.text();
+      expect(JSON.parse(served) as ScopeDump).toMatchObject({ tenantId: t, scopeId: s });
+      // The stored copy is whole, for a restore. A person who reads it is shown no mail's text.
+      expect(JSON.stringify(stored)).toContain('s3cr3t');
+      expect(served).not.toContain('s3cr3t');
     });
 
     it("reaps a parent's children first, backing up every one before the first wipe (#2995)", async () => {
