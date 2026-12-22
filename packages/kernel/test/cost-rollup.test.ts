@@ -395,6 +395,32 @@ describe('the Cloudflare cost rollup', () => {
     expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, readAt: NOW, rows: 15 }]);
   });
 
+  it('counts the days from the catalog while the analytics fail, and keeps that count when they are read later', async () => {
+    const { sql, host } = directory();
+    const EARLIER = '2026-11-19';
+    const usageOf = (day: string, script: string) => ({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script }] });
+    const failing = {
+      ...costs(async () => Promise.reject(new Error('GraphQL: not authorized'))),
+      count: async (day: string) => usageOf(day, STABLE),
+      lookbackDays: 2,
+      retryMs: 0,
+    };
+    const first = await sweep(host, { cloudflareCosts: failing });
+    expect(first.errors).toEqual([{ kind: 'cost-rollup', id: EARLIER, error: 'GraphQL: not authorized' }]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([
+      { day: EARLIER, readAt: null, rows: 1, error: 'GraphQL: not authorized' },
+      { day: DAY, readAt: null, rows: 1, error: null },
+    ]);
+    // The same failure again is the same standing one: the counts beside it did not end the run.
+    const second = await sweep(host, { cloudflareCosts: failing });
+    expect(second.errors).toEqual([]);
+    expect(second.cloudflareCosts).toMatchObject({ repeated: 1, streak: { failures: 2 } });
+    // Read late, when the directory no longer names what it did: the count taken then stands.
+    await sweep(host, { cloudflareCosts: { ...costs(async (day) => usageOf(day, PER_VERSION)), lookbackDays: 2, retryMs: 0 } });
+    expect(listCostDayRows(sql).map((r) => `${r.day} ${r.script}`)).toEqual([`${EARLIER} catalog-count:${STABLE}:live`, `${DAY} catalog-count:${STABLE}:live`]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: EARLIER, readAt: NOW, rows: 1 }, { day: DAY, readAt: NOW, rows: 1 }]);
+  });
+
   it('keeps a failed day unread and its rows untouched, and asks a failed scope again only after the retry', async () => {
     const { sql, host, db } = directory();
     const failing = await sweep(host, {

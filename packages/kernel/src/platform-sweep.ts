@@ -1250,6 +1250,11 @@ export interface CostRollupSweepOptions {
    * counted once and left unread, so a later pass that can read the analytics still takes it.
    */
   catalogOnly?: boolean;
+  /**
+   * The catalog's script count of a day alone, asked when `read` fails: the count needs no analytics,
+   * and what only the directory's present state names cannot be counted once the day is old.
+   */
+  count?: (day: string) => Promise<CloudflareUsageDay>;
   /** The most days read in one pass. Default `COST_ROLLUP_DAYS_PER_PASS`. `0` pauses reading; the prune still runs. */
   batch?: number;
   /** 1 to `COST_ROLLUP_MAX_LOOKBACK_DAYS`. Default `COST_ROLLUP_LOOKBACK_DAYS`. */
@@ -4224,6 +4229,20 @@ async function sweepCostRollup(
           out.streak = run;
           if (repeated) out.repeated += 1;
           else report.errors.push({ kind: 'cost-rollup', id: day, error });
+          // This day, and the two newest due, which the directory's present state still speaks for.
+          // Never an earlier one: a day this pass has read would lose its analytics. Each is stamped
+          // with the failure's instant, so the failed day, first in day order, stays the last attempt.
+          if (rollup.count) {
+            for (const counting of new Set([day, ...due.slice(-2).filter((d) => d > day)])) {
+              if (reads.some((r) => r.day === counting && r.rows !== null)) continue;
+              try {
+                const usage = await withinDeadline(rollup.count(counting), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the catalog script count');
+                out.recorded += (await admin.recordCostDay!(actor, { day: counting, attemptedAt, usage, catalogOnly: true })).recorded;
+              } catch {
+                // The day's failure is recorded below, and the count is asked for again with it.
+              }
+            }
+          }
           await admin
             .recordCostDay!(actor, { day, attemptedAt, error, failingSince: run.since, failingCount: run.failures })
             .catch(() => undefined);

@@ -3059,15 +3059,23 @@ export function cloudflareCostsFor(
       })
     : null;
   const catalogScripts = catalog ? createCatalogScriptReader(catalog) : null;
+  // The catalog's count alone, holding no analytics. A catalog that could not be read fails the day:
+  // it is asked again, not kept without its count.
+  const count = catalogScripts
+    ? async (day: string): Promise<CloudflareUsageDay> => {
+        const scripts = await catalogScripts(day);
+        if (scripts === null) throw new Error('the catalog scripts could not be read');
+        return { day, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: scripts };
+      }
+    : null;
+  // Without a credential a day holds no analytics: the catalog's count is all of it.
+  if (!cloudflare) return { catalogOnly: true, read: count! };
+  if (!count) return { read: cloudflare };
   return {
-    ...(cloudflare ? {} : { catalogOnly: true }),
+    count,
     read: async (day) => {
-      // Without a credential a day holds no analytics: the catalog's count is all of it.
-      const usage: CloudflareUsageDay = cloudflare ? await cloudflare(day) : { day, workers: [], doInvocations: [], doObjects: [], namespaces: [] };
-      const scripts = catalogScripts ? await catalogScripts(day) : null;
-      // A day whose catalog could not be read is not recorded as read: it is asked again, not kept without its count.
-      if (catalogScripts && scripts === null) throw new Error('the catalog scripts could not be read');
-      return scripts === null ? usage : { ...usage, catalogScripts: scripts };
+      const usage = await cloudflare(day);
+      return { ...usage, catalogScripts: (await count(day)).catalogScripts! };
     },
   };
 }

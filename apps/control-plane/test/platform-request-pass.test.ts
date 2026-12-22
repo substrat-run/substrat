@@ -907,6 +907,8 @@ describe('the Cloudflare cost rollup on the control plane (#3316)', () => {
     // With a catalog to count, a missing credential still counts, and says the analytics were not read.
     const catalog = { admin: {} as never, actor: platformActorId.parse(ulid()) };
     expect(cloudflareCostsFor(configured, catalog)).not.toHaveProperty('catalogOnly');
+    // With both, a failed analytics read still has the count to fall back on.
+    expect(cloudflareCostsFor(configured, catalog)).toHaveProperty('count');
     expect(cloudflareCostsFor({ ...configured, CF_API_TOKEN: undefined }, catalog)).toMatchObject({ catalogOnly: true });
   });
 
