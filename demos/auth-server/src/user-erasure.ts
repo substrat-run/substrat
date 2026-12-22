@@ -124,11 +124,15 @@ export function erasePersonRows(sql: SqlExec, userId: string): void {
  * step is finished by running it again. A claim released while the rows still stand hands the
  * address to nobody: a new person with it would carry the same partition, whose `user.email` is
  * unique, so they cannot be written until the erased row is gone.
+ *
+ * `erased` is called once the person's rows are gone, ahead of the clean-up after them: a retry of an
+ * erasure that failed in there finds nobody, so nothing later could still say it happened.
  */
 export async function erasePerson(
   issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T },
   people: People,
   userId: string,
+  erased?: () => Promise<void>,
 ): Promise<boolean> {
   // The person's lock (`People.exclusive`), as a SCIM change holds it: a change between reading what
   // to release and deleting the rows would leave a claim it took owned by nobody that exists.
@@ -148,6 +152,7 @@ export async function erasePerson(
     for (const a of subject.accounts) await people.release('provider-account', `${a.provider_id}:${a.account_id}`, userId);
     if (subject.scimUserName !== null) await people.release('scim-user-name', subject.scimUserName, userId);
     await people.ofUser(userId, 'erasePersonRows', userId);
+    await erased?.();
     // Again: this erasure may have outlived its lock's lease (`person-locks.ts`), and a client
     // registered in that time found the person and names them. Now nobody finds them.
     issuer.transaction(() => eraseIssuerRowsOf(issuer.sql, userId, subject.email));
@@ -180,13 +185,14 @@ export async function adminErasePerson(
   people: People,
   userId: string,
   actorSub: string,
+  erased?: () => Promise<void>,
 ): Promise<AdminErasure> {
   const row = await people.ofUser(userId, 'roleOf', userId);
   // Counted only for an administrator, as on one object: it asks every partition.
   const others = row?.role === 'admin' ? (await people.everywhere('adminsOtherThan', userId)).reduce((a, b) => a + b, 0) : 0;
   const refused = adminErasureRefusal(userId, actorSub, row, () => others);
   if (refused) return refused;
-  if (!(await erasePerson(issuer, people, userId))) return { refused: `unknown user '${userId}'`, status: 404 };
+  if (!(await erasePerson(issuer, people, userId, erased))) return { refused: `unknown user '${userId}'`, status: 404 };
   return { erased: userId };
 }
 

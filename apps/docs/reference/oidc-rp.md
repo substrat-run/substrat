@@ -226,7 +226,8 @@ app opened from the same sign-in.** A local sign-out still ends that one app's s
   the auth server. The apps it had open stay open, and signing out there later does not close them.
 
 A session in an app that names no issuer session, because it was made before the app recorded one, ends
-as well when any one session of that person does.
+as well when any one session of that person does. Ending the *other* sessions is the exception: it leaves
+such an app session open, because it could be the one that stays.
 
 ### Checking a logout token
 

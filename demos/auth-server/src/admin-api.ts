@@ -1386,13 +1386,14 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     const actor = (await deps.session(c.req.raw.headers))!;
     const userId = c.req.param('userId');
     const clients = await deps.ended?.clientsOf(userId);
+    const erased = async () => { await deps.ended?.personEnded(userId, clients); };
     // One transaction on an issuer that is one object; where its people are in partitions, the
     // same steps where each row is (`erasePerson`).
     const outcome = people.inOneObject
       ? deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub))
-      : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub);
+      : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub, erased);
     if ('refused' in outcome) throw new HTTPException(outcome.status, { message: outcome.refused });
-    await deps.ended?.personEnded(userId, clients);
+    if (people.inOneObject) await erased();
     log.info('user deleted', { userId, by: actor.sub });
     return c.json({ deleted: userId });
   });

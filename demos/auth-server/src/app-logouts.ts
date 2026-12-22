@@ -237,11 +237,15 @@ export async function writeLogouts(w: LogoutWriter, ended: EndedHere): Promise<n
             ...(end.sid === undefined ? {} : { sid: end.sid }),
             events: { [LOGOUT_EVENT]: {} },
           });
+          // Another request may have used the room while this one was signing.
+          if (!hasRoom(w.sql, app.scopeId, end.sid !== undefined)) {
+            drop();
+            continue;
+          }
           const payload: DeliverLogoutRequest = { scopeId: app.scopeId as DeliverLogoutRequest['scopeId'], logoutToken };
           enqueuePlatformRequest(w.sql, { kind: DELIVER_LOGOUT_KIND, payload }, at);
           written++;
         } catch (error) {
-          // Another request filled the room while this one was signing.
           if (error instanceof PlatformRequestsFull) drop();
           else {
             failed++;

@@ -18,8 +18,10 @@ application at — inside Substrat or outside it. It is Better Auth, configured 
   out, lets them sign in again and brings nothing back. Revoking all of a person's sessions ends the
   same things and blocks nothing: they can sign in again at once. Revoking one session ends that
   session, and leaves refresh tokens with `offline_access`. Whichever way a session ends, the
-  tenant's own apps on the platform are told and end theirs: the ones opened from that session, or
-  all of the person's when the person is shut out.
+  tenant's own apps on the platform are told and end theirs: the ones opened from that session, with
+  any of the person's that name no issuer session, or all of the person's when the person is shut out.
+  A session that expired by itself tells nobody, and an app that could not be reached, or was not told
+  because too many were waiting, keeps its session until that expires.
 
 This was Better Auth's in-core `oidcProvider` until 1.7 removed it (deprecated since 1.6).
 The replacement is a different plugin rather than a rename, and four of its differences are

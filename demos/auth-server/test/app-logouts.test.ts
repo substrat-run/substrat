@@ -5,6 +5,9 @@ import { ulid } from '@substrat-run/kernel';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { EndedHere, MAX_PENDING_SIGN_OUTS, MAX_PENDING_SIGN_OUTS_PER_APP, noteClientOrigin, writeLogouts } from '../src/app-logouts.js';
 import type { SqlExec } from '../src/introspect.js';
+import type { People } from '../src/people.js';
+import { peopleScimStore } from '../src/scim-store.js';
+import { adminErasePerson } from '../src/user-erasure.js';
 import { MAX_PENDING_ISSUER_REQUESTS, MAX_PENDING_LOGOUTS, enqueuePlatformRequest, pendingPlatformRequests, platformRequestHistory, settlePlatformRequest } from '../src/platform-requests.js';
 
 /**
@@ -121,4 +124,64 @@ it('remembers where a platform app gets its tokens, for no other client, and for
   db.prepare(`DELETE FROM oauth_client WHERE client_id = 'desk'`).run();
   noteClientOrigin(sql, 'shop', 'https://a.test');
   expect(kept()).toEqual(['client_origin:shop https://a.test']);
+});
+
+it('two sign-outs that sign at the same time do not both take an app’s last place', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  fill(MAX_PENDING_SIGN_OUTS_PER_APP - 1, () => SCOPE.desk);
+  expect((await Promise.all([signOut(1, ['desk']), signOut(2, ['desk'])])).sort()).toEqual([0, 1]);
+  expect(waiting()).toBe(MAX_PENDING_SIGN_OUTS_PER_APP);
+});
+
+/**
+ * People in partitions, where nothing makes the person's rows and what is tidied after them one
+ * transaction. `lost` is the call that fails.
+ */
+describe('a clean-up that fails after the person’s rows went', () => {
+  const world = (lost: string) => {
+    const people = {
+      inOneObject: false,
+      exclusive: async (_id: string, fn: () => Promise<unknown>) => {
+        const answer = await fn();
+        if (lost === 'unlock') throw new Error('lost: unlock');
+        return answer;
+      },
+      claim: async () => 'taken',
+      release: async () => { if (lost === 'release') throw new Error('lost: release'); },
+      everywhere: async () => [],
+      ofUser: async (_id: string, op: string) => {
+        if (op === lost) throw new Error(`lost: ${op}`);
+        if (op === 'clientsOf') return ['desk'];
+        if (op === 'roleOf') return { role: 'user' };
+        if (op === 'erasureSubject') return { email: null, sessions: [], accounts: [], scimUserName: null };
+        if (op === 'scimPerson') return { user_name: 'bo' };
+        if (op === 'scimApply') return { email: 'old@example.com', user_name: 'bo' };
+        return undefined;
+      },
+    } as unknown as People;
+    const ended = new EndedHere(people);
+    const issuer = { sql, transaction: <T,>(fn: () => T) => fn(), ended };
+    return { people, ended, issuer, scim: peopleScimStore(people, issuer) };
+  };
+  const told = [{ clients: ['desk'], sub: 'bo', othersStay: false }];
+  const ban = { id: 'bo', active: 'ban', email: 'new@example.com', emailChanged: true, user_name: 'bo' } as never;
+
+  it.each([
+    ['a SCIM erasure', 'unlock', told],
+    ['a SCIM erasure', 'erasePersonRows', []],
+    ['an administrator’s', 'unlock', told],
+    ['an administrator’s', 'erasePersonRows', []],
+    ['a SCIM ban', 'release', told],
+    ['a SCIM ban', 'scimApply', []],
+  ])('%s, failing at %s', async (what, lost, expected) => {
+    const w = world(lost);
+    const run = async () => {
+      if (what === 'a SCIM ban') return w.scim.apply(ban);
+      if (what === 'a SCIM erasure') return w.scim.erase('bo');
+      const clients = await w.ended.clientsOf('bo');
+      return adminErasePerson(w.issuer, w.people, 'bo', 'ann', () => w.ended.personEnded('bo', clients));
+    };
+    await expect(run()).rejects.toThrow(`lost: ${lost}`);
+    expect(w.ended.ends()).toEqual(expected);
+  });
 });
