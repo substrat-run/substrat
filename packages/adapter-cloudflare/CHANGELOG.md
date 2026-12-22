@@ -1,5 +1,19 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.277.0
+
+### Minor Changes
+
+- 79e4d4a: A tenant whose directory is cut over takes, lists and prunes its daily meter readings in its own object, the twentieth family (K-68). The pass takes the day in the directory over every other tenant and asks each cut-over tenant's object for its row. A later pass of the day asks again for a row still outstanding. The kernel adds `recordPassMeterDayRow`, `pruneTenantMeterDayRows` and `billingRollupHorizon`, and `recordMeterDayRows` and `pruneMeterDayRows` take the tenants another store handles. Off until `DIRECTORY_CUTOVER` is on.
+- 8658819: A tenant whose scopes are cut over to its own directory object (K-68) now has its sign-in delivery holds judged there, in one unit with the scope's row; after each flip, deliveries record no sign-in for the window a delivery can outlive.
+
+### Patch Changes
+
+- Updated dependencies [79e4d4a]
+- Updated dependencies [ca03b79]
+  - @substrat-run/kernel@0.277.0
+  - @substrat-run/contracts@0.271.0
+
 ## 0.276.0
 
 ### Minor Changes
