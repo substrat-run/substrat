@@ -438,7 +438,8 @@ export function mergeDumpPages(pages: readonly (readonly ScopeDumpPageTable[])[]
  * The refusals a scope's capture answers (#2450), each a `precondition_failed` (412) whose message
  * holds one of these sentences: what a copier tells apart from any other precondition. `gone` and
  * `schemaMoved` mean the copy starts again; `expressionIndex`, that this source is copied at a
- * quiet moment instead.
+ * quiet moment instead. A source built before captures followed such an index answers it for every one;
+ * a current one, only for an index whose expression it cannot match a row on.
  */
 export const CAPTURE_REFUSALS = {
   gone: 'the copy\'s capture of this scope is gone (it ended, expired or a load replaced the store); start the copy again',

@@ -308,6 +308,13 @@ describe('a copy catches up on the writes its source took while it was read (#24
     ['a composite key', { ddl: 'CREATE TABLE rk (id TEXT, code TEXT, v TEXT, UNIQUE (id, code))', key: (n) => `'c${n}'`, rowKey: (n) => `c${n}` }],
     // The column compares BINARY and the index NOCASE: only the index's collation finds the conflict.
     ['a NOCASE index, case-only', { ddl: 'CREATE TABLE rk (id TEXT, code TEXT, v TEXT)', index: 'CREATE UNIQUE INDEX rk_code ON rk (code COLLATE NOCASE)', key: (n) => `'C${n}'`, rowKey: (n) => `c${n}` }],
+    ['an index on an expression', { ddl: 'CREATE TABLE rk (id TEXT, code TEXT, v TEXT)', index: 'CREATE UNIQUE INDEX rk_code ON rk (lower(code))', key: (n) => `'C${n}'`, rowKey: (n) => `c${n}` }],
+    // A column beside an expression, a comma, a bracket and a quote inside it, a sort order, a line comment, and a WHERE.
+    ['a partial index on an awkward expression', {
+      ddl: 'CREATE TABLE rk (id TEXT, code TEXT, v TEXT)',
+      index: `CREATE UNIQUE INDEX "rk (code" ON rk (id DESC, COALESCE("code", 'it''s, (none)') -- the code)\n COLLATE NOCASE DESC) WHERE v <> 'v9' -- live`,
+      key: (n) => `'C${n}'`, rowKey: (n) => `c${n}`,
+    }],
     ['a NULL key', { ddl: 'CREATE TABLE rk (id TEXT, code TEXT UNIQUE, v TEXT)', key: () => 'NULL', rowKey: () => null }],
   ];
   const WRITES: [string, (k: (n: number) => string) => string][] = [
@@ -343,13 +350,84 @@ describe('a copy catches up on the writes its source took while it was read (#24
     },
   );
 
-  it('a unique index on an expression refuses a capture, leaving nothing; the page without one still reads', async () => {
+  it('an expression over columns named as the capture names its own is read from the app\'s row', async () => {
+    const source = scopeId.parse(ulid());
+    await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
+    await sql(source, 'CREATE TABLE odd (copy_id TEXT, schema TEXT, rid TEXT, tbl TEXT)');
+    await sql(source, `CREATE UNIQUE INDEX odd_key ON odd (COALESCE(copy_id, schema), rid || tbl) WHERE schema = 's'`);
+    await sql(source, `INSERT INTO odd VALUES ('a', 's', 'r', 't'), ('b', 's', 'r', 't')`);
+    const copyId = ulid();
+    await host.exportScopePageLocal(source, null, { capture: copyId });
+    await sql(source, `INSERT OR REPLACE INTO odd VALUES ('a', 's', 'r', 't')`);
+    const changes = await host.exportScopeChangesLocal(source, copyId, 0);
+    expect(changes.tables.filter((t) => t.name === 'odd')).toMatchObject([{ rowids: [3], deleted: [1] }]);
+  });
+
+  it('two copies cut one after the other each keep their own rows, and leave nothing', async () => {
     const source = await seed();
-    await sql(source, 'CREATE UNIQUE INDEX cc_notes_lower ON cc_notes (lower(id))');
-    const refused = await host.exportScopePageLocal(source, null, { capture: ulid() }).catch((e: unknown) => e);
-    expect(errorCodeOf(refused)).toBe('precondition_failed');
+    const [a, b] = [ulid(), ulid()];
+    const page = async (copyId: string) => host.exportScopePageLocal(source, null, { capture: copyId });
+    const hot = (body: string) => sql(source, 'UPDATE cc_notes SET body = ?', body.repeat(200));
+    const bodies = (changes: { tables: { name: string; rows: unknown[][] }[] }) =>
+      new Set(changes.tables.filter((t) => t.name === 'cc_notes').flatMap((t) => t.rows.map((r) => String(r[1])[0])));
+    await page(a);
+    await page(b);
+    await hot('a');
+    // Batch 10 is where a copy still behind is cut; asked again, it serves the same rows.
+    const cutA = await host.exportScopeChangesLocal(source, a, 10, { maxBytes: 600 });
+    await hot('b');
+    const cutB = await host.exportScopeChangesLocal(source, b, 10, { maxBytes: 600 });
+    await hot('c');
+    expect(await host.exportScopeChangesLocal(source, a, 10, { maxBytes: 600 })).toEqual(cutA);
+    expect(cutA.final).toBe(false);
+    const restOf = async (copyId: string) => host.exportScopeChangesLocal(source, copyId, 11);
+    const [restA, restB] = [await restOf(a), await restOf(b)];
+    expect([bodies(cutA), bodies(restA), bodies(cutB), bodies(restB)]).toEqual([new Set('a'), new Set('a'), new Set('b'), new Set('b')]);
+    expect([restA.final, restB.final]).toEqual([true, true]);
+    expect([restA.revision, restB.revision]).toEqual([cutA.revision, cutB.revision]);
     expect(await captureLeft(source)).toEqual([]);
-    // What a caller falls back to: the copy that needs a quiet moment.
-    expect((await host.exportScopePageLocal(source, null)).tables.map((t) => t.name)).toContain('cc_notes');
+  });
+
+  // `json_extract` throws on text that is no JSON, which the index's WHERE keeps it from ever reading.
+  it.each([
+    ['the incoming row', 'UNIQUE INDEX docs_id ON docs (json_extract(data, \'$.id\')) WHERE json_valid(data)', [
+      `INSERT INTO docs VALUES ('nor this', 'c')`,
+      `UPDATE docs SET data = 'nor now' WHERE rowid = 2`,
+      // One the index holds still logs the row it replaces.
+      `INSERT OR REPLACE INTO docs VALUES ('{"id":3}', 'd')`,
+    ], { rowids: [2, 4, 5], deleted: [3] }],
+    // The held row is found by the table's other key, so SQLite reads one this index leaves out.
+    ['a held row', 'UNIQUE INDEX docs_id ON docs (kind, json_extract(data, \'$.id\')) WHERE json_valid(data)', [
+      `INSERT OR REPLACE INTO docs VALUES ('{"id":9}', 'a')`,
+    ], { rowids: [4], deleted: [1] }],
+  ])('a partial index\'s expression is never run on a row the index leaves out: %s', async (_, index, writes, expected) => {
+    const source = scopeId.parse(ulid());
+    await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
+    await sql(source, 'CREATE TABLE docs (data TEXT, kind TEXT)');
+    await sql(source, 'CREATE UNIQUE INDEX docs_kind ON docs (kind)');
+    await sql(source, `CREATE ${index}`);
+    await sql(source, `INSERT INTO docs VALUES ('no json', 'a'), ('{"id":2}', 'b'), ('{"id":3}', 'e')`);
+    const copyId = ulid();
+    await host.exportScopePageLocal(source, null, { capture: copyId });
+    for (const write of writes) await sql(source, write);
+    const changes = await host.exportScopeChangesLocal(source, copyId, 0);
+    expect(changes.tables.filter((t) => t.name === 'docs')).toMatchObject([expected]);
+  });
+
+  it('what a cut kept goes when its capture expires, while another copy goes on', async () => {
+    const source = await seed();
+    const [stopped, live] = [ulid(), ulid()];
+    await host.exportScopePageLocal(source, null, { capture: stopped });
+    await host.exportScopePageLocal(source, null, { capture: live });
+    await sql(source, `UPDATE cc_notes SET body = 'x'`);
+    expect((await host.exportScopeChangesLocal(source, stopped, 10, { maxBytes: 1 })).final).toBe(false);
+    const cuts = async () => (await captureLeft(source)).filter((n) => String(n).includes(stopped));
+    expect(await cuts()).not.toEqual([]);
+    await stub(source).testAgeCaptures(SCOPE_COPY_LEASE_MS + 60_000);
+    await host.exportScopeChangesLocal(source, live, 0, { maxBytes: 1 });
+    await sql(source, `UPDATE cc_notes SET body = 'y'`);
+    await vi.waitFor(async () => expect(await cuts()).toEqual([]));
+    expect(await sql(source, 'SELECT copy_id FROM _substrat_capture')).toEqual([{ copy_id: live }]);
+    expect(await sql(source, 'SELECT copy_id FROM _substrat_capture_cut')).toEqual([]);
   });
 });

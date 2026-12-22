@@ -739,6 +739,8 @@ import type {
 import { createDoTupleChecker, createLocalControlPlaneReader, scopeTupleReader, type ControlPlaneReader } from './checker.js';
 import { clearSettledIntentIn, settlePlatformRequestIn, type PlatformRequestSettle } from '@substrat-run/kernel';
 import { loadDropsRowsOf, SCOPE_COPY_LEASE_MS, ulidTime } from '@substrat-run/kernel';
+import { uniqueIndexParts } from './unique-index-sql.js';
+import { cutRowsInsert } from './capture-cut-sql.js';
 import { callTraceIdOf, handoffOutcome, reportHandoff, traceIdOf, type BrokerMessage, type BrokerTelemetrySink } from '@substrat-run/kernel';
 import { currentTraceparent } from '@substrat-run/kernel/invocation-line';
 import { analyticsBrokerSink, brokerTelemetryDataset } from './broker-telemetry.js';
@@ -1670,6 +1672,18 @@ const CAPTURE_TABLES_DDL = [
 const CAPTURE_IDLE_MS = SCOPE_COPY_LEASE_MS;
 /** How many logged rows one batch of changes serves at most, before its byte cap. */
 const CAPTURE_BATCH_ROWS = 2_000;
+/**
+ * The batch from which a copy still behind is cut (#2450). A set of rows larger than one batch that
+ * the app keeps rewriting is logged again as fast as it is served, so the log never runs empty. The
+ * batches before this one drain what the pages left behind, so the cut holds little more than what
+ * was written since the last batch. Below the 50 batches of a moving source a copier reads before it gives
+ * up; a cut's own batches all answer the cut's revision, so however many they are, none counts.
+ */
+const CAPTURE_CUT_BATCH = 10;
+/** A cut copy's log is kept under this name, which no trigger writes to: its rows stay as they were cut. */
+const cutLogOf = (copyId: string): string => `cut:${copyId}`;
+/** The rows of the `n`th dumped table, as copy `copyId`'s cut found them. */
+const cutRowsTable = (copyId: string, n: number | ''): string => `_substrat_capture_cut_${copyId}_${n}`;
 /** Rowids per `IN (…)`: a Durable Object's SQLite binds at most 100 parameters to a statement. */
 const CAPTURE_IN_CHUNK = 90;
 const CAPTURE_GONE = CAPTURE_REFUSALS.gone;
@@ -1682,7 +1696,40 @@ const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 const quoteText = (text: string): string => `'${text.replaceAll("'", "''")}'`;
 
 /** One unique index's key columns, each with the collation the index compares it under. */
-type UniqueKey = { column: string; collation: string }[];
+type UniqueKey = {
+  /** Each key term: a column, or (an index on an expression) the expression's own text. */
+  terms: ({ column: string; collation: string } | { expression: string; collation: string })[];
+  /** A partial index's WHERE. A row a `REPLACE` on this key deletes is in the index, so it meets it. */
+  where: string | null;
+  /** The match is not a seek on this index, so a held row meets the WHERE before an expression too. */
+  guarded?: true;
+};
+
+/**
+ * The rowids of the rows `table` holds that equal the incoming row on `key` (#2450), as a subquery.
+ * `incoming` answers a column of the incoming row: `NEW.<column>` in a trigger.
+ *
+ * An expression names its table's columns bare, so each side runs it in a FROM of its own: the held
+ * row's in the table, the incoming row's in a one-row table of the same name and columns. No name can
+ * then reach a table around it. The text is as the index has it, so SQLite seeks that index.
+ *
+ * A partial index never evaluates its expressions on a row its WHERE leaves out, and they may fail on
+ * one (`json_extract` on text that is no JSON). So the incoming row meets the WHERE first, in a CASE,
+ * which SQLite evaluates in order; a row left out matches nothing. A held row is found by a seek on the
+ * index, which holds no row left out. Where another plan is chosen (`uniqueKeysOf` asks), the held row
+ * takes the same CASE (`guarded`), at the cost of the seek.
+ */
+function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, incoming: (column: string) => string): string {
+  const row = `(SELECT ${columns.map((c) => `${incoming(c)} AS ${quoteIdent(c)}`).join(', ')}) AS ${table}`;
+  const inIndex = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
+  const match = key.terms.map((term) =>
+    'column' in term
+      ? `${quoteIdent(term.column)} = ${incoming(term.column)} COLLATE ${quoteIdent(term.collation)}`
+      : // A newline before each bracket: the text may end in a line comment.
+        `${key.guarded ? `(${inIndex(term.expression)})` : `(${term.expression}\n)`} = (SELECT ${inIndex(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
+  );
+  return `SELECT rowid AS rid FROM ${table} WHERE ${[...(key.where === null ? [] : [`(${key.where}\n)`]), ...match].join(' AND ')}`;
+}
 
 /**
  * The triggers that log `name`'s writes for every open capture (#2450). A write logs the rowid it
@@ -1693,14 +1740,14 @@ type UniqueKey = { column: string; collation: string }[];
  * A row a `REPLACE` resolution deletes (`INSERT OR REPLACE`, `REPLACE INTO`, `UPDATE OR REPLACE`
  * onto another key) fires no delete trigger while recursive triggers are off, so for each of
  * `uniqueKeys` a BEFORE trigger also logs every row equal to the incoming one on that key: the row
- * the resolution is about to delete. Logging a row that then survives is harmless (a batch reads
- * every row as it is), so a partial index is matched without its WHERE.
+ * the resolution is about to delete (`heldRowsOn`). Logging a row that then survives is harmless: a
+ * batch reads every row as it is.
  *
  * A delete and a plain insert rather than `INSERT OR REPLACE`: inside a trigger, the outer
  * statement's conflict handling wins, so an upsert's update (the write revision's own bump is one)
  * would turn the replace into an abort, and fail the write it logs.
  */
-function captureTriggers(name: string, byRowid: boolean, uniqueKeys: readonly UniqueKey[]): { name: string; sql: string }[] {
+function captureTriggers(name: string, byRowid: boolean, columns: readonly string[], uniqueKeys: readonly UniqueKey[]): { name: string; sql: string }[] {
   const tbl = quoteText(name);
   const table = quoteIdent(name);
   // Keyed on the log's primary key, copy first, so neither statement scans the log.
@@ -1709,10 +1756,10 @@ function captureTriggers(name: string, byRowid: boolean, uniqueKeys: readonly Un
   const log = (rid: string) =>
     clear(rid) + `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT copy_id, ${tbl}, ${rid}, NULL FROM _substrat_capture;`;
   const logHeld = (key: UniqueKey) => {
-    const match = key.map(({ column, collation }) => `t.${quoteIdent(column)} = NEW.${quoteIdent(column)} COLLATE ${quoteIdent(collation)}`).join(' AND ');
+    const held = heldRowsOn(table, columns, key, (column) => `NEW.${quoteIdent(column)}`);
     return (
-      clear(`SELECT t.rowid FROM ${table} t WHERE ${match}`) +
-      `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT c.copy_id, ${tbl}, t.rowid, NULL FROM _substrat_capture c, ${table} t WHERE ${match};`
+      clear(held) +
+      `INSERT INTO _substrat_capture_changes (copy_id, tbl, rid, batch) SELECT c.copy_id, ${tbl}, h.rid, NULL FROM _substrat_capture c, (${held}) h;`
     );
   };
   // Spelled as `sqlite_master` keeps it (no IF NOT EXISTS, one space after CREATE TRIGGER), so a
@@ -12106,8 +12153,8 @@ function scopeClass(
       // Every trigger is worked out before anything is written, so a table a capture cannot follow
       // refuses it with nothing left behind.
       const triggers = defs.flatMap(({ name, sql }) => {
-        const { byRowid } = this.tableShape(name, sql);
-        return captureTriggers(name, byRowid, byRowid ? this.uniqueKeysOf(name) : []);
+        const { columns, byRowid } = this.tableShape(name, sql);
+        return captureTriggers(name, byRowid, columns, byRowid ? this.uniqueKeysOf(name, columns) : []);
       });
       const schema = this.captureSchema(defs);
       this.revision.untracked(() => {
@@ -12128,7 +12175,7 @@ function scopeClass(
         }
         const current = inPlace.size === triggers.length && triggers.every((t) => inPlace.get(t.name) === t.sql);
         if (!current) {
-          this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id <> ?`, copyId);
+          this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id NOT IN (?, ?)`, copyId, cutLogOf(copyId));
           this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id <> ?`, copyId);
           for (const name of inPlace.keys()) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
           for (const t of triggers) this.sql.exec(t.sql);
@@ -12140,31 +12187,63 @@ function scopeClass(
              ON CONFLICT (copy_id) DO UPDATE SET touched_at = excluded.touched_at, schema = excluded.schema, triggers = excluded.triggers`,
           copyId, Date.now(), schema, triggers.length,
         );
+        this.dropOrphanedCuts();
       });
       this.readCaptureClock();
     }
 
-    /** Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the caller's run. */
+    /**
+     * Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the
+     * caller's run, which may hold a cursor open: what a cut kept is left to `dropOrphanedCuts`.
+     */
     private forgetCapture(copyId: string): void {
-      this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ?`, copyId);
+      this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id IN (?, ?)`, copyId, cutLogOf(copyId));
       this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id = ?`, copyId);
     }
 
     /**
      * The unique keys of dumped rowid table `name` (#2450), for the triggers that log a row a
-     * `REPLACE` deletes. A unique index on an expression has no columns to match the incoming row
-     * on, so a capture of its table is refused: that copy is taken at a quiet moment instead.
+     * `REPLACE` deletes. An index on an expression is keyed by the expression's own text, read off the
+     * index's statement. One that text cannot be read from, or whose match SQLite does not accept,
+     * refuses the capture, and the copy is taken at a quiet moment instead: a trigger holding it would
+     * fail the app's own writes.
      */
-    private uniqueKeysOf(name: string): UniqueKey[] {
-      const indexes = this.sql.exec(`SELECT name FROM pragma_index_list(?) WHERE "unique" = 1`, name).toArray() as { name: string }[];
-      return indexes.map(({ name: index }) => {
-        const key = this.sql
+    private uniqueKeysOf(name: string, columns: readonly string[]): UniqueKey[] {
+      const indexes = this.sql
+        .exec(
+          `SELECT l.name, m.sql FROM pragma_index_list(?) l LEFT JOIN sqlite_master m ON m.type = 'index' AND m.name = l.name
+            WHERE l."unique" = 1`,
+          name,
+        )
+        .toArray() as { name: string; sql: string | null }[];
+      return indexes.map(({ name: index, sql }) => {
+        const cells = this.sql
           .exec(`SELECT cid, name, coll FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno`, index)
           .toArray() as { cid: number; name: string | null; coll: string }[];
-        if (key.some((c) => Number(c.cid) < 0 || c.name === null)) {
-          throw substratError('precondition_failed', `${CAPTURE_EXPRESSION_INDEX}: ${name} (${index})`);
+        // A key or primary key declared in the table has no statement, and only columns.
+        const parts = sql === null ? null : uniqueIndexParts(sql);
+        const refused = () => substratError('precondition_failed', `${CAPTURE_EXPRESSION_INDEX}: ${name} (${index})`);
+        const key: UniqueKey = {
+          terms: cells.map((c, i) => {
+            if (Number(c.cid) >= 0 && c.name !== null) return { column: c.name, collation: c.coll };
+            if (parts?.terms.length !== cells.length) throw refused();
+            return { expression: parts.terms[i]!, collation: c.coll };
+          }),
+          where: parts?.where ?? null,
+        };
+        if (sql === null) return key;
+        try {
+          const plan = this.revision.untracked(() =>
+            this.sql.exec(`EXPLAIN QUERY PLAN ${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL')}`).toArray() as { detail: string }[],
+          );
+          const seeks = plan.some((step) => step.detail.startsWith('SEARCH') && step.detail.includes(` INDEX ${index} (`));
+          if (key.where !== null && !seeks && key.terms.some((t) => 'expression' in t)) return { ...key, guarded: true };
+        } catch {
+          // The WHERE only narrows the match, so a key of plain columns is still followed without it.
+          if (key.terms.every((t) => 'column' in t)) return { ...key, where: null };
+          throw refused();
         }
-        return key.map((c) => ({ column: c.name!, collation: c.coll }));
+        return key;
       });
     }
 
@@ -12228,6 +12307,10 @@ function scopeClass(
      * The batch that leaves nothing in the log is `final`: read in the same turn as the log ran
      * empty, so nothing was written between it and the moment its `revision` names, and the capture
      * ends with it (its triggers too, when it was the last).
+     *
+     * A copy still behind at batch `CAPTURE_CUT_BATCH` is cut there (`cutCapture`): that batch and the
+     * ones after it serve the rows as the cut kept them, and `revision` names the cut. So a copy ends
+     * whatever the app writes meanwhile.
      */
     exportDumpChanges(
       copyId: string,
@@ -12262,10 +12345,21 @@ function scopeClass(
       const filters = sample ? this.samplingOf(defs, sample).filters : undefined;
       const sqlOf = new Map(defs.map((d) => [d.name, d.sql]));
       return this.revision.untracked(() => {
-        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, copyId, seq);
-        this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, copyId, seq);
+        let cut = this.cutOf(copyId);
+        const log = () => (cut ? cutLogOf(copyId) : copyId);
+        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ? AND batch < ?`, log(), seq);
+        this.sql.exec(`UPDATE _substrat_capture_changes SET batch = NULL WHERE copy_id = ? AND batch >= ?`, log(), seq);
+        if (!cut && seq >= CAPTURE_CUT_BATCH) {
+          this.revision.transactionSync(() => this.cutCapture(copyId, defs, filters));
+          cut = this.cutOf(copyId);
+        }
+        /** Where a table's logged rows are read: the table, or what the cut kept of it (already filtered). */
+        const readFrom = (name: string): { from: string; where: string; bindings: unknown[] } =>
+          cut
+            ? { from: quoteIdent(cutRowsTable(copyId, defs.findIndex((d) => d.name === name))), where: '1', bindings: [] }
+            : { from: quoteIdent(name), ...sampledRowFilter(name, filters) };
         const logged = this.sql
-          .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, copyId, CAPTURE_BATCH_ROWS)
+          .exec(`SELECT tbl, rid FROM _substrat_capture_changes WHERE copy_id = ? ORDER BY tbl, rid LIMIT ?`, log(), CAPTURE_BATCH_ROWS)
           .toArray() as unknown as { tbl: string; rid: number }[];
         const byTable = new Map<string, number[]>();
         for (const { tbl, rid } of logged) {
@@ -12279,10 +12373,10 @@ function scopeClass(
           if (bytes >= maxBytes) break;
           const ddl = sqlOf.get(name)!;
           const { columns, byRowid } = this.tableShape(name, ddl);
-          const { where, bindings } = sampledRowFilter(name, filters);
+          const { from, where, bindings } = readFrom(name);
           const served: number[] = [];
           if (!byRowid) {
-            const rows = Array.from(this.sql.exec(`SELECT * FROM ${quoteIdent(name)} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
+            const rows = Array.from(this.sql.exec(`SELECT * FROM ${from} WHERE ${where}`, ...bindings).raw(), (r) => r as unknown[]);
             for (const row of rows) bytes += rowBytes(row);
             tables.push({ name, ddl, columns, rows, deleted: [] });
             served.push(...rids);
@@ -12293,7 +12387,7 @@ function scopeClass(
               const found = new Map<number, unknown[]>();
               for (const cells of this.sql
                 .exec(
-                  `SELECT rowid, * FROM ${quoteIdent(name)} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
+                  `SELECT rowid, * FROM ${from} WHERE (${where}) AND rowid IN (${chunk.map(() => '?').join(', ')})`,
                   ...bindings, ...chunk,
                 )
                 .raw()) {
@@ -12319,14 +12413,14 @@ function scopeClass(
             const chunk = served.slice(i, i + CAPTURE_IN_CHUNK);
             this.sql.exec(
               `UPDATE _substrat_capture_changes SET batch = ? WHERE copy_id = ? AND tbl = ? AND rid IN (${chunk.map(() => '?').join(', ')})`,
-              seq, copyId, name, ...chunk,
+              seq, log(), name, ...chunk,
             );
           }
         }
-        const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, copyId).toArray();
+        const left = this.sql.exec(`SELECT 1 FROM _substrat_capture_changes WHERE copy_id = ? AND batch IS NULL LIMIT 1`, log()).toArray();
         const final = left.length === 0;
         if (final) this.endCapture(copyId);
-        return { tables, final, revision: this.metaValue(WRITE_REVISION_KEY) };
+        return { tables, final, revision: cut ? cut.revision : this.metaValue(WRITE_REVISION_KEY) };
       });
     }
 
@@ -12341,7 +12435,8 @@ function scopeClass(
     private endCapture(copyId: string): boolean {
       const ended = this.revision.untracked(() => {
         if (!this.hasTable('_substrat_capture')) return false;
-        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id = ?`, copyId);
+        this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id IN (?, ?)`, copyId, cutLogOf(copyId));
+        this.dropCut(copyId);
         const gone = this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id = ? RETURNING copy_id`, copyId).toArray().length > 0;
         this.dropCaptureIfIdle();
         return gone;
@@ -12350,15 +12445,73 @@ function scopeClass(
       return ended;
     }
 
-    /** With no capture left open, drop the log, the capture table and every capture trigger. */
+    /**
+     * With no capture left open, drop the log, the capture table and every capture trigger. With one
+     * open, drop only the rows a cut kept for a capture that has ended (`forgetCapture`).
+     */
     private dropCaptureIfIdle(): void {
+      this.dropOrphanedCuts();
       if (this.sql.exec(`SELECT 1 FROM _substrat_capture LIMIT 1`).toArray().length > 0) return;
       const triggers = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '${CAPTURE_GLOB}'`)
         .toArray() as unknown as { name: string }[];
       for (const { name } of triggers) this.sql.exec(`DROP TRIGGER IF EXISTS ${quoteIdent(name)}`);
+      this.dropCut();
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture_changes`);
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture`);
+    }
+
+    /** Drop what a cut kept for every copy whose capture is gone. Untracked, in the caller's run. */
+    private dropOrphanedCuts(): void {
+      if (!this.hasTable('_substrat_capture_cut')) return;
+      const orphans = this.sql
+        .exec(`SELECT copy_id FROM _substrat_capture_cut WHERE copy_id NOT IN (SELECT copy_id FROM _substrat_capture)`)
+        .toArray() as { copy_id: string }[];
+      for (const { copy_id } of orphans) this.dropCut(copy_id);
+    }
+
+    /** Drop the rows a cut kept, `copyId`'s or (with none) every copy's. Untracked, in the caller's run. */
+    private dropCut(copyId?: string): void {
+      if (!this.hasTable('_substrat_capture_cut')) return;
+      const kept = this.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND name GLOB '_substrat_capture_cut_*'`).toArray() as {
+        name: string;
+      }[];
+      for (const { name } of kept) {
+        if (copyId === undefined || name.startsWith(cutRowsTable(copyId, ''))) this.sql.exec(`DROP TABLE IF EXISTS ${quoteIdent(name)}`);
+      }
+      if (copyId === undefined) this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture_cut`);
+      else this.sql.exec(`DELETE FROM _substrat_capture_cut WHERE copy_id = ?`, copyId);
+    }
+
+    /**
+     * Cut the copy `copyId` here (#2450): keep every row still logged for it as it is now, in one turn,
+     * so the copy is true at this moment whatever is written after it. The rows are copied inside the
+     * store, never into memory; the batches that follow serve them from there while the app goes on.
+     * A row that is gone is logged with nothing kept, and so is served as deleted.
+     */
+    private cutCapture(copyId: string, defs: readonly { name: string; sql: string }[], filters: ReadonlyMap<string, string> | undefined): void {
+      this.sql.exec(`CREATE TABLE IF NOT EXISTS _substrat_capture_cut (copy_id TEXT PRIMARY KEY, revision TEXT)`);
+      const logged = new Set(
+        (this.sql.exec(`SELECT DISTINCT tbl FROM _substrat_capture_changes WHERE copy_id = ?`, copyId).toArray() as { tbl: string }[]).map((r) => r.tbl),
+      );
+      for (const [n, { name, sql }] of defs.entries()) {
+        if (!logged.has(name)) continue;
+        const { columns, byRowid } = this.tableShape(name, sql);
+        const { where, bindings } = sampledRowFilter(name, filters);
+        const cells = columns.map((_, i) => `c${i}`).join(', ');
+        const kept = quoteIdent(cutRowsTable(copyId, n));
+        // Untyped columns, as a stage's: no affinity, so a cell is kept exactly as it is.
+        this.sql.exec(`CREATE TABLE IF NOT EXISTS ${kept} (${cells})`);
+        this.sql.exec(cutRowsInsert({ kept, from: quoteIdent(name), cells, where, byRowid }), ...bindings, ...(byRowid ? [copyId, name] : []));
+      }
+      this.sql.exec(`UPDATE _substrat_capture_changes SET copy_id = ?, batch = NULL WHERE copy_id = ?`, cutLogOf(copyId), copyId);
+      this.sql.exec(`INSERT INTO _substrat_capture_cut (copy_id, revision) VALUES (?, ?)`, copyId, this.metaValue(WRITE_REVISION_KEY));
+    }
+
+    /** The write revision copy `copyId` was cut at, or undefined when it was not. */
+    private cutOf(copyId: string): { revision: string | null } | undefined {
+      if (!this.hasTable('_substrat_capture_cut')) return undefined;
+      return this.sql.exec(`SELECT revision FROM _substrat_capture_cut WHERE copy_id = ?`, copyId).toArray()[0] as { revision: string | null } | undefined;
     }
 
     /** Read when the oldest open capture goes idle (`captureIdleAt`). */

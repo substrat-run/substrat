@@ -366,7 +366,9 @@ forked. Now the export answers a few MiB at a time and the destination stages th
 commits them through the same load path a whole dump takes. A scope that keeps taking writes
 while it is copied used to be refused after three tries. Now the first page opens a capture on
 the source, a log of changed rows kept by triggers, and the copy catches up from it until a
-batch comes back final. That moment is the one the copy is true at. A capture is invisible
+batch comes back final. The copy is true at that batch's moment. A scope that writes
+faster than the copy can catch up has its changed rows set aside in one step. The copy finishes from
+those, and is true at the moment they were set aside. A capture is invisible
 from outside and expires by itself if the copy stops. A copy over the size limit is refused
 before its first page.
 

@@ -99,6 +99,8 @@ export const COMPUTED_TARGETS = {
   'packages/kernel/src/search-index.ts': { sites: 5, reason: 'FTS5 index control rows and the triggers that keep a search index in step' },
   'packages/adapter-cloudflare/src/control-plane-do.ts':
     { sites: 4, reason: "a directory copy's snapshot (#2868) and a paged restore's stage (#3494): their own tables and numbered row tables, in the control plane, which holds no scope's attachments" },
+  'packages/adapter-cloudflare/src/capture-cut-sql.ts':
+    { sites: 2, reason: "a busy copy's cut: the changed rows set aside into the copy's own numbered _substrat_capture_cut_* tables, which only the copy reads and which end with it" },
   'packages/adapter-cloudflare/src/app-install-index.ts':
     { sites: 5, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
