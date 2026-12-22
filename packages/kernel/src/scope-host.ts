@@ -5723,7 +5723,8 @@ export interface HostAdmin {
    * The daily meter snapshot (#2501): record one attempt at the snapshot of the UTC day of
    * `input.at`. Without an error it takes the snapshot, in one directory transaction, unless the
    * day already has one: meters 1 and 2 folded by `foldMeterReading` at `input.at`, one row per
-   * tenant that is not reaped. With an error it records only the failed attempt. Not audited, like
+   * tenant that is not reaped. On a day already taken, a host whose tenants' rows are partly taken by
+   * another store asks for those still missing, and `tenants` counts them. With an error it records only the failed attempt. Not audited, like
    * `recordRequestDay`: a sweep's own bookkeeping, and nothing it reads leaves the directory.
    *
    * The snapshot methods are optional, and the sweep's snapshot phase is skipped on a host that

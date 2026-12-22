@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { recordPassMeterDayRow, recordWokenMeterDayRows, tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
@@ -3042,5 +3042,38 @@ describe('directory cut-over, the daily meter readings (K-68 step 3e)', () => {
     expect(await directory.recordWokenMeterDay({ tenantId: t as never, at })).toEqual({ day: today, recorded: false });
     await compareAgain(directory);
     expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  }, 30_000);
+
+  it('a tenant whose object did not answer the pass that took the day has its row recorded by the next pass', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    // The sweep's own reads and writes of the directory, over a host with nothing else to do.
+    const host = {
+      admin: {
+        listScopes: async () => [],
+        listConnections: async () => [],
+        listMeterDayTakes: async (_actor: unknown, filter: object) => directory.listMeterDayTakes(filter),
+        recordMeterDay: async (_actor: unknown, input: { at: string }) => directory.recordMeterDay(input),
+      },
+      drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }),
+    } as unknown as ScopeHost;
+    const pass = () =>
+      runPlatformSweep(host, { actor: 'staff:test' as never, fetch: async () => new Response(), sweepers: {}, drainRetries: false, meterSnapshot: {} });
+    // The tenant's object fails its one call of the first pass.
+    await runInDurableObject(directory, (instance) => {
+      const target = instance as unknown as { meterDayFirst: (...args: unknown[]) => Promise<unknown> };
+      target.meterDayFirst = async () => {
+        delete (target as Partial<typeof target>).meterDayFirst;
+        throw new Error('the object is away');
+      };
+    });
+
+    const first = await pass();
+    expect(first.meterSnapshot).toMatchObject({ taken: true, tenants: 1, failed: 0 });
+    expect(await daysIn(tenantObject(t), '_substrat_meter_days', t)).toEqual([]);
+    const second = await pass();
+    expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
+    expect((await daysIn(tenantObject(t), '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
   }, 30_000);
 });
