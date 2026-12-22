@@ -25,7 +25,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hourOf, judge, report, WATCHED_CLASSES, DEFAULT_RULE } from '../tools/switch-watch.mjs';
+import { hourOf, judge, report, WATCHED_CLASSES, REQUIRED_CLASSES, DEFAULT_RULE } from '../tools/switch-watch.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
@@ -84,17 +84,37 @@ async function cloudflare(token, path, init) {
   return body;
 }
 
-/** The namespaces of the split: id → class, for this environment's control-plane script. */
+/** `--namespace Class=id`, repeatable: an id given by hand, for a class the list does not return. */
+const givenIds = argv.flatMap((a, i) => (a === '--namespace' ? [argv[i + 1]] : a.startsWith('--namespace=') ? [a.slice(12)] : [])).map((v) => {
+  const [cls, id] = String(v).split('=');
+  if (!WATCHED_CLASSES.includes(cls) || !/^[0-9a-f]{32}$/.test(id ?? '')) fail(`--namespace takes <class>=<32 hex id>, one of ${WATCHED_CLASSES.join(', ')}: ${v}`);
+  return { id, class: cls };
+});
+
+const PER_PAGE = 100;
+const PASSES = 3;
+
+/**
+ * The namespaces of the split: id → class, for this environment's control-plane script. The account's list
+ * is paged, and its `total_pages` is not to be trusted (in December 2026 it said one page where there were
+ * several, and the pages it served differed between calls), so each pass reads pages until one comes back
+ * short, and passes repeat until every required class is found. A required class still missing is exit 2.
+ */
 async function namespaces(token, account) {
-  const all = [];
-  for (let page = 1; ; page++) {
-    const body = await cloudflare(token, `/accounts/${account}/workers/durable_objects/namespaces?per_page=100&page=${page}`);
-    all.push(...body.result);
-    if (page >= (body.result_info?.total_pages ?? 1)) break;
+  const byId = new Map(givenIds.map((n) => [n.id, n]));
+  const missing = () => REQUIRED_CLASSES.filter((c) => ![...byId.values()].some((n) => n.class === c));
+  for (let pass = 0; pass < PASSES && missing().length > 0; pass++) {
+    for (let page = 1; page <= 1000; page++) {
+      const body = await cloudflare(token, `/accounts/${account}/workers/durable_objects/namespaces?per_page=${PER_PAGE}&page=${page}`);
+      const result = Array.isArray(body.result) ? body.result : [];
+      for (const n of result) if (n.script === script && WATCHED_CLASSES.includes(n.class) && !byId.has(n.id)) byId.set(n.id, { id: n.id, class: n.class });
+      if (result.length < PER_PAGE) break;
+    }
   }
-  const found = all.filter((n) => n.script === script && WATCHED_CLASSES.includes(n.class)).map((n) => ({ id: n.id, class: n.class }));
-  // A class the environment does not deploy yet reads nothing: said, not failed.
+  const found = [...byId.values()];
+  if (missing().length > 0) fail(`no ${missing().join(', ')} namespace for ${script} after ${PASSES} passes over the account's list; a namespace not found would be judged as reading nothing. Pass its id with --namespace <class>=<id>.`);
   for (const c of WATCHED_CLASSES) if (!found.some((n) => n.class === c)) console.error(`note: no ${c} namespace for ${script}; it is judged as reading nothing.`);
+  console.error(`namespaces: ${found.map((n) => `${n.class}=${n.id}`).join(', ')}`);
   return found;
 }
 
@@ -134,6 +154,6 @@ if (has('json')) console.log(JSON.stringify(verdict, null, 2));
 else {
   console.log(`${switchName} (${env}, ${script})`);
   console.log(report(verdict).join('\n'));
-  console.log(`\n(the owner's rule: ${DEFAULT_RULE.factor}× the hour before, or ${DEFAULT_RULE.ceiling.toLocaleString('en-US')} rows an hour; cut the floor with --floor 0)`);
+  console.log(`\n(the owner's rule: ${DEFAULT_RULE.factor}× the hour before, or ${DEFAULT_RULE.ceiling.toLocaleString('en-US')} rows an hour, above the hour before for ${DEFAULT_RULE.aboveBaseline.join(', ')}; cut the floor with --floor 0)`);
 }
 process.exit(verdict.stop ? 3 : 0);

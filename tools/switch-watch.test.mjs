@@ -56,3 +56,11 @@ test('a switch dated in the future is refused, and the report names the verdict'
   assert.match(lines.join('\n'), /STOP: turn off the switch you just turned on/);
   assert.equal(hourOf('2026-12-22T09:59:59.999Z'), hr(9));
 });
+
+test('the directory is held to the ceiling above its own hour before, the objects of the split to the ceiling itself', () => {
+  const v = judge({ rows: [...rows('ControlPlaneDO', { 8: 62_000_000, 9: 87_000_000, 10: 113_000_000 }), ...rows('TenantDirectoryDO', { 9: 51_000_000 })], switchedAt: at, now: '2026-12-22T10:30:00.000Z' });
+  assert.deepEqual(v.namespaces.ControlPlaneDO.hours.map((h) => h.verdict), ['ok', 'stop']);
+  assert.match(v.namespaces.ControlPlaneDO.hours[1].reasons.join(), /over 112,000,000 rows an hour \(the hour before plus the ceiling\)/);
+  assert.equal(v.namespaces.TenantDirectoryDO.hours[0].verdict, 'stop');
+  assert.equal(judge({ rows: rows('ControlPlaneDO', { 8: 62_000_000, 9: 87_000_000 }), switchedAt: at, now: '2026-12-22T09:59:00.000Z', rule: { aboveBaseline: [] } }).stop, true);
+});
