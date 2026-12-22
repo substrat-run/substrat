@@ -91,6 +91,17 @@ it('a token that cannot be signed fails nobody’s sign-out, and the other app i
   await expect(ended.personEnded('person-1')).resolves.toBeUndefined();
 });
 
+// An app ends the sessions it made up to `iat`, to the second and by its own clock: 0.8 s ahead on the platform (#4971).
+it('a session an app made just before the end is not newer than it, with the app’s clock a second ahead', async () => {
+  await write((e) => e.personEnded('person-1', ['desk']));
+  const [row] = pendingPlatformRequests(sql) as PlatformRequest[];
+  const { iat } = JSON.parse((row!.payload as { logoutToken: string }).logoutToken) as { iat: number };
+  const ahead = iat - T0.getTime() / 1000;
+  expect(ahead).toBeGreaterThan(1);
+  // And a sign-in soon after the end is not taken for one before it.
+  expect(ahead).toBeLessThan(5);
+});
+
 it.each(['done', 'failed'] as const)('a logout settled %s keeps which app it was for, and no token', async (status) => {
   await write((e) => e.personEnded('person-1', ['desk']));
   const [row] = pendingPlatformRequests(sql) as PlatformRequest[];

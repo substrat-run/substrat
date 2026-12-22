@@ -45,6 +45,15 @@ export const MAX_PENDING_SIGN_OUTS_PER_APP = 32;
 /** The drain's window, and an hour for its last attempt and for clocks that disagree. */
 export const LOGOUT_TOKEN_LIFETIME_S = (DELIVER_LOGOUT_WINDOW_MS + 60 * 60_000) / 1000;
 
+/**
+ * How far ahead of this issuer's clock a token says it was issued. An app ends the sessions it made up
+ * to `iat`, by its own clock, and clocks on two machines disagree: measured on the platform, an app
+ * was 0.8 s ahead, so a session opened just before a ban counted as newer and stayed for its week. An
+ * app takes the earlier of `iat` and its own time, so what this can cost is a sign-in made within
+ * these two seconds AFTER the end, which is asked for once more.
+ */
+export const CLOCK_ALLOWANCE_S = 2;
+
 const LOGOUT_EVENT = 'http://schemas.openid.net/event/backchannel-logout';
 
 /** Every client that ever got a token for this person, or holds one, latest first. A person operation. */
@@ -208,7 +217,7 @@ export async function writeLogouts(w: LogoutWriter, ended: EndedHere): Promise<n
     const ends = ended.ends();
     if (ends.length === 0) return 0;
     const at = w.now();
-    const iat = Math.floor(at.getTime() / 1000);
+    const iat = Math.floor(at.getTime() / 1000) + CLOCK_ALLOWANCE_S;
     for (const end of ends) {
       for (const app of platformApps(w.sql, w.tenantId, end.clients)) {
         const withSub = end.sid === undefined || !end.othersStay || !app.namesSessions;

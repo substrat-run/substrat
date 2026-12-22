@@ -219,6 +219,9 @@ app opened from the same sign-in.** A local sign-out still ends that one app's s
   not repeated, and none for SCIM, a deleted account or a merge.
 - An auth server nobody can deliver for holds up to 200 logouts, 100 of them for sign-outs and 32 of
   those for one app. One more than that is dropped, and its log says for which app.
+- An app ends the sessions it made up to the logout's `iat`. The auth server sets that two seconds
+  ahead, because the app's clock may be, and otherwise a session opened just before a ban would stay. A
+  sign-in made within two seconds after one may be asked for once more.
 - After a password change that ends the other sessions, the browser it was made in has a new session at
   the auth server. The apps it had open stay open, and signing out there later does not close them.
 
