@@ -373,6 +373,42 @@ describe('stored-copy retention (#557)', () => {
     });
   });
 
+  it('ends every copy of one scope: finished, cut off, or a legacy whole dump, and keeps a sooner end (K-84)', async () => {
+    const { bucket, objects } = fakeBucket(1); // page size 1: the walk must paginate
+    const store = createR2BackupStore(bucket);
+    const [sooner, end, later] = ['2026-08-01T00:00:00.000Z', '2026-08-07T00:00:00.000Z', '2026-08-20T00:00:00.000Z'];
+    const scope = { tenantId: 'ten1', scopeId: 'sc1' };
+    const begin = (capturedAt: string, scopeId: string, expiresAt?: string) => {
+      const { tables, ...header } = dumpAt(capturedAt, 'ten1', scopeId);
+      const writer = store.begin({ vertical: null, header, ...(expiresAt ? { expiresAt } : {}) });
+      return { writer, put: () => writer.put('s', 0, { kind: 'page', tables }) };
+    };
+    const commit = { stageId: 's', entries: 1, tables: 1, storeEntries: [] };
+    for (const [day, own] of [['01', undefined], ['02', sooner], ['03', later]] as const) {
+      const copy = begin(`2026-07-${day}T00:00:00.000Z`, 'sc1', own);
+      await copy.put();
+      await copy.writer.commit(commit);
+    }
+    await begin('2026-07-04T00:00:00.000Z', 'sc1').put();
+    const legacy = dumpAt('2026-07-05T00:00:00.000Z');
+    await bucket.put('scopes/ten1/sc1/2026-07-05T00:00:00.000Z.json', JSON.stringify(legacy));
+    // A scope whose id starts with this one's is another scope.
+    await putDump(store, null, dumpAt('2026-07-01T00:00:00.000Z', 'ten1', 'sc10'));
+
+    await store.endAll({ ...scope, expiresAt: end });
+    // Asked again, as a retried delete does: nothing moves later.
+    await store.endAll({ ...scope, expiresAt: later });
+    expect((await store.list(scope)).map((b) => [b.capturedAt.slice(8, 10), b.expiresAt])).toEqual([['05', end], ['03', end], ['02', sooner], ['01', end]]);
+    // Written again with its end, a copy still reads as it did.
+    expect((await store.get({ ...scope, capturedAt: legacy.capturedAt }))!.header.capturedAt).toBe(legacy.capturedAt);
+
+    expect(await pruneEndedScopeBackups(bucket, { now: NOW })).toBe(5);
+    expect([...objects.keys()].filter((k) => k.startsWith('scopes/')).sort()).toEqual([
+      'scopes/ten1/sc10/2026-07-01T00:00:00.000Z.json',
+      'scopes/ten1/sc10/2026-07-01T00:00:00.000Z/stage/0.json',
+    ]);
+  });
+
   // The ULID alphabet (Crockford base32), used to mint ids whose timestamp is known.
   const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   const ulidAt = (iso: string, tail: string): string => {

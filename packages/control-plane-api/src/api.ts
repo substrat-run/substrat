@@ -586,6 +586,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
+import { endBackupsOfDeletedScope } from './backups.js';
 import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -4456,6 +4457,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await fenceStores();
         if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
         await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
+        await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scope.id);
         // Tenant teardown reaps every scope and releases every name by design — force past
         // the bound-hostname guard (which fences the interactive per-scope reap route below).
         await c.var.admin.reapScope(actor, tenantId, scope.id, {
@@ -7311,6 +7313,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapId);
     if (!fork?.forkedFrom) return;
     await reapScopeStorage(c, fork);
+    await endBackupsOfDeletedScope(options.scopeBackups, tenantId, snapId);
     await c.var.host.deleteSnapshot(actor, tenantId, snapId);
   };
 
@@ -7589,8 +7592,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
 
   /**
    * K-79: copy one install before a promote migrates it. An R2 backup (paged and sealed, restorable at
-   * any size), deleted 30 days on; that end is this copy's alone, and a backup a person took or a reap
-   * left has none. A scope pinned to a jurisdiction may not be copied into the platform's global
+   * any size), deleted 30 days on. A backup a person took of a living app has no end; a deleted app's
+   * all have one (K-84). A scope pinned to a jurisdiction may not be copied into the platform's global
    * bucket (K-32), and a control plane without a store has nowhere to put one: both keep the fork in
    * the scope's own deployment, which expires the same day.
    *
@@ -11148,6 +11151,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // storage-before-row ordering deleteSnapshot itself keeps, so a crash
       // between the two converges on retry.
       const storageStranded = await reapScopeStorage(c, scope);
+      await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);
       await c.var.host.deleteSnapshot(actor, tenantId, scopeId);
       return c.json({ deleted: scopeId, ...(storageStranded ? { storageStranded: true } : {}) });
     } catch (e) {
@@ -11266,6 +11270,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           '(bind one, or reap with backup=false to accept an unrecoverable wipe)',
       );
     }
+    // Its storage is wiped, so the copy would be empty, and it would have no end (K-84).
+    if (scope.status === 'reaped') throw new ControlPlaneError(409, `scope ${scope.id} is reaped, so there is nothing left to back up`);
     // Residency (K-7/K-32): the platform bucket is global, so writing a jurisdiction-
     // pinned scope's bytes into it would move them out of the region the scope was
     // promised. Refuse rather than back up to the wrong place — and, because the reap
@@ -11490,6 +11496,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // A job finished that nobody asked about: its backup is listed, and its record goes.
       if (job) await jobs!.forget(jobId).catch(() => undefined);
       const taken = await takeBackup(c, tenantId, scope, jobs);
+      // K-84: a delete that ended this scope's copies while this one was being read did not see it.
+      const after = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+      if (!after || after.status === 'reaped') await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);
       if ('job' in taken) return c.json(storeJobAnswer(taken.job, taken.job.spec.backup!.header.capturedAt), 202);
       return c.json(taken.backup, 201);
     } catch (e) {
@@ -12425,6 +12434,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
         const copy = backups.get(member.id);
         await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
+        // The copy this reap took and every earlier one: kept 30 days, never for good (K-84).
+        await endBackupsOfDeletedScope(options.scopeBackups, tenantId, member.id);
         await c.var.admin.reapScope(actor, tenantId, member.id, {
           ...(copy ? { backupRef: backupRefOf(copy) } : {}),
         });
@@ -18837,6 +18848,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const vertical = await verticalForScope(c, preview);
       if (vertical) await vertical.deleteScope({ tenantId: preview.tenantId, scopeId: preview.id });
     }
+    await endBackupsOfDeletedScope(options.scopeBackups, preview.tenantId, preview.id);
     // Co-located hosts have no script ref; their storage is wiped by deleteSnapshot.
     await c.var.host.deleteSnapshot(actor, preview.tenantId, preview.id);
     return { storageStranded };

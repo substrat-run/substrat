@@ -717,7 +717,8 @@ const ARCHIVABLE_STATUSES = new Set(['provisioning', 'active', 'suspended']);
  *
  * Connected, the reap asks for the backup (`reapScope` sends `backup: true`), so a plane that
  * cannot take one holding the app's data refuses, and the data stays rather than going
- * unrecoverably. By then the app is offline and off the team's list, so a failure there is not
+ * unrecoverably. The plane deletes that backup, and every earlier one, 30 days on (K-84), which is
+ * what the delete dialog says. By then the app is offline and off the team's list, so a failure there is not
  * thrown, which would read as "nothing happened". The answer is why the data is kept and what to
  * do (`wipeRefusal`), or null where the wipe finished. A second delete tries the wipe again.
  *

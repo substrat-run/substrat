@@ -119,13 +119,36 @@ export interface ScopeBackupStore {
   /**
    * `written`: what an earlier writer of this same backup wrote (`ScopeBackupWriter.written`).
    * `expiresAt` (K-79): when the store deletes this copy, filed before its first entry is stored, so
-   * even a copy that never finished goes then. Without it the copy is kept.
+   * even a copy that never finished goes then. Without it the copy is kept while its scope lives.
    */
   begin(input: { vertical: string | null; header: ScopeDumpHeader; written?: ScopeBackupWritten; expiresAt?: string }): ScopeBackupWriter;
   /** Every backup held for one scope, newest first. */
   list(input: { tenantId: string; scopeId: string }): Promise<ScopeBackup[]>;
   /** One backup, by its capture time. Null when no such copy is held. */
   get(input: { tenantId: string; scopeId: string; capturedAt: string }): Promise<StoredScopeBackup | null>;
+  /**
+   * Give every copy held for one scope an end (K-84): the scope is being deleted, and no copy of it is
+   * kept for good. It reaches a copy that never finished too. A copy whose own end is sooner keeps it,
+   * so a delete that is retried moves none of them. Throws when any end could not be filed.
+   */
+  endAll(input: { tenantId: string; scopeId: string; expiresAt: string }): Promise<void>;
+}
+
+/** How long the copies of a deleted scope are kept (K-84): the 30 days a promote's safety copy gets (K-79). */
+export const DELETED_SCOPE_BACKUP_TTL_MS = 30 * 86_400_000;
+
+/**
+ * End the copies of a scope being deleted (K-84). Every path that ends a scope calls it after the
+ * scope's storage is wiped and before the directory records the scope gone: a delete refused
+ * earlier leaves a live app's backups as they were, and one that fails here still finds the scope when
+ * it is asked again. Nothing without a store.
+ */
+export async function endBackupsOfDeletedScope(
+  store: Pick<ScopeBackupStore, 'endAll'> | undefined,
+  tenantId: string,
+  scopeId: string,
+): Promise<void> {
+  await store?.endAll({ tenantId, scopeId, expiresAt: new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString() });
 }
 
 /**

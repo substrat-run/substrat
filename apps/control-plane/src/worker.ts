@@ -265,7 +265,9 @@ import {
   createR2SqlEngine,
   type LakeQueryEngine,
   createR2BackupStore,
+  type ScopeBackupStore,
   createR2DirectoryBackupStore,
+  endBackupsOfDeletedScope,
   backupDirectoryIfDue,
   DIRECTORY_COPY_PASS_BUDGET_MS,
   parseDirectoryCopyByReference,
@@ -1843,12 +1845,11 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   REVIEW_DAILY_SPEND_LIMIT_USD?: string;
   /**
-   * Days a reap's stored copy (`scopes/…` in SCOPE_BACKUPS, #493) is kept before the
-   * sweep drops it (#557). UNSET keeps every copy forever — the platform never deletes
-   * evidence on a schedule a human did not choose, so a deployment opts in by naming a
-   * window, exactly like the two reap windows above. Dropping a copy is dropping the
-   * ONLY recoverable form of a reaped scope's data, so choose it as deliberately as the
-   * reap window itself. Parsed as an integer number of days.
+   * Days a stored backup (`scopes/…` in SCOPE_BACKUPS, #493) is kept before the sweep
+   * drops it (#557), whether its app lives or not. UNSET, a living app's backups are kept
+   * for good: a deployment opts in by naming a window, like the two reap windows above. A
+   * deleted app's backups go 30 days after the delete whatever this says (K-84), and
+   * sooner under a shorter window. Parsed as an integer number of days.
    */
   SCOPE_BACKUP_RETENTION_DAYS?: string;
   /**
@@ -4569,6 +4570,7 @@ function retainedReapDepsFor(
     ...(resolveRef ? { resolveRef } : {}),
     ...(resolveVersion ? { resolveVersion } : {}),
     sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
+    ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
     removeManagedSignIn: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) =>
       removeManagedSignIn({ admin: host.admin, actor: SWEEP_ACTOR, resolveVerticalForScope: resolveVerticalForScopeFor(env) }, tenantId, scopeId, commit),
   };
@@ -5043,6 +5045,8 @@ export async function reapExpiredSnapshot(
     resolveRef?: (deploymentRef: string, on: ClientScope | null) => Promise<VerticalClient | undefined>;
     resolveVersion?: (slug: string, versionId: string, actor: PlatformActorId, on: ClientScope | null) => Promise<VerticalClient | undefined>;
     drivers?: readonly StoreDriverRegistration[];
+    /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
+    backups?: Pick<ScopeBackupStore, 'endAll'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -5070,6 +5074,7 @@ export async function reapExpiredSnapshot(
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
+  await endBackupsOfDeletedScope(deps.backups, tenantId, scopeId);
   await host.deleteSnapshot(actor, tenantId, scopeId);
 }
 
@@ -5095,6 +5100,8 @@ export async function reapRetainedScope(
     removeManagedSignIn?: (tenantId: TenantId, scopeId: ScopeId, commit: () => Promise<void>) => Promise<unknown>;
     /** D-94: where a scope's studio workspace is deleted (`reapedWorkspaceOf`). A throw leaves the scope to the next pass. */
     sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'scopeWorkspace'>;
+    /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
+    backups?: Pick<ScopeBackupStore, 'endAll'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -5137,6 +5144,7 @@ export async function reapRetainedScope(
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
   await workspace?.remove(mark);
+  await endBackupsOfDeletedScope(deps.backups, tenantId, scopeId);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
   // (that guard stops the interactive per-scope mistake, not the aged-out sweep).
   await host.admin.reapScope(actor, tenantId, scopeId, { force: true });
@@ -6568,6 +6576,7 @@ export default {
           issuerClient: resolveVerticalForScopeFor(env),
           ...(resolveRef ? { resolveRef } : {}),
           ...(resolveVersion ? { resolveVersion } : {}),
+          ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
         }, tenantId, scopeId),
         // §4.4 storage reap — opt-in via SCOPE_RETENTION_DAYS. Same orchestrated shape as
         // the snapshot delete: wipe the scope's DO in the vertical deployment that holds it
@@ -7053,9 +7062,9 @@ export default {
           err instanceof Error ? err.message : String(err),
         );
       }
-      // K-79: the safety copies a promote took, each deleted at the end it was born with. Not a window
-      // an operator chooses: it reads only copies that carry an end, so a backup a person took and the
-      // copy a reap left are never its to delete.
+      // The copies that carry an end: a promote's safety copies (K-79) and the copies of a deleted scope
+      // (K-84). Not a window an operator chooses, and a backup a person took of an app that lives has no
+      // end, so it is never this pass's to delete.
       if (env.SCOPE_BACKUPS) {
         try {
           const removed = await pruneEndedScopeBackups(env.SCOPE_BACKUPS);
