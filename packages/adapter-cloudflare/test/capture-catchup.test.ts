@@ -387,4 +387,37 @@ describe('a copy catches up on the writes its source took while it was read (#24
     expect([restA.revision, restB.revision]).toEqual([cutA.revision, cutB.revision]);
     expect(await captureLeft(source)).toEqual([]);
   });
+
+  it('a write to a row a partial index leaves out never meets the index\'s expression', async () => {
+    const source = scopeId.parse(ulid());
+    await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
+    await sql(source, 'CREATE TABLE docs (data TEXT)');
+    await sql(source, `CREATE UNIQUE INDEX docs_id ON docs (json_extract(data, '$.id')) WHERE json_valid(data)`);
+    await sql(source, `INSERT INTO docs VALUES ('no json'), ('{"id":1}'), ('{"id":2}')`);
+    const copyId = ulid();
+    await host.exportScopePageLocal(source, null, { capture: copyId });
+    await sql(source, `INSERT INTO docs VALUES ('nor this')`);
+    await sql(source, `UPDATE docs SET data = 'nor now' WHERE rowid = 2`);
+    // One the index holds still logs the row it replaces.
+    await sql(source, `INSERT OR REPLACE INTO docs VALUES ('{"id":2}')`);
+    const changes = await host.exportScopeChangesLocal(source, copyId, 0);
+    expect(changes.tables.filter((t) => t.name === 'docs')).toMatchObject([{ rowids: [2, 4, 5], deleted: [3] }]);
+  });
+
+  it('what a cut kept goes when its capture expires, while another copy goes on', async () => {
+    const source = await seed();
+    const [stopped, live] = [ulid(), ulid()];
+    await host.exportScopePageLocal(source, null, { capture: stopped });
+    await host.exportScopePageLocal(source, null, { capture: live });
+    await sql(source, `UPDATE cc_notes SET body = 'x'`);
+    expect((await host.exportScopeChangesLocal(source, stopped, 10, { maxBytes: 1 })).final).toBe(false);
+    const cuts = async () => (await captureLeft(source)).filter((n) => String(n).includes(stopped));
+    expect(await cuts()).not.toEqual([]);
+    await stub(source).testAgeCaptures(SCOPE_COPY_LEASE_MS + 60_000);
+    await host.exportScopeChangesLocal(source, live, 0, { maxBytes: 1 });
+    await sql(source, `UPDATE cc_notes SET body = 'y'`);
+    await vi.waitFor(async () => expect(await cuts()).toEqual([]));
+    expect(await sql(source, 'SELECT copy_id FROM _substrat_capture')).toEqual([{ copy_id: live }]);
+    expect(await sql(source, 'SELECT copy_id FROM _substrat_capture_cut')).toEqual([]);
+  });
 });

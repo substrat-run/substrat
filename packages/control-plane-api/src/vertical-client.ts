@@ -3439,9 +3439,12 @@ export const TRANSFER_ATTEMPTS = 3;
 export const COPY_MAX_BYTES = 4 * 1024 ** 3;
 
 /**
- * How many change batches one attempt's catch-up reads before it gives up (#2450): a source that
- * writes faster than the copy drains its log never reaches a final batch, and the copy then starts
- * again like one torn at a quiet moment, and is refused once the attempts are spent.
+ * How many change batches of a moving source one attempt's catch-up reads before it gives up (#2450): a
+ * source that writes faster than the copy drains its log never reaches a final batch, and the copy then
+ * starts again like one torn at a quiet moment, and is refused once the attempts are spent.
+ *
+ * A batch that answers the revision the one before it did is not counted. Nothing was logged between
+ * them, so what is left is finite: the rest of a cut, or of a log at rest, however many batches it is.
  */
 export const CATCH_UP_BATCHES = 50;
 
@@ -3478,6 +3481,10 @@ export interface TransferState {
   /** Why the copy is read at a quiet moment, for the refusal to say; absent from a captured one. */
   quiet?: QuietReason;
   batch?: number;
+  /** How many change batches found the source written since the one before (`CATCH_UP_BATCHES`). */
+  moving?: number;
+  /** The revision the last change batch answered. */
+  batchRevision?: string | null;
   /**
    * #3232: a sampled copy's plan, as its first page answered it (the floors included). Every later
    * page and change batch is read under it. Absent from a whole copy.
@@ -3486,10 +3493,10 @@ export interface TransferState {
 }
 
 /**
- * Why a copy has no capture: the source refused one over a unique index on an expression, or an end
- * was built before captures.
+ * Why a copy has no capture: the source refused one over a unique index on an expression, the source
+ * was built before captures (`predates`), or the destination was built before it could stage one's changes.
  */
-export type QuietReason = 'expressionIndex' | 'predates';
+export type QuietReason = 'expressionIndex' | 'predates' | 'destination';
 
 /** A copy finished (`done`), or one still to move (`state`). */
 export type TransferProgress = { done: TransferredScope } | { state: TransferState };
@@ -3636,6 +3643,8 @@ export async function beginTransfer(
     attempt?: number;
     /** False: read at a quiet moment, asking for no capture (a copy that met an end unable to catch up). */
     capture?: boolean;
+    /** With `capture: false`, why: the attempt before this one found it out. */
+    quiet?: QuietReason;
   } = {},
 ): Promise<TransferProgress> {
   const { source, dest } = ends;
@@ -3699,7 +3708,7 @@ export async function beginTransfer(
     attempt: opts.attempt ?? 1, pages: 1, rows: rowsIn(first.tables), meta: metaOf([first.tables]),
     ...(captured && opened !== 'predates'
       ? { capture: true as const, batch: 0 }
-      : { quiet: refused ? ('expressionIndex' as const) : ('predates' as const) }),
+      : { quiet: refused ? 'expressionIndex' : captured ? 'destination' : (opts.quiet ?? 'predates') }),
     ...plan,
   };
   if (opened !== 'predates') {
@@ -3783,7 +3792,7 @@ export async function transferStep(
     const batch = next.batch ?? 0;
     // Stopped: no batch more, the first one included. A budget spent still lets one batch through.
     if (opts.stopped?.()) return { state: next };
-    if (batch >= (opts.catchUpBatches ?? CATCH_UP_BATCHES)) return restart(ends, next, opts, true, 'behind');
+    if ((next.moving ?? 0) >= (opts.catchUpBatches ?? CATCH_UP_BATCHES)) return restart(ends, next, opts, true, 'behind');
     if (batch > 0 && opts.until?.()) return { state: next };
     const at = next;
     const changes = typeof source.exportScopeChanges !== 'function'
@@ -3795,14 +3804,14 @@ export async function transferStep(
       });
     if (changes === 'lost') return restart(ends, next, opts, true, 'lost');
     // An end that cannot catch up: the copy is one read only if the source took no write since.
-    if (changes === 'predates') return restart(ends, next, { ...opts, capture: false }, true, 'written');
+    if (changes === 'predates') return restart(ends, { ...next, quiet: 'predates' }, { ...opts, capture: false }, true, 'written');
     let seq = next.seq + 1;
     if (changes.tables.length > 0) {
       for (;;) {
         const staged = typeof dest.stageScopeChanges !== 'function'
           ? ('predates' as const)
           : await retry(() => dest.stageScopeChanges!(at.into, at.stageId, seq, changes.tables));
-        if (staged === 'predates') return restart(ends, next, { ...opts, capture: false }, true, 'written');
+        if (staged === 'predates') return restart(ends, { ...next, quiet: 'destination' }, { ...opts, capture: false }, true, 'written');
         if (staged.staged) break;
         seq++;
       }
@@ -3813,12 +3822,14 @@ export async function transferStep(
       ...next,
       seq,
       batch: batch + 1,
+      moving: (next.moving ?? 0) + (changes.revision !== null && changes.revision === next.batchRevision ? 0 : 1),
+      batchRevision: changes.revision,
       rows: next.rows + rowsIn(changes.tables),
       meta: foldMeta(next.meta, changes.tables),
     };
     if (changes.final) {
       // The source ended the capture with this batch: the copy is true at the moment it names.
-      const { capture: _, batch: __, ...caught } = next;
+      const { capture: _, batch: __, moving: ___, batchRevision: ____, ...caught } = next;
       return { done: doneOf({ ...caught, revision: changes.revision }) };
     }
   }
@@ -3845,6 +3856,12 @@ const tornSentence = (state: TransferState, why: TornReason): string => {
     return 'its schema changed, or the log of its writes ended, while it was copied. Try again when no migration or restore is running.';
   }
   if (why === 'behind') return `it changed more between two reads than one read carries, every time. ${REBUILD_FIRST}`;
+  if (state.quiet === 'destination') {
+    return (
+      'the version that receives the copy was built before it could take one from an app that writes. Rebuild that one on the ' +
+      'current @substrat-run/adapter-cloudflare, or try again when nothing writes to this scope.'
+    );
+  }
   return state.quiet === 'expressionIndex'
     ? `one of its tables has a unique index on an expression, which the version it runs cannot follow while the app writes. ${REBUILD_FIRST}`
     : `the version it runs was built before an app could be copied while it writes. ${REBUILD_FIRST}`;
@@ -3874,7 +3891,9 @@ async function restart(
   // A sampled copy starts again as one, planned afresh: the plan it had read a moment that is gone.
   const sample = state.sample?.rows ?? opts.sample;
   return beginTransfer(ends, { from: state.from, to: state.into }, {
-    ...opts, stamp: state.stamp, attempt: state.attempt + 1, ...(sample === undefined ? {} : { sample }),
+    ...opts, stamp: state.stamp, attempt: state.attempt + 1,
+    ...(opts.capture === false && state.quiet ? { quiet: state.quiet } : {}),
+    ...(sample === undefined ? {} : { sample }),
   });
 }
 

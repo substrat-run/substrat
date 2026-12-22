@@ -590,8 +590,10 @@ still running. The refusal says why, and what to do.
 The version that is **running** reads the copy, not the one you release. An app built on
 `@substrat-run/adapter-cloudflare` 0.278.0 or older can be refused while it is busy, if a table has a
 unique index on an expression such as `COALESCE(room, '')`, or if it rewrites thousands of rows every
-second. Rebuild it on a later version with no change to the database and release that first. That
-release needs no copy, and the next one can be copied while the app is used.
+second. Rebuild it on a later version with no change to the database and release that first. When the
+platform reads the same migrations from both versions, that release needs no copy, and the next one
+can be copied while the app is used. If the platform holds no migration list for one of them, it
+copies for the rebuild too.
 
 You can also run the same promote again at a quieter time, or release the version without a copy:
 

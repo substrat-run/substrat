@@ -93,7 +93,8 @@ const rowChange = (rows: [number, string][], deleted: number[] = []): ScopeDumpC
  */
 function capturingSource(o: {
   pages: number;
-  batches: { tables: ScopeDumpChange[]; final?: boolean }[];
+  /** `at`: the revision a cut's batches all answer; without it every batch finds the source written again. */
+  batches: { tables: ScopeDumpChange[]; final?: boolean; at?: string }[];
   refuseOpen?: boolean;
   echo?: boolean;
   lost?: number;
@@ -134,7 +135,7 @@ function capturingSource(o: {
       if ((attempt === 1 || o.losesEvery) && seq === o.lost) throw new ControlPlaneError(412, CAPTURE_REFUSALS.gone);
       if (seq === o.fails) throw new ControlPlaneError(412, 'some other precondition');
       const batch = o.batches[Math.min(seq, o.batches.length - 1)]!;
-      return { tables: batch.tables, final: batch.final === true, revision: batch.final ? 'final' : `r${++revision}` };
+      return { tables: batch.tables, final: batch.final === true, revision: batch.at ?? (batch.final ? 'final' : `r${++revision}`) };
     },
     endScopeCapture: async (_sid: string, copyId: string) => {
       ended.push(copyId);
@@ -329,6 +330,15 @@ describe('transferScope (#2450)', () => {
       expect(new Set(ended)).toEqual(new Set(discarded));
     });
 
+    it('a cut is read to its end, however many batches past the limit it holds', async () => {
+      const moving = { tables: [rowChange([[1, 'x']])] };
+      const cut = Array.from({ length: 6 }, (_, n) => ({ tables: [rowChange([[n, 'y']])], at: 'cut', final: n === 5 }));
+      const { source, asked } = capturingSource({ pages: 2, batches: [moving, ...cut] });
+      const out = await transferScope(source, stagingDest().dest, { from, to }, { catchUpBatches: 3 });
+      expect(out.revision).toBe('cut');
+      expect(asked.map((a) => a.seq)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    });
+
     // The refusal reaches the person whose release it stopped (K-79), so it says why and what to do.
     it.each([
       ['an expression index the running version cannot follow', 'unique index on an expression', 'Rebuild the app',
@@ -339,8 +349,15 @@ describe('transferScope (#2450)', () => {
         () => capturingSource({ pages: 2, batches: [{ tables: [rowChange([[1, 'x']])] }] }).source],
       ['a capture lost on every attempt', 'the log of its writes ended', 'no migration or restore is running',
         () => capturingSource({ pages: 2, batches: [], lost: 0, losesEvery: true }).source],
-    ])('a refused copy says why and what to do: %s', async (_, why, todo, source) => {
-      const refused = (await transferScope(source(), stagingDest().dest, { from, to }, { catchUpBatches: 2 }).catch((e: unknown) => e)) as ControlPlaneError;
+      // Held here rather than staged, so every attempt after the first asks for no capture.
+      ['an expression index, to a destination that cannot stage', 'unique index on an expression', 'Rebuild the app',
+        () => capturingSource({ pages: 2, batches: [], refuseOpen: true, moves: true }).source, () => stagingDest('predates').dest],
+      ['a destination that cannot stage', 'the version that receives the copy', 'Rebuild that one',
+        () => capturingSource({ pages: 2, batches: [], moves: true }).source, () => stagingDest('predates').dest],
+      ['a destination that cannot stage changes', 'the version that receives the copy', 'Rebuild that one',
+        () => capturingSource({ pages: 2, batches: [{ tables: [rowChange([[1, 'x']])] }], moves: true }).source, () => stagingDest('staged', { changes: 'predates' }).dest],
+    ] as [string, string, string, () => VerticalClient, (() => VerticalClient)?][])('a refused copy says why and what to do: %s', async (_, why, todo, source, dest = () => stagingDest().dest) => {
+      const refused = (await transferScope(source(), dest(), { from, to }, { catchUpBatches: 2 }).catch((e: unknown) => e)) as ControlPlaneError;
       expect(refused.status).toBe(409);
       expect(refused.message).toContain(why);
       expect(refused.message).toContain(todo);

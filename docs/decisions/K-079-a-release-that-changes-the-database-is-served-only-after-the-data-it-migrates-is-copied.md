@@ -83,5 +83,6 @@ stopped for it
 ([how](../architecture/preview-and-snapshots.md)). The copy is read by the code the install **runs**, so an
 app built on adapter-cloudflare 0.278.0 or older can still be refused when it is busy: every copy of an app
 with a unique index on an expression, or of one that keeps rewriting more than one read carries, needed a
-quiet moment. A rebuild on a later version that leaves the database alone is released without a copy, and the
-release after it is copied.
+quiet moment. A rebuild on a later version that leaves the database alone, so that both versions have the same
+migration digest, is released without a copy, and the release after it is copied. A version the platform holds
+no migration list for never has the digest of another, so its rebuild is copied for as well.

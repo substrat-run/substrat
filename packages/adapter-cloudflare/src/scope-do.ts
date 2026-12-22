@@ -1676,7 +1676,8 @@ const CAPTURE_BATCH_ROWS = 2_000;
  * The batch from which a copy still behind is cut (#2450). A set of rows larger than one batch that
  * the app keeps rewriting is logged again as fast as it is served, so the log never runs empty. The
  * batches before this one drain what the pages left behind, so the cut holds little more than what
- * was written since the last batch. Below the 50 batches a copier reads before it gives up.
+ * was written since the last batch. Below the 50 batches of a moving source a copier reads before it gives
+ * up; a cut's own batches all answer the cut's revision, so however many they are, none counts.
  */
 const CAPTURE_CUT_BATCH = 10;
 /** A cut copy's log is kept under this name, which no trigger writes to: its rows stay as they were cut. */
@@ -1709,14 +1710,19 @@ type UniqueKey = {
  * An expression names its table's columns bare, so each side runs it in a FROM of its own: the held
  * row's in the table, the incoming row's in a one-row table of the same name and columns. No name can
  * then reach a table around it. The text is as the index has it, so SQLite seeks that index.
+ *
+ * A partial index never evaluates its expressions on a row its WHERE leaves out, and they may fail on
+ * one (`json_extract` on text that is no JSON). So the incoming row meets the WHERE first, in a CASE,
+ * which SQLite evaluates in order; a row left out matches nothing.
  */
 function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, incoming: (column: string) => string): string {
   const row = `(SELECT ${columns.map((c) => `${incoming(c)} AS ${quoteIdent(c)}`).join(', ')}) AS ${table}`;
+  const ofIncoming = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
   const match = key.terms.map((term) =>
     'column' in term
       ? `${quoteIdent(term.column)} = ${incoming(term.column)} COLLATE ${quoteIdent(term.collation)}`
       : // A newline before each bracket: the text may end in a line comment.
-        `(${term.expression}\n) = (SELECT (${term.expression}\n) FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
+        `(${term.expression}\n) = (SELECT ${ofIncoming(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
   );
   return `SELECT rowid AS rid FROM ${table} WHERE ${[...match, ...(key.where === null ? [] : [`(${key.where}\n)`])].join(' AND ')}`;
 }
@@ -12177,11 +12183,15 @@ function scopeClass(
              ON CONFLICT (copy_id) DO UPDATE SET touched_at = excluded.touched_at, schema = excluded.schema, triggers = excluded.triggers`,
           copyId, Date.now(), schema, triggers.length,
         );
+        this.dropOrphanedCuts();
       });
       this.readCaptureClock();
     }
 
-    /** Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the caller's run. */
+    /**
+     * Forget the capture `copyId` and its log (#2450), leaving the tables and triggers. Untracked, in the
+     * caller's run, which may hold a cursor open: what a cut kept is left to `dropOrphanedCuts`.
+     */
     private forgetCapture(copyId: string): void {
       this.sql.exec(`DELETE FROM _substrat_capture_changes WHERE copy_id IN (?, ?)`, copyId, cutLogOf(copyId));
       this.sql.exec(`DELETE FROM _substrat_capture WHERE copy_id = ?`, copyId);
@@ -12427,8 +12437,12 @@ function scopeClass(
       return ended;
     }
 
-    /** With no capture left open, drop the log, the capture table and every capture trigger. */
+    /**
+     * With no capture left open, drop the log, the capture table and every capture trigger. With one
+     * open, drop only the rows a cut kept for a capture that has ended (`forgetCapture`).
+     */
     private dropCaptureIfIdle(): void {
+      this.dropOrphanedCuts();
       if (this.sql.exec(`SELECT 1 FROM _substrat_capture LIMIT 1`).toArray().length > 0) return;
       const triggers = this.sql
         .exec(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name GLOB '${CAPTURE_GLOB}'`)
@@ -12437,6 +12451,15 @@ function scopeClass(
       this.dropCut();
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture_changes`);
       this.sql.exec(`DROP TABLE IF EXISTS _substrat_capture`);
+    }
+
+    /** Drop what a cut kept for every copy whose capture is gone. Untracked, in the caller's run. */
+    private dropOrphanedCuts(): void {
+      if (!this.hasTable('_substrat_capture_cut')) return;
+      const orphans = this.sql
+        .exec(`SELECT copy_id FROM _substrat_capture_cut WHERE copy_id NOT IN (SELECT copy_id FROM _substrat_capture)`)
+        .toArray() as { copy_id: string }[];
+      for (const { copy_id } of orphans) this.dropCut(copy_id);
     }
 
     /** Drop the rows a cut kept, `copyId`'s or (with none) every copy's. Untracked, in the caller's run. */

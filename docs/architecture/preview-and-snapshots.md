@@ -102,7 +102,8 @@ Two adapter implementations behind one interface, mirroring the whole platform:
   are one consistent read only while the source's write revision stays where the first page read
   it. A copy is started again, and refused after three attempts, when the revision moves under a
   quiet-moment copy, or when a catch-up loses its capture (it expired, a migration moved the
-  schema, a load replaced the store) or reads 50 batches without a final one. The refusal names
+  schema, a load replaced the store) or reads 50 batches
+  that each found the source written again. A cut's batches do not count, so a cut of any size is read to its end. The refusal names
   which of these it was and what to do.
 
   A preview's copy that needs more than one page runs as a job (#2450, step 2):
