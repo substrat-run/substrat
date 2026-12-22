@@ -630,7 +630,7 @@ import {
   type RecordedSignIn,
   type SignInBegun,
 } from './directory-tenant-sign-in.js';
-import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -8853,9 +8853,10 @@ export class ControlPlaneDO extends DurableObject {
   recordMeterDay(input: MeterDayTakeInput): MeterDayTakeResult | Promise<MeterDayTakeResult> {
     const elsewhere = this.directoryCutover && !('error' in input) ? cutOverTenantsSql(METER_DAYS) : undefined;
     const taken = this.ctx.storage.transactionSync(() => recordMeterDayRows(doRedactionSql(this.sql), input, elsewhere));
-    if (elsewhere === undefined) return taken;
+    if ('error' in input) return taken;
     // Asked on every pass of the day, not only the one that took it: an object that did not answer is
-    // asked again, and one that already holds its row writes nothing.
+    // asked again, and one that already holds its row writes nothing. With no cut-over built too, since
+    // a tenant cut back after the day was taken may still be owed its row.
     const due = this.meterDayDueElsewhere(taken.day);
     if (due.length === 0) return taken;
     return this.recordMeterDayElsewhere(due, input.at).then((recorded) => ({ ...taken, tenants: taken.tenants + recorded }));
@@ -8865,18 +8866,23 @@ export class ControlPlaneDO extends DurableObject {
   private meterDayDueAfter = '';
 
   /**
-   * The cut-over tenants that are not reaped and whose copy holds no row of `day`, at most `PRUNE_TENANTS`
-   * a pass, from where the last page ended and wrapping: one whose object keeps failing, or whose row is
+   * The tenants whose row of `day` was left to their objects, that are not reaped and have no row of it
+   * here: those cut over, and those cut back since the day was taken. At most `PRUNE_TENANTS` a pass, from where the last page ended and wrapping: one whose object keeps failing, or whose row is
    * written but not yet drained here, does not hold the page.
    */
   private meterDayDueElsewhere(day: string): string[] {
+    const left = [
+      this.directoryCutover ? cutOverTenantsSql(METER_DAYS) : null,
+      cutBackTenantsSql(this.sql, METER_DAYS, '(SELECT taken_at FROM _substrat_meter_day_takes WHERE day = ?1)'),
+    ].filter((s) => s !== null);
+    if (left.length === 0) return [];
     const page = (after: string, limit: number): string[] => (this.sql.exec(
       `SELECT t.tenant_id FROM tenants t
-        WHERE t.status <> 'reaped' AND t.tenant_id IN (${cutOverTenantsSql(METER_DAYS)}) AND t.tenant_id > ?
-          AND NOT EXISTS (SELECT 1 FROM ${METER_DAYS} d WHERE d.day = ? AND d.tenant_id = t.tenant_id)
+        WHERE t.status <> 'reaped' AND t.tenant_id IN (${left.join(' UNION ')}) AND t.tenant_id > ?2
+          AND NOT EXISTS (SELECT 1 FROM ${METER_DAYS} d WHERE d.day = ?1 AND d.tenant_id = t.tenant_id)
         ORDER BY t.tenant_id LIMIT ${limit}`,
-      after,
       day,
+      after,
     ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
     const after = this.meterDayDueAfter;
     const tenants = page(after, PRUNE_TENANTS);
@@ -8885,20 +8891,21 @@ export class ControlPlaneDO extends DurableObject {
     return tenants;
   }
 
-  /** Each tenant's row of the pass's day, in its object. One that does not answer is asked again by the next pass. */
+  /** Each tenant's row of the pass's day, in its object, or here once cut back. One that fails is asked again by the next pass. */
   private async recordMeterDayElsewhere(tenants: readonly string[], at: string): Promise<number> {
     let recorded = 0;
     for (const tenantId of tenants) {
       const input = { tenantId: tenantId as TenantId, at };
-      // Asked again for each: a tenant cut back while an earlier one was awaited is read and written here.
-      if (!this.meterDaysCutOver(tenantId)) {
-        if (this.ctx.storage.transactionSync(() => recordPassMeterDayRow(doRedactionSql(this.sql), input)).recorded) recorded++;
-        continue;
-      }
       try {
+        // Asked again for each: a tenant cut back, between passes or while an earlier one was awaited, is
+        // read and written here.
+        if (!this.meterDaysCutOver(tenantId)) {
+          if (this.ctx.storage.transactionSync(() => recordPassMeterDayRow(doRedactionSql(this.sql), input)).recorded) recorded++;
+          continue;
+        }
         if ((await this.meterDayFirst<WokenMeterDayResult>(tenantId, { kind: 'pass', at })).recorded) recorded++;
       } catch (err) {
-        console.error(`meter days: ${tenantId}'s directory object did not take its reading; the next pass asks again`, err);
+        console.error(`meter days: ${tenantId}'s reading was not taken; the next pass asks again`, err);
       }
     }
     return recorded;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { instant, platformActorId, type ScopeStatus, type TenantId, type TenantStatus } from '@substrat-run/contracts';
 import { runPlatformSweep, type MeterSnapshotSweepOptions, type PlatformSweepOptions } from '../src/platform-sweep.js';
 import {
@@ -147,7 +147,7 @@ describe('taking a snapshot', () => {
 
 /** A directory that keeps the snapshot's record in memory, as `recordMeterDayRows` would. */
 function snapshotHost(
-  opts: { snapshot?: boolean; take?: (at: string) => Promise<number>; failList?: boolean; staleList?: boolean; order?: string[] } = {},
+  opts: { snapshot?: boolean; take?: (at: string) => Promise<number>; late?: () => Promise<number>; failList?: boolean; staleList?: boolean; order?: string[] } = {},
 ) {
   // A day's record as the directory's columns hold it: plain strings, as the fake is handed them.
   const takes = new Map<
@@ -198,7 +198,7 @@ function snapshotHost(
       }
       opts.order?.push('snapshot');
       asked.push(input.at);
-      if (prior?.takenAt) return { day, taken: false, tenants: 0 };
+      if (prior?.takenAt) return { day, taken: false, tenants: (await opts.late?.()) ?? 0 };
       const n = await (opts.take ?? (async () => 2))(input.at);
       recorded.push(input);
       takes.set(day, { day, attemptedAt: input.at, takenAt: input.at, tenants: n, error: null, failingSince: null, failingCount: null });
@@ -232,24 +232,28 @@ describe('the meter-snapshot phase', () => {
     expect(next.meterSnapshot).toMatchObject({ day: '2026-10-24', taken: true });
   });
 
-  it('asks nothing on a later pass of a day already taken, so a failing directory cannot report a snapshot that stands as failed', async () => {
-    let failing = false;
-    const { host, asked } = snapshotHost({
-      take: async () => {
+  it('asks a later pass of a day already taken only for outstanding rows, and a failure there is neither reported nor recorded', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let failing = true;
+    const { host, asked, recorded, takes } = snapshotHost({
+      late: async () => {
         if (failing) throw new Error('directory busy');
         return 1;
       },
     });
     expect((await sweep(host, { now: () => '2026-10-23T00:04:00.000Z' })).meterSnapshot).toMatchObject({ taken: true });
-    failing = true;
-    const later = await sweep(host, { now: () => '2026-10-23T00:19:00.000Z' });
-    expect(asked).toEqual(['2026-10-23T00:04:00.000Z']);
-    expect(later.errors).toEqual([]);
-    expect(later.meterSnapshot).toMatchObject({ taken: false, failed: 0, streak: null });
-    // Its twin: the next day is asked, and its failure is reported.
-    const next = await sweep(host, { now: () => '2026-10-24T00:04:00.000Z' });
-    expect(asked).toHaveLength(2);
-    expect(next.errors).toEqual([{ kind: 'meter-snapshot', id: '2026-10-24', error: 'directory busy' }]);
+    const failed = await sweep(host, { now: () => '2026-10-23T00:19:00.000Z' });
+    expect(failed.errors).toEqual([]);
+    expect(failed.meterSnapshot).toMatchObject({ taken: false, tenants: 0, failed: 0, streak: null });
+    expect(logged).toHaveBeenCalledWith(expect.stringContaining('directory busy'));
+    logged.mockRestore();
+    failing = false;
+    const later = await sweep(host, { now: () => '2026-10-23T00:34:00.000Z' });
+    expect(later.meterSnapshot).toMatchObject({ taken: false, tenants: 1, failed: 0, streak: null });
+    expect(asked).toHaveLength(3);
+    // Only the take was recorded, and it stands.
+    expect(recorded).toEqual([{ at: '2026-10-23T00:04:00.000Z' }]);
+    expect(takes.get('2026-10-23')).toMatchObject({ takenAt: '2026-10-23T00:04:00.000Z', error: null });
   });
 
   it('reports nothing taken when the directory answers that another pass took the day first', async () => {

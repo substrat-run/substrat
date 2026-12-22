@@ -1281,6 +1281,8 @@ export type CostRollupSweepReport = Omit<RequestRollupSweepReport, 'saturated' |
  * the day, records the failure, and the next pass of the same day tries again: there is no outside
  * budget to spare, and the earlier in the day the snapshot is, the closer it is to the day's start.
  * A day no pass managed to take keeps its failed record and no rows; a later day cannot take it.
+ * A later pass of a day already taken asks only for rows still outstanding: those of tenants whose
+ * readings another store takes (the hosted directory's cut-over tenants, K-68 step 3e).
  */
 export interface MeterSnapshotSweepOptions {
   /**
@@ -1334,7 +1336,7 @@ export interface MeterSnapshotSweepReport {
   day: string | null;
   /** Whether this pass took the day's snapshot. False on every later pass of the day. */
   taken: boolean;
-  /** The tenant rows this pass's snapshot wrote. */
+  /** The tenant rows this pass wrote: its snapshot's, or those still outstanding on a day already taken. */
   tenants: number;
   /** Whether this pass's attempt failed (0 or 1), and whether that failure repeated the attempt before it. */
   failed: number;
@@ -4240,7 +4242,7 @@ const DAY_MS = 86_400_000;
 
 /**
  * One pass of the meter-snapshot phase (#2501): take the snapshot of the UTC day the pass runs in,
- * unless the day already has one, then prune past retention. A failed attempt writes nothing of the
+ * or the rows still outstanding when the day already has one, then prune past retention. A failed attempt writes nothing of the
  * day and is recorded, and the next pass of the day tries again. A failure that repeats the attempt
  * before it, across days too, is a standing one: reported when its run began, and not again until
  * a snapshot is taken.
@@ -4261,10 +4263,24 @@ async function sweepMeterSnapshot(
     // The attempt before this pass is today's, or yesterday's when today has none: one a day at the
     // least while the phase runs, so two days hold it.
     const takes = await admin.listMeterDayTakes!(actor, { since: utcDayOf(Date.parse(at) - DAY_MS), until: day });
-    // A day already taken is not tried again, so a later pass of the day can never report a failure
-    // about a snapshot that stands. The directory checks again inside its own transaction, which is
-    // what settles two passes racing for the same day.
-    if (!takes.some((t) => t.day === day && t.takenAt !== null)) {
+    // The directory checks again inside its own transaction, which is what settles two passes racing
+    // for the same day.
+    if (takes.some((t) => t.day === day && t.takenAt !== null)) {
+      // The day stands, but a hosted directory may still be owed rows by tenants whose readings are
+      // their own objects' (K-68 step 3e): one that did not answer the pass that took the day, or was
+      // past its page. Any other host writes nothing here. A failure is logged and never reported or
+      // recorded, since the snapshot stands; the next pass of the day asks again.
+      try {
+        const late = await withinDeadline(
+          admin.recordMeterDay!(actor, { at }),
+          snapshot.timeoutMs ?? METER_SNAPSHOT_TIMEOUT_MS,
+          'the meter snapshot’s outstanding rows',
+        );
+        out.tenants = late.tenants;
+      } catch (err) {
+        console.error(`platform sweep: the outstanding meter rows of ${day} could not be asked for: ${message(err)}`);
+      }
+    } else {
       try {
         const taken = await withinDeadline(
           admin.recordMeterDay!(actor, { at }),
