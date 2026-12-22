@@ -814,7 +814,7 @@ function betterAuthFor(deps: AuthDeps) {
   });
   const machineScopes = deps.machineScopes ?? [];
   // Better Auth hands `onPasswordReset` no context, so it reads the one built below.
-  const context = (): Promise<{ adapter: TokenStore }> => auth.$context;
+  const context = (): Promise<SignInStore> => auth.$context;
   const auth = betterAuth({
     database: deps.database,
     // Better Auth's own lines, version-stamped like the issuer's (`src/log.ts`). It filters by
@@ -951,6 +951,9 @@ function betterAuthFor(deps: AuthDeps) {
          * After the window, reuse is detected and revokes the family as before.
          */
         refreshTokenReuseInterval: 30,
+        // Whom the grant is for, for the after-hook to judge (`refuseBlocked`), which takes it off
+        // the answer again. An opaque access token without `openid` names nobody the hook could read.
+        customTokenResponseFields: ({ user }) => (user ? { [ISSUED_FOR]: user.id } : {}),
         /**
          * RESOURCE INDICATORS (RFC 8707), for the MCP endpoint every vertical mounts (#1619).
          *
@@ -1115,6 +1118,19 @@ function betterAuthFor(deps: AuthDeps) {
       },
     },
     databaseHooks: {
+      user: {
+        update: {
+          /**
+           * A ban ends everything the person is signed in with, whichever endpoint wrote it:
+           * `/admin/ban-user` ends sessions alone, `/admin/update-user` ends nothing. It runs once
+           * the row says banned, which `refuseBlocked` relies on. SCIM writes its ban in SQL and
+           * ends the same rows in the same transaction (`scim-store.ts`).
+           */
+          after: async (user) => {
+            if ((user as { banned?: boolean | null }).banned) await endSignIns(await context(), user.id);
+          },
+        },
+      },
       session: {
         create: {
           /**
@@ -1232,8 +1248,9 @@ function betterAuthFor(deps: AuthDeps) {
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path === '/oauth2/userinfo') return withoutPlaceholderEmail(ctx);
         if (ctx.path === '/oauth2/token') {
+          const answer = await refuseBlocked(ctx);
           if (deps.recordToken) await recordTokenIssued(ctx, deps.recordToken);
-          return;
+          return answer;
         }
         const record = deps.recordSignIn;
         if (!record) return;
@@ -1324,6 +1341,7 @@ function betterAuthFor(deps: AuthDeps) {
 }
 
 type TokenStore = Pick<DBAdapter, 'updateMany' | 'deleteMany'>;
+type SignInStore = { adapter: TokenStore; internalAdapter: { deleteUserSessions(userId: string): Promise<void> } };
 
 /**
  * End every token the OAuth plugin stored for a person, whichever session it came from.
@@ -1344,6 +1362,47 @@ async function endIssuedTokens(adapter: TokenStore, userId: string): Promise<voi
   const where = [{ field: 'userId', value: userId }];
   await adapter.updateMany({ model: 'oauthAccessToken', where, update: { revoked: new Date(), refreshId: null } });
   await adapter.deleteMany({ model: 'oauthRefreshToken', where });
+}
+
+/**
+ * End everything a person is signed in with. The sessions first: which applications to tell is read
+ * from the tokens each session issued.
+ */
+async function endSignIns(store: SignInStore, userId: string): Promise<void> {
+  await store.internalAdapter.deleteUserSessions(userId);
+  await endIssuedTokens(store.adapter, userId);
+}
+
+/** The field of a token response carrying whom it was issued for, from the plugin to `refuseBlocked`. */
+const ISSUED_FOR = 'substrat_issued_for';
+
+/**
+ * A blocked person gets no token, by any grant of the plugin's token endpoint, which itself reads
+ * no ban. Answers the response without `ISSUED_FOR`, or throws the refusal that replaces it.
+ *
+ * Judged AFTER the plugin has written its rows, on a fresh read of the person. A block writes its
+ * flag and then ends what is stored; a grant writes its row and then reads the flag. So whichever
+ * way the two interleave, either the block ends the row or this does, and lifting the block finds
+ * nothing left to work again. Judged before the write, a row landing after the block's sweep would
+ * stay, refused for now and good again the day the block is lifted.
+ *
+ * A timed ban that has run out still counts: the flag stays until the person next signs in, which
+ * clears it (the `admin` plugin, as it creates the session), and nothing they were issued before
+ * that sign-in may stand.
+ */
+async function refuseBlocked(ctx: {
+  context: SignInStore & { returned?: unknown; internalAdapter: { findUserById(id: string): Promise<object | null> } };
+}): Promise<Record<string, unknown> | undefined> {
+  const returned = ctx.context.returned as Record<string, unknown> | null | undefined;
+  const userId = returned?.[ISSUED_FOR];
+  if (typeof userId !== 'string') return undefined;
+  const user = (await ctx.context.internalAdapter.findUserById(userId)) as { banned?: boolean | null } | null;
+  if (user?.banned) {
+    await endSignIns(ctx.context, userId);
+    throw new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'the grant is no longer valid' });
+  }
+  const { [ISSUED_FOR]: _issuedFor, ...answer } = returned!;
+  return answer;
 }
 
 /**

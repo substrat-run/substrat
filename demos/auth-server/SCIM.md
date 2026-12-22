@@ -148,7 +148,8 @@ can check that they are the same person.
 - **`active: false`** blocks the account and ends every session it has, along with the access and
   refresh tokens the issuer stored for it. JWT access tokens are never stored, so one already
   issued lives out its hour; nothing new can be minted for a blocked account.
-- **`active: true`** lifts a block set over SCIM. A block an administrator set stays, and is
+- **`active: true`** lifts a block set over SCIM. The person signs in again: no session or token from
+  before the block comes back. A block an administrator set stays, and is
   refused with `400 mutability`.
 - **`DELETE`** removes the account, everything it signs in with, and its sessions and tokens.
 
