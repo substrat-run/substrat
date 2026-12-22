@@ -23,8 +23,8 @@ import { isTerminalDispatchFailure } from './provider-error.js';
  * sessions made up to the token's `iat`. So nothing claims the intent first, as a mail is claimed.
  *
  * **Other requests do not wait for a dead app.** The drain runs these after everything else it listed
- * (`platform-drain.ts`). One attempt ends at `timeoutMs`, an app that failed is left alone for the
- * rest of the pass, and past `passBudgetMs` the remaining ones wait for a later pass.
+ * (`platform-drain.ts`). One attempt ends at `timeoutMs`, an app that is down is left alone for the
+ * rest of the pass (a final refusal is about that one token, so the app's next logout still goes), and past `passBudgetMs` the remaining ones wait for a later pass.
  *
  * **The token is never repeated.** No error text here quotes the request, the app's answer or a thrown
  * message, since an app can echo what it was sent, and that text reaches logs, the journal and the
@@ -65,8 +65,6 @@ export function deliverLogoutHandler(deps: DeliverLogoutDeps): PlatformRequestHa
     }
     const { scopeId, logoutToken } = parsed.data;
     const ends = Date.parse(request.requestedAt) + DELIVER_LOGOUT_WINDOW_MS;
-    // A first attempt is always made; a retry never starts after the window the token has to cover.
-    if (request.attempts > 0 && now() >= ends) return gaveUp(request.lastError);
     if (failedThisPass.has(scopeId) || spentMs >= (deps.passBudgetMs ?? LOGOUT_PASS_BUDGET_MS)) return { status: 'deferred' };
 
     const target = await deps.admin.getScopeRecord(deps.actor, ctx.tenantId, scopeId);
@@ -79,6 +77,9 @@ export function deliverLogoutHandler(deps: DeliverLogoutDeps): PlatformRequestHa
     );
     // Nobody can present a session to an app that answers nowhere.
     if (target.status !== 'active' || hostname === undefined) return { status: 'done', result: { delivered: false, reason: 'not-reachable' } };
+
+    // A first attempt is always made; a retry never starts after the window the token has to cover.
+    if (request.attempts > 0 && now() >= ends) return gaveUp(request.lastError);
 
     const started = now();
     let status: number | undefined;

@@ -383,7 +383,7 @@ An issuer inside a Durable Object may not reach an app's hostname, and has no re
   so a token valid for longer than that from the moment its row is written covers them all. Repeating one is harmless:
   an app ends only sessions made up to the token's `iat`.
 - **Nothing waits for a dead app.** The drain runs these after everything else it listed. One attempt ends after 5 s, an
-  app that failed is not called again in the pass, and past 10 s of logouts the rest wait for a later pass.
+  app that is down is not called again in the pass, and past 10 s of logouts the rest wait for a later pass.
 - **The token is shown nowhere.** Every settle clears it, with no flag to ask, and the control plane's intents route
   hides it while the row is pending (`viewedPlatformRequest`). No error text quotes the app's answer or a thrown message.
   An issuer with a journal of its own has to clear it in its own settle, with `clearedIntentPayload`.

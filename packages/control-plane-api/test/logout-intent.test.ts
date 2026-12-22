@@ -125,7 +125,7 @@ describe('deliver-logout', () => {
           host as never,
           { tenantId: t1, scopeId: s, vertical: 'issuer', scope: { kind: 'app', forkedFrom: null }, lifecycle: { scope: 'active', tenant: 'active' } },
           {
-            [DELIVER_LOGOUT_KIND]: deliverLogoutHandler({ admin: host.admin, actor: staff, fetch: toServer, now, timeoutMs: 100, ...over }),
+            [DELIVER_LOGOUT_KIND]: deliverLogoutHandler({ admin: host.admin, actor: staff, fetch: toServer, now, ...over }),
             mail: async (_ctx, r) => {
               order.push(`mail after ${calls.length} calls`);
               return { status: 'done', result: r.id };
@@ -198,7 +198,7 @@ describe('deliver-logout', () => {
     };
     const w = await world();
     const id = await w.ask({ scopeId: target, logoutToken: TOKEN });
-    expect(await w.drain()).toMatchObject({ [status]: 1 });
+    expect(await w.drain(answer === 'no answer' ? { timeoutMs: 500 } : {})).toMatchObject({ [status]: 1 });
     expect(calls).toHaveLength(1);
     const { payload, ...row } = await w.row(id);
     expect(row).toMatchObject({ status, result });
@@ -224,6 +224,26 @@ describe('deliver-logout', () => {
     expect((await w.row(id)).lastError).toBe('not delivered: gave up 24 hours after it was asked for; last: down.substrat.run answered 500');
   });
 
+  it('a retry whose window passes while the directory is read is not sent', async () => {
+    const target = await scope(t1, ['late.substrat.run']);
+    let at = Date.now();
+    const handler = deliverLogoutHandler({
+      admin: {
+        getScopeRecord: (...a) => host.admin.getScopeRecord(...a),
+        listHostnames: (...a) => ((at += 2_000), host.admin.listHostnames(...a)),
+      },
+      actor: staff,
+      fetch: toServer,
+      now: () => new Date(at),
+    });
+    const request = { payload: { scopeId: target, logoutToken: TOKEN }, requestedAt: new Date(at + 1_000 - DELIVER_LOGOUT_WINDOW_MS).toISOString() };
+    const run = (attempts: number) => handler({ tenantId: t1 } as never, { ...request, attempts, lastError: null, result: null } as never);
+    expect(await run(1)).toMatchObject({ status: 'failed' });
+    expect(calls).toHaveLength(0);
+    // The first attempt is made whatever the time.
+    expect(await run(0)).toMatchObject({ status: 'done' });
+  });
+
   it('mail listed after a dead app goes first, and the dead app is called once in the pass', async () => {
     const dead = await scope(t1, ['dead.substrat.run']);
     const live = await scope(t1, ['live.substrat.run']);
@@ -232,7 +252,7 @@ describe('deliver-logout', () => {
     for (let i = 0; i < 3; i++) await w.ask({ scopeId: dead, logoutToken: TOKEN });
     await w.ask({ scopeId: live, logoutToken: TOKEN });
     await w.ask({}, 'mail');
-    expect(await w.drain()).toMatchObject({ done: 2, pending: 3 });
+    expect(await w.drain({ timeoutMs: 500 })).toMatchObject({ done: 2, pending: 3 });
     expect(w.order).toEqual(['mail after 0 calls']);
     expect(calls.map((c) => c.host)).toEqual(['dead.substrat.run', 'live.substrat.run']);
   });
@@ -244,10 +264,10 @@ describe('deliver-logout', () => {
     const w = await world();
     await w.ask({ scopeId: slow, logoutToken: TOKEN });
     const id = await w.ask({ scopeId: next, logoutToken: TOKEN });
-    await w.drain({ passBudgetMs: 50 });
+    await w.drain({ passBudgetMs: 50, timeoutMs: 500 });
     expect(calls.map((c) => c.host)).toEqual(['slow.substrat.run']);
     expect(await w.row(id)).toMatchObject({ status: 'pending', attempts: 0 });
-    await w.drain({ passBudgetMs: 50 });
+    await w.drain({ passBudgetMs: 50, timeoutMs: 500 });
     expect(await w.row(id)).toMatchObject({ status: 'done' });
     expect([LOGOUT_DELIVERY_TIMEOUT_MS, LOGOUT_PASS_BUDGET_MS]).toEqual([5_000, 10_000]);
   });

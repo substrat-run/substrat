@@ -1817,7 +1817,11 @@ describe('control-plane API', () => {
     const [logout] = (await (
       await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })
     ).json()) as Array<Record<string, unknown>>;
-    expect(logout).toMatchObject({ status: 'pending', payload: { scopeId: sI, logoutToken: '[redacted]', logout_token: '[redacted]' } });
+    expect(logout).toMatchObject({ status: 'pending', payload: { scopeId: sI, logoutToken: '[redacted]' } });
+    expect(JSON.stringify(logout)).not.toContain('a.b.c');
+    await stub.invoke('intents/enqueue', { kind: 'deliver-logout', payload: { scopeId: { t: 'x.y.z' }, _substratCleared: { t: 'x.y.z' } } });
+    const forged = await (await app.request(`/tenants/${t1}/scopes/${sI}/intents?kind=deliver-logout`, { headers: auth })).text();
+    expect(forged).not.toContain('x.y.z');
   });
 
   it("propagates the vertical's own refusal status instead of collapsing to 500", async () => {

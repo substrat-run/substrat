@@ -98,8 +98,18 @@ describe('clearedIntentPayload: a mail-in address request (#3374)', () => {
 
 describe('clearedIntentPayload: a back-channel logout', () => {
   it('keeps the app it was for and nothing else, once', () => {
-    const once = clearedIntentPayload(DELIVER_LOGOUT_KIND, JSON.stringify({ scopeId: 's', logoutToken: 'a.b.c', other: 'a.b.c' }), AT)!;
-    expect(JSON.parse(once)).toEqual({ scopeId: 's', [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['logoutToken', 'other'] } });
+    const scopeId = '01JAAAAAAAAAAAAAAAAAAAAAAA';
+    const mark = { reason: 'settled', at: AT, fields: ['logoutToken'] };
+    const once = clearedIntentPayload(DELIVER_LOGOUT_KIND, JSON.stringify({ scopeId, logoutToken: 'a.b.c', other: 'a.b.c' }), AT)!;
+    expect(JSON.parse(once)).toEqual({ scopeId, [CLEARED_EMAIL_MARKER]: mark });
     expect(clearedIntentPayload(DELIVER_LOGOUT_KIND, once, AT)).toBeNull();
+  });
+
+  it.each([
+    ['a token beside a real mark', { logoutToken: 'a.b.c', [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['logoutToken'] } }],
+    ['a token inside the mark', { [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['a.b.c'] } }],
+    ['a token inside the scope id', { scopeId: { logoutToken: 'a.b.c' } }],
+  ])('clears %s', (_what, ask) => {
+    expect(clearedIntentPayload(DELIVER_LOGOUT_KIND, JSON.stringify(ask), AT)).not.toContain('a.b.c');
   });
 });

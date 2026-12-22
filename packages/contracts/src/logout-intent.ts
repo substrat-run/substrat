@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { scopeId } from './ids.js';
+import { scopeId, type ScopeId } from './ids.js';
 import { isPlatformRequest, type PlatformRequestEntry } from './platform-request.js';
 
 /**
@@ -32,17 +32,32 @@ export const deliverLogoutRequest = z
   .strict();
 export type DeliverLogoutRequest = z.infer<typeof deliverLogoutRequest>;
 
-/** What a view of a logout's payload shows as it is: the app, and the mark a settle leaves. */
-const SHOWN = new Set(['scopeId', '_substratCleared']);
+/**
+ * A logout's payload once its token is gone. Strict, down to each value: the payload is whatever the
+ * issuer wrote, so a mark that merely looks like this one can hold the token itself.
+ */
+export const clearedLogoutRequest = z
+  .object({
+    scopeId: scopeId.optional(),
+    _substratCleared: z
+      .object({ reason: z.enum(['settled', 'handed-off']), at: z.string().datetime(), fields: z.tuple([z.literal('logoutToken')]) })
+      .strict(),
+  })
+  .strict();
+
+/** The app a logout's payload names, when it is a scope id and nothing else; else nothing. */
+export function logoutTargetOf(payload: unknown): { scopeId?: ScopeId } {
+  const named = z.object({ scopeId }).safeParse(payload);
+  return named.success ? named.data : {};
+}
 
 /**
  * An intent as a person may see it. A pending logout still holds its signed token, which stays
- * between the issuer, the platform and the app; every other intent is returned unchanged. Every field
- * but the known ones is hidden, so a token under a misspelled name does not show either.
+ * between the issuer, the platform and the app; every other intent is returned unchanged. Only the
+ * app is shown, so a token written under another name does not show either.
  */
 export function viewedPlatformRequest(entry: PlatformRequestEntry): PlatformRequestEntry {
   if (entry.kind !== DELIVER_LOGOUT_KIND || !isPlatformRequest(entry)) return entry;
-  const { payload } = entry;
-  if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) return { ...entry, payload: '[redacted]' };
-  return { ...entry, payload: Object.fromEntries(Object.entries(payload).map(([k, v]) => [k, SHOWN.has(k) ? v : '[redacted]'])) };
+  if (clearedLogoutRequest.safeParse(entry.payload).success) return entry;
+  return { ...entry, payload: { ...logoutTargetOf(entry.payload), logoutToken: '[redacted]' } };
 }

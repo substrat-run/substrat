@@ -4,8 +4,10 @@ import {
   EMAIL_CLEARED_FIELDS,
   MAIL_IN_ADDRESS_KIND,
   SEND_EMAIL_KIND,
+  clearedLogoutRequest,
   domainEvent,
   eventId,
+  logoutTargetOf,
   platformOutcomeEvent,
   sendEmailRequest,
   type PlatformOutcomeEvent,
@@ -215,8 +217,8 @@ export function clearedMailInPayload(payload: string, at: string, reason: EmailC
 
 /**
  * A back-channel logout's payload with only the app it was for, or null when already cleared. No flag
- * asks for it: the signed token has no reader once the request settles. Every field but `scopeId`
- * goes, so a token under a misspelled name does not stay either.
+ * asks for it: the signed token has no reader once the request settles. Built up from the scope id,
+ * never cut down from what was written, so a token under any other name, the mark's included, goes too.
  */
 function clearedLogoutPayload(payload: string, at: string, reason: EmailClearReason): string | null {
   let ask: unknown;
@@ -225,12 +227,8 @@ function clearedLogoutPayload(payload: string, at: string, reason: EmailClearRea
   } catch {
     return null;
   }
-  const fields = isRecord(ask) ? ask : {};
-  if (CLEARED_EMAIL_MARKER in fields) return null;
-  return JSON.stringify({
-    ...('scopeId' in fields ? { scopeId: fields.scopeId } : {}),
-    [CLEARED_EMAIL_MARKER]: { reason, at, fields: Object.keys(fields).filter((k) => k !== 'scopeId') },
-  });
+  if (clearedLogoutRequest.safeParse(ask).success) return null;
+  return JSON.stringify({ ...logoutTargetOf(ask), [CLEARED_EMAIL_MARKER]: { reason, at, fields: ['logoutToken'] } });
 }
 
 /** The intent kinds a settle clears (#3568, #3374): their payloads hold what must not stay at rest. */
