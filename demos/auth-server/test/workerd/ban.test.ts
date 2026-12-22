@@ -20,7 +20,7 @@ const DOORS: Record<string, Door> = {
     block: (i, admin, id) => i.post('/admin/ban-user', { userId: id }, admin),
     lift: (i, admin, id) => i.post('/admin/unban-user', { userId: id }, admin),
   },
-  // Written by the endpoint that edits a user, which ends no session itself; its end passes unnoticed.
+  // Written by the endpoint that edits a user. Nothing runs when it ends: the flag stays until a sign-in.
   'a timed ban, run out': {
     block: (i, admin, id) => i.post('/admin/update-user', { userId: id, data: { banned: true } }, admin),
     lift: async (i) => {
@@ -71,6 +71,12 @@ describe.each(SHAPES)('blocking a person, people in %s', (_where, partitioned) =
     const blocked = await block(i, admin, id, scim);
     expect(blocked.status, await blocked.clone().text()).toBe(200);
 
+    // Read before anything is presented: the token endpoint ends what a blocked person presents, and
+    // a token nobody tried during the block must be gone all the same.
+    const live = () => i.inPeople((sql) => sql.exec(
+      'SELECT id FROM oauth_refresh_token WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_access_token WHERE user_id = ?1 AND revoked IS NULL', id).toArray());
+    expect((await live()).flat()).toEqual([]);
+
     const refused = async (res: Response) => expect(res.status, await res.clone().text()).toBe(400);
     const allEnded = async () => {
       expect([await i.signedIn(laptop), await i.signedIn(phone)]).toEqual([false, false]);
@@ -93,8 +99,6 @@ describe.each(SHAPES)('blocking a person, people in %s', (_where, partitioned) =
     await plant();
     const late = await i.refresh(raced);
     expect([late.status, ((await late.json()) as { error: string }).error]).toEqual([400, 'invalid_grant']);
-    const live = () => i.inPeople((sql) => sql.exec(
-      'SELECT id FROM oauth_refresh_token WHERE user_id = ?1 UNION ALL SELECT id FROM oauth_access_token WHERE user_id = ?1 AND revoked IS NULL', id).toArray());
     expect((await live()).flat()).toEqual([]);
 
     const lifted = await lift(i, admin, id, scim);

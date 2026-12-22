@@ -1122,7 +1122,7 @@ function betterAuthFor(deps: AuthDeps) {
         update: {
           /**
            * A ban ends everything the person is signed in with, whichever endpoint wrote it:
-           * `/admin/ban-user` ends sessions alone, `/admin/update-user` ends nothing. It runs once
+           * `/admin/ban-user` and `/admin/update-user` both can, and end sessions at most. It runs once
            * the row says banned, which `refuseBlocked` relies on. SCIM writes its ban in SQL and
            * ends the same rows in the same transaction (`scim-store.ts`).
            */
