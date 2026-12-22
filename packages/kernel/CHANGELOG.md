@@ -1,5 +1,11 @@
 # @substrat-run/kernel
 
+## 0.281.0
+
+### Patch Changes
+
+- 1b1c0b2: Reaping a tenant, or an app past its retention, releases its hostnames and custom domains. They stayed `active` in the directory.
+
 ## 0.280.0
 
 ### Patch Changes
