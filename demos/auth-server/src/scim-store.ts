@@ -1,3 +1,4 @@
+import type { EndedHere } from './app-logouts.js';
 import type { SqlExec } from './introspect.js';
 import { claimKey } from './partition-claims.js';
 import { randomAlphanumeric } from './partitioned-adapter.js';
@@ -222,8 +223,21 @@ const byCreation = (a: { id: string; created_at: number }, b: { id: string; crea
  *   claims before its rows are written, giving them back if the write fails; a change takes the
  *   new values' claims first and gives the old ones back after;
  * - an erasure is `erasePerson`'s.
+ *
+ * A deactivation and an erasure delete the sessions in SQL, where nothing else sees them go, so each
+ * notes the person in `ended` for their apps to be told: with the apps read before the rows went, and as
+ * soon as they have gone, since the clean-up after them can fail and a retry finds nothing to end.
  */
-export function peopleScimStore(people: People, issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T }): ScimStore {
+export function peopleScimStore(
+  people: People,
+  issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T; ended?: EndedHere },
+): ScimStore {
+  const { ended } = issuer;
+  /** Read whose apps to tell; the answer notes the person shut out. */
+  const shuttingOut = async (id: string) => {
+    const clients = await ended?.clientsOf(id);
+    return async () => { await ended?.personEnded(id, clients); };
+  };
   const store: ScimStore = {
     person: (id) => people.ofUser(id, 'scimPerson', id),
     byUserName: (lowered) => people.ofClaim('scim-user-name', lowered, 'scimByUserName', lowered),
@@ -238,9 +252,11 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
         .slice(offset, offset + count)
         .map((r) => r.id),
     async apply(write) {
+      const shutOut = write.active === 'ban' && write.id !== undefined ? await shuttingOut(write.id) : undefined;
       if (people.inOneObject) {
         const id = write.id ?? crypto.randomUUID();
         await people.ofUser(id, 'scimApply', write, id);
+        await shutOut?.();
         return id;
       }
       const id = write.id ?? carryingBucket(await hashedBucket(write.email), randomAlphanumeric());
@@ -260,6 +276,7 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
           if (answer === 'taken') taken.push([kind, value]);
         }
         replaced = await people.ofUser(id, 'scimApply', write, id);
+        await shutOut?.();
       } catch (error) {
         for (const [kind, value] of taken) await people.release(kind, value, id);
         // The partition's own unique index refused a value a concurrent write took after both judged it free.
@@ -277,8 +294,10 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
       return id;
     },
     async erase(id) {
-      if (people.inOneObject) issuer.transaction(() => eraseUser(issuer.sql, id));
-      else await erasePerson(issuer, people, id);
+      const shutOut = await shuttingOut(id);
+      if (!people.inOneObject) return void (await erasePerson(issuer, people, id, shutOut));
+      issuer.transaction(() => eraseUser(issuer.sql, id));
+      await shutOut();
     },
     exclusive: (id, fn) => people.exclusive(id, fn),
   };

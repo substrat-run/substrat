@@ -1,3 +1,4 @@
+import { clientsOf } from './app-logouts.js';
 import type { SqlExec } from './introspect.js';
 import { applyPlaceReportHere, dropMembers, membershipsOf } from './places.js';
 import { scimApply, scimByEmail, scimByExternalId, scimByPersonalNumber, scimByUserName, scimPage, scimPerson, userCount } from './scim-store.js';
@@ -156,6 +157,7 @@ export const PERSON_OPS = {
   recordClientToken,
   readActivity,
   clientActivityRows,
+  clientsOf,
   managementUser,
   signInMethods,
   removeSignInMethod,

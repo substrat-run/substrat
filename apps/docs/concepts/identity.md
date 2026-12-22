@@ -527,12 +527,14 @@ with no session behind it. How long it can act for someone who did:
   a password reset does, below. They are not blocked, so signing in again starts it again.
 - **Blocking them in the calling app stops it** within the plugin's kept-answer lifetime, five minutes.
 - **Signing out of the calling app stops it**: the sign-out deletes the refresh token it kept.
-- **Signing out at the auth server alone does not.** The refresh token outlives that session, and
-  the calling app's own session still acts for them there anyway.
+- **Signing out at the auth server stops it once the calling app is told**, normally within seconds:
+  its session ends, and with it what it could ask for. An app that cannot be told goes on, because the
+  refresh token outlives that session. See
+  [What the apps are told](/reference/oidc-rp#what-the-apps-are-told).
 - **Resetting their password at the auth server stops it at the next refresh.** A completed reset
   ends every session they have there and every refresh token. An ID token the calling app already
   holds is good for new calls until it expires, ten hours after it was issued at most. The calling
-  app's own session is not ended by it: see
+  app's own session ends too where that app can be told: see
   [What a password reset ends](/reference/oidc-rp#what-a-password-reset-ends).
 
 Nothing proves the person is behind each request. The history names both: the person who acted, and

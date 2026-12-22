@@ -143,7 +143,8 @@ With neither — no usable delivered OIDC choice, and no `AUTH_PROVIDER=oidc` wi
 same-origin `returnTo`. That is not the whole sign-out: the **issuer** holds a session on
 its own domain, shared with every other app signed in through it.
 
-`GET /api/auth/logout?federated` ends that one too, through OIDC RP-Initiated Logout — the
+`GET /api/auth/logout?federated` ends that one too, and at the platform's auth server that signs the
+browser out of every app opened from the same sign-in. It goes through OIDC RP-Initiated Logout — the
 issuer's `end_session_endpoint`, with the ID token from this login as `id_token_hint`. The
 hint is what makes it a straight redirect: without it the issuer cannot tell a real sign-out
 from a link somebody was tricked into following, so it may interrupt with a *Confirm logout*
@@ -181,8 +182,10 @@ somebody signed in here.
 An issuer that supports [OpenID Connect Back-Channel Logout
 1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html) can tell the app that a session
 ended there: a sign-out, a password reset, an administrator ending it. The provider takes that at
-**`POST /api/auth/backchannel-logout`**, on any of the app's hostnames. Register that address as the
-client's `backchannel_logout_uri`. An app on `workerDoor` serves it already.
+**`POST /api/auth/backchannel-logout`**, on any of the app's hostnames. An app on `workerDoor` serves it
+already. At the platform's auth server there is nothing to register: it tells the apps of its own tenant
+through the platform ([what the apps are told](/reference/oidc-rp#what-the-apps-are-told)). At another
+issuer, register that address as the client's `backchannel_logout_uri`.
 
 The session here is a signed cookie, so there is no session row to delete. The directory records what
 ended instead, for the seven days a cookie from before could still be presented, and each request
@@ -205,9 +208,6 @@ and at most 60 seconds on, can end with it.
 It does not reach what is not a session cookie: an access or ID token already issued is good until it
 expires, and a live-read connection already open stays open until its session would have expired. An app that
 calls `instanceAuthFor` itself passes the request's `headers` to have this answered in the one hop.
-
-**The platform's auth server does not send these to hosted apps yet**, so an app at one behaves as
-before. An issuer of your own that sends them works now.
 
 ## The identity directory
 

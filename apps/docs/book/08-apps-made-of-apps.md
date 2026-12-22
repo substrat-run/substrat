@@ -371,7 +371,7 @@ event's own authorization chain already say it.
 | The person is banned at the issuer | At the next exchange |
 | The person is blocked, or loses access, in the first app | Within the person contract's TTL |
 | The person signs out of the first app | No new exchange: the refresh token is deleted. A token already exchanged still works until it expires |
-| The person signs out at the issuer only | Not stopped, as for the first app's own session |
+| The person signs out at the issuer only | When the first app is told, normally within seconds: its session ends. An app that cannot be told goes on |
 | A token already exchanged | Usable for the rest of its five minutes |
 
 What it cannot do at all: act for someone who never signed in to the first app, or act from a
