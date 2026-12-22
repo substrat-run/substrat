@@ -31,8 +31,10 @@ export class LogoutTokenRefused extends Error {
  * issuer's discovery document or keys could not be read, so the token was never judged and the
  * issuer may send it again.
  *
- * It keeps no `jti`, so a replay inside the token's life verifies again. That is harmless to a
- * caller that ends only sessions made up to `issuedAt`, which a replay repeats unchanged.
+ * It keeps no `jti`, so a replay inside the token's life verifies again. A caller that ends only
+ * sessions made up to `issuedAt` loses little by that: `issuedAt` is never later than the token's own
+ * `iat`, so no replay reaches past it. From an issuer whose clock runs ahead it does move, with our
+ * clock, until it gets to that `iat`: 60 seconds at most.
  */
 export async function verifyLogoutToken(env: { OIDC_ISSUER: string; OIDC_CLIENT_ID: string }, token: string): Promise<LogoutToken> {
   const d = await discoverIssuer(env.OIDC_ISSUER);
@@ -50,12 +52,12 @@ export async function verifyLogoutToken(env: { OIDC_ISSUER: string; OIDC_CLIENT_
   };
 
   let payload: JWTPayload;
-  let typ: string | undefined;
+  let typ: unknown;
   try {
     const verified = await jwtVerify(token, keys, {
       issuer: d.issuer,
       audience: env.OIDC_CLIENT_ID,
-      requiredClaims: ['iat', 'exp'],
+      requiredClaims: ['iat', 'exp', 'jti'],
       clockTolerance: CLOCK_TOLERANCE_SEC,
     });
     payload = verified.payload;
@@ -67,29 +69,32 @@ export async function verifyLogoutToken(env: { OIDC_ISSUER: string; OIDC_CLIENT_
 
   // `logout+jwt` is recommended, not required, and issuers send the generic `JWT` or nothing.
   // Any other type is a token made for something else.
-  const type = typ?.toLowerCase().replace(/^application\//, '');
+  const type = typeof typ === 'string' ? typ.toLowerCase().replace(/^application\//, '') : typ;
   if (type !== undefined && type !== 'logout+jwt' && type !== 'jwt') throw new LogoutTokenRefused(`unexpected typ '${typ}'`);
   const event = (payload['events'] as Record<string, unknown> | null | undefined)?.[LOGOUT_EVENT];
   if (typeof event !== 'object' || event === null || Array.isArray(event)) throw new LogoutTokenRefused('no back-channel logout event');
   // Prohibited so that an ID token can never pass for a logout token, nor the reverse.
   if ('nonce' in payload) throw new LogoutTokenRefused('a logout token carries no nonce');
-  const sid = subjectClaim(payload, 'sid');
-  const sub = subjectClaim(payload, 'sub');
+  stringClaim(payload, 'jti');
+  const sid = stringClaim(payload, 'sid');
+  const sub = stringClaim(payload, 'sub');
   if (sid === undefined && sub === undefined) throw new LogoutTokenRefused('neither sid nor sub');
 
   const now = Date.now();
   const issued = payload.iat! * 1000;
   if (issued > now + CLOCK_TOLERANCE_SEC * 1000) throw new LogoutTokenRefused('issued in the future');
+  const issuedAt = new Date(Math.min(issued, now));
+  if (Number.isNaN(issuedAt.getTime())) throw new LogoutTokenRefused('iat is not a date');
   return {
     issuer: d.issuer,
     ...(sid !== undefined ? { sid } : {}),
     ...(sub !== undefined ? { sub } : {}),
-    issuedAt: new Date(Math.min(issued, now)).toISOString(),
+    issuedAt: issuedAt.toISOString(),
   };
 }
 
-/** `sid` or `sub`: absent, or a non-empty string. */
-function subjectClaim(payload: JWTPayload, name: 'sid' | 'sub'): string | undefined {
+/** Absent, or a non-empty string. */
+function stringClaim(payload: JWTPayload, name: 'jti' | 'sid' | 'sub'): string | undefined {
   const value = payload[name];
   if (value === undefined) return undefined;
   if (typeof value !== 'string' || value === '') throw new LogoutTokenRefused(`${name} is not a non-empty string`);

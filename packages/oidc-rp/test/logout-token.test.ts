@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { SignJWT, decodeProtectedHeader, exportJWK, generateKeyPair, type JWTHeaderParameters } from 'jose';
 import { LogoutTokenRefused, verifyLogoutToken, type OidcEnv } from '../src/index.js';
 
 /**
@@ -42,10 +42,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** A valid token with `claims` laid over it; a claim set to `undefined` is left out. */
-const token = (claims: Record<string, unknown> = {}, { typ = 'logout+jwt' as string | undefined, by = key } = {}) =>
+/** A valid token with `claims` and `header` laid over it; a member set to `undefined` is left out. */
+const token = (claims: Record<string, unknown> = {}, { by = key, ...header }: { by?: CryptoKey; typ?: unknown } = {}) =>
   new SignJWT({ iss: ISSUER, aud: 'client-1', iat: now(), exp: now() + 120, jti: 'j-1', sub: 'u-1', sid: 's-1', events: EVENTS, ...claims })
-    .setProtectedHeader({ alg: 'RS256', kid: 'k1', ...(typ ? { typ } : {}) })
+    .setProtectedHeader({ alg: 'RS256', kid: 'k1', typ: 'logout+jwt', ...header } as JWTHeaderParameters)
     .sign(by);
 
 describe('verifyLogoutToken', () => {
@@ -60,7 +60,9 @@ describe('verifyLogoutToken', () => {
   });
 
   it.each([undefined, 'JWT', 'application/logout+jwt'])('accepts typ %s, which issuers send too', async (typ) => {
-    expect((await verifyLogoutToken(env, await token({}, { typ }))).sid).toBe('s-1');
+    const sent = await token({}, { typ });
+    expect(decodeProtectedHeader(sent).typ).toBe(typ);
+    expect((await verifyLogoutToken(env, sent)).sid).toBe('s-1');
   });
 
   it('dates a token from an issuer whose clock runs ahead no later than now', async () => {
@@ -75,6 +77,9 @@ describe('verifyLogoutToken', () => {
     ['expired', () => token({ iat: now() - 600, exp: now() - 480 })],
     ['no exp', () => token({ exp: undefined })],
     ['no iat', () => token({ iat: undefined })],
+    ['no jti', () => token({ jti: undefined })],
+    ['a jti that is not a string', () => token({ jti: 7 })],
+    ['an iat no date can hold', () => token({ iat: -8_640_000_000_001 })],
     ['issued in the future', () => token({ iat: now() + 600, exp: now() + 720 })],
     ['neither sid nor sub', () => token({ sid: undefined, sub: undefined })],
     ['a sid that is not a string', () => token({ sid: 7 })],
@@ -84,10 +89,12 @@ describe('verifyLogoutToken', () => {
     ['another event', () => token({ events: { 'https://example.test/other': {} } })],
     ['an event that is not an object', () => token({ events: { 'http://schemas.openid.net/event/backchannel-logout': true } })],
     ['the type of an access token', () => token({}, { typ: 'at+jwt' })],
+    ['a typ that is not a string', () => token({}, { typ: 7 })],
+    ['a null typ', () => token({}, { typ: null })],
     ['no token at all', async () => 'not-a-token'],
     [
       'the client secret as its key',
-      () => new SignJWT({ iss: ISSUER, aud: 'client-1', sub: 'u-1', iat: now(), exp: now() + 120, events: EVENTS }).setProtectedHeader({ alg: 'HS256' }).sign(new TextEncoder().encode('s')),
+      () => new SignJWT({ iss: ISSUER, aud: 'client-1', sub: 'u-1', jti: 'j-1', iat: now(), exp: now() + 120, events: EVENTS }).setProtectedHeader({ alg: 'HS256' }).sign(new TextEncoder().encode('s')),
     ],
     [
       'no signature',
