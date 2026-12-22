@@ -1,4 +1,4 @@
-import { betterAuth, type BetterAuthOptions } from 'better-auth';
+import { betterAuth, type BetterAuthOptions, type DBAdapter } from 'better-auth';
 import { APIError, createAuthMiddleware, getSessionFromCtx } from 'better-auth/api';
 import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider';
@@ -813,7 +813,9 @@ function betterAuthFor(deps: AuthDeps) {
     ...(deps.emailBrand ? { brand: deps.emailBrand } : {}),
   });
   const machineScopes = deps.machineScopes ?? [];
-  return betterAuth({
+  // Better Auth hands `onPasswordReset` no context, so it reads the one built below.
+  const context = (): Promise<{ adapter: TokenStore }> => auth.$context;
+  const auth = betterAuth({
     database: deps.database,
     // Better Auth's own lines, version-stamped like the issuer's (`src/log.ts`). It filters by
     // level before calling this, so only warnings and errors arrive.
@@ -842,6 +844,12 @@ function betterAuthFor(deps: AuthDeps) {
       // Imported people keep the bcrypt hash their old issuer gave them until they next set a
       // password (`src/legacy-password.ts`); everything written here is still scrypt.
       password: legacyAwarePassword,
+      // A completed reset ends every session of the person, on every device: whoever was signed in
+      // to the account before it is signed out by it. Ending a session also tells each application
+      // that registered a back-channel logout address (`@better-auth/oauth-provider`).
+      revokeSessionsOnPasswordReset: true,
+      // ...and what the applications hold for them, which outlives a session by design.
+      onPasswordReset: async ({ user }) => endIssuedTokens((await context()).adapter, user.id),
       // The primary ask: password reset via the email adapter. Better Auth builds the
       // one-time reset URL; we wrap it in the transactional template and send it.
       sendResetPassword: async ({ user, url }, request) => {
@@ -1312,6 +1320,30 @@ function betterAuthFor(deps: AuthDeps) {
     baseURL: deps.baseURL,
     trustedOrigins: deps.trustedOrigins,
   });
+  return auth;
+}
+
+type TokenStore = Pick<DBAdapter, 'updateMany' | 'deleteMany'>;
+
+/**
+ * End every token the OAuth plugin stored for a person, whichever session it came from.
+ *
+ * Ending a session leaves a refresh token with `offline_access` standing, on purpose: it is what an
+ * application acts with while the person is away. After a password reset it must not stand.
+ *
+ * A refresh token is deleted, not marked: presenting a marked one reads as a replay, and the plugin
+ * answers that by deleting everything the person holds at that application, so an old device trying
+ * again would end the sign-in made after the reset. An access token is marked, and lets go of its
+ * refresh token first (a foreign key): its row is also the issuer's record that the person signed
+ * in to that application (`subjectsIssuedTo` in `places.ts`).
+ *
+ * A JWT access token is not stored. A resource server that verifies one by itself accepts it until
+ * it expires, at most an hour.
+ */
+async function endIssuedTokens(adapter: TokenStore, userId: string): Promise<void> {
+  const where = [{ field: 'userId', value: userId }];
+  await adapter.updateMany({ model: 'oauthAccessToken', where, update: { revoked: new Date(), refreshId: null } });
+  await adapter.deleteMany({ model: 'oauthRefreshToken', where });
 }
 
 /**

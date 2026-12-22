@@ -525,6 +525,11 @@ with no session behind it. How long it can act for someone who did:
 - **Signing out of the calling app stops it**: the sign-out deletes the refresh token it kept.
 - **Signing out at the auth server alone does not.** The refresh token outlives that session, and
   the calling app's own session still acts for them there anyway.
+- **Resetting their password at the auth server stops it at the next refresh.** A completed reset
+  ends every session they have there and every refresh token. An ID token the calling app already
+  holds is good for new calls until it expires, ten hours after it was issued at most. The calling
+  app's own session is not ended by it: see
+  [What a password reset ends](/reference/oidc-rp#what-a-password-reset-ends).
 
 Nothing proves the person is behind each request. The history names both: the person who acted, and
 the app that acted for them.
