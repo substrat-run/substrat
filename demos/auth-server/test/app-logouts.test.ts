@@ -6,7 +6,7 @@ import { ulid } from '@substrat-run/kernel';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import {
   CLOCK_ALLOWANCE_S, EndedHere, MAX_PENDING_LOGOUTS_PER_APP, MAX_PENDING_SIGN_OUTS, MAX_PENDING_SIGN_OUTS_PER_APP, MAX_WAITING_SESSIONS,
-  WAITING_LIFETIME_MS, handOver, keepWaiting, noteClientOrigin, waitAgain, writeLogouts, type LogoutWriter,
+  WAITING_LIFETIME_MS, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter,
 } from '../src/app-logouts.js';
 import type { SqlExec } from '../src/introspect.js';
 import type { People } from '../src/people.js';
@@ -50,16 +50,17 @@ beforeEach(() => { now = T0; });
 const later = (ms: number) => { now = new Date(now.getTime() + ms); };
 const writer = (sign: Sign = signed): LogoutWriter => ({ sql, tenantId: 't', sign, transaction: (fn) => db.transaction(fn)(), now: () => now });
 const reader = (clients: string[]) => ({ ofUser: async () => clients }) as never;
-const write = async (note: (ended: EndedHere) => Promise<void>, sign?: Sign) => {
-  const ended = new EndedHere(reader(['desk', 'shop']));
+/** One request that ends something, and the drain's read that it asks for. */
+const write = async (note: (ended: EndedHere) => Promise<void>, sign?: Sign, clients = ['desk', 'shop']) => {
+  const ended = new EndedHere(reader(clients));
   await note(ended);
-  return writeLogouts(writer(sign), ended, 'https://here.test');
+  const any = storeLogouts(writer(sign), ended, 'https://here.test');
+  await handOver(writer(sign));
+  return any;
 };
 const shutOut = (id: string, clients: string[]) => write((e) => e.personEnded(id, clients));
-const signOut = (sid: string, clients: string[], person = 'person-1') => {
-  const ended = new EndedHere(reader(clients));
-  return ended.sessionEnded({ id: sid, userId: person }).then(() => writeLogouts(writer(), ended, 'https://here.test'));
-};
+const signOut = (sid: string, clients: string[], person = 'person-1', sign?: Sign) =>
+  write((e) => e.sessionEnded({ id: sid, userId: person }), sign, clients);
 const pending = () => (pendingPlatformRequests(sql) as PlatformRequest[]).filter((r) => r.kind === 'deliver-logout');
 /** What a pending request tells its app: `desk person-1`, or with the session. */
 const says = (r: PlatformRequest) => {
@@ -117,6 +118,30 @@ describe('more than there is room for', () => {
     expect(queued()).toHaveLength(2);
     db.prepare('DELETE FROM platform_request').run();
     expect(await drain()).toEqual(['desk late', 'desk early s1']);
+  });
+
+  it('room that opens goes to whoever waited first, not to the request that comes next', async () => {
+    fill(MAX_PENDING_LOGOUTS);
+    await shutOut('first', ['desk']);
+    db.prepare('DELETE FROM platform_request WHERE rowid = (SELECT min(rowid) FROM platform_request)').run();
+    later(1000);
+    await shutOut('next', ['desk']);
+    expect(pending().slice(-1).map(says)).toEqual(['desk first']);
+    expect(queued().map((r) => r.user_id)).toEqual(['next']);
+  });
+
+  it('a row past its lifetime adds nothing to a later end, nor counts as a waiting session', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    fill(MAX_PENDING_LOGOUTS);
+    await shutOut('p', ['desk']);
+    for (let i = 0; i < MAX_WAITING_SESSIONS; i++) await signOut(`s${i}`, ['desk'], 'q');
+    later(WAITING_LIFETIME_MS + 1);
+    const ended = new EndedHere(reader(['desk']));
+    await ended.personEnded('p', ['shop']);
+    await ended.sessionEnded({ id: 'new', userId: 'q' });
+    storeLogouts(writer(), ended, 'https://here.test');
+    await handOver(writer());
+    expect(queued()).toEqual([{ user_id: 'p', session_id: '', clients: '["shop"]' }, { user_id: 'q', session_id: 'new', clients: '["desk"]' }]);
   });
 
   it('a person’s row takes in their waiting sessions, and stands for them past the limit', async () => {
@@ -261,11 +286,15 @@ it('remembers where a platform app gets its tokens, for no other client, and for
   expect(kept()).toEqual(['client_origin:shop https://a.test']);
 });
 
-it('two sign-outs that sign at the same time do not both take an app’s last place', async () => {
+it('a place taken while a sign-out was signed is not given out twice', async () => {
   fill(MAX_PENDING_SIGN_OUTS_PER_APP - 1, () => SCOPE.desk);
-  await Promise.all([signOut('s1', ['desk'], 'one'), signOut('s2', ['desk'], 'two')]);
-  expect(pending()).toHaveLength(MAX_PENDING_SIGN_OUTS_PER_APP);
-  expect(queued()).toHaveLength(1);
+  let once = true;
+  await signOut('s1', ['desk'], 'one', async (c) => {
+    if (once) { once = false; await shutOut('two', ['desk']); }
+    return signed(c);
+  });
+  expect(pending().slice(-1).map(says)).toEqual(['desk two']);
+  expect(queued().map((r) => r.user_id)).toEqual(['one']);
 });
 
 /**

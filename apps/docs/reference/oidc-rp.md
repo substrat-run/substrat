@@ -220,7 +220,8 @@ app opened from the same sign-in.** A local sign-out still ends that one app's s
 - **When many people are shut out at once**, or an app is down, the logouts that do not fit in one
   delivery wait and follow in turn, people who were shut out before ordinary sign-outs. Somebody shut out
   is kept for an app that does not answer until the app sessions from before have run out, seven days.
-  An ordinary sign-out is given up after the 24 hours.
+  An ordinary sign-out is given up 24 hours after its delivery began, which is later than the sign-out
+  itself when it had to wait its turn.
 - An app ends the sessions it made up to the logout's `iat`. The auth server sets that two seconds
   ahead, because the app's clock may be, and otherwise a session opened just before a ban would stay. A
   sign-in made within two seconds after one may be asked for once more.

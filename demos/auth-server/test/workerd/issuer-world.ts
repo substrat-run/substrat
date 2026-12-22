@@ -92,8 +92,9 @@ export async function issuer(partitioned: boolean) {
     await stub.setInstanceConfig([{ key: CLIENT_REDIRECTS_CONFIG_PREFIX + appScope, value: JSON.stringify({ clientId, hostnames: [hostname] }) }]);
     return { clientId, appScope, ...application(clientId, redirect) };
   };
-  /** The logouts waiting for the platform, oldest first, taken as its drain would by settling them. */
+  /** The logouts the platform's drain is handed, oldest first, taken as it would: read, then settled. */
   const takeLogouts = async () => {
+    await stub.listPlatformRequests(tenantId, scope);
     const rows = await runInDurableObject(stub, (_i, state) =>
       state.storage.sql.exec("SELECT id, payload FROM platform_request WHERE kind = ? AND status = 'pending' ORDER BY rowid", DELIVER_LOGOUT_KIND).toArray());
     for (const r of rows) await stub.settlePlatformRequest(tenantId, scope, String(r.id), { status: 'done' });

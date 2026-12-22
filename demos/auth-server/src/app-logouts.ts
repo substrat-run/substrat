@@ -24,9 +24,9 @@ import { MAX_PENDING_LOGOUTS, PlatformRequestsFull, enqueuePlatformRequest } fro
  *
  *  - *One row for a person*, however many apps and sessions: when they were shut out, and the clients not
  *    told yet. A person's row takes in the waiting rows of the sessions their `sub` token covers.
- *  - *Handed over* when the request that ended it finishes, and then each time the drain reads the
- *    journal (`handOver`): it reads again after each round that settled something, and on every pass.
- *    No alarm is set for it. People who were shut out go before sign-outs, oldest first, and an app with
+ *  - *Handed over* each time the drain reads the journal (`handOver`), and nowhere else, so that all who
+ *    wait are taken in one order. The request that ended something asks for a drain, which reads again
+ *    after each round that settled something; every scheduled pass reads as well. No alarm is set for it. People who were shut out go before sign-outs, oldest first, and an app with
  *    no room holds up no other.
  *  - *Signed then*, with the time it ENDED as `iat`, so a session made since stands.
  *  - *Bounded* by the people there are: one row for each, and `MAX_WAITING_SESSIONS` for sessions, past
@@ -258,10 +258,13 @@ function putRow(sql: SqlExec, row: Omit<WaitingRow, 'clients'>, clients: Readonl
 /**
  * Store one end until its apps are told, and answer whether any app is to be. Synchronous, so it is one
  * step for the object. `at` is when it ended, and `origin` what an app never seen at one is told it is from.
+ * A row past its lifetime at `now` is left to the sweep: nobody is to be told of it any more.
  */
-export function keepWaiting(sql: SqlExec, tenantId: string, end: End, at: number, origin: string): boolean {
+export function keepWaiting(sql: SqlExec, tenantId: string, end: End, at: number, origin: string, now = at): boolean {
   const clients = new Set(platformApps(sql, tenantId, end.clients).map((a) => a.clientId));
-  const rows = sql.exec('SELECT * FROM waiting_logout WHERE user_id = ?', end.sub).toArray() as unknown as WaitingRow[];
+  const rows = sql
+    .exec('SELECT * FROM waiting_logout WHERE user_id = ? AND ended_at >= ?', end.sub, now - WAITING_LIFETIME_MS)
+    .toArray() as unknown as WaitingRow[];
   if (end.sid !== undefined) {
     if (clients.size === 0) return false;
     const sessions = rows.filter((r) => r.session_id !== '' && r.session_id !== end.sid);
@@ -296,23 +299,22 @@ export interface LogoutWriter {
 }
 
 /**
- * Store what a request ended and hand over what there is room for. Answers whether any app is to be
- * told, so whether the platform has something to fetch. Never throws: a person's sign-out or reset has
- * happened, and does not fail because an app could not be told.
+ * Store what a request ended. Answers whether any app is to be told, so whether the platform has
+ * something to fetch. Never throws: a person's sign-out or reset has happened, and does not fail because
+ * an app could not be told.
  */
-export async function writeLogouts(w: LogoutWriter, ended: EndedHere, origin: string): Promise<boolean> {
+export function storeLogouts(w: Pick<LogoutWriter, 'sql' | 'tenantId' | 'transaction' | 'now'>, ended: EndedHere, origin: string): boolean {
   try {
     const at = w.now().getTime();
-    const told = new Set(ended.kept);
-    w.transaction(() => {
-      for (const end of ended.ends()) if (keepWaiting(w.sql, w.tenantId, end, at, origin)) told.add(end.sub);
+    return w.transaction(() => {
+      let any = ended.kept.size > 0;
+      for (const end of ended.ends()) any = keepWaiting(w.sql, w.tenantId, end, at, origin) || any;
+      return any;
     });
-    if (told.size === 0) return false;
-    await handOver(w, [...told]);
-    return true;
   } catch (error) {
     log.error('back-channel logout not written', { error });
-    return false;
+    // Those kept as they were noted are stored all the same.
+    return ended.kept.size > 0;
   }
 }
 
@@ -320,10 +322,9 @@ export async function writeLogouts(w: LogoutWriter, ended: EndedHere, origin: st
 const PAGE = 50;
 
 /**
- * Move waiting logouts into the journal while there is room, `only` these people's or everybody's, and
- * answer how many. Never throws. What cannot be signed stays waiting for the next call.
+ * Move waiting logouts into the journal while there is room, and answer how many. Never throws. What cannot be signed stays waiting for the next call.
  */
-export async function handOver(w: LogoutWriter, only?: readonly string[]): Promise<number> {
+export async function handOver(w: LogoutWriter): Promise<number> {
   let written = 0;
   let cause: unknown;
   try {
@@ -339,7 +340,7 @@ export async function handOver(w: LogoutWriter, only?: readonly string[]): Promi
     for (const signOut of [false, true]) {
       // Clients with nothing more to hand over in this call. Every turn below moves one out of a row or in here.
       const held = new Set<string>();
-      for (let rows = page(w.sql, signOut, held, only); rows.length; rows = page(w.sql, signOut, held, only)) {
+      for (let rows = page(w.sql, signOut, held); rows.length; rows = page(w.sql, signOut, held)) {
         for (const row of rows) {
           for (const client of clientsIn(row)) {
             if (held.has(client)) continue;
@@ -370,17 +371,14 @@ export async function handOver(w: LogoutWriter, only?: readonly string[]): Promi
 }
 
 /** The oldest waiting rows with a client that is not `held`. */
-function page(sql: SqlExec, signOut: boolean, held: ReadonlySet<string>, only?: readonly string[]): WaitingRow[] {
+function page(sql: SqlExec, signOut: boolean, held: ReadonlySet<string>): WaitingRow[] {
   return sql
     .exec(
       `SELECT * FROM waiting_logout
         WHERE (session_id <> '') = ?
-          AND (? IS NULL OR user_id IN (SELECT value FROM json_each(?)))
           AND EXISTS (SELECT 1 FROM json_each(clients) c WHERE c.value NOT IN (SELECT value FROM json_each(?)))
         ORDER BY ended_at LIMIT ?`,
       signOut ? 1 : 0,
-      only ? 1 : null,
-      JSON.stringify(only ?? []),
       JSON.stringify([...held]),
       PAGE,
     )
@@ -428,8 +426,9 @@ const LAST_WAIT_MS = 60 * 60_000;
 
 /**
  * The drain is about to settle request `id` as failed. A person's logout that it tried for the whole
- * window goes back to waiting, for an app that is down longer than that. One the app refused, which
- * comes at once, does not, and neither does a sign-out. Call it before the settle takes the token.
+ * window goes back to waiting, for an app that is down longer than that. One the app refused at once
+ * does not, and neither does a sign-out. A refusal after a day of no answer looks the same from here and
+ * is tried once more; that one is refused at once. Call it before the settle takes the token.
  */
 export function waitAgain(sql: SqlExec, tenantId: string, id: string, now: Date): void {
   const row = sql
@@ -442,7 +441,7 @@ export function waitAgain(sql: SqlExec, tenantId: string, id: string, now: Date)
     if (sid !== undefined || typeof sub !== 'string' || typeof aud !== 'string' || typeof iss !== 'string') return;
     const endedAt = (iat! - CLOCK_ALLOWANCE_S) * 1000;
     if (endedAt < now.getTime() - WAITING_LIFETIME_MS) return;
-    keepWaiting(sql, tenantId, { sub, clients: [aud], othersStay: false }, endedAt, iss);
+    keepWaiting(sql, tenantId, { sub, clients: [aud], othersStay: false }, endedAt, iss, now.getTime());
   } catch (error) {
     // Never in the way of the settle.
     log.error('back-channel logout: an undelivered one could not be kept', { error });

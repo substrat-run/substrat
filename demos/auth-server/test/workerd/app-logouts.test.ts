@@ -233,8 +233,6 @@ describe.each(SHAPES)('what the apps are told, people in %s', (_where, partition
       if (!some.length) break;
       all.push(...some);
       rounds.push(some.length);
-      // The drain's own read is what puts the rest in the journal.
-      await i.stub.listPlatformRequests(i.tenantId, i.scope);
     }
     expect(all.sort()).toEqual(['desk', 'shop'].flatMap((app) => ids.map((id) => `${app} sub ${id}`)).sort());
     expect(rounds).toEqual([2 * MAX_PENDING_LOGOUTS_PER_APP, 2 * 8]);
@@ -252,6 +250,7 @@ describe.each(SHAPES)('what the apps are told, people in %s', (_where, partition
     const bo = await i.signUp(BO);
     await i.desk.openApp(bo.cookie);
     await i.ok(i.adminCall(`/users/${bo.id}`, 'DELETE'));
+    await i.stub.listPlatformRequests(i.tenantId, i.scope);
     const giveUp = await runInDurableObject(i.stub, (_i, state) => {
       state.storage.sql.exec("UPDATE platform_request SET requested_at = '2020-01-01T00:00:00.000Z' WHERE kind = 'deliver-logout'");
       return String(state.storage.sql.exec("SELECT id FROM platform_request WHERE kind = 'deliver-logout'").one().id);
@@ -260,7 +259,6 @@ describe.each(SHAPES)('what the apps are told, people in %s', (_where, partition
     const row = await runInDurableObject(i.stub, (_i, state) => state.storage.sql.exec('SELECT * FROM waiting_logout').one());
     expect(row).toMatchObject({ user_id: bo.id, clients: JSON.stringify([i.desk.clientId]) });
     expect(JSON.stringify(row)).not.toContain(BO.email);
-    await i.stub.listPlatformRequests(i.tenantId, i.scope);
     expect(await i.told()).toEqual([`desk sub ${bo.id}`]);
   });
 

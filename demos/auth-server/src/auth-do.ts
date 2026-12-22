@@ -23,7 +23,7 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
-import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, waitAgain, writeLogouts, type LogoutWriter } from './app-logouts.js';
+import { EndedHere, clientsOf, handOver, keepWaiting, noteClientOrigin, storeLogouts, waitAgain, type LogoutWriter } from './app-logouts.js';
 import { buildAuth, signLogoutToken } from './auth.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
@@ -605,7 +605,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
           return undefined;
         })
       : undefined;
-    // Logouts that found no room go into the journal as the drain empties it, so this read is their timer.
+    // Logouts go into the journal as the drain empties it, so this read is what hands them over.
     await handOver(this.logoutWriter(tenantId));
     const rows = pendingPlatformRequests(this.ctx.storage.sql);
     return liveAfter === undefined ? rows : { rows, liveAfter };
@@ -1364,7 +1364,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       response = await this.serve(request, transport, ended);
     } finally {
       // On a throw as well: what ended before it has ended.
-      if (meta && ended) logouts = await this.writeLogouts(origin, meta, ended);
+      if (meta && ended) logouts = this.storeLogouts(origin, meta, ended);
     }
     const mailed = transport instanceof IntentEmailTransport && transport.written;
     if (!mailed && !logouts) return response;
@@ -1394,10 +1394,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /** Store what the request ended, for the platform to deliver; whether any app is to be told. */
-  private async writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<boolean> {
+  private storeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): boolean {
     // Nearly every request ends nothing.
     if (ended.ends().length === 0 && ended.kept.size === 0) return false;
-    return writeLogouts(this.logoutWriter(meta.tenantId), ended, origin);
+    return storeLogouts(this.logoutWriter(meta.tenantId), ended, origin);
   }
 
   private logoutWriter(tenantId: string): LogoutWriter {
