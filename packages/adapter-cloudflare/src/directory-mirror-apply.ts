@@ -115,7 +115,7 @@ function readRow(sql: SqlStorage, change: MirrorChange): Record<string, MirrorVa
 
 /** Write one change (row or delete) into its table. Throws what the schema refuses. Also 3e's fallback apply. */
 export function writeMirrorChange(sql: SqlStorage, change: MirrorChange): number {
-  const { where, keyValues } = keyWhere(sql, change);
+  const { where, keyValues, keys } = keyWhere(sql, change);
   const table = quoteIdent(change.table);
   if (change.row === null) return sql.exec(`DELETE FROM ${table} WHERE ${where}`, ...keyValues).rowsWritten;
   const columns = Object.keys(change.row);
@@ -125,7 +125,12 @@ export function writeMirrorChange(sql: SqlStorage, change: MirrorChange): number
   const values = columns.map((c) => change.row![c]!);
   const exists = sql.exec(`SELECT 1 FROM ${table} WHERE ${where}`, ...keyValues).toArray().length > 0;
   if (exists) {
-    const set = columns.filter((c) => c !== 'rowid');
+    // Never the key's own columns: the WHERE already holds them equal. Assigning a column a foreign key
+    // points at makes SQLite check every child row of the old value, and with no index on the child's
+    // column that reads the child table whole: the registry's `tenants` (children by `provisioned_by_tenant`)
+    // was read whole for every tenant change it applied, about 0.43 million rows a batch in production.
+    const keySet = new Set(keys);
+    const set = columns.filter((c) => c !== 'rowid' && !keySet.has(c));
     if (set.length === 0) return 0;
     return sql.exec(`UPDATE ${table} SET ${set.map((c) => `${quoteIdent(c)} = ?`).join(', ')} WHERE ${where}`, ...set.map((c) => change.row![c]!), ...keyValues).rowsWritten;
   }

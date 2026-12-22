@@ -109,6 +109,18 @@ One thing is added to the rule, and `--floor 0` removes it: a namespace's baseli
 is on) has a baseline near zero, so any hour of work would be "more than ten times" it. With the floor it is
 held to the 50 million ceiling instead, which is where a leak shows anyway: 5 million rows is half a cent.
 
+The directory itself is held differently (agreed 2026-12-21): `ControlPlaneDO` reads 15 to 90 million rows
+an hour with every switch off, so a flat 50 million would STOP every hour. It is held to **the hour before
+plus 50 million**, and to ten times the hour before; the objects of the split are held to the flat ceiling.
+
+The namespaces are found by listing the account's, and that list cannot be trusted to page: on 2026-12-21 its
+`total_pages` said one page where there were several, and two reads of one page differed. The watch reads
+pages until one comes back short, repeats the whole list up to three times, and stops with **2** if
+`ControlPlaneDO`, `TenantDirectoryDO` or `DirectoryRegistryDO` is still missing, since a namespace it does
+not find would be judged as reading nothing. `--namespace <class>=<id>` (repeatable) names one by hand;
+the ids found are printed on every run. `AppInstallIndexDO` may be missing (a deploy binds it before any
+object of it exists) and is then only noted.
+
 Cloudflare's analytics lag: the current hour is partial and marked "so far", and the answer for the last
 complete hour can arrive late. Judge the last complete hour at the top of each hour, and the partial one
 only to see a leak early (a leak of 2.5 billion an hour is over the ceiling in the first minute).
