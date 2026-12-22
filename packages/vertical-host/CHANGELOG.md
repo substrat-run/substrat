@@ -1,5 +1,17 @@
 # @substrat-run/vertical-host
 
+## 0.279.0
+
+### Minor Changes
+
+- 3bf4efa: `workerDoor` refuses a session its issuer has ended, at no extra call for each request.
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+  - @substrat-run/vertical-auth@0.51.0
+  - @substrat-run/kernel@0.279.0
+
 ## 0.278.0
 
 ### Patch Changes

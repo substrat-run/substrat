@@ -1,5 +1,17 @@
 # @substrat-run/vertical-auth
 
+## 0.51.0
+
+### Minor Changes
+
+- 3bf4efa: An app takes its issuer's back-channel logout at `POST /api/auth/backchannel-logout`, and refuses the sessions it ended.
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+  - @substrat-run/oidc-rp@0.19.0
+  - @substrat-run/kernel@0.279.0
+
 ## 0.50.6
 
 ### Patch Changes

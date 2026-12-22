@@ -1,5 +1,12 @@
 # @substrat-run/dev-issuer
 
+## 0.17.5
+
+### Patch Changes
+
+- Updated dependencies [3bf4efa]
+  - @substrat-run/vertical-auth@0.51.0
+
 ## 0.17.4
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @substrat-run/oidc-rp
 
+## 0.19.0
+
+### Minor Changes
+
+- 3bf4efa: `verifySessionEnvelope` says when a session was minted, and `peekSessionRef` reads which session a cookie claims to be. `verifyLogoutToken` refuses a token with no `jti`, a `typ` that is not a string, or an `iat` that is not a date.
+
 ## 0.18.0
 
 ### Minor Changes
