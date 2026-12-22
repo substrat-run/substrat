@@ -1701,6 +1701,8 @@ type UniqueKey = {
   terms: ({ column: string; collation: string } | { expression: string; collation: string })[];
   /** A partial index's WHERE. A row a `REPLACE` on this key deletes is in the index, so it meets it. */
   where: string | null;
+  /** The match is not a seek on this index, so a held row meets the WHERE before an expression too. */
+  guarded?: true;
 };
 
 /**
@@ -1713,18 +1715,20 @@ type UniqueKey = {
  *
  * A partial index never evaluates its expressions on a row its WHERE leaves out, and they may fail on
  * one (`json_extract` on text that is no JSON). So the incoming row meets the WHERE first, in a CASE,
- * which SQLite evaluates in order; a row left out matches nothing.
+ * which SQLite evaluates in order; a row left out matches nothing. A held row is found by a seek on the
+ * index, which holds no row left out. Where another plan is chosen (`uniqueKeysOf` asks), the held row
+ * takes the same CASE (`guarded`), at the cost of the seek.
  */
 function heldRowsOn(table: string, columns: readonly string[], key: UniqueKey, incoming: (column: string) => string): string {
   const row = `(SELECT ${columns.map((c) => `${incoming(c)} AS ${quoteIdent(c)}`).join(', ')}) AS ${table}`;
-  const ofIncoming = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
+  const inIndex = (expression: string) => (key.where === null ? `(${expression}\n)` : `CASE WHEN (${key.where}\n) THEN (${expression}\n) END`);
   const match = key.terms.map((term) =>
     'column' in term
       ? `${quoteIdent(term.column)} = ${incoming(term.column)} COLLATE ${quoteIdent(term.collation)}`
       : // A newline before each bracket: the text may end in a line comment.
-        `(${term.expression}\n) = (SELECT ${ofIncoming(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
+        `${key.guarded ? `(${inIndex(term.expression)})` : `(${term.expression}\n)`} = (SELECT ${inIndex(term.expression)} FROM ${row}) COLLATE ${quoteIdent(term.collation)}`,
   );
-  return `SELECT rowid AS rid FROM ${table} WHERE ${[...match, ...(key.where === null ? [] : [`(${key.where}\n)`])].join(' AND ')}`;
+  return `SELECT rowid AS rid FROM ${table} WHERE ${[...(key.where === null ? [] : [`(${key.where}\n)`]), ...match].join(' AND ')}`;
 }
 
 /**
@@ -12229,7 +12233,11 @@ function scopeClass(
         };
         if (sql === null) return key;
         try {
-          this.sql.exec(`${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL')} LIMIT 0`).toArray();
+          const plan = this.revision.untracked(() =>
+            this.sql.exec(`EXPLAIN QUERY PLAN ${heldRowsOn(quoteIdent(name), columns, key, () => 'NULL')}`).toArray() as { detail: string }[],
+          );
+          const seeks = plan.some((step) => step.detail.startsWith('SEARCH') && step.detail.includes(` INDEX ${index} (`));
+          if (key.where !== null && !seeks && key.terms.some((t) => 'expression' in t)) return { ...key, guarded: true };
         } catch {
           // The WHERE only narrows the match, so a key of plain columns is still followed without it.
           if (key.terms.every((t) => 'column' in t)) return { ...key, where: null };

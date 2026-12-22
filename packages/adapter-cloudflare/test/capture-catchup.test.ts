@@ -388,20 +388,30 @@ describe('a copy catches up on the writes its source took while it was read (#24
     expect(await captureLeft(source)).toEqual([]);
   });
 
-  it('a write to a row a partial index leaves out never meets the index\'s expression', async () => {
+  // `json_extract` throws on text that is no JSON, which the index's WHERE keeps it from ever reading.
+  it.each([
+    ['the incoming row', 'UNIQUE INDEX docs_id ON docs (json_extract(data, \'$.id\')) WHERE json_valid(data)', [
+      `INSERT INTO docs VALUES ('nor this', 'c')`,
+      `UPDATE docs SET data = 'nor now' WHERE rowid = 2`,
+      // One the index holds still logs the row it replaces.
+      `INSERT OR REPLACE INTO docs VALUES ('{"id":3}', 'd')`,
+    ], { rowids: [2, 4, 5], deleted: [3] }],
+    // The held row is found by the table's other key, so SQLite reads one this index leaves out.
+    ['a held row', 'UNIQUE INDEX docs_id ON docs (kind, json_extract(data, \'$.id\')) WHERE json_valid(data)', [
+      `INSERT OR REPLACE INTO docs VALUES ('{"id":9}', 'a')`,
+    ], { rowids: [4], deleted: [1] }],
+  ])('a partial index\'s expression is never run on a row the index leaves out: %s', async (_, index, writes, expected) => {
     const source = scopeId.parse(ulid());
     await host.restoreScopeLocal(source, [audit], { sourceScopeId: source });
-    await sql(source, 'CREATE TABLE docs (data TEXT)');
-    await sql(source, `CREATE UNIQUE INDEX docs_id ON docs (json_extract(data, '$.id')) WHERE json_valid(data)`);
-    await sql(source, `INSERT INTO docs VALUES ('no json'), ('{"id":1}'), ('{"id":2}')`);
+    await sql(source, 'CREATE TABLE docs (data TEXT, kind TEXT)');
+    await sql(source, 'CREATE UNIQUE INDEX docs_kind ON docs (kind)');
+    await sql(source, `CREATE ${index}`);
+    await sql(source, `INSERT INTO docs VALUES ('no json', 'a'), ('{"id":2}', 'b'), ('{"id":3}', 'e')`);
     const copyId = ulid();
     await host.exportScopePageLocal(source, null, { capture: copyId });
-    await sql(source, `INSERT INTO docs VALUES ('nor this')`);
-    await sql(source, `UPDATE docs SET data = 'nor now' WHERE rowid = 2`);
-    // One the index holds still logs the row it replaces.
-    await sql(source, `INSERT OR REPLACE INTO docs VALUES ('{"id":2}')`);
+    for (const write of writes) await sql(source, write);
     const changes = await host.exportScopeChangesLocal(source, copyId, 0);
-    expect(changes.tables.filter((t) => t.name === 'docs')).toMatchObject([{ rowids: [2, 4, 5], deleted: [3] }]);
+    expect(changes.tables.filter((t) => t.name === 'docs')).toMatchObject([expected]);
   });
 
   it('what a cut kept goes when its capture expires, while another copy goes on', async () => {
