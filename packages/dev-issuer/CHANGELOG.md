@@ -1,5 +1,12 @@
 # @substrat-run/dev-issuer
 
+## 0.17.6
+
+### Patch Changes
+
+- Updated dependencies [c6125f0]
+  - @substrat-run/contracts@0.273.0
+
 ## 0.17.5
 
 ### Patch Changes

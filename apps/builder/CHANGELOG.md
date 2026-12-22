@@ -1,5 +1,23 @@
 # @substrat-run/builder
 
+## 0.20.6
+
+### Patch Changes
+
+- 76b4ece: Signing in to the studio for one scope right after signing out asks which account to use, as the studio's own sign-in does.
+- Updated dependencies [c6125f0]
+- Updated dependencies [9d49607]
+  - @substrat-run/contracts@0.273.0
+  - @substrat-run/control-plane-api@0.280.0
+  - @substrat-run/kernel@0.280.0
+  - @substrat-run/cli@0.101.0
+  - @substrat-run/engine-assistant@0.3.0
+  - @substrat-run/engine-metering@0.8.0
+  - @substrat-run/adapter-cloudflare@0.280.0
+  - @substrat-run/builder-workspace@0.14.55
+  - @substrat-run/model-providers@0.6.58
+  - @substrat-run/builder-generator@0.12.91
+
 ## 0.20.5
 
 ### Patch Changes
