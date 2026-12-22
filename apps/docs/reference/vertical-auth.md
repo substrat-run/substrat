@@ -198,7 +198,9 @@ names both a `sid` and that person, such a session made before it ends too, and 
 record is one issuer's word: another issuer configured in the same tenant ends nothing with it.
 
 The answer is `200` once recorded, `400` for a token that must not be acted on, and `503` when the
-issuer's keys could not be read, which is worth sending again. Repeating a token ends nothing new.
+issuer's keys could not be read, which is worth sending again. Repeating a token ends nothing new,
+except from an issuer whose clock runs ahead: a session made in between, up to the token's own `iat`
+and at most 60 seconds on, can end with it.
 
 It does not reach what is not a session cookie: an access or ID token already issued is good until it
 expires, and a live-read connection already open stays open until its session would have expired. An app that

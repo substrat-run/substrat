@@ -35,7 +35,11 @@ export const ENDED_SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const ENDED_SESSION_SWEEP_BATCH = 32;
 
 export interface EndedSessions {
-  /** Record what a verified logout token ends. Repeating one changes nothing but how long it is kept. */
+  /**
+   * Record what a verified logout token ends. Repeating one renews how long it is kept, and ends
+   * nothing new unless the issuer's clock runs ahead: `issuedAt` then moves with ours, up to the
+   * token's own `iat` and by 60 seconds at most.
+   */
   record(token: LogoutToken): Promise<void>;
   /** The issuers that ended this session; empty while it stands. The caller reads its own out of them. */
   endedBy(session: SessionRef): Promise<string[]>;
