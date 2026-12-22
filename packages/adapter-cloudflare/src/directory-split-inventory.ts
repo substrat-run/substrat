@@ -66,6 +66,7 @@ export const DIRECTORY_TRANSACTION_SITES: readonly SiteRow[] = [
 
   row('snapshotDirectory', BACKUP, 'retired', 'none', 'D-78: PITR and an incremental export per object.'),
   row('loadDump', BACKUP, 'retired', 'none', 'D-78: a tenant restores into a fresh object under a new epoch. The load both restores run: `importDump`\'s and the paged one\'s (#3494).'),
+  row('setDirectoryMirrorStopped', BACKUP, 'retired', 'none', 'K-68: staff stops the dual-write, or lifts the stop, with its admin row. Goes with the dual-write once every tenant is cut over.'),
   row('stageRestorePage', BACKUP, 'retired', 'none', 'The paged restore (#3494): opening the stage, and staging one page. D-78: a tenant restores into a fresh object.', 2),
 
   row('recordStoreDriverRevokeWalk', DRIVERS, 'registry'),

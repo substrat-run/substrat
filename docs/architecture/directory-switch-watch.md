@@ -135,6 +135,24 @@ Cloudflare's analytics lag: the current hour is partial and marked "so far", and
 complete hour can arrive late. Judge the last complete hour at the top of each hour, and the partial one
 only to see a leak early (a leak of 2.5 billion an hour is over the ceiling in the first minute).
 
+### Stopping the mirror at once
+
+`ControlPlaneDO` reads `DIRECTORY_MIRROR` once, when the object is built, and changing a secret does not
+rebuild a running object at once. On 2026-12-22 it began mirroring four minutes after the switch was turned
+on, and went on for four minutes after it was turned off, reading the whole time. So a STOP for the mirror,
+its backfill or its comparison is this call first, and the switch second:
+
+```
+POST /api/directory-split/mirror   {"to": "stop"}      staff only, audited as setDirectoryMirrorStopped
+```
+
+It reaches the object that is running. The mirror's triggers go in the same transaction, so nothing more is
+queued, and a pass already running ends at its next batch or page: at most one is in flight. The answer, and
+`GET /api/directory-split/backfill`, say `"enabled": false` with who stopped it and when. The stop is stored,
+so it survives a restart **and a later `DIRECTORY_MIRROR=all`**: turning the switch on again mirrors nothing
+until `{"to": "resume"}`. A resume counts as a new switch-on: the backfill fills every owner again. It is
+refused (409) while a tenant is cut over or draining, since the mirror carries that tenant's fallback.
+
 ### The sequence per switch
 
 0. The switch has been on in the test environment, with the code about to run in production, for an hour. Divide
@@ -144,8 +162,8 @@ only to see a leak early (a leak of 2.5 billion an hour is over the ceiling in t
    test environment was reading its tables whole the same way when production was switched on, and nobody looked.
 1. Run the watch once **before** the switch (`--at` now): it prints the baseline hour per namespace.
 2. The owner turns the switch on in the environment. Note the time.
-3. Run the watch at once, then every hour for 24 hours. At the first STOP: turn the switch off, say so, and
-   keep the output.
+3. Run the watch at once, then every hour for 24 hours. At the first STOP: stop the mirror by the call above, turn
+   the switch off, say so, and keep the output.
 4. After a clean day, the next switch may be turned on. Their order is the plan's: `DIRECTORY_MIRROR`,
    `DIRECTORY_BACKFILL`, `DIRECTORY_VERIFY`, `DIRECTORY_TENANT_SUMMARY` (with its backfill),
    `DIRECTORY_INSTALL_INDEX` (with `…_READS`), `DIRECTORY_CONNECTION_LOOKUP`, `LOGIN_TEAMS_FROM_KV`,

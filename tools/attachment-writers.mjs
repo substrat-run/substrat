@@ -102,7 +102,7 @@ export const COMPUTED_TARGETS = {
   'packages/adapter-cloudflare/src/app-install-index.ts':
     { sites: 5, reason: "K-68 step 3f, part B: an app's install index (its self row, its tenants and its copy of the directory's scope rows) and a tenant directory object's projection bookkeeping, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror.ts':
-    { sites: 5, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) and its claims-due list, in the control plane, which holds no scope's attachments" },
+    { sites: 6, reason: "K-68 step 3b: the dual-write's own outbox (appended by its triggers, re-queued by its flush) its claims-due list and the row that says staff stopped it, in the control plane, which holds no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-apply.ts':
     { sites: 1, reason: "K-68 step 3b: a directory row copied into the registry or a tenant directory object, which hold no scope's attachments" },
   'packages/adapter-cloudflare/src/directory-mirror-backfill.ts':

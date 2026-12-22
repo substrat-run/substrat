@@ -171,6 +171,7 @@ export const adminAction = z.enum([
   'rewindScope', // #286's backout — PITR-rewind a scope to a pre-migration bookmark (schema AND data)
   'rewindDirectoryObject', // D-78 — PITR-rewind a directory object (the registry or a tenant's) to a point in time
   'restoreDirectoryObject', // D-78 — load a tenant's exported directory object into a fresh one, under a new epoch
+  'setDirectoryMirrorStopped', // K-68 — staff stops the directory's dual-write at once, or lifts the stop
   'deleteSnapshot', // preview-and-snapshots.md §9 — reap an expired fork: storage + directory row
   'suspendScope', // §4.2
   'unsuspendScope', // §4.2

@@ -50,6 +50,18 @@ describe('shared control-plane worker', () => {
     expect(await response.json()).toEqual({ tenantId: tenant, status: 'blocked', reason: expect.stringMatching(/DIRECTORY_CUTOVER/) });
   });
 
+  it('lets only staff stop or resume the directory dual-write', async () => {
+    const post = (headers: Record<string, string>, to: unknown) =>
+      SELF.fetch('https://cp.test/api/directory-split/mirror', { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ to }) });
+    expect((await post({}, 'stop')).status).toBe(401);
+    expect((await post({ 'x-service-token': 'test-service-token' }, 'stop')).status).toBe(403);
+    expect((await post(authed, 'off')).status).toBe(400);
+    // The dual-write is off in this suite's directory, so the call reaches the object and is refused there.
+    const response = await post(authed, 'stop');
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ detail: expect.stringMatching(/DIRECTORY_MIRROR/) });
+  });
+
   it('lets only staff read the SecretBox canary preflight, which seeds nothing and leaves one access receipt per read (#3464)', async () => {
     const url = 'https://cp.test/api/secret-box/canary/preflight';
     // A secret sealed under the suite's own key, as the worker's box seals it: the oldest one then opens.

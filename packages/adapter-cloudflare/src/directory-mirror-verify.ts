@@ -520,6 +520,19 @@ export class DirectoryVerify implements MirrorBackfillRunner {
     return out;
   }
 
+  /**
+   * A table this run compares was switched on after the owner's comparison began: the dual-write was stopped
+   * and resumed, or switched off and on, part-way through. What changed meanwhile was never queued, and the
+   * tables read before it are not read again, so the comparison finishes without a result (`forget`). Judged
+   * on `since`, so it holds whether or not the comparison was switched on when the dual-write came back.
+   */
+  private switchedOnSince(owner: string, run: RunRow): boolean {
+    return this.sql.exec(
+      `SELECT 1 FROM directory_mirror_tables WHERE since >= (SELECT started_at FROM ${OWNERS} WHERE owner = ?) AND tbl IN (SELECT value FROM json_each(?)) LIMIT 1`,
+      owner, run.tables,
+    ).toArray().length > 0;
+  }
+
   /** Record an owner's progress, or finish it: the tally becomes its result, and the walk moves on. */
   private save(run: RunRow, owner: string, at: { ord: number; after: string | null }, tally: VerifyTally, finished: boolean): number {
     return this.options.transaction(() => {
@@ -528,6 +541,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
       let rows = this.sql.exec(`UPDATE ${OWNERS} SET ord = ?, after = ?, tally = ? WHERE owner = ? AND run = ?`, at.ord, at.after, JSON.stringify(tally), owner, run.run).rowsWritten;
       if (finished) {
         const result = { ...tally, verified: verified(tally) };
+        if (this.switchedOnSince(owner, run)) this.forget(owner);
         // Not for a comparison begun before its object's storage was replaced (`forget`).
         rows += this.sql.exec(`UPDATE ${OWNERS} SET checked_at = ?, result = ? WHERE owner = ? AND started_at <> ''`, this.iso(), JSON.stringify(result), owner).rowsWritten;
         rows += this.sql.exec(`UPDATE ${RUN} SET current = NULL WHERE id = 1`).rowsWritten;
@@ -663,7 +677,7 @@ export class DirectoryVerify implements MirrorBackfillRunner {
   /**
    * An owner's object was replaced under it (D-78: a restore, a rewind): its last comparison says nothing
    * about what the object now holds, so no flip may rest on it, and one in progress finishes without a
-   * result. The next run compares it again.
+   * result. The next run compares it again. Also how `save` ends a comparison the dual-write was off during.
    */
   forget(owner: string): void {
     this.sql.exec(`UPDATE ${OWNERS} SET checked_at = NULL, result = NULL, started_at = '' WHERE owner = ?`, owner);
