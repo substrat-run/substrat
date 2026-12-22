@@ -1375,15 +1375,17 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
   }
 
   /** Write what the request ended for the platform to deliver; how many requests were written. */
-  private writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<number> {
+  private async writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<number> {
+    // Nearly every request ends nothing, and building an instance to sign with is not free.
+    if (ended.ends().length === 0) return 0;
     const pinned = this.effectiveCfg().PUBLIC_ORIGIN;
-    const auth = this.auth(pinned ?? origin);
+    let auth: ReturnType<AuthServerDO['auth']> | undefined;
     return writeLogouts(
       {
         sql: this.ctx.storage.sql,
         tenantId: meta.tenantId,
         issuerOf: (seenAt) => pinned ?? seenAt ?? origin,
-        sign: (claims) => signLogoutToken(auth, claims),
+        sign: (claims) => signLogoutToken((auth ??= this.auth(pinned ?? origin)), claims),
         now: () => new Date(),
       },
       ended,

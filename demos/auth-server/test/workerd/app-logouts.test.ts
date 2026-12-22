@@ -119,6 +119,36 @@ describe.each(SHAPES)('what the apps are told, people in %s', (_where, partition
     expect(await i.signedIn(cookieOf(changed))).toBe(true);
   });
 
+  it('a session replaced by its own next step, an SMS code or an invited password: nobody is told', async () => {
+    const i = await world(partitioned);
+    const bo = await i.signUp(BO);
+    await i.desk.openApp(bo.cookie);
+    const service = `VA${'b'.repeat(32)}`;
+    await i.stub.setInstanceConfig([
+      { key: 'TWILIO_ACCOUNT_SID', value: `AC${'a'.repeat(32)}` },
+      { key: 'TWILIO_AUTH_TOKEN', value: 'test-auth-token' },
+      { key: 'TWILIO_VERIFY_SERVICE_SID', value: service },
+    ]);
+    vi.mocked(globalThis.fetch).mockImplementation(async (input) =>
+      Response.json({ status: new Request(input).url.endsWith('/VerificationCheck') ? 'approved' : 'pending' }));
+    await i.inPeople((sql) => { sql.exec('UPDATE user SET email_verified = 1'); });
+
+    const password = await i.signIn(BO);
+    await i.ok(i.post('/phone/send', { phoneNumber: '+46701234567' }, password));
+    await i.ok(i.post('/phone/verify', { code: '123456' }, password));
+    expect(await i.signedIn(password)).toBe(false);
+    expect(await i.told()).toEqual([]);
+
+    const invited = await i.signIn(BO);
+    await i.inPeople((sql) => {
+      sql.exec("DELETE FROM account WHERE user_id = ?", bo.id);
+      sql.exec("UPDATE session SET sign_in_provider = 'invitation' WHERE user_id = ?", bo.id);
+    });
+    await i.ok(i.post('/invitation/password', { password: 'bo-invited-password' }, invited));
+    expect(await i.signedIn(invited)).toBe(false);
+    expect(await i.told()).toEqual([]);
+  });
+
   it('the person shut out: one token for each app, naming the person alone', async () => {
     const i = await world(partitioned);
     const bo = await i.signUp(BO);

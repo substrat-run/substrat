@@ -1154,8 +1154,9 @@ function betterAuthFor(deps: AuthDeps) {
             if (ctx?.path === '/revoke-sessions') return deps.ended.personEnded(session.userId);
             if (session.expiresAt <= new Date()) return;
             const othersStay = ctx?.path === '/change-password' || ctx?.path === '/revoke-other-sessions';
-            // A password change replaces the session it was made from with a new one: the person stays.
-            if (othersStay && session.id === ctx.context.session?.session.id) return;
+            // These replace the session they were made from with a new one: the person stays.
+            const rotates = othersStay || ctx?.path === '/phone/verify' || ctx?.path === '/invitation/password';
+            if (rotates && session.id === ctx.context.session?.session.id) return;
             await deps.ended.sessionEnded(session, othersStay);
           },
         },
