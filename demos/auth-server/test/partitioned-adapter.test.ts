@@ -300,6 +300,16 @@ describe('a partitioned issuer', () => {
     expect(held(configDb).slice(0, 2)).toEqual([0, 0]);
   });
 
+  it('refuses a client naming a person who does not exist, as the foreign key does on one object', async () => {
+    const ctx = await auth.$context;
+    const nobody = carryingBucket(0x1234, 'Nobody'.padEnd(32, '0'));
+    const create = (clientId: string, userId: string) =>
+      ctx.adapter.create({ model: 'oauthClient', data: { clientId, userId, redirectUris: [REDIRECT] } });
+    await expect(create('of-nobody', nobody)).rejects.toThrow(/person who does not exist/);
+    await expect(create('of-an-unplaced-id', 'not-an-id-of-ours')).rejects.toThrow(/person who does not exist/);
+    expect(configDb.prepare("SELECT count(*) AS n FROM oauth_client WHERE client_id LIKE 'of-%'").get()).toEqual({ n: 0 });
+  });
+
   it('lists and counts people across every partition, one page at a time', async () => {
     const admin = PEOPLE[0]!;
     (await partitionDbOf(admin.email)).prepare("UPDATE user SET role = 'admin' WHERE email = ?").run(admin.email);

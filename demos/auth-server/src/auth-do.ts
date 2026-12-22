@@ -985,7 +985,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     if (entry === undefined) return undefined;
     if (!this.env.AUTH_PARTITION) return 'This entry binds no partitions.';
     try {
-      if (switchOnPartitions(this.ctx.storage.sql, entry.value)) log.info('partition switch on', { count: Number(entry.value) });
+      if (this.ctx.storage.transactionSync(() => switchOnPartitions(this.ctx.storage.sql, entry.value))) log.info('partition switch on', { count: Number(entry.value) });
       return undefined;
     } catch (error) {
       if (error instanceof PartitionSwitchRefused) return error.message;
@@ -1106,6 +1106,9 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     return resolveScopedEnvSpec(AUTH_SERVER_ENV, this.env as Record<string, unknown>, { ...delivered, ...pending }).values;
   }
 
+  /** Set by `destroyStorage`: this instance has no tables any more, so its alarm does nothing. */
+  #wiped = false;
+
   /** When this object's alarm is set for, as last read or set here: `undefined` until read. */
   private pruneAlarmAt: number | null | undefined;
 
@@ -1136,7 +1139,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    */
   private async armAlarmBy(at: number): Promise<void> {
     const current = await this.ctx.storage.getAlarm();
-    if (current !== null && current <= at) return;
+    if (this.#wiped || (current !== null && current <= at)) return;
     await this.ctx.storage.setAlarm(at);
   }
 
@@ -1159,6 +1162,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    * other alarm runs it.
    */
   override async alarm(): Promise<void> {
+    if (this.#wiped) return;
     const now = Date.now();
     // Not rethrown: the runtime would retry at once and again. `rearmAlarm` retries what is left.
     await this.drainPlaceDrops().catch((error: unknown) => log.error('place drop retry failed', { error }));
@@ -1242,7 +1246,8 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         ),
       );
     }
-    await this.ctx.storage.deleteAll();
+    this.#wiped = true;
+    await wipe(this.ctx.storage);
   }
 
   /**
@@ -1529,6 +1534,15 @@ export type { AuthServerStub, SessionSubject, InstanceMeta } from './do-contract
  * every other issuer keeps everyone in its own object.
  */
 
+/**
+ * Wipe an object with its alarm. `deleteAll` alone keeps the alarm at this script's compatibility
+ * date, and one that fires later wakes the object, whose constructor creates every table again.
+ * Both are asked for before either is awaited, so nothing can arm one between them.
+ */
+async function wipe(storage: DurableObjectStorage): Promise<void> {
+  await Promise.all([storage.deleteAlarm(), storage.deleteAll()]);
+}
+
 /** The queries that can leave a row that expires, and so arm the prune. */
 const PARTITION_WRITES: ReadonlySet<QueryMethod> = new Set<QueryMethod>(['create', 'update', 'updateMany', 'incrementOne']);
 
@@ -1558,6 +1572,8 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
   readonly #locks = new PersonLocks();
   /** When the alarm is set for, as last read or set here: `undefined` until read. */
   #alarmAt: number | null | undefined;
+  /** Set by `destroyStorage`: this instance has no tables any more, and arms no alarm. */
+  #wiped = false;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
@@ -1603,12 +1619,15 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
       this.#alarmAt = await this.ctx.storage.getAlarm();
       if (this.#alarmAt !== null && this.#alarmAt <= by) return;
     }
+    if (this.#wiped) return;
     await this.ctx.storage.setAlarm(by);
     this.#alarmAt = by;
   }
 
   /** The prune: bounded batches of what is a grace past its expiry, then re-armed for what is next. */
   override async alarm(): Promise<void> {
+    // Handed over before the wipe took the alarm: its prune would fail on no tables, and re-arm.
+    if (this.#wiped) return;
     const now = Date.now();
     const graceMs = PRUNE_DEFAULTS.graceHours * 3_600_000;
     const sql = this.ctx.storage.sql;
@@ -1657,9 +1676,13 @@ export class AuthPartitionDO extends DurableObject implements PartitionRpc {
     return this.#locks.acquire(personId);
   }
 
-  /** Wipe this partition, with its issuer's (`AuthServerDO.destroyStorage`). */
+  /**
+   * Wipe this partition, with its issuer's (`AuthServerDO.destroyStorage`). Erasing one person
+   * does not come here and keeps the alarm, which is what prunes the claims of their tokens.
+   */
   async destroyStorage(): Promise<void> {
-    await this.ctx.storage.deleteAll();
+    this.#wiped = true;
+    await wipe(this.ctx.storage);
   }
 
   async lockRelease(personId: string, token: string): Promise<void> {

@@ -396,6 +396,21 @@ describe('erasing a person whose rows are spread across partitions', () => {
     await expect(auth.api.signUpEmail({ body: CY })).resolves.toMatchObject({ user: { email: CY.email } });
   });
 
+  it('leaves no client naming them, registered while an erasure outlived its lock', async () => {
+    const FAY = { email: 'fay@people.test', password: 'people-pass-5', name: 'Fay' };
+    await auth.api.signUpEmail({ body: FAY });
+    const id = ((await homeOf(FAY.email)).prepare('SELECT id FROM user WHERE email = ?').get(FAY.email) as { id: string }).id;
+    const stalled: typeof people = {
+      ...people,
+      ofUser: (userId, op, ...args) => {
+        if (op === 'erasePersonRows') configDb.prepare('UPDATE oauth_client SET user_id = ? WHERE client_id = ?').run(id, MACHINE);
+        return people.ofUser(userId, op, ...args);
+      },
+    };
+    expect(await adminErasePerson(issuer, stalled, id, 'some-administrator')).toEqual({ erased: id });
+    expect(configDb.prepare('SELECT user_id FROM oauth_client WHERE client_id = ?').get(MACHINE)).toEqual({ user_id: null });
+  });
+
   it('finishes an erasure whose claim release failed, when it is run again', async () => {
     const ERIN = { email: 'erin@people.test', password: 'people-pass-4', name: 'Erin' };
     await auth.api.signUpEmail({ body: ERIN });

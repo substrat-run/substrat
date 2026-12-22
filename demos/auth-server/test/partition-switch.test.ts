@@ -26,6 +26,25 @@ describe('the partition switch (K-71)', () => {
     expect(switchOnPartitions(sql, ' 256 ')).toBe(false);
   });
 
+  it('lets a client name a person of a partition, and keeps the clients already registered', () => {
+    const sql = issuer();
+    const client = (id: string, userId: string | null) =>
+      sql.exec("INSERT INTO oauth_client (id, client_id, user_id, redirect_uris) VALUES (?, ?, ?, '[]')", id, id, userId);
+    client('platform', null);
+    sql.exec("INSERT INTO managed_client (app_scope_id, app_tenant_id, client_id) VALUES ('s', 't', 'platform')");
+    expect(() => client('mine', 'in-a-partition')).toThrow(/FOREIGN KEY/);
+    // An issuer switched on before the switch did this: the same entry, delivered again, does it.
+    sql.exec("INSERT INTO config (key, value) VALUES ('partitions', '256')");
+    expect(switchOnPartitions(sql, '256')).toBe(false);
+    client('mine', 'in-a-partition');
+    expect(sql.exec('SELECT client_id, user_id FROM oauth_client ORDER BY client_id').toArray()).toEqual([
+      { client_id: 'mine', user_id: 'in-a-partition' },
+      { client_id: 'platform', user_id: null },
+    ]);
+    // What cascades from a client is still there.
+    expect(sql.exec('SELECT client_id FROM managed_client').toArray()).toEqual([{ client_id: 'platform' }]);
+  });
+
   it.each([['0'], ['1'], ['3'], ['two'], ['-4'], ['']])('refuses %j, which is no partition count', (value) => {
     const sql = issuer();
     expect(() => switchOnPartitions(sql, value)).toThrow(/partition count|power of two/);
