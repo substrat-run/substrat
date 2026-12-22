@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { recordPassMeterDayRow, recordWokenMeterDayRows, tenantOwnerOf, ulid } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
+import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
@@ -1779,6 +1780,29 @@ describe('directory cut-over, scopes (K-68 step 3e)', () => {
     await pastSignInWindow(directory, t);
     expect(await deliver({ ...a, clientId: 'client-b' }, other)).toBe(true);
     expect(await recorded(directory, other)).toEqual({ clientId: 'client-b' });
+  });
+
+  it('keeps the window after a flip off when the directory restarts with the switch off (#4133)', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await flip(directory, t, 'off');
+    const a = { issuer: 'https://issuer.example', clientId: 'client-a' };
+    /** One delivery to `scope` through the directory as it restarts with the switch off, and what it recorded. */
+    const deliverRestarted = (scope: string) =>
+      runInDurableObject(directory, async (instance, state) => {
+        const held = (instance as unknown as { env: object }).env;
+        const restarted = new ControlPlaneDO(state, { ...held, DIRECTORY_CUTOVER: 'off' } as never);
+        expect((restarted as unknown as { directoryCutover: unknown }).directoryCutover).toBeNull();
+        const begun = await restarted.beginScopeSignIn(t, scope, a, entry(t, 'recordScopeSignIn') as never);
+        if (!('hold' in begun)) throw new Error(`no hold: ${begun.refused}`);
+        expect(await restarted.recordScopeSignIn(t, scope, a, entry(t, 'recordScopeSignIn') as never, begun.hold)).toBe(true);
+        return state.storage.sql.exec(`SELECT sign_in_client_id AS clientId FROM scopes WHERE scope_id = ?`, scope).one();
+      });
+    // A hold only the object knows of may still land, so the directory records null inside the window.
+    expect(await deliverRestarted(world.scope)).toEqual({ clientId: null });
+    await pastSignInWindow(directory, t);
+    expect(await deliverRestarted(world.scope)).toEqual({ clientId: 'client-a' });
   });
 
   it('drops a cut-over tenant’s sign-in holds in its object with the scope’s reap (#4133)', async () => {

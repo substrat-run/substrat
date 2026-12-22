@@ -1364,12 +1364,6 @@ export class DirectoryCutover {
     return r ? tablesOfStored(r.tables) : null;
   }
 
-  /** When the tenant's flag last changed state (on, draining, off), or null for a tenant never flipped. */
-  changedAt(tenantId: string): string | null {
-    const r = this.sql.exec(`SELECT changed_at FROM ${FLAGS} WHERE tenant_id = ?`, tenantId).toArray()[0] as { changed_at: string } | undefined;
-    return r?.changed_at ?? null;
-  }
-
   /** The tenant reads and first-writes `table` in its object: its flip on froze `table` in, and it is not off. */
   cutOverFor(tenantId: string, table: string): boolean {
     return this.tablesOf(tenantId)?.includes(table) ?? false;

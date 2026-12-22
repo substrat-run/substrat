@@ -7449,10 +7449,12 @@ export class ControlPlaneDO extends DurableObject {
 
   /**
    * The end of the window after the tenant's last flip of its directory cut-over, in which neither side
-   * sees the holds the other kept (`directory-tenant-sign-in.ts`); null for a tenant never flipped.
+   * sees the holds the other kept (`directory-tenant-sign-in.ts`); null for a tenant never flipped. Read
+   * from the stored flag whatever the switch: a directory restarted with it off has no cut-over built,
+   * and the window after the flip off still holds.
    */
   private signInFlipUntil(tenantId: string): string | null {
-    return signInFlipUntil(this.directoryCutover?.changedAt(tenantId));
+    return signInFlipUntil(cutoverFlagIn(this.sql, tenantId)?.changedAt);
   }
 
   /**
