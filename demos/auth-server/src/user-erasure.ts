@@ -148,6 +148,9 @@ export async function erasePerson(
     for (const a of subject.accounts) await people.release('provider-account', `${a.provider_id}:${a.account_id}`, userId);
     if (subject.scimUserName !== null) await people.release('scim-user-name', subject.scimUserName, userId);
     await people.ofUser(userId, 'erasePersonRows', userId);
+    // Again: this erasure may have outlived its lock's lease (`person-locks.ts`), and a client
+    // registered in that time found the person and names them. Now nobody finds them.
+    issuer.transaction(() => eraseIssuerRowsOf(issuer.sql, userId, subject.email));
     return true;
   });
 }
