@@ -2,6 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
 import { recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
+import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
@@ -2993,6 +2994,27 @@ describe('directory cut-over, the daily meter readings (K-68 step 3e)', () => {
     recordPassMeterDayRow(read, { tenantId: w.other as never, at: OLD });
   };
 
+  /** One platform sweep's meter-snapshot phase over the directory, on a host with nothing else to do. */
+  const sweepOf = (directory: Pick<Directory, 'listMeterDayTakes' | 'recordMeterDay'>) =>
+    runPlatformSweep({
+      admin: {
+        listScopes: async () => [],
+        listConnections: async () => [],
+        listMeterDayTakes: async (_actor: unknown, filter: object) => directory.listMeterDayTakes(filter),
+        recordMeterDay: async (_actor: unknown, input: { at: string }) => directory.recordMeterDay(input),
+      },
+      drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }),
+    } as unknown as ScopeHost, { actor: 'staff:test' as never, fetch: async () => new Response(), sweepers: {}, drainRetries: false, meterSnapshot: {} });
+  /** The next call for a reading to a tenant's object fails, and only that one. */
+  const objectFailsOnce = (directory: Directory) =>
+    runInDurableObject(directory, (instance) => {
+      const target = instance as unknown as { meterDayFirst?: (...args: unknown[]) => Promise<unknown> };
+      target.meterDayFirst = async () => {
+        delete target.meterDayFirst;
+        throw new Error('the object is away');
+      };
+    });
+
   // About 7 s locally, like the other families' round trips in this file: a backfill, two comparisons and two flips
   // are what a family is held to. The timeout is over 3x that.
   it('a verified tenant’s readings are taken, listed and pruned in its own object, the pass taking the rest here, and handed back whole', async () => {
@@ -3048,32 +3070,32 @@ describe('directory cut-over, the daily meter readings (K-68 step 3e)', () => {
     const { directory, world } = await verified();
     const t = world.t;
     await flip(directory, t, 'on');
-    // The sweep's own reads and writes of the directory, over a host with nothing else to do.
-    const host = {
-      admin: {
-        listScopes: async () => [],
-        listConnections: async () => [],
-        listMeterDayTakes: async (_actor: unknown, filter: object) => directory.listMeterDayTakes(filter),
-        recordMeterDay: async (_actor: unknown, input: { at: string }) => directory.recordMeterDay(input),
-      },
-      drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }),
-    } as unknown as ScopeHost;
-    const pass = () =>
-      runPlatformSweep(host, { actor: 'staff:test' as never, fetch: async () => new Response(), sweepers: {}, drainRetries: false, meterSnapshot: {} });
-    // The tenant's object fails its one call of the first pass.
-    await runInDurableObject(directory, (instance) => {
-      const target = instance as unknown as { meterDayFirst: (...args: unknown[]) => Promise<unknown> };
-      target.meterDayFirst = async () => {
-        delete (target as Partial<typeof target>).meterDayFirst;
-        throw new Error('the object is away');
-      };
-    });
+    await objectFailsOnce(directory);
 
-    const first = await pass();
+    const first = await sweepOf(directory);
     expect(first.meterSnapshot).toMatchObject({ taken: true, tenants: 1, failed: 0 });
     expect(await daysIn(tenantObject(t), '_substrat_meter_days', t)).toEqual([]);
-    const second = await pass();
+    const second = await sweepOf(directory);
     expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
     expect((await daysIn(tenantObject(t), '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
+  }, 30_000);
+
+  it.each(['on', 'off'] as const)('a tenant flipped off while its row of the day is outstanding has it recorded in the directory, the switch then %s', async (after) => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await objectFailsOnce(directory);
+    const first = await sweepOf(directory);
+    expect(first.meterSnapshot).toMatchObject({ taken: true, tenants: 1 });
+    await flip(directory, t, 'off');
+    expect(await daysIn(directory, '_substrat_meter_days', t)).toEqual([]);
+    const second = after === 'on' ? await sweepOf(directory) : await runInDurableObject(directory, async (instance, state) => {
+      const held = (instance as unknown as { env: object }).env;
+      const restarted = new ControlPlaneDO(state, { ...held, DIRECTORY_CUTOVER: 'off' } as never);
+      expect((restarted as unknown as { directoryCutover: unknown }).directoryCutover).toBeNull();
+      return sweepOf(restarted as never);
+    });
+    expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
+    expect((await daysIn(directory, '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
   }, 30_000);
 });

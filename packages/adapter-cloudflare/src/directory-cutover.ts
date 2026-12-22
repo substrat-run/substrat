@@ -1052,6 +1052,17 @@ const triggerName = (verb: 'i' | 'u' | 'd', table: string): string => `dcutover_
 export const cutOverTenantsSql = (table: string): string =>
   `SELECT tenant_id FROM ${FLAGS} WHERE state <> 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0`;
 
+/**
+ * The tenants flipped back off at or after the instant `since` (an SQL expression) whose flip had frozen
+ * `table` in, as a subquery: what was left to their objects then is this directory's again. Read whatever
+ * the switch; null when no flip ever froze a table, so there is none.
+ */
+export function cutBackTenantsSql(sql: SqlStorage, table: string, since: string): string | null {
+  const columns = sql.exec(`SELECT 1 FROM pragma_table_info('${FLAGS}') WHERE name = 'tables'`).toArray();
+  if (columns.length === 0) return null;
+  return `SELECT tenant_id FROM ${FLAGS} WHERE state = 'off' AND instr(COALESCE(tables, '${LEGACY_TABLES}'), '|${table}|') > 0 AND changed_at >= ${since}`;
+}
+
 /** The refusing triggers of one cut-over table, spelled as `sqlite_master` keeps them. */
 export function cutoverTriggerSql(table: string): { name: string; sql: string }[] {
   // Only a tenant whose flip froze this table in (`tables`; NULL is the first family alone).
