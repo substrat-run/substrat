@@ -1,3 +1,4 @@
+import type { EndedHere } from './app-logouts.js';
 import type { SqlExec } from './introspect.js';
 import { claimKey } from './partition-claims.js';
 import { randomAlphanumeric } from './partitioned-adapter.js';
@@ -222,8 +223,14 @@ const byCreation = (a: { id: string; created_at: number }, b: { id: string; crea
  *   claims before its rows are written, giving them back if the write fails; a change takes the
  *   new values' claims first and gives the old ones back after;
  * - an erasure is `erasePerson`'s.
+ *
+ * A deactivation and an erasure delete the sessions in SQL, where nothing else sees them go, so each
+ * notes the person in `ended` for their apps to be told, with the apps read before the rows went.
  */
-export function peopleScimStore(people: People, issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T }): ScimStore {
+export function peopleScimStore(
+  people: People,
+  issuer: { sql: SqlExec; transaction: <T>(fn: () => T) => T; ended?: EndedHere },
+): ScimStore {
   const store: ScimStore = {
     person: (id) => people.ofUser(id, 'scimPerson', id),
     byUserName: (lowered) => people.ofClaim('scim-user-name', lowered, 'scimByUserName', lowered),
@@ -282,7 +289,19 @@ export function peopleScimStore(people: People, issuer: { sql: SqlExec; transact
     },
     exclusive: (id, fn) => people.exclusive(id, fn),
   };
-  return store;
+  const { ended } = issuer;
+  if (!ended) return store;
+  const shuttingOut = async <T>(id: string, write: () => Promise<T>): Promise<T> => {
+    const clients = await ended.clientsOf(id);
+    const answer = await write();
+    await ended.personEnded(id, clients);
+    return answer;
+  };
+  return {
+    ...store,
+    apply: (write) => (write.active === 'ban' && write.id !== undefined ? shuttingOut(write.id, () => store.apply(write)) : store.apply(write)),
+    erase: (id) => shuttingOut(id, () => store.erase(id)),
+  };
 }
 
 /** The person a judged write leaves, as a dry run keeps them. */

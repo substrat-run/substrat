@@ -4,7 +4,7 @@ import type { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { oauthProvider, type ClientMetadataResourceFetch } from '@better-auth/oauth-provider';
 import { cimd } from '@better-auth/cimd';
 import { base64url } from 'jose';
-import { jwt } from 'better-auth/plugins/jwt';
+import { jwt, signJWT } from 'better-auth/plugins/jwt';
 import { admin } from 'better-auth/plugins/admin';
 import { genericOAuth, type GenericOAuthConfig } from 'better-auth/plugins/generic-oauth';
 import type { EmailAddress, EmailTransport } from '@substrat-run/adapter-email';
@@ -27,6 +27,7 @@ import { policyAdmits, signInMethodOfPath, type SignInPolicy } from './sign-in-p
 import { USER_DELEGATED_SCOPES } from './settings.js';
 import { isPlaceholderAddress } from './placeholder-address.js';
 import { basicCredentialsOf } from './token-exchange.js';
+import type { EndedHere } from './app-logouts.js';
 import { diagnoseSignInCallback, recordRefusedCallback, recordSignInException } from './sign-in-diagnostics.js';
 import {
   DIRECT_SIGN_IN_PATHS,
@@ -200,6 +201,12 @@ export interface AuthDeps {
    * for the reason `recordSignIn` is one. Undefined ⇒ nothing is recorded.
    */
   recordToken?: (userId: string, clientId: string) => void | Promise<void>;
+  /**
+   * Where a session's end is noted, for the apps the platform runs to be told of it once the request
+   * is done (`app-logouts.ts`). A callback for the reason `recordSignIn` is one. Undefined ⇒ the
+   * plugin's own sender, to clients that registered an address, is all there is.
+   */
+  ended?: Pick<EndedHere, 'sessionEnded' | 'personEnded'>;
   /** Runtime HTTP transport for the bounded GitHub email diagnostic. Omit to skip that check. */
   fetchSignInDiagnostic?: typeof fetch;
   /**
@@ -850,7 +857,10 @@ function betterAuthFor(deps: AuthDeps) {
       // that registered a back-channel logout address (`@better-auth/oauth-provider`).
       revokeSessionsOnPasswordReset: true,
       // ...and what the applications hold for them, which outlives a session by design.
-      onPasswordReset: async ({ user }) => endIssuedTokens((await context()).adapter, user.id),
+      onPasswordReset: async ({ user }) => {
+        await deps.ended?.personEnded(user.id);
+        await endIssuedTokens((await context()).adapter, user.id);
+      },
       // The primary ask: password reset via the email adapter. Better Auth builds the
       // one-time reset URL; we wrap it in the transactional template and send it.
       sendResetPassword: async ({ user, url }, request) => {
@@ -1128,11 +1138,27 @@ function betterAuthFor(deps: AuthDeps) {
            * ends the same rows in the same transaction (`scim-store.ts`).
            */
           after: async (user) => {
-            if ((user as { banned?: boolean | null }).banned) await endSignIns(await context(), user.id);
+            if ((user as { banned?: boolean | null }).banned) await endSignIns(await context(), user.id, deps.ended);
           },
         },
       },
       session: {
+        delete: {
+          /**
+           * Every session that ends through Better Auth passes here, before its row goes: a sign-out
+           * by any door, one revoked, all of a person's. What an app is told differs by which
+           * (`app-logouts.ts`). One that had already run out ended by itself, so nobody is told.
+           */
+          before: async (session, ctx) => {
+            if (!deps.ended) return;
+            if (ctx?.path === '/revoke-sessions') return deps.ended.personEnded(session.userId);
+            if (session.expiresAt <= new Date()) return;
+            const othersStay = ctx?.path === '/change-password' || ctx?.path === '/revoke-other-sessions';
+            // A password change replaces the session it was made from with a new one: the person stays.
+            if (othersStay && session.id === ctx.context.session?.session.id) return;
+            await deps.ended.sessionEnded(session, othersStay);
+          },
+        },
         create: {
           /**
            * The stamp itself. `ctx` is the endpoint context Better Auth carries ambiently, so
@@ -1249,14 +1275,17 @@ function betterAuthFor(deps: AuthDeps) {
       after: createAuthMiddleware(async (ctx) => {
         if (ctx.path === '/oauth2/userinfo') return withoutPlaceholderEmail(ctx);
         if (ctx.path === '/oauth2/token') {
-          const answer = await refuseEnded(ctx);
+          const answer = await refuseEnded(ctx, deps.ended);
           if (deps.recordToken) await recordTokenIssued(ctx, deps.recordToken);
           return answer;
         }
         if (ctx.path === '/admin/revoke-user-sessions') {
           // The endpoint ends the sessions alone. Only once it has: a refusal ends nothing.
           if ((ctx.context.returned as { success?: unknown } | undefined)?.success !== true) return;
-          return endIssuedTokens(ctx.context.adapter, String((ctx.body as { userId: unknown }).userId));
+          const { userId } = ctx.body as { userId: unknown };
+          // Said for the person as well as for each session: one with none left still has apps open.
+          await deps.ended?.personEnded(String(userId));
+          return endIssuedTokens(ctx.context.adapter, String(userId));
         }
         const record = deps.recordSignIn;
         if (!record) return;
@@ -1388,7 +1417,8 @@ async function endIssuedTokens(adapter: TokenStore, userId: string, refreshId?: 
  * End everything a person is signed in with. The sessions first: which applications to tell is read
  * from the tokens each session issued.
  */
-async function endSignIns(store: SignInStore, userId: string): Promise<void> {
+async function endSignIns(store: SignInStore, userId: string, ended: AuthDeps['ended']): Promise<void> {
+  await ended?.personEnded(userId);
   await store.internalAdapter.deleteUserSessions(userId);
   await endIssuedTokens(store.adapter, userId);
 }
@@ -1425,14 +1455,14 @@ const ISSUED_FOR = 'substrat_issued_for';
 async function refuseEnded(ctx: {
   body?: unknown;
   context: SignInStore & { returned?: unknown; internalAdapter: { findUserById(id: string): Promise<object | null> } };
-}): Promise<Record<string, unknown> | undefined> {
+}, ended: AuthDeps['ended']): Promise<Record<string, unknown> | undefined> {
   const returned = ctx.context.returned as Record<string, unknown> | null | undefined;
   const userId = returned?.[ISSUED_FOR];
   if (typeof userId !== 'string') return undefined;
   const user = (await ctx.context.internalAdapter.findUserById(userId)) as { banned?: boolean | null } | null;
   const refusal = () => new APIError('BAD_REQUEST', { error: 'invalid_grant', error_description: 'the grant is no longer valid' });
   if (user?.banned) {
-    await endSignIns(ctx.context, userId);
+    await endSignIns(ctx.context, userId, ended);
     throw refusal();
   }
   const { grant_type, refresh_token: presented } = (ctx.body ?? {}) as { grant_type?: unknown; refresh_token?: unknown };
@@ -1533,3 +1563,15 @@ async function recordTokenIssued(
 }
 
 export type Auth = ReturnType<typeof betterAuthFor>;
+
+/**
+ * Sign a logout token's claims, `iss` and `exp` among them, with the key ID tokens are signed with,
+ * so an app checks it against the keys it already reads. The plugin's own endpoint sets no `typ`,
+ * which the specification asks for (Back-Channel Logout 1.0 §2.4).
+ */
+export async function signLogoutToken(auth: Auth, claims: Record<string, unknown>): Promise<string> {
+  return signJWT({ context: await auth.$context } as unknown as Parameters<typeof signJWT>[0], {
+    payload: claims,
+    header: { typ: 'logout+jwt' },
+  });
+}

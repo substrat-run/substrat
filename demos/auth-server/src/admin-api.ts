@@ -1,3 +1,4 @@
+import type { EndedHere } from './app-logouts.js';
 import { localPeople, type People } from './people.js';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -185,6 +186,8 @@ export interface AdminApiDeps {
    * platform provisioned and can be asked from: claim a manual attempt, which the worker then makes.
    */
   socialRelayHeal?: { claim(): HealClaim | null };
+  /** Where an erasure or a merge notes whose apps to tell (`app-logouts.ts`). Absent: nobody is told. */
+  ended?: EndedHere;
   /**
    * The built SPA's `index.html`, which the page template's preview cuts its tags from
    * (`page-template.ts`). Absent where nothing is built (the node dev server serves the app
@@ -1365,8 +1368,10 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
     const parsed = z.object({ from: z.string().min(1) }).safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HTTPException(400, { message: 'body must be { from: <user id> }' });
     if (!people.inOneObject) throw new HTTPException(409, { message: NOT_ACROSS_PARTITIONS });
+    const clients = await deps.ended?.clientsOf(parsed.data.from);
     const outcome = deps.transaction(() => adminMergeAccounts(deps.sql, c.req.param('userId'), parsed.data.from, wallClock()));
     if ('refused' in outcome) throw new HTTPException(outcome.refused === 'unknown user' ? 404 : 409, { message: outcome.refused });
+    await deps.ended?.personEnded(parsed.data.from, clients);
     return c.json({ merged: parsed.data.from, into: outcome.survivor });
   });
 
@@ -1380,12 +1385,14 @@ export function createAdminApi(deps: AdminApiDeps): Hono {
   app.delete('/users/:userId', async (c) => {
     const actor = (await deps.session(c.req.raw.headers))!;
     const userId = c.req.param('userId');
+    const clients = await deps.ended?.clientsOf(userId);
     // One transaction on an issuer that is one object; where its people are in partitions, the
     // same steps where each row is (`erasePerson`).
     const outcome = people.inOneObject
       ? deps.transaction(() => adminEraseUser(deps.sql, userId, actor.sub))
       : await adminErasePerson({ sql: deps.sql, transaction: deps.transaction }, people, userId, actor.sub);
     if ('refused' in outcome) throw new HTTPException(outcome.status, { message: outcome.refused });
+    await deps.ended?.personEnded(userId, clients);
     log.info('user deleted', { userId, by: actor.sub });
     return c.json({ deleted: userId });
   });

@@ -23,7 +23,8 @@ import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
 import { rewritePlaceholderAddresses, upgradeLegacySchema } from '../db/upgrade.js';
-import { buildAuth } from './auth.js';
+import { EndedHere, clientsOf, noteClientOrigin, writeLogouts } from './app-logouts.js';
+import { buildAuth, signLogoutToken } from './auth.js';
 import { fetchClientMetadataResource } from './cimd-fetch.js';
 import { createAdminApi } from './admin-api.js';
 import { ISSUER_THEME, clientBranding, issuerTheme } from './branding.js';
@@ -297,7 +298,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    *  request's own origin unless PUBLIC_ORIGIN pins it — per-hostname derivation keeps
    *  discovery self-consistent on every hostname bound to this scope (OIDC requires the
    *  advertised `issuer` to match the URL discovery was fetched from). */
-  private auth(origin: string, overrides?: { allowSignup?: boolean; pending?: Record<string, string> }, transport: EmailTransport = this.transport()) {
+  private auth(origin: string, overrides?: { allowSignup?: boolean; pending?: Record<string, string> }, transport: EmailTransport = this.transport(), ended?: EndedHere) {
     const cfg = this.effectiveCfg(overrides?.pending);
     const providers = readProviders(this.ctx.storage.sql);
     const baseURL = cfg.PUBLIC_ORIGIN ?? origin;
@@ -342,7 +343,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // Better Auth's own implicit-linking rules, which would leave a second door
       // quietly ignoring the operator's policy.
       supabase: supabaseBridgeFrom(cfg, accountLinkingMode(cfg[ACCOUNT_LINKING]) === 'link'),
-      bankid: this.bankid(readBankIdConfig(this.ctx.storage.sql)),
+      bankid: this.bankid(readBankIdConfig(this.ctx.storage.sql), ended),
       phoneVerifier: optionalTwilioFrom(cfg),
       // Read per request like everything else here, so narrowing a client in the dashboard
       // decides the very next authorize request rather than the next deploy.
@@ -357,7 +358,10 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       // read (#3107, `management-api.ts`).
       recordToken: async (userId, clientId) => {
         await this.people().ofUser(userId, 'recordClientToken', userId, clientId);
+        // Pinned, every app sees the one origin, and there is nothing to remember.
+        if (ended && !cfg.PUBLIC_ORIGIN) noteClientOrigin(this.ctx.storage.sql, clientId, baseURL);
       },
+      ...(ended ? { ended } : {}),
       fetchSignInDiagnostic: (input, init) => globalThis.fetch(input, init),
       // `ctx.waitUntil`, which is the DO's own way of saying "finish this, but not before the
       // response". Better Auth cannot find it by itself — it is handed a `Request` and nothing
@@ -373,7 +377,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
    *  client certificate (`bankidTransport`), through the hop only once a connection test has
    *  passed (`publicBankIdFrom`). The binding's certificate is fixed at deploy time;
    *  the panel's environment choice still decides which API it is presented to. */
-  private bankid(cfg: BankIdConfig | undefined) {
+  private bankid(cfg: BankIdConfig | undefined, ended?: EndedHere) {
     if (!cfg || cfg.disabled) return undefined;
     const transport = this.bankidTransport(cfg);
     // The login screen's own rule, so a flow it does not offer cannot be started directly either.
@@ -390,10 +394,18 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
       ...(cfg.requireEmail ?? true ? {
         requireEmail: {
           // Joining two accounts is not built across partitions: refused there, as an app in use is.
-          merge: (placeholderId: string, otherId: string) =>
-            this.partitions()
-              ? { refused: 'Ask an administrator to join these accounts.' }
-              : this.ctx.storage.transactionSync(() => mergeAccounts(this.ctx.storage.sql, placeholderId, otherId, Date.now())),
+          merge: (placeholderId: string, otherId: string) => {
+            if (this.partitions()) return { refused: 'Ask an administrator to join these accounts.' };
+            const { sql } = this.ctx.storage;
+            // Either may be the one that retires, and its rows go with it.
+            const clients = new Map([placeholderId, otherId].map((id) => [id, clientsOf(sql, id)]));
+            const outcome = this.ctx.storage.transactionSync(() => mergeAccounts(sql, placeholderId, otherId, Date.now()));
+            if ('survivor' in outcome) {
+              const retired = outcome.survivor === placeholderId ? otherId : placeholderId;
+              void ended?.personEnded(retired, clients.get(retired));
+            }
+            return outcome;
+          },
         },
       } : {}),
     };
@@ -1335,25 +1347,54 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     this.watchLimits(Date.now());
     // One mail transport for the whole request, so it can say afterwards whether it wrote.
     const transport = this.transport();
-    const response = await this.serve(request, transport);
-    if (!(transport instanceof IntentEmailTransport) || !transport.written) return response;
-    // #3695: live, the new row is handed to the app's broker: metadata only, never the mail.
-    await this.armHandoff().catch((error: unknown) => log.error('delivery handoff: arming failed', { error }));
-    // #3374: this request wrote mail for the platform to send. The response asks the router for a
+    // Hosted, the platform tells the apps whose session ended here (`app-logouts.ts`). Standalone,
+    // there is no platform to ask.
+    const meta = this.instanceMeta();
+    const ended = meta ? new EndedHere(this.people()) : undefined;
+    let response: Response;
+    let logouts = 0;
+    try {
+      response = await this.serve(request, transport, ended);
+    } finally {
+      // On a throw as well: what ended before it has ended.
+      if (meta && ended) logouts = await this.writeLogouts(new URL(request.url).origin, meta, ended);
+    }
+    const mailed = transport instanceof IntentEmailTransport && transport.written;
+    if (!mailed && !logouts) return response;
+    // #3695: live, the new row is handed to the app's broker: metadata only, never the mail. A logout
+    // is not the broker's: the platform's drain holds only mail for it, and delivers a logout itself.
+    if (mailed) await this.armHandoff().catch((error: unknown) => log.error('delivery handoff: arming failed', { error }));
+    // #3374: this request wrote something for the platform to send. The response asks the router for a
     // drain of this scope now (`PLATFORM_REQUEST_HEADER`, as a kernel scope's response does); the
     // router strips the flag before the browser sees it. Lost, the pass sends it within 15 minutes.
-    const scope = this.instanceMeta()?.scopeId ?? '1';
+    const scope = meta?.scopeId ?? '1';
     // Re-made, because a response another handler built may have headers that cannot be changed.
     const flagged = new Response(response.body, response);
     flagged.headers.set(PLATFORM_REQUEST_HEADER, scope);
     return flagged;
   }
 
-  private async serve(request: Request, transport: EmailTransport): Promise<Response> {
+  /** Write what the request ended for the platform to deliver; how many requests were written. */
+  private writeLogouts(origin: string, meta: InstanceMeta, ended: EndedHere): Promise<number> {
+    const pinned = this.effectiveCfg().PUBLIC_ORIGIN;
+    const auth = this.auth(pinned ?? origin);
+    return writeLogouts(
+      {
+        sql: this.ctx.storage.sql,
+        tenantId: meta.tenantId,
+        issuerOf: (seenAt) => pinned ?? seenAt ?? origin,
+        sign: (claims) => signLogoutToken(auth, claims),
+        now: () => new Date(),
+      },
+      ended,
+    );
+  }
+
+  private async serve(request: Request, transport: EmailTransport, ended?: EndedHere): Promise<Response> {
     // Never in the way of the request it rides on: a failed arm is retried by the next one.
     await this.armPrune(Date.now()).catch((error: unknown) => log.error('expired-row prune: arming failed', { error }));
     const url = new URL(request.url);
-    const auth = this.auth(url.origin, this.needsSetup() ? { allowSignup: false } : undefined, transport);
+    const auth = this.auth(url.origin, this.needsSetup() ? { allowSignup: false } : undefined, transport, ended);
     const session = (headers: Headers): Promise<SessionSubject | null> =>
       auth.api.getSession({ headers }).then((s) => {
         const u = s?.user as { id: string; email?: string; name?: string; role?: string } | undefined;
@@ -1432,6 +1473,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
         issuer: issuer(),
         transaction: (fn) => this.ctx.storage.transactionSync(fn),
         people: this.people(),
+        ...(ended ? { ended } : {}),
       }).fetch(request);
     }
     // The install's page template and this request's variables (#3350, `page-template-data.ts`).
@@ -1496,6 +1538,7 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
           bankidTransport: (cfg) => this.bankidTransport(cfg),
           transaction: (fn) => this.ctx.storage.transactionSync(fn),
           indexHtml,
+          ...(ended ? { ended } : {}),
           ...(this.socialRelayInstance()
             ? { socialRelayHeal: { claim: () => claimHeal(this.ctx.storage.sql, this.socialRelayInstance(), 'manual', new Date()) } }
             : {}),

@@ -1,3 +1,4 @@
+import type { EndedHere } from './app-logouts.js';
 import { Hono, type Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { JSONWebKeySet, JWTPayload } from 'jose';
@@ -83,6 +84,8 @@ export interface ScimDeps extends MachineCallerDeps {
   transaction: <T>(fn: () => T) => T;
   /** Where the people are (K-71): by default the issuer's own SQLite, `sql`. */
   people?: People;
+  /** Where a deactivation or an erasure notes whose apps to tell (`app-logouts.ts`). */
+  ended?: EndedHere;
 }
 
 /* ---- the protocol's vocabulary ---- */
@@ -739,7 +742,11 @@ export function createScimApi(deps: ScimDeps): Hono<Env> {
     await next();
   });
 
-  const real = peopleScimStore(deps.people ?? localPeople(deps.sql, deps.transaction), { sql: deps.sql, transaction: deps.transaction });
+  const real = peopleScimStore(deps.people ?? localPeople(deps.sql, deps.transaction), {
+    sql: deps.sql,
+    transaction: deps.transaction,
+    ...(deps.ended ? { ended: deps.ended } : {}),
+  });
   /** A request's operations: on the real store, or a dry run's in front of it, kept for the whole request. */
   const opContext = (c: Context<Env>, dryRun: boolean): OpContext => ({
     store: dryRun ? dryRunStore(real) : real,
