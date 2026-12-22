@@ -1,5 +1,19 @@
 # @substrat-run/kernel
 
+## 0.277.0
+
+### Minor Changes
+
+- 79e4d4a: A tenant whose directory is cut over takes, lists and prunes its daily meter readings in its own object, the twentieth family (K-68). The pass takes the day in the directory over every other tenant and asks each cut-over tenant's object for its row. A later pass of the day asks again for a row still outstanding. The kernel adds `recordPassMeterDayRow`, `pruneTenantMeterDayRows` and `billingRollupHorizon`, and `recordMeterDayRows` and `pruneMeterDayRows` take the tenants another store handles. Off until `DIRECTORY_CUTOVER` is on.
+- ca03b79: The Workers for Platforms script fee is counted from the platform's own catalog, not from Cloudflare's list: each day's live archive, serving, environment and unfinished-copy scripts are attributed per tenant and app (`wfp_catalog_script_days`, `CloudflareUsageDay.catalogScripts`, `readCatalogScripts`), the staff platform-costs reading gains `scripts` (catalog and Cloudflare counts per day, the fee beyond the plan's 1,000), and the cost rollup runs without a Cloudflare token. Once a day the namespace's list (`listDispatchScripts`) is compared with the catalog, and a difference over 50 scripts or 5 % is filed as a `cost.script-drift` row the staff failure digest mails. Cloudflare's own list (`wfp_script_days`) is kept as the reconciliation and no longer priced.
+
+  **Changes a billed allocation:** an environment's serving script (`<stem>_e<ulid>`) and a major's (`<stem>_m<N>`) that is not the app's current serving script are now attributed to the stem's app. Their Worker CPU and Durable Object requests move from `unknown` (no tenant, billed to nobody) to the app's owner. It applies to days the rollup reads once this is deployed; days already read are not recomputed.
+
+### Patch Changes
+
+- Updated dependencies [ca03b79]
+  - @substrat-run/contracts@0.271.0
+
 ## 0.276.0
 
 ### Patch Changes
