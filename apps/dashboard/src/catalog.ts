@@ -107,7 +107,7 @@ const catalogRow = verticalRow.omit({ createdAt: true });
 
 /** The install-spec fields a builtin's registration replaces whole, as a re-registration did. */
 const SPEC_FIELDS = [
-  'envSpec', 'entitlements', 'ownerGrants', 'provides', 'requires', 'connectors', 'provisions', 'sendsEmail', 'lifecycle', 'surfaces',
+  'envSpec', 'entitlements', 'ownerGrants', 'provides', 'requires', 'connectors', 'provisions', 'sendsEmail', 'lifecycle', 'plugin', 'surfaces',
 ] as const;
 
 /** A builtin `CATALOG` names, over its stored row if there is one: what a re-registration left behind. */
@@ -180,6 +180,8 @@ export interface CatalogListing {
    */
   provides?: string[];
   requires?: string[];
+  /** D-84: the newest push declared a plugin (`vertical.plugin`), so the catalog asks the preflight for its host. */
+  plugin?: boolean;
 }
 
 /**
@@ -208,6 +210,7 @@ export function availableCatalog(
       ...(v.envSpec?.length ? { envSpec: v.envSpec } : {}),
       ...(v.provides?.length ? { provides: v.provides } : {}),
       ...(v.requires?.length ? { requires: v.requires } : {}),
+      ...(v.plugin ? { plugin: true } : {}),
     }));
 }
 

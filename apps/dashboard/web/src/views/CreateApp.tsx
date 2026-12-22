@@ -203,6 +203,7 @@ function VerticalRow({ entry, onPick }: { entry: CatalogEntry; onPick: (s: Sourc
         <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text-primary)', display: 'flex', alignItems: 'center', gap: 8 }}>
           {entry.name}
           {entry.owned && <Pill kind={entry.listed ? 'success' : 'neutral'}>{entry.listed ? 'Published' : 'Private'}</Pill>}
+          {entry.plugin && <Pill kind="neutral">Plugin</Pill>}
         </span>
         <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{subtitle}</span>
       </span>

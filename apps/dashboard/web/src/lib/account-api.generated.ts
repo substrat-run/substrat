@@ -125,7 +125,7 @@ export interface DashboardAccountClient {
    *
    * `GET /catalog` — `dashboard/public-catalog`
    */
-  publicCatalog(): Promise<{ slug: string; name: string; owned: boolean; listed: boolean; source: string; installable: boolean; envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; provides?: string[]; requires?: string[] }[]>;
+  publicCatalog(): Promise<{ slug: string; name: string; owned: boolean; listed: boolean; source: string; installable: boolean; envSpec?: { key: string; label?: string; description: string; placeholder?: string; kind?: string; required: boolean; secret: boolean; previewCarry?: boolean; default?: string; group?: string }[]; provides?: string[]; requires?: string[]; plugin?: boolean }[]>;
 
   /**
    * The support desk to embed and a signed claim of who is asking, or `desk: null` when there is none
