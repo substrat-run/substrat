@@ -68,9 +68,11 @@ import {
 	completeLogin,
 	FLOW_COOKIE,
 	FLOW_MAXAGE,
+	keepsSignedOutMarker,
 	mountOidcRoutes,
 	safePath,
 	SESSION_COOKIE,
+	SIGNED_OUT_COOKIE,
 	verifySession,
 	type OidcEnv,
 	type SessionUser,
@@ -377,7 +379,11 @@ app.get('/api/auth/tenant/:tenantId/scope/:scopeId/login', async (c) => {
 		console.error('studio.tenant_sign_in.unavailable', { ...target, reason: reasonOf(error) });
 		return c.html(deniedPage('This place cannot sign in to the studio with its own sign-in.'), 404);
 	}
-	const { location, flow } = await beginLogin(tenantOidcEnv(c.env, held), origin, { returnTo: safePath(c.req.query('returnTo')) });
+	const { location, flow } = await beginLogin(tenantOidcEnv(c.env, held), origin, {
+		returnTo: safePath(c.req.query('returnTo')),
+		// Right after a sign-out the issuer is asked which account, as `/api/auth/login` does.
+		signedOut: getCookie(c, SIGNED_OUT_COOKIE) !== undefined,
+	});
 	setCookie(c, FLOW_COOKIE, flow, flowCookie(origin, FLOW_MAXAGE));
 	setCookie(c, TENANT_FLOW_COOKIE, await mintTenantFlow(c.env, target, flow), flowCookie(origin, TENANT_FLOW_MAXAGE));
 	return c.redirect(location);
@@ -398,6 +404,7 @@ app.get('/api/auth/callback', async (c, next) => {
 	const flow = getCookie(c, FLOW_COOKIE);
 	deleteCookie(c, FLOW_COOKIE, { path: '/' });
 	deleteCookie(c, TENANT_FLOW_COOKIE, { path: '/' });
+	if (getCookie(c, SIGNED_OUT_COOKIE) !== undefined && !keepsSignedOutMarker(url)) deleteCookie(c, SIGNED_OUT_COOKIE, { path: '/' });
 	let held: HeldSignIn | undefined;
 	try {
 		held = await heldSignInOf(c.env, target);
