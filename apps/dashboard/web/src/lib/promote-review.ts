@@ -1,4 +1,4 @@
-import { isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, type MigrationDiff, type PromotionReviewBinding } from '@substrat-run/contracts';
+import { isPrePromoteCopyRefusal, promoteReviewReasonIn, scopeTypesRunning, storeClassNotes, type MigrationDiff, type PromotionNeeds, type PromotionReviewBinding, type StoreClassDiff, type StoreClassNote } from '@substrat-run/contracts';
 import type { PromotionReviewRow } from './api.generated.js';
 import { diffRegistries, hasRegistryChange, type RegistryDiff, type RegistryLike } from './registry-diff.js';
 
@@ -23,6 +23,10 @@ export interface PromoteReviewWire {
   /** What the incoming version's migrations add on top of the serving one's. Null = no SQL to
    *  show, which `planMigration` asks about whenever there is something to compare. */
   migrations: MigrationDiff | null;
+  /** The Durable Object classes added or removed. Absent or null = not known, and said so. */
+  classes?: StoreClassDiff | null;
+  /** What the registry's gate will ask for, by its own rule. Absent or null from an older worker or plane. */
+  needs?: PromotionNeeds | null;
   /** #1705 PR 3: whom the promotion breaks (this tenant's apps by name, others as a count). */
   exportBreaks?: ExportBreakListing | null;
   /**
@@ -87,12 +91,10 @@ export type PermissionSection =
  * asking:
  *
  * - From the review, when the incoming version's migrations add to or edit the serving
- *   version's, or when its manifest carries no SQL at all (pushed by an older CLI, or over
- *   the size a manifest carries), so nothing can say whether they changed. `enforced: false`:
- *   the dialog asks before anything is sent. The registry's gate refuses the same change on
- *   its own: it derives the migration digest from the stored migrations (#2339), and a version
- *   that stores none has a digest equal to no other's. Asking here as well is still required:
- *   showing SQL a person may skip — or not showing it — is how a schema change slips through.
+ *   version's, when its manifest carries no SQL at all (pushed by an older CLI, or over
+ *   the size a manifest carries), or when its Durable Object classes changed: whatever the gate's
+ *   own rule (`needs`) says it will refuse. `enforced: true` then, since the answer is the gate's.
+ *   Without `needs` (an older worker or plane) the SQL diff decides and `enforced` is false.
  * - From the gate's own refusal on the migration digest. `enforced: true`, with the digest
  *   pair. `sql` is the review's diff when it has one, and null when the incoming version's
  *   manifest carries no SQL — "not available", and the acknowledgement is still required.
@@ -101,6 +103,8 @@ export interface MigrationSection {
   digests: string | null;
   sql: MigrationDiff | null;
   enforced: boolean;
+  /** The Durable Object class half of the change; `classNotesOf` words it. */
+  classes?: StoreClassDiff | null;
   /**
    * #3649 (K-64): the incoming version's declared scope types, so each migration can name the
    * types whose scopes run it. Absent for an app that declares none: it has one type, and the
@@ -114,6 +118,14 @@ const scopeTypesOf = (review: PromoteReviewWire): Pick<MigrationSection, 'scopeT
   review.incomingRegistry?.scopeTypes ? { scopeTypes: review.incomingRegistry.scopeTypes } : {};
 
 /**
+ * The class changes a section shows, in the words `substrat promote` prints. A section is a change
+ * someone is asked about, so an empty SQL diff with unmoved classes says that it cannot be shown.
+ */
+export function classNotesOf(section: Pick<MigrationSection, 'classes' | 'sql'>): StoreClassNote[] {
+  return storeClassNotes(section.classes, section.sql?.total === 0);
+}
+
+/**
  * #3649: the scope types a migration of `moduleId` runs on, as the dialog labels it — the same
  * words `substrat promote` prints. Null for an app that declares no types.
  */
@@ -125,17 +137,16 @@ export function migrationScopeTypeLabel(section: Pick<MigrationSection, 'scopeTy
 
 /**
  * The migration section a review yields before anything is sent. Null only when the review
- * SHOWS no change — a diff with nothing in it — or has nothing to compare (a first promotion,
- * or promoting what already serves). A version whose manifest carries no SQL is not "no
- * change": it is "SQL not available", and it is asked about, because a version pushed by a CLI
- * older than 0.38.0 moves no digest on a SQL-only change, and this would otherwise promote one
- * with no prompt at all.
+ * has nothing to compare (a first promotion, or promoting what already serves) or the gate's own
+ * rule says nothing moved. An empty SQL diff is not that: the digest covers the Durable Object
+ * classes too. Without the gate's answer, a diff with nothing in it is the best there is, and a
+ * version whose manifest carries no SQL is "SQL not available", which is asked about.
  */
 export function planMigration(review: PromoteReviewWire): MigrationSection | null {
   if (review.serving === null || review.serving.versionId === review.incoming.versionId) return null;
   const sql = review.migrations;
-  if (sql === null) return { digests: null, sql: null, enforced: false, ...scopeTypesOf(review) };
-  return sql.total > 0 ? { digests: null, sql, enforced: false, ...scopeTypesOf(review) } : null;
+  const asks = review.needs ? review.needs.migrationChange : sql === null || sql.total > 0;
+  return asks ? { digests: null, sql, enforced: Boolean(review.needs), classes: review.classes, ...scopeTypesOf(review) } : null;
 }
 
 /** What the dialog is asked to put in front of a person. */
@@ -170,23 +181,24 @@ export function planExportBreak(review: PromoteReviewWire): ExportBreakSection |
  * nothing to ask about.
  *
  * Null is claimed in two cases only. A first promotion has nothing to diff against, and the
- * gate does not fire on one either. And two registries that DIFF equal: if the digests
- * still differ, the registry refuses and the section reappears as `server-reported` — so
- * "nothing to show" is never the last word on a change the gate can see.
+ * gate does not fire on one either. And when the gate's own rule says the digest did not move, or,
+ * without its answer, two registries that DIFF equal. A digest that moved over registries that diff
+ * equal is `server-reported`, so "nothing to show" is never the last word on a change the gate sees.
  *
  * A missing registry on either side is NOT "no change". It is a version pushed before the
  * registry was retained (or one that declares no surface): there is nothing to diff with,
  * so the person is told so and asked to acknowledge.
  */
 export function planPermission(review: PromoteReviewWire): PermissionSection | null {
-  if (review.serving === null) return null;
+  if (review.serving === null || review.needs?.permissionChange === false) return null;
   const from = review.servingRegistry;
   const to = review.incomingRegistry;
   if (from === null && to === null) return { kind: 'unverifiable', why: 'neither-has-a-registry' };
   if (from === null) return { kind: 'unverifiable', why: 'serving-has-no-registry' };
   if (to === null) return { kind: 'unverifiable', why: 'incoming-has-no-registry' };
   const diff = diffRegistries(from, to);
-  return hasRegistryChange(diff) ? { kind: 'diff', diff, from, to } : null;
+  if (hasRegistryChange(diff)) return { kind: 'diff', diff, from, to };
+  return review.needs?.permissionChange ? { kind: 'server-reported', digests: null } : null;
 }
 
 /** A refusal the registry's gate made, read out of its message (and, for a review, its reason). */
@@ -370,7 +382,7 @@ export async function promoteWithCheckpoint(deps: PromoteDeps): Promise<PromoteO
         checkpoint =
           refusal.kind === 'permission'
             ? { ...checkpoint, permission: { kind: 'server-reported', digests: refusal.digests } }
-            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true, ...scopeTypesOf(review) } };
+            : { ...checkpoint, migration: { digests: refusal.digests, sql: review.migrations, enforced: true, classes: review.classes, ...scopeTypesOf(review) } };
       }
       if (!(await confirm())) return 'cancelled';
       round++;

@@ -615,7 +615,11 @@ stay in a region gets its copy as a [snapshot](/concepts/snapshots) in that regi
 
 The migration digest covers the app's Durable-Object classes and every SQL migration the host
 would run, with its declared moves and discards, so a change to any of them is refused until you
-acknowledge it, from the CLI, the API and the dashboard alike. The control plane derives that digest
+acknowledge it, from the CLI, the API and the dashboard alike. A class change shows no SQL, so the
+review names each class the version adds or removes. **A Durable-Object class cannot be taken back
+once it has been served**: it stays on the app with what it stores, even when a later version stops
+declaring it. When one of the two versions did not record its classes, the review says they are not
+known. The control plane derives that digest
 itself, from the migrations the push declares in its manifest, which it stores and the review shows,
 and the store classes in the manifest. A push whose own digest is not that one is refused before
 anything is uploaded, so the digest a promote compares, the stored migrations and the migrations the
@@ -635,7 +639,7 @@ The diffs you read are computed against the version prod points at **when you re
 someone else promotes in between, the promote you then acknowledge would apply a different diff
 from the one you were shown. So an acknowledgement names the review it answers: the refusal prints
 a `--review` token (the version prod pointed at, and a digest of the stored migrations, declared
-moves and discards and digests the review was computed from), and you re-run with it:
+moves and discards, store classes and digests the review was computed from), and you re-run with it:
 
 ```text
 to acknowledge exactly what is shown above, re-run with the --ack-* flags it needs and --review 01J…:5f3c…

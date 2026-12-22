@@ -78,6 +78,7 @@ import {
   drainScopeEvents,
   startPlatformSweeper,
   promoteReviewDigest,
+  recordedStoreClasses,
   promoteReviewRefusalOf,
   rebindReviewRefusalOf,
   createUlid,
@@ -8386,6 +8387,7 @@ export function scopeHostContractSuite(
       const side = async (id: string) => ({
         ...(await host.admin.getVersion(staff, id, slug))!,
         migrations: await host.admin.versionMigrations(staff, slug, id),
+        doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)),
       });
       return { base: prod, digest: await promoteReviewDigest(prod === null ? null : await side(prod), await side(versionId)) };
     };
@@ -8666,7 +8668,7 @@ export function scopeHostContractSuite(
         const stored = await host.admin.versionMigrations(staff, slug, c);
         expect(stored).toEqual([MIGRATION({ c: 'gone' }, { 't.a': 't.b' })]);
         // …and a review of the same version showing a reworded reason binds another digest.
-        const side = async (id: string, migrations: unknown) => ({ ...(await host.admin.getVersion(staff, id, slug))!, migrations: migrations as typeof stored });
+        const side = async (id: string, migrations: unknown) => ({ ...(await host.admin.getVersion(staff, id, slug))!, migrations: migrations as typeof stored, doClasses: recordedStoreClasses(await host.admin.versionManifest(staff, slug, id)) });
         const reworded = await promoteReviewDigest(await side(a, await host.admin.versionMigrations(staff, slug, a)), await side(c, [MIGRATION({ c: 'gone, differently' }, { 't.a': 't.b' })]));
         expect(reworded).not.toBe(shown.digest);
         expect((await refusal(host.admin.promoteVersion(staff, slug, 'prod', c, { migrationChange: true, review: { base: a, digest: reworded } }))).kind).toBe('stale');

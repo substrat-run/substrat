@@ -29,6 +29,8 @@ export type PromoteApproval = {
   readonly acks: readonly string[];
   readonly review: string | null;
   readonly text: string;
+  /** Read by a CLI that cannot see every change the promote makes, a Durable Object class among them. */
+  readonly mayMissChanges?: true;
   readonly status: Status;
 };
 

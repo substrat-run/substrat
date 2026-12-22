@@ -1,4 +1,4 @@
-import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId } from '@substrat-run/contracts';
+import { rebindReviewReasonIn, type PromotionReviewBinding, type RebindReviewReason, type Scope, type ScopeId, type StoreClassDiff } from '@substrat-run/contracts';
 import { ControlPlaneError, wipeRefusal, type RebindReview, type TenantNarrowedControlPlane } from './authority.js';
 
 /**
@@ -143,6 +143,8 @@ type MovePlane = ReadPlane & Pick<TenantNarrowedControlPlane, 'listVerticals' | 
 export interface MoveReview extends RebindReview {
   scopeId: string;
   slug: string;
+  /** Null: withheld, or from a plane that does not report them. */
+  classes: StoreClassDiff | null;
 }
 
 /** The scopes a Move acts on, validated whole: a target this tenant owns, and live installs of this vertical. */
@@ -176,7 +178,10 @@ export async function readMoveReview(
 ): Promise<{ scopes: MoveReview[] }> {
   const chosen = await movable(cp, input);
   const scopes: MoveReview[] = [];
-  for (const s of chosen) scopes.push({ scopeId: s.id, slug: s.slug, ...(await cp.rebindReview(s.id as ScopeId, input.target)) });
+  for (const s of chosen) {
+    const review = await cp.rebindReview(s.id as ScopeId, input.target);
+    scopes.push({ scopeId: s.id, slug: s.slug, ...review, classes: review.classes ?? null });
+  }
   return { scopes };
 }
 

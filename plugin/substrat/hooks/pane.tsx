@@ -731,8 +731,14 @@ export const register: Register = (on, options) => {
         <Text bold>
           Promote {q.slug} {q.versionId}
         </Text>
+        {q.mayMissChanges && (
+          <Text>
+            This project's CLI cannot see every change this promote makes: a Durable Object class it adds, which cannot be taken back once
+            served, is not listed below. Update @substrat-run/cli to read the whole review.
+          </Text>
+        )}
         {q.acks.length === 0 ? (
-          <Text>Nothing in this promote needs acknowledging. Promoting runs it as shown below.</Text>
+          !q.mayMissChanges && <Text>Nothing in this promote needs acknowledging. Promoting runs it as shown below.</Text>
         ) : (
           <Text>
             Production refuses this promote until you have read what changes. Acknowledging runs {q.acks.join(' ')}

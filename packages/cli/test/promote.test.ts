@@ -446,7 +446,7 @@ describe('substrat promote — the acknowledgement answers the review it printed
     expect(text).toContain('Upgrade the Substrat CLI to version 0.45.0 or later');
     expect(text).toContain('permission changes:\n  + desk:admin');
     expect(text).toContain('no SQL migration added or edited');
-    expect(text).not.toContain('the Durable-Object classes moved the digest');
+    expect(text).not.toContain('The migration digest changed');
     expect(text).not.toContain('the migration digest changed');
     expect(text).toContain(`--review v1:${D1}`);
   });

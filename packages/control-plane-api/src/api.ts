@@ -184,6 +184,8 @@ import {
   importCursorAcknowledgementMissing,
   REDRAIN_BATCH,
   migrationsOnTop,
+  promotionNeeds,
+  storeClassDiff,
   substratError,
   errorCodeOf,
   envVarSpec,
@@ -376,6 +378,7 @@ import {
 import { seatContractTarget } from './contract-binding-reconcile.js';
 import { deliverEntitlements } from './reconcile-now.js';
 import { assertAdmissionReviewCurrent, installReviewOf } from './install-review.js';
+import { reviewedVersionOf } from './reviewed-version.js';
 import { PEOPLE_BACKFILL_PAGE_MAX, planPeopleBinding, type PeopleBackfillEntry, type PeopleBackfillPage } from './people-binding.js';
 import type { SubjectShredReceipt } from '@substrat-run/contracts';
 import { exportStoreDumps, runningVersionOf, runningVersionStoresOf, scopeStoreReachOf, scopeStoresOf, unrouteScope, type RunningVersion } from './platform-scope-stores.js';
@@ -7704,7 +7707,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const side = async (slug: string, id: string): Promise<ReviewedVersion | null> => {
       const v = await c.var.admin.getVersion(actor, id, slug);
-      return v ? { ...v, migrations: await c.var.admin.versionMigrations(actor, slug, id) } : null;
+      return v ? reviewedVersionOf(c.var.admin, actor, slug, v) : null;
     };
     const [base, incoming] = await Promise.all([
       scope.vertical && scope.verticalVersionId ? side(scope.vertical, scope.verticalVersionId) : null,
@@ -13391,6 +13394,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       target: { vertical: target, versionId: incoming.id },
       digestsMatch: Boolean(base && base.migrationDigest === incoming.migrationDigest),
       migrations: withheld || incoming.migrations === null ? null : migrationsOnTop(incoming.migrations, base ? base.migrations : undefined),
+      // Withheld with the SQL: a class name describes the app's own storage too. Over no bound
+      // version every class is listed, as every migration is.
+      classes: withheld ? null : storeClassDiff(base ? base.doClasses : [], incoming.doClasses),
       migrationsWithheld: withheld,
       review,
     });
@@ -14588,44 +14594,42 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   // Owner-narrowed like `/registry`, and never widened: migration SQL describes a schema.
   // `migrations` is null for a version that carries none (pushed before the field, or over
   // the push's cap), which a reader must show as "SQL not available", never as
-  // "no migrations". Bounded in count and bytes (`migrationsOnTop`). The SQL is stored apart
-  // from the manifest (#1764), so this reads it without parsing either manifest.
+  // "no migrations". Bounded in count and bytes (`migrationsOnTop`).
+  // With a base it also answers `classes`, the Durable Object classes added or removed, and `needs`,
+  // the digest acknowledgements the promote will ask for, by the promote's own rule
+  // (`promotionNeeds`): a digest covers more than the SQL, so a reader never infers it from the diff.
   app.get('/verticals/:slug/versions/:id/migrations', async (c) => {
     const p = c.get('principal');
     const slug = await resolveVerticalId(c, c.req.param('slug'));
     if (await notOwned(p, slug)) {
       return refuse(c, 'not_found', 'not found');
     }
-    // `versionMigrations` refuses a version of another vertical, so `base` cannot reach one.
-    const migrationsOf = (id: string) => c.var.admin.versionMigrations(c.get('actor'), slug, id);
-    const versionOf = async (id: string) => {
+    // Each read refuses a version of another vertical, so `base` cannot reach one.
+    const sideOf = async (id: string) => {
       const v = await c.var.admin.getVersion(c.get('actor'), id, slug);
       if (!v) throw substratError('not_found', `unknown version ${id} for app '${slug}'`);
-      return v;
+      return reviewedVersionOf(c.var.admin, c.get('actor'), slug, v);
     };
     const base = c.req.query('base');
     const incomingId = c.req.param('id');
-    const [incoming, baseline, incomingVersion, baseVersion] = await Promise.all([
-      migrationsOf(incomingId),
-      base === undefined ? undefined : migrationsOf(base),
-      versionOf(incomingId),
-      base === undefined ? null : versionOf(base),
-    ]);
+    const [incoming, baseline] = await Promise.all([sideOf(incomingId), base === undefined ? null : sideOf(base)]);
     // #2333: the binding a promote's acknowledgement carries, computed from the very rows this
     // answer shows, in this answer — so a client cannot show one diff and bind another. The
     // promote recomputes it from its own stored rows and refuses when it no longer matches.
     const review: PromotionReviewBinding = {
       base: base ?? null,
-      digest: await promoteReviewDigest(
-        baseVersion && { ...baseVersion, migrations: baseline ?? null },
-        { ...incomingVersion, migrations: incoming },
-      ),
+      digest: await promoteReviewDigest(baseline, incoming),
     };
     // #2351: whether the incoming set was read from the version's bundle, or only declared by its
     // push (pushed before the read, or a bundle that exposes no registrations). A version storing none was
     // compared with nothing, whatever it recorded.
-    const readFromBundle = incoming !== null && !!(await c.var.admin.versionMigrationsExtracted?.(c.get('actor'), slug, incomingId));
-    return c.json({ migrations: incoming === null ? null : migrationsOnTop(incoming, baseline), review, readFromBundle });
+    const readFromBundle = incoming.migrations !== null && !!(await c.var.admin.versionMigrationsExtracted?.(c.get('actor'), slug, incomingId));
+    return c.json({
+      migrations: incoming.migrations === null ? null : migrationsOnTop(incoming.migrations, baseline ? baseline.migrations : undefined),
+      ...(baseline ? { classes: storeClassDiff(baseline.doClasses, incoming.doClasses), needs: promotionNeeds(baseline, incoming) } : {}),
+      review,
+      readFromBundle,
+    });
   });
 
   // The emitted entity model (#1214) one version ships: entities, field schemas, parent
@@ -15672,18 +15676,19 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const base = servedId !== null && servedId !== version.id ? await admin.getVersion(actor, servedId, slug) : undefined;
     if (!base) return;
+    const needs = promotionNeeds(base, version);
     await assertPromoteReviewCurrent({
       ack: acknowledge ?? {},
       channel: `the environment '${name}'`,
       baseId: base.id,
-      permissionsChange: base.permissionDigest !== version.permissionDigest,
-      migrationsChange: base.migrationDigest !== version.migrationDigest,
+      permissionsChange: needs.permissionChange,
+      migrationsChange: needs.migrationChange,
       read: async () => {
-        const [baseRows, incomingRows] = await Promise.all([
-          admin.versionMigrations(actor, slug, base.id),
-          admin.versionMigrations(actor, slug, version.id),
+        const [baseSide, incomingSide] = await Promise.all([
+          reviewedVersionOf(admin, actor, slug, base),
+          reviewedVersionOf(admin, actor, slug, version),
         ]);
-        return { base: { ...base, migrations: baseRows }, incoming: { ...version, migrations: incomingRows } };
+        return { base: baseSide, incoming: incomingSide };
       },
     });
     const refusal = environmentCheckpointRefusal(name, base, version, acknowledge);
@@ -16407,7 +16412,17 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     }
     const breaks = await promoteImpactOf(c.var.admin, c.get('actor'), slug, channel, versionId);
     const { visible, otherTenants } = narrowToCaller(breaks, pin);
-    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}) });
+    // #3721: the renamed entitlement the promote refuses on, by the promote's own answer, so a review
+    // names it before the promote does.
+    // Past the cap the promote refuses too, so the review says it could not be read and still answers.
+    const rename = await entitlementRenameStrandsOf(c, slug, versionId).then(
+      (r) => entitlementRenameAnswer(r, pin)?.extra ?? {},
+      (e: unknown) => {
+        if (e instanceof ControlPlaneError && e.status === 503) return { entitlementRenameUnavailable: e.message };
+        throw e;
+      },
+    );
+    return c.json({ affected: visible, ...(otherTenants ? { otherTenants } : {}), ...rename });
   });
 
   app.post('/verticals/:slug/channels/:channel/promote', async (c) => {

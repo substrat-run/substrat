@@ -1186,6 +1186,7 @@ export {
   splitManifestMigrations,
   splitVersionMigrationsBatch,
   versionMigrationsOf,
+  recordedStoreClasses,
   versionMigrationsExtractedOf,
   recordVersionMigrationsExtracted,
   versionsAwaitSplit,

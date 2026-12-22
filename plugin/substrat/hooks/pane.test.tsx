@@ -241,6 +241,7 @@ const WAITING = JSON.stringify({
   serving: { versionId: '01JX9ZV0AA', version: '1.3.0' },
   incoming: { versionId: '01JX9ZV3Q8', version: '1.4.0' },
   needs: ['--ack-migrations'],
+  classes: { known: true, added: ['CounterDO'], removed: [], relisted: false },
   review: `01JX9ZV0AA:${'e'.repeat(64)}`,
   command: `substrat promote acme --version 01JX9ZV3Q8 --ack-migrations --review 01JX9ZV0AA:${'e'.repeat(64)}`,
   text: 'prod serves 01JX9ZV0AA (1.3.0); promoting 01JX9ZV3Q8 (1.4.0).',
@@ -260,6 +261,19 @@ describe('a promote waiting in prod, pushed outside the session', () => {
     expect(waitingPromoteIn(JSON.stringify({ ...served, serving: null }))).toBeUndefined()
     expect(waitingPromoteIn(JSON.stringify({ ...served, needs: ['--force'] }))).toBeUndefined()
     expect(waitingPromoteIn('error: not signed in')).toBeUndefined()
+  })
+
+  test('a review from a CLI that does not judge as the promote does never reads as nothing to acknowledge', async ($, on) => {
+    const { classes: _, ...older } = JSON.parse(WAITING) as Record<string, unknown>
+    const stdout = JSON.stringify({ ...older, needs: [] })
+    expect(waitingPromoteIn(stdout)).toMatchObject({ acks: [], mayMissChanges: true })
+    engine(on, argv => (argv.includes('--review-only') ? { exitCode: 0, stdout } : { exitCode: 1 }))
+    await $.session.start({ cwd: '/work/acme', surface: 'desktop', isInteractive: true })
+    const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+    await ui.press({ key: 'refresh' })
+    expect(await ui.find({ type: 'Text', text: /cannot see every change/ })).toBeDefined()
+    expect(await ui.find({ type: 'Text', text: /Nothing in this promote needs acknowledging/ })).toBeUndefined()
+    await ui.unmount()
   })
 
   test('the empty pane asks the control plane, and acknowledging runs exactly the reviewed line', async ($, on) => {

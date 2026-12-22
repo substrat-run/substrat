@@ -69,6 +69,7 @@ import {
   environmentConnectorRecording,
   environmentName,
   peerRecording,
+  promotionNeeds,
   replayRecording,
   scrubPeerRecording,
   scrubRecording,
@@ -449,10 +450,11 @@ export function environmentCheckpointRefusal(
   incoming: CheckpointSide,
   acknowledge: EnvironmentServeAcknowledgement | undefined,
 ): Error | null {
-  if (base === null || base.id === incoming.id) return null;
+  if (base === null) return null;
+  const needs = promotionNeeds(base, incoming);
   const unacknowledged: ('permissions' | 'migrations')[] = [];
-  if (base.permissionDigest !== incoming.permissionDigest && !acknowledge?.permissionChange) unacknowledged.push('permissions');
-  if (base.migrationDigest !== incoming.migrationDigest && !acknowledge?.migrationChange) unacknowledged.push('migrations');
+  if (needs.permissionChange && !acknowledge?.permissionChange) unacknowledged.push('permissions');
+  if (needs.migrationChange && !acknowledge?.migrationChange) unacknowledged.push('migrations');
   if (unacknowledged.length === 0) return null;
   const what = unacknowledged.map((c) =>
     c === 'permissions'

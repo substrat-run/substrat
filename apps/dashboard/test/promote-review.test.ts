@@ -494,6 +494,18 @@ describe('the migration section from the review (#1677)', () => {
     expect(planMigration(review({ serving: { versionId: 'v2' }, migrations: null }))).toBeNull();
   });
 
+  it('asks by the gate’s own rule when the review carries it, whatever the diffs can show', () => {
+    const classes = { known: true as const, added: ['CounterDO'], removed: [], relisted: false };
+    const judged = (permissionChange: boolean, migrationChange: boolean, over: Partial<MigrationDiff> = { added: [], total: 0 }) =>
+      ({ ...withSql(over), classes, needs: { permissionChange, migrationChange } });
+    // The digest moved on a class alone: an empty SQL diff, and still asked about.
+    expect(planMigration(judged(false, true))).toEqual({ digests: null, sql: judged(false, true).migrations, enforced: true, classes });
+    expect(planMigration(judged(false, false))).toBeNull();
+    // Registries that diff equal under a digest that moved: a change the dialog cannot list.
+    expect(planPermission(judged(true, false))).toEqual({ kind: 'server-reported', digests: null });
+    expect(planPermission({ ...judged(false, false), servingRegistry: null })).toBeNull();
+  });
+
   it('each migration names the scope types that run it (#3649); an app with one type is labelled nothing', () => {
     const typed = withSql();
     typed.incomingRegistry = {

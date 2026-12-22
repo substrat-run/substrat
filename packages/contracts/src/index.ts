@@ -147,6 +147,7 @@ export * from './delegation-surface.js';
 export * from './scope-types.js';
 export * from './entitlement-namespace.js';
 export * from './migration-diff.js';
+export * from './promotion-judgement.js';
 export * from './review-text.js';
 export * from './registry-diff.js';
 export * from './ci.js';

@@ -9,7 +9,7 @@ import {
   DIFF_TAG,
   instant,
   ledgerRows,
-  migrationDiffItems,
+  promoteSchemaItems,
   permissionDiffItems,
   registryLedgerRows,
   schemaDiffItems,
@@ -197,12 +197,16 @@ export function ReleaseComparisonCard({
           const r = promoteReviewOf(row);
           const from = r.servingRegistry;
           const to = r.incomingRegistry;
-          setPerms(from && to ? { items: permissionDiffItems(diffRegistries(from, to), from, to) } : unreadRegistry);
-          setSchema(
-            r.migrations
-              ? { items: migrationDiffItems(r.migrations) }
-              : { unavailable: 'This version’s manifest carries no migrations to compare.' },
+          const permItems = from && to ? permissionDiffItems(diffRegistries(from, to), from, to) : null;
+          setPerms(
+            permItems === null
+              ? unreadRegistry
+              : permItems.length === 0 && r.needs?.permissionChange
+                ? { unavailable: 'The permission surface differs, in a part this comparison cannot list.' }
+                : { items: permItems },
           );
+          const schemaItems = promoteSchemaItems(r);
+          setSchema(schemaItems ? { items: schemaItems } : { unavailable: 'Nothing is in prod to compare with.' });
         })
         .catch(() => {
           if (!live) return;

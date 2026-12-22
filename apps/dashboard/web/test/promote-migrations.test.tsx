@@ -50,6 +50,15 @@ describe('PromoteMigrations: declared moves and discards', () => {
     expect(declared.nextElementSibling?.textContent).toContain('unused since 2024');
   });
 
+  it('names a class added or removed, and says so when the classes are not known', () => {
+    const section = { digests: null, sql: diff([]), enforced: true };
+    act(() => root.render(<PromoteMigrations section={{ ...section, classes: { known: true, added: ['CounterDO'], removed: ['OldDO'], relisted: false } }} />));
+    expect(text()).toContain('Durable Object class CounterDO is added. A class cannot be taken back once it has been served.');
+    expect(text()).toContain('Durable Object class OldDO is no longer declared.');
+    act(() => root.render(<PromoteMigrations section={{ ...section, classes: { known: false, unrecorded: 'serving' } }} />));
+    expect(text()).toContain('Durable Object classes: not known.');
+  });
+
   it('shows no callout and no declaration rows for a set that declares nothing', () => {
     show(diff([{ moduleId: 'desk', version: '0001', sql: 'SELECT 1;' }]));
     expect(text()).not.toMatch(/discards data|Discards|Moves/);

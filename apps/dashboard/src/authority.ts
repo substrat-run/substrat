@@ -1026,7 +1026,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
           return res.registry ?? null;
         },
         migrations: async (id, baseId) => {
-          const res = await this.call<{ migrations?: MigrationDiff | null; review?: PromotionReviewBinding } | undefined>(
+          const res = await this.call<Partial<PromotionReview> | undefined>(
             `/verticals/${encodeURIComponent(verticalSlug)}/versions/${encodeURIComponent(id)}/migrations${baseId === null ? '' : `?base=${encodeURIComponent(baseId)}`}`,
           );
           // The same rule as the registry: an OK answer with no readable body is no answer.
@@ -1034,7 +1034,7 @@ export class TenantNarrowedControlPlane extends TenantPlane {
             throw new ControlPlaneError(502, `the migrations of version ${id} could not be read`);
           }
           // #2333: the binding comes from this same answer, so it names exactly the diff above.
-          return { migrations: res.migrations ?? null, review: res.review ?? null };
+          return { migrations: res.migrations ?? null, classes: res.classes ?? null, needs: res.needs ?? null, review: res.review ?? null };
         },
         exportBreaks: async (id) => {
           const res = await this.call<ExportBreaks | undefined>(

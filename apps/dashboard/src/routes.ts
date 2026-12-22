@@ -605,6 +605,12 @@ const migrationDiff = z.object({
   truncated: z.boolean(),
 });
 
+/** The Durable Object classes a version adds or removes (contracts `StoreClassDiff`). */
+const storeClassDiffOut = z.union([
+  z.object({ known: z.literal(true), added: z.array(z.string()), removed: z.array(z.string()), relisted: z.boolean() }),
+  z.object({ known: z.literal(false), unrecorded: z.enum(['serving', 'incoming', 'both']) }),
+]);
+
 /** One app a promotion breaks (contracts `exportBreak`), without the enums and id formats: it is shown to a person, never keyed on. */
 const exportBreakOut = z.object({
   tenantId: z.string(),
@@ -629,6 +635,10 @@ export const promotionReviewRow = z.object({
   servingRegistry: orNull(permissionRegistry, 'promotionReview.servingRegistry'),
   incomingRegistry: orNull(permissionRegistry, 'promotionReview.incomingRegistry'),
   migrations: orNull(migrationDiff, 'promotionReview.migrations'),
+  /** The Durable Object classes added or removed. Null is "not known". */
+  classes: orNull(storeClassDiffOut, 'promotionReview.classes'),
+  /** The acknowledgements the registry will ask for, by its own rule; the dialog asks by this, not by what the diffs show. */
+  needs: z.object({ permissionChange: z.boolean(), migrationChange: z.boolean() }).nullable(),
   /** This tenant's own apps the promotion breaks by name, other tenants' as a count (#1705). Declared loosely: see the note on version skew above. */
   exportBreaks: z.object({ affected: z.array(exportBreakOut), otherTenants: z.number().int().optional() }).nullable(),
   review: reviewBindingOut.nullable(),
@@ -920,6 +930,8 @@ export const moveReviewRow = z.object({
   target: z.object({ vertical: z.string(), versionId: z.string() }),
   digestsMatch: z.boolean(),
   migrations: orNull(migrationDiff, 'moveReview.migrations'),
+  /** The Durable Object classes the move adds or removes. Null is "not known". */
+  classes: orNull(storeClassDiffOut, 'moveReview.classes'),
   /** The SQL is shown only to an owner of both verticals; the digests and the binding still are. */
   migrationsWithheld: z.boolean(),
   review: reviewBindingOut,

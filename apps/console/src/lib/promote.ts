@@ -1,4 +1,4 @@
-import { diffRegistries, unitemisedRegistryChanges } from '@substrat-run/contracts';
+import { diffRegistries, storeClassNotes, unitemisedRegistryChanges } from '@substrat-run/contracts';
 import type {
   ExportBreak,
   MigrationDiff,
@@ -6,6 +6,8 @@ import type {
   PromotionAcknowledgement,
   PromotionReviewBinding,
   RegistryDiff,
+  StoreClassDiff,
+  StoreClassNote,
 } from '@substrat-run/contracts';
 
 /**
@@ -62,13 +64,17 @@ export type PermissionReview =
   // beside a moved digest is not "no change".
   | { kind: 'diff'; diff: RegistryDiff; unitemised: string[] }
   | { kind: 'cannot-diff' };
-export type MigrationReview =
+export type MigrationReview = {
+  /** The Durable Object classes added or removed, worded; the part of the digest no SQL shows. */
+  classes: StoreClassNote[];
+} & (
   /**
    * `scopeTypes` (#3649, K-64): the incoming version's declared scope types, so each migration
    * names the types whose scopes run it. Absent for an app that declares none.
    */
   | { kind: 'diff'; diff: MigrationDiff; scopeTypes?: PermissionRegistry['scopeTypes'] }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable' }
+);
 
 export function permissionReviewOf(
   serving: PermissionRegistry | null,
@@ -79,9 +85,15 @@ export function permissionReviewOf(
   return { kind: 'diff', diff, unitemised: unitemisedRegistryChanges(serving, incoming, diff) };
 }
 
-export function migrationReviewOf(migrations: MigrationDiff | null, scopeTypes?: PermissionRegistry['scopeTypes']): MigrationReview {
-  if (!migrations) return { kind: 'unavailable' };
-  return scopeTypes ? { kind: 'diff', diff: migrations, scopeTypes } : { kind: 'diff', diff: migrations };
+/** Read only for a digest that moved, so an empty SQL diff beside unmoved classes says it cannot be shown. */
+export function migrationReviewOf(
+  migrations: MigrationDiff | null,
+  classes: StoreClassDiff | null | undefined,
+  scopeTypes?: PermissionRegistry['scopeTypes'],
+): MigrationReview {
+  const notes = storeClassNotes(classes, migrations?.total === 0);
+  if (!migrations) return { kind: 'unavailable', classes: notes };
+  return { kind: 'diff', diff: migrations, classes: notes, ...(scopeTypes ? { scopeTypes } : {}) };
 }
 
 export type ReviewState =
@@ -105,7 +117,7 @@ export interface ReviewReader {
     slug: string,
     versionId: string,
     base?: string,
-  ): Promise<{ migrations: MigrationDiff | null; review?: PromotionReviewBinding }>;
+  ): Promise<{ migrations: MigrationDiff | null; classes?: StoreClassDiff; review?: PromotionReviewBinding }>;
 }
 
 /**
@@ -135,7 +147,7 @@ export async function readReview(
     return {
       kind: 'ready',
       permission: serving && incoming ? permissionReviewOf(serving.registry, incoming.registry) : null,
-      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations, incoming?.registry?.scopeTypes) : null,
+      migration: needs.migration && migrations ? migrationReviewOf(migrations.migrations, migrations.classes, incoming?.registry?.scopeTypes) : null,
       binding: migrations?.review ?? null,
     };
   } catch (e) {

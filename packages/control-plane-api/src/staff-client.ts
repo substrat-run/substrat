@@ -32,7 +32,6 @@ import type {
   EdgeHealthReport,
   EntitlementGrant,
   EntitlementGrantInput,
-  ExportBreak,
   HostnameBinding,
   HostnameStatus,
   ImportCursorMove,
@@ -90,7 +89,7 @@ import type {
 } from '@substrat-run/contracts';
 import type { BlobStoreRecord, TenantStoreRecord } from '@substrat-run/kernel';
 
-import type { ClientProvisionScopeInput, RebindReview, ScopeMigrationStatus } from '@substrat-run/control-plane-client';
+import type { ClientProvisionScopeInput, PromotionImpact, RebindReview, ScopeMigrationStatus, VersionMigrations } from '@substrat-run/control-plane-client';
 import type { DoNamespaceRecord } from './do-namespaces.js';
 import { logsIncompleteOf, type ConnectorCallsBucket } from './observability.js';
 import type { TenantDueEvidenceReading } from './tenant-due-evidence.js';
@@ -890,7 +889,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     slug: string,
     channel: ChannelName,
     versionId: string,
-  ): Promise<{ affected: ExportBreak[]; otherTenants?: number }> =>
+  ): Promise<PromotionImpact> =>
     this.call(
       `/verticals/${seg(slug)}/channels/${channel}/promote-impact?versionId=${seg(versionId)}`,
     );
@@ -905,7 +904,7 @@ export class ControlPlaneStaffClient extends ControlPlaneTransport {
     slug: string,
     versionId: string,
     base?: string,
-  ): Promise<{ migrations: MigrationDiff | null; review?: PromotionReviewBinding }> =>
+  ): Promise<VersionMigrations<MigrationDiff>> =>
     this.call(
       `/verticals/${seg(slug)}/versions/${seg(versionId)}/migrations${
         base === undefined ? '' : `?base=${seg(base)}`
