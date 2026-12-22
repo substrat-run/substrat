@@ -674,16 +674,19 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
   }
   const usage = cloudflareUsageDay.parse(input.usage);
   if (usage.day !== day) throw new Error(`the usage is for ${usage.day}, not ${day}`);
-  const held = sql(
-    `SELECT COUNT(*) AS n FROM _substrat_cost_days d JOIN _substrat_cost_day_reads r ON r.day = d.day
+  // The kept count is written again with the rest: the lake's reader takes a day's rows from its last read.
+  const kept = sql(
+    `SELECT d.script, d.scope_id AS scopeId, d.object_class AS objectClass, d.object_id AS objectId, d.dimension,
+            d.attribution, d.tenant_id AS tenantId, d.vertical, d.kind, d.version_id AS versionId,
+            d.preview_tag AS previewTag, d.quantity, d.lower, d.upper
+       FROM _substrat_cost_days d JOIN _substrat_cost_day_reads r ON r.day = d.day
       WHERE d.day = ? AND d.dimension = 'wfp_catalog_script_days' AND r.read_at IS NULL`,
     [day],
-  ) as { n: number }[];
-  const kept = Number(held[0]!.n);
+  ) as CostDay[];
   const attributed = attributeCostDay(usage, readCostDirectory(sql, day)).map((r) => costDay.parse(r));
-  const rows = kept > 0 ? attributed.filter((r) => r.dimension !== 'wfp_catalog_script_days') : attributed;
-  sql(`DELETE FROM _substrat_cost_days WHERE day = ?${kept > 0 ? " AND dimension <> 'wfp_catalog_script_days'" : ''}`, [day]);
-  insertCostRows(sql, day, rows);
+  const rows = kept.length > 0 ? attributed.filter((r) => r.dimension !== 'wfp_catalog_script_days') : attributed;
+  sql('DELETE FROM _substrat_cost_days WHERE day = ?', [day]);
+  insertCostRows(sql, day, [...kept, ...rows]);
   attributeStoredCopyRows(sql);
   attributeStoredInstallationRows(sql);
   sql(
@@ -692,7 +695,7 @@ export function recordCostDayRows(sql: RedactionSql, input: CostDayReadInput): n
      ON CONFLICT (day) DO UPDATE SET
        attempted_at = excluded.attempted_at, read_at = excluded.read_at, row_count = excluded.row_count,
        error = NULL, failing_since = NULL, failing_count = NULL`,
-    [day, attemptedAt, input.catalogOnly ? null : attemptedAt, kept + rows.length],
+    [day, attemptedAt, input.catalogOnly ? null : attemptedAt, kept.length + rows.length],
   );
   return rows.length;
 }
