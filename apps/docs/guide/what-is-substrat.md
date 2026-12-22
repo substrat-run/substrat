@@ -97,7 +97,6 @@ Substrat is pre-release (0.x). What exists today:
 | Planima connector (planned facility maintenance, read-only) | [`@substrat-run/connector-planima`](/connectors/planima) | Published |
 | The `substrat` CLI — authenticated deploy (`login`, `push`) | [`@substrat-run/cli`](/guide/deploying) | Working |
 | Platform surfaces — [control plane](/platform/control-plane), [console](/platform/console), [router](/platform/router), [dashboard](/platform/dashboard) | private deployments | Working (self-serve deploy foundation) |
-| Handlebar (bike workshop) — the canonical composition; published module reuse under new vocabulary | [`demos/handlebar`](/verticals/handlebar) | Working |
 | Manyfold (headless CMS) — multi-scope, *site = scope*; the editorial lifecycle as the invariant | [`demos/manyfold`](/verticals/manyfold) | Working |
 | Todo (shared lists) — user-initiated sharing on a record app; no published module, by design | [`demos/todo`](/verticals/todo) | Working |
 | ticket0 (support desk) — a public, unauthenticated surface; the assistant as a member of staff | [`demos/ticket0`](/verticals/ticket0) | Working |

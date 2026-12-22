@@ -65,7 +65,7 @@ under exactly the discipline a published module would enforce:
 - **immutable-after-publish**: the published revision is frozen with a content hash;
 - **every mutation emits a fat event** on the spine.
 
-That the same four properties keep reappearing — here, in Handlebar's work orders, in
+That the same four properties keep reappearing — here, in the workorder module's orders, in
 the absence ledger — is the extraction signal itself. The line Manyfold draws for a future
 `content` / editorial module is visible in `module.ts`: the lifecycle helpers
 (`transition`, the `ALLOWED` graph, `contentHash`, the delivery projection) are the piece

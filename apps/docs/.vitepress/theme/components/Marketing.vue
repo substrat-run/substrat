@@ -76,11 +76,6 @@ onMounted(() => {
 // which is the strongest evidence that an engine is an option rather than a tax.
 const demos = [
   {
-    name: 'Handlebar', domain: 'bike workshop', layer: 'engine', href: '/verticals/handlebar',
-    body: 'Published modules cooperating through events with zero imports between them, the pricing moment where app logic meets a published module transition — and the second shape that forced the protocol module out of app code.',
-    uses: 'workorder · invoicing · protocol',
-  },
-  {
     name: 'Manyfold', domain: 'headless CMS', layer: 'kernel', href: '/verticals/manyfold',
     body: 'Draft → review → publish that cannot skip, append-only revisions, freeze-on-publish with a content hash. One tenant runs many sites, each its own scope.',
     uses: 'kernel only — no published module',
@@ -176,7 +171,7 @@ const cannots: [string, string, string][] = [
   ],
 ];
 
-// A real operation, lightly trimmed, from demos/handlebar/src/module.ts — the
+// A real operation, lightly trimmed, from the `npm create substrat` starter — the
 // vertical wrapping the work-order engine in its own domain rule. Kept verbatim
 // on purpose: an excerpt with the messy parts cropped is not evidence.
 const sample = `// The vertical's own operation, composing the work-order engine.
@@ -184,7 +179,7 @@ const createRepairOp = async (ctx, input) => {
   assertAllowed(await ctx.check(WO.create));
 
   const bike = ctx.sql.query(
-    'SELECT * FROM bike_shop_bikes WHERE id = ?',
+    'SELECT * FROM shop_bikes WHERE id = ?',
     [input.bikeId],
   )[0];
   if (!bike) throw substratError('not_found', \`bike not found: \${input.bikeId}\`);
@@ -229,7 +224,6 @@ const stack = [
     key: 'vertical', name: 'Apps', owner: 'yours',
     role: 'Vocabulary, workflows, screens, pricing.',
     chips: [
-      ['Handlebar', 'bike workshop'],
       ['Manyfold', 'CMS'], ['ticket0', 'support desk'],
     ],
   },
@@ -376,7 +370,7 @@ const bookTakeaways = [
       </p>
       <div class="split">
         <div class="codewrap">
-          <div class="codetab">demos/handlebar/src/module.ts</div>
+          <div class="codetab">packages/create-substrat/template/src/module.ts</div>
           <pre class="code"><code>{{ sample }}</code></pre>
         </div>
         <ul class="annos">
