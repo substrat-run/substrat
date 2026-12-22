@@ -1,3 +1,4 @@
+import { releaseClientRegistrant } from '../db/upgrade.js';
 import type { SqlExec } from './introspect.js';
 import { partitionOf } from './partition-route.js';
 
@@ -43,6 +44,10 @@ export class PartitionSwitchRefused extends Error {
  * Turn the switch on at `value` partitions: a no-op when it is already on at that count, refused
  * when it is on at another, when the issuer already holds people, or when `value` is not a count
  * (a power of two, `partitionOf` decides). Returns whether this call turned it on.
+ *
+ * With it on, a client may name a person this object does not hold (`releaseClientRegistrant`),
+ * and the same entry delivered again gives that to an issuer switched on before it was done here.
+ * Run in a transaction.
  */
 export function switchOnPartitions(sql: SqlExec, value: string): boolean {
   const count = Number(value.trim());
@@ -53,13 +58,17 @@ export function switchOnPartitions(sql: SqlExec, value: string): boolean {
     throw new PartitionSwitchRefused(`${PARTITIONS_ENTRY} must be a power of two, not ${count}`);
   }
   const current = partitionCount(sql);
-  if (current === count) return false;
+  if (current === count) {
+    releaseClientRegistrant(sql);
+    return false;
+  }
   if (current !== undefined) {
     throw new PartitionSwitchRefused(`this issuer's people are in ${current} partitions; re-splitting is not built`);
   }
   if (holdsPeople(sql)) {
     throw new PartitionSwitchRefused('this issuer already holds people; moving them into partitions is a person\u2019s step, not built');
   }
+  releaseClientRegistrant(sql);
   sql.exec('INSERT INTO config (key, value) VALUES (?, ?)', KEY, String(count));
   return true;
 }

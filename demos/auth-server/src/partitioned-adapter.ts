@@ -37,6 +37,9 @@ import { holding, type PersonLock } from './person-locks.js';
  *   - Deleting a client first deletes its tokens and consents in every partition and in the
  *     configuration object, as the foreign key from them to the client did on one object. A
  *     token's claim is left to expire with it: it now leads to a partition with no such row.
+ *   - A new client that names the person registering it is refused when that person does not exist,
+ *     as the foreign key refused it on one object. It is checked and written under their lock, the
+ *     one an erasure holds, so no client is left naming a person erased meanwhile.
  *
  * Better Auth runs its callbacks without a transaction on the issuer's SQLite (the drizzle
  * adapter's `transaction` is off), and this adapter does the same: each single query is as
@@ -216,7 +219,14 @@ export function partitionedAdapter(layout: PartitionLayout, mint: () => string =
       if (route.to === 'config') {
         const claim = claimOf(model, data);
         if (claim) await put(claim.kind, claim.value, null, claim.owner, epochMs(data.expiresAt));
-        return config.create(args as never);
+        const registrant = model === 'oauthClient' ? personOf(data, 'userId') : null;
+        if (registrant === null) return config.create(args as never);
+        return holdingEach([registrant], async () => {
+          if (!(await run('findOne', { model: 'user', where: [{ field: 'id', value: registrant }] }))) {
+            throw new PartitionRouteError('a new client names a person who does not exist');
+          }
+          return config.create(args as never);
+        });
       }
       if (route.to !== 'partition') throw new PartitionRouteError(`create: ${route.to}`);
       const bucket = route.from === 'carried' ? carried(route.field, route.value) : await hashedBucket(route.value);
