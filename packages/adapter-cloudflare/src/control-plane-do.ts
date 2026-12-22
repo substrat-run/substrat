@@ -366,7 +366,7 @@ import { readIdentityMemberships } from './login-teams-read-model.js';
 import { readPeerCallTarget, type PeerCallTargetRow } from './peer-call-target.js';
 import { readRelaySubscribers, type RelaySubscribersRow } from './relay-subscribers.js';
 // K-68 step 3b: the directory's dual-write to the registry and the tenant objects (off by default).
-import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus } from './directory-mirror.js';
+import { DIRECTORY_MIRROR_TABLE_GLOB, directoryMirrorFor, isDirectoryMirrorTable, MIRROR_PAGE_INDEXES, type DirectoryMirror, type MirrorFlush, type MirrorStatus, type MirrorStop } from './directory-mirror.js';
 import { durableMirrorSender, durableRegistryReads, durableTenantClaims } from './directory-objects.js';
 import { confirmTenantKeys, leaseTenantKeys, TENANT_CLAIM_LEASE_MS, parseTenantClaims, releaseTenantKeys, tenantClaimKeys, type TenantClaimsPort } from './directory-tenant-claims.js';
 import {
@@ -2753,8 +2753,41 @@ export class ControlPlaneDO extends DurableObject {
     return this.directoryMirror ? this.directoryMirror.settle() : null;
   }
 
-  directoryMirrorStatus(): MirrorStatus | { enabled: false } {
+  directoryMirrorStatus(): MirrorStatus | { enabled: false; stopped?: MirrorStop } {
+    const stopped = this.directoryMirror?.stopped();
+    if (stopped) return { enabled: false, stopped };
     return this.directoryMirror ? this.directoryMirror.status() : { enabled: false };
+  }
+
+  /**
+   * Staff: stop the dual-write, its backfill and its comparison at once, or lift the stop
+   * (`DirectoryMirror.stop`). Unlike turning `DIRECTORY_MIRROR` off, it does not wait for this object to be
+   * rebuilt, and it holds across restarts until it is lifted, whatever the switch says. Refused while a
+   * tenant is cut over or draining: the mirror carries its fallback. Audited in the same transaction, after
+   * the triggers are gone, so the stop's own row is not queued.
+   */
+  async setDirectoryMirrorStopped(stopped: boolean, actor: string): Promise<MirrorStatus | { enabled: false; stopped?: MirrorStop } | { refused: string }> {
+    const mirror = this.directoryMirror;
+    if (!mirror) return { refused: 'the dual-write (DIRECTORY_MIRROR) is off in this object, so there is nothing to stop or resume' };
+    const before = mirror.stopped();
+    if ((before !== null) !== stopped) {
+      if (stopped && cutoverLive(this.sql)) return { refused: 'a tenant is cut over or draining, and the dual-write carries its fallback; flip the tenants back first' };
+      try {
+        this.ctx.storage.transactionSync(() => {
+          if (stopped) mirror.stop(actor);
+          else mirror.resume();
+          this.recordAdmin({
+            id: ulid(), actor, action: 'setDirectoryMirrorStopped', tenantId: null, scopeId: null, vertical: null,
+            before: { stopped: before !== null }, after: { stopped }, at: new Date().toISOString(),
+          });
+        });
+      } catch (err) {
+        mirror.readStop();
+        throw err;
+      }
+      if (mirror.backfillWanted()) await this.armAlarmBy(Date.now() + 1_000);
+    }
+    return this.directoryMirrorStatus();
   }
 
   // -- K-68 step 3c: the backfill into the split's objects (directory-mirror-backfill.ts) -----

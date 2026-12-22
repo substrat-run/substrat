@@ -298,6 +298,8 @@ const TABLES = 'directory_mirror_tables';
 /** Owners whose registry claim work is not drained yet; 3c's backfill records into it as the flush does. */
 export const MIRROR_CLAIMS_DUE_TABLE = 'directory_mirror_claims_due';
 const CLAIMS_DUE = MIRROR_CLAIMS_DUE_TABLE;
+/** A row while staff has stopped the mirror (`DirectoryMirror.stop`), whatever `DIRECTORY_MIRROR` says. */
+const STOP = 'directory_mirror_stop';
 
 const SOURCE_DDL = [
   // Append-only: `id` is the rowid, so no trigger insert can meet a constraint. No index: the flush
@@ -312,6 +314,7 @@ const SOURCE_DDL = [
   // page until the object has none, so work beyond one page, or a round that failed, is never left
   // waiting for that tenant's next write. A row per owner with work, written once until it is done.
   `CREATE TABLE IF NOT EXISTS ${CLAIMS_DUE} (owner TEXT PRIMARY KEY, since TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS ${STOP} (id INTEGER PRIMARY KEY CHECK (id = 1), stopped_at TEXT NOT NULL, stopped_by TEXT NOT NULL)`,
 ];
 
 export const quoteIdent = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -570,6 +573,12 @@ export interface MirrorStatus {
   claimsDue: number;
 }
 
+/** Who stopped the mirror, and when. */
+export interface MirrorStop {
+  at: string;
+  by: string;
+}
+
 interface OutboxRow {
   id: number;
   tbl: string;
@@ -653,8 +662,45 @@ export class DirectoryMirror {
    */
   firstOf: ((owner: string) => readonly string[] | null) | null = null;
 
-  constructor(readonly options: DirectoryMirrorOptions) {
+  readonly options: DirectoryMirrorOptions;
+  /** Set while staff has stopped the mirror; held in storage too, so a restart keeps it (`install`). */
+  private stop_: MirrorStop | null = null;
+
+  constructor(options: DirectoryMirrorOptions) {
     this.sql = options.sql;
+    // The flush, the backfill and the comparison each ask `quiet` before every batch and page, so a stop
+    // reaches a pass already running at its next one.
+    this.options = { ...options, quiet: () => this.stop_ === null && options.quiet() };
+  }
+
+  /** The stop in force, or null. */
+  stopped(): MirrorStop | null {
+    return this.stop_;
+  }
+
+  /**
+   * Stop mirroring now, in this live object, in the caller's transaction. `DIRECTORY_MIRROR` is read once,
+   * when the object is built, and a changed secret does not rebuild it at once: on 2026-12-22 the directory
+   * went on mirroring for four minutes after the switch was off. The triggers go, so nothing more is queued,
+   * and nothing more is sent than the batch in flight. What is queued stays. Like the switch, a stop loses
+   * the changes made while it holds: `resume` takes a new `since`, and the backfill fills again.
+   */
+  stop(by: string): void {
+    this.stop_ ??= { at: new Date(this.now()).toISOString(), by };
+    this.sql.exec(`INSERT OR IGNORE INTO ${STOP} (id, stopped_at, stopped_by) VALUES (1, ?, ?)`, this.stop_.at, this.stop_.by);
+    uninstallDirectoryMirror(this.sql);
+  }
+
+  /** The stop as storage holds it: on construction, and after a transaction that rolled a stop or resume back. */
+  readStop(): MirrorStop | null {
+    const row = this.sql.exec(`SELECT stopped_at, stopped_by FROM ${STOP} WHERE id = 1`).toArray()[0] as { stopped_at: string; stopped_by: string } | undefined;
+    return (this.stop_ = row ? { at: row.stopped_at, by: row.stopped_by } : null);
+  }
+
+  /** Lift a stop, in the caller's transaction. The caller arms the alarm for the backfill it makes due. */
+  resume(): void {
+    this.sql.exec(`DELETE FROM ${STOP}`);
+    this.install();
   }
 
   /** 3c, 3d: drive this runner from the mirror's own kick, one pass at a time, after the outbox. */
@@ -664,7 +710,7 @@ export class DirectoryMirror {
 
   /** A runner wants a pass now (the caller arms the alarm so it gets one). */
   backfillWanted(): boolean {
-    return this.runners.some((r) => r.runner.wanted());
+    return this.stop_ === null && this.runners.some((r) => r.runner.wanted());
   }
 
   private now(): number {
@@ -679,6 +725,10 @@ export class DirectoryMirror {
   install(): { enabled: string[]; disabled: string[] } {
     for (const stmt of SOURCE_DDL) this.sql.exec(stmt);
     this.sql.exec(`INSERT OR IGNORE INTO ${STATE} (id, version, restored_at) VALUES (1, 0, NULL)`);
+    if (this.readStop()) {
+      uninstallDirectoryMirror(this.sql);
+      return { enabled: [], disabled: [] };
+    }
     const before = new Set((this.sql.exec(`SELECT tbl FROM ${TABLES}`).toArray() as { tbl: string }[]).map((r) => r.tbl));
     const want = new Set(this.options.tables);
     const enabled: string[] = [];
@@ -904,6 +954,7 @@ export class DirectoryMirror {
     if (!sender.settleClaims || !sender.claimWork) return;
     const due = this.sql.exec(`SELECT owner FROM ${CLAIMS_DUE} ORDER BY since, owner LIMIT ?`, MIRROR_CLAIM_OWNERS_PER_FLUSH).toArray() as { owner: string }[];
     for (const { owner } of due) {
+      if (this.stop_) return;
       if (failed.has(owner)) continue;
       try {
         await this.claimsOf(owner, out);
@@ -923,6 +974,7 @@ export class DirectoryMirror {
     if (!sender.settleClaims || !sender.claimWork) return true;
     let empty = false;
     for (let page = 0; page < MIRROR_CLAIM_PAGES_PER_OWNER; page++) {
+      if (this.stop_) return false;
       const work = await sender.claimWork(owner);
       if (work.crossings.length === 0 && work.releases.length === 0) {
         empty = true;
@@ -965,6 +1017,7 @@ export class DirectoryMirror {
    * flush runs one more round after it. After a failure only the alarm retries (`retry`).
    */
   kick(): void {
+    if (this.stop_) return;
     if (this.now() < this.retryAfter) return;
     if (this.flushing) {
       this.again = true;

@@ -1320,7 +1320,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
   /**
    * K-68 step 3b: the directory's dual-write to `DIRECTORY_REGISTRY` and `TENANT_DIRECTORY`
    * (`@substrat-run/adapter-cloudflare`'s `directory-mirror.ts`). Read by `ControlPlaneDO` itself.
-   * Unset or `off` (the default) mirrors nothing; `all`, or a comma list of directory tables.
+   * Unset or `off` (the default) mirrors nothing; `all`, or a comma list of directory tables. Read when the
+   * object is built, so a change takes effect minutes later: `POST /api/directory-split/mirror` stops it at once.
    */
   DIRECTORY_MIRROR?: string;
   /**
@@ -6268,6 +6269,7 @@ const directoryRouteReadModel = (env: Env): RouteReadModelDirectory =>
 /** K-68 step 3c: the directory object's split status reads. A stub per call, never held. */
 interface DirectorySplitDirectory {
   directoryMirrorStatus(): Promise<unknown>;
+  setDirectoryMirrorStopped(stopped: boolean, actor: string): Promise<{ refused: string } | { enabled: boolean }>;
   directoryBackfillStatus(query: { after?: string; limit?: number }): Promise<unknown>;
   requestTenantSummaries(query: { after?: string; limit?: number }): Promise<unknown>;
   requestInstallProjections(query: { after?: string; limit?: number }): Promise<unknown>;
@@ -8155,6 +8157,23 @@ export default {
         mirror: await directory.directoryMirrorStatus(),
         backfill: await directory.directoryBackfillStatus({ ...(after ? { after } : {}), limit: Number.isFinite(limit) ? limit : 100 }),
       });
+    });
+
+    // K-68: stop the dual-write, its backfill and its comparison at once, or lift the stop. `DIRECTORY_MIRROR`
+    // is read when the directory object is built, so turning it off takes effect minutes later; this reaches
+    // the live object, and holds across restarts until it is lifted. Staff only, audited. Refused (409)
+    // while a tenant is cut over.
+    app.post('/api/directory-split/mirror', async (c) => {
+      const actor = await authFor(c.env)(c.req.raw);
+      if (!actor) return refuse('unauthenticated', 'unauthenticated');
+      if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
+      const body: unknown = await c.req.json().catch(() => null);
+      const to = typeof body === 'object' && body !== null ? Reflect.get(body, 'to') : undefined;
+      if (to !== 'stop' && to !== 'resume') return refuse('validation_failed', 'the body is {"to": "stop"} or {"to": "resume"}');
+      const result = await directorySplit(c.env).setDirectoryMirrorStopped(to === 'stop', actor);
+      console.log(JSON.stringify({ directoryMirror: to, actor, ...('refused' in result ? { refused: result.refused } : {}) }));
+      if ('refused' in result) return refuse('conflict', result.refused);
+      return c.json(result);
     });
 
     // K-68: the staff team list's backfill. A page of the tenants the backfill filled, each object asked

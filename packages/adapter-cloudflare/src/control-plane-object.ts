@@ -24,7 +24,7 @@ import type { HostnameReader, PeerCallReader } from './route-resolver.js';
  * it is listed here.
  */
 export const CONTROL_PLANE_RPC_METHODS = [
-  'kickDirectoryMirror', 'settleDirectoryMirror', 'directoryMirrorStatus', 'settleDirectoryBackfill',
+  'kickDirectoryMirror', 'settleDirectoryMirror', 'directoryMirrorStatus', 'setDirectoryMirrorStopped', 'settleDirectoryBackfill',
   'directoryBackfillStatus', 'requestTenantSummaries', 'requestInstallProjections', 'compareInstallIndex', 'reprojectTenantInstalls', 'settleDirectoryVerify', 'directoryVerifyStatus', 'cutOverTenantDirectory',
   'directoryCutoverStatus', 'directoryCutoverPreflight', 'settleDirectoryCutover', 'directoryCutoverParity',
   'directoryTenantCutoverParity', 'directoryObjectBookmarks', 'rewindDirectoryObject', 'directoryObjectExports', 'restoreDirectoryObject', 'kickRouteReadModel', 'settleRouteReadModel', 'routeReadModelStatus',

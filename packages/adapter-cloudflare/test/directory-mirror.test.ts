@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { ulid } from '@substrat-run/kernel';
 import { durableDirectoryObjects, durableMirrorSender, durableRegistryReads, registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { DIRECTORY_PLACEMENT } from '../src/directory-placement.js';
-import { MIRRORED_TABLES, mirrorKeyColumns, mirrorKeySql, mirrorTargetsSql, type MirrorBatch } from '../src/directory-mirror.js';
+import { MIRROR_BATCH, MIRRORED_TABLES, mirrorKeyColumns, mirrorKeySql, mirrorTargetsSql, type DirectoryMirror, type MirrorBatch } from '../src/directory-mirror.js';
 
 /**
  * K-68 (directory split), step 3b: the directory's dual-write to the registry and the tenant
@@ -340,4 +340,85 @@ describe('directory dual-write (K-68 step 3b)', () => {
     }
     console.log('directory mirror rows written per write', JSON.stringify(report, null, 2));
   }, 60_000);
+});
+
+describe('stopping the dual-write in the live object (K-68)', () => {
+  type Live = { directoryMirror: DirectoryMirror };
+  const addOrg = (directory: Stub, t: string, org: string) =>
+    runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`INSERT INTO orgs (org_id, tenant_id, slug, name, created_at) VALUES (?, ?, ?, 'O', ?)`, org, t, `o-${org.toLowerCase()}`, NOW);
+    });
+  const held = (t: string, org: string) => rowsOf(tenantObject(t), `SELECT name FROM orgs WHERE org_id = ?`, org);
+  const queued = (directory: Stub) => rowsOf(directory, `SELECT COUNT(*) AS n FROM directory_mirror_outbox`);
+
+  it('queues and sends nothing from the call on, survives a restart, and mirrors again once lifted', async () => {
+    const directory = mirrorDirectory();
+    const [t, before, during, after] = [ulid(), ulid(), ulid(), ulid()];
+    await directory.createTenant(t, `m-${t.toLowerCase()}`, 'First', NOW);
+    await addOrg(directory, t, before);
+    await directory.settleDirectoryMirror();
+    expect(await held(t, before)).toHaveLength(1);
+    const since = (await directory.directoryMirrorStatus() as { tables: { since: string }[] }).tables[0]!.since;
+
+    expect(await directory.setDirectoryMirrorStopped(true, 'staff')).toEqual({ enabled: false, stopped: { at: expect.any(String), by: 'staff' } });
+    await addOrg(directory, t, during);
+    await directory.setTenantName(t, 'Second');
+    await directory.settleDirectoryMirror();
+    expect(await queued(directory)).toEqual([{ n: 0 }]);
+    expect(await held(t, during)).toEqual([]);
+
+    // The next construction reads DIRECTORY_MIRROR as on, and stays stopped.
+    await runInDurableObject(directory, (instance, state) => {
+      const again = new (instance.constructor as new (s: DurableObjectState, e: unknown) => typeof instance)(state, env);
+      expect(again.directoryMirrorStatus()).toMatchObject({ enabled: false, stopped: { by: 'staff' } });
+      expect(state.storage.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name GLOB 'dmirror_*'`).toArray()).toEqual([]);
+    });
+
+    const resumed = await directory.setDirectoryMirrorStopped(false, 'staff') as { enabled: boolean; tables: { since: string }[] };
+    expect(resumed.enabled).toBe(true);
+    // A new `since`, so the backfill fills what was written meanwhile.
+    expect(resumed.tables[0]!.since > since).toBe(true);
+    await addOrg(directory, t, after);
+    await directory.settleDirectoryMirror();
+    expect(await held(t, after)).toHaveLength(1);
+    expect(await rowsOf(directory, `SELECT actor, json_extract(after, '$.stopped') AS stopped FROM _substrat_admin_log WHERE action = 'setDirectoryMirrorStopped' ORDER BY id`))
+      .toEqual([{ actor: 'staff', stopped: 1 }, { actor: 'staff', stopped: 0 }]);
+  });
+
+  it('reaches a flush already running: the batch in flight is the last one', async () => {
+    const directory = mirrorDirectory();
+    await runInDurableObject(directory, async (instance, state) => {
+      const mirror = (instance as unknown as Live).directoryMirror;
+      const sent: number[] = [];
+      Object.assign(mirror.options, {
+        sender: {
+          send: async (_owner: string, b: MirrorBatch) => {
+            sent.push(b.changes.length);
+            await instance.setDirectoryMirrorStopped(true, 'staff');
+            return { applied: b.changes.length, stale: 0, parked: 0, healed: 0, rowsWritten: 0 };
+          },
+        },
+      });
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) INSERT INTO directory_mirror_outbox (tbl, row_key, target) SELECT 'verticals', json_array('v' || i), 'registry' FROM n`,
+        MIRROR_BATCH * 2,
+      );
+      const flushed = await mirror.flush();
+      expect(sent).toEqual([MIRROR_BATCH]);
+      expect(flushed).toMatchObject({ deferred: true, acked: MIRROR_BATCH });
+    });
+    expect(await queued(directory)).toEqual([{ n: MIRROR_BATCH }]);
+  });
+
+  it('is refused while a tenant is cut over, and where the mirror is off', async () => {
+    const directory = mirrorDirectory();
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`CREATE TABLE IF NOT EXISTS directory_mirror_cutover (tenant_id TEXT PRIMARY KEY, state TEXT NOT NULL)`);
+      state.storage.sql.exec(`INSERT INTO directory_mirror_cutover (tenant_id, state) VALUES ('t', 'draining')`);
+    });
+    expect(await directory.setDirectoryMirrorStopped(true, 'staff')).toEqual({ refused: expect.stringContaining('cut over') });
+    expect(await directory.directoryMirrorStatus()).toMatchObject({ enabled: true });
+    const plain = env.CONTROL_PLANE.get(env.CONTROL_PLANE.idFromName(`mirror-off-${ulid()}`)) as unknown as typeof directory;
+    expect(await plain.setDirectoryMirrorStopped(true, 'staff')).toEqual({ refused: expect.stringContaining('DIRECTORY_MIRROR') });
+  });
 });
