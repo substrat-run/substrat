@@ -64,6 +64,7 @@ beforeEach(async () => {
   env = {
     SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret',
     CONTROL_PLANE_SVC: { fetch: planeFetch }, CP_SERVICE_TOKEN: 'test-service-token',
+    SWEEPER: { idFromName: (n: string) => n, get: () => ({ noteScope: async () => ({ scopes: 1 }), forgetScope: async () => ({ scopes: 0 }) }) },
   };
 });
 
@@ -98,8 +99,9 @@ describe('Settings delete on the team path (#2170)', () => {
     const res = await deleteTeam(b.tenant, 'Team B', 'owner', a.tenant);
     expect(res.status, await res.clone().text()).toBe(200);
     expect(await res.json()).toEqual({ deleted: true });
-    expect((await host.admin.getTenant(staff, b.tenant))?.status).toBe('deleting');
-    expect((await host.admin.getTenant(staff, a.tenant))?.status).not.toBe('deleting');
+    // The tenant's own end is the executor's (`team-deletion.test.ts`), which this host does not mount.
+    expect(await host.admin.listIdentityLinks(staff, b.tenant)).toEqual([]);
+    expect(await host.admin.listIdentityLinks(staff, a.tenant)).toHaveLength(1);
     expect(res.headers.get('set-cookie')).toMatch(/sb_team=;/);
   });
 

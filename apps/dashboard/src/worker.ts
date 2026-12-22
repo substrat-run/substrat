@@ -31,6 +31,7 @@ import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, 
 import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
+import { registerTeamDeletion } from './team-deletion.js';
 import { globalFetch, membershipCopiesOwed, membershipCopyExecutorId, ulid, type ExecutorOutcome, type ScopeStub, webCryptoSecretBox, SecretBoxUnconfiguredError, type ScopeHost, type SecretBox } from '@substrat-run/kernel';
 import { CATALOG, readCatalog, availableCatalog, oidcIssuerProviderSlugs } from './catalog.js';
 import { issuerRefusal } from '@substrat-run/oidc-rp/discovery';
@@ -821,6 +822,7 @@ function secretBoxFor(env: Env): SecretBox | undefined {
  * `membership` mounts the membership executor (#1184), which only the accept route and the
  * sweeper need. A host with any executor drains on every write it makes, so mounting it on
  * every request would add that drain to every route for an event only the accept emits.
+ * `teamDeletion` mounts a team's delete (`team-deletion.ts`), for the delete route and the sweeper.
  *
  * `directory: 'local'` hands the host the dashboard's own directory whatever `DASHBOARD_DIRECTORY`
  * says (#1343 phase 3). The platform-initiated paths take it, the sweeper's pass and the serving
@@ -830,7 +832,7 @@ function secretBoxFor(env: Env): SecretBox | undefined {
  * `ownRoles` overrides the switch for the host alone, never for the scope objects. Only the read of
  * the membership copies still owed passes it: that read needs the copy mounted with the switch off too.
  */
-function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local'; ownRoles?: true } = {}): CloudflareScopeHost {
+function hostFor(env: Env, opts: { membership?: boolean; teamDeletion?: boolean; directory?: 'local'; ownRoles?: true } = {}): CloudflareScopeHost {
   const ownRoles = opts.ownRoles ?? scopeMembershipOn(env);
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
@@ -850,6 +852,12 @@ function hostFor(env: Env, opts: { membership?: boolean; directory?: 'local'; ow
   });
   for (const m of MODULES) host.registerModule(m);
   if (opts.membership) registerDashboardMembership(host, { ownRoles });
+  if (opts.teamDeletion) {
+    registerTeamDeletion(host, {
+      plane: (tenantId, deletedBy) => controlPlaneFor(env, tenantId, deletedBy),
+      finished: (scope) => forgetTeamScope(env, scope),
+    });
+  }
   return host;
 }
 
@@ -916,7 +924,7 @@ export class StudioAccess extends WorkerEntrypoint<Env> {
   }
 }
 
-export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true, directory: 'local' }) });
+export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: (env) => hostFor(env, { membership: true, teamDeletion: true, directory: 'local' }) });
 
 /**
  * Put a team scope on the sweeper's roster. Idempotent, and best-effort: a missed enroll
@@ -926,13 +934,32 @@ export const SweeperDO = defineScopeSweeperDO<Env>({ intervalMs: 120_000, host: 
  * executor (a new team's owner seat, a leave's take, the conversion's seat): each records a
  * membership event whose rollback copy (K-82) only the sweeper delivers there, and K-82's
  * switch-off step waits until none is owed. Team scopes are never forked, so enrolling from a
- * request cannot enroll a copy.
+ * request cannot enroll a copy. Answers whether the scope is on the roster: a team's delete, which
+ * nobody could repeat, does not start without it.
  */
-async function enrollTeamScope(env: Env, tenant: TenantId, scope: ScopeId): Promise<void> {
-  if (!env.SWEEPER) return;
-  const sweeper = env.SWEEPER.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo;
-  await sweeper.noteScope(tenant, scope).catch((err: unknown) => console.error('sweeper enroll failed', err));
+async function enrollTeamScope(env: Env, tenant: TenantId, scope: ScopeId): Promise<boolean> {
+  try {
+    const sweeper = teamSweeper(env);
+    if (!sweeper) return false;
+    await sweeper.noteScope(tenant, scope);
+    return true;
+  } catch (err) {
+    console.error('sweeper enroll failed', err);
+    return false;
+  }
 }
+
+/** Take a deleted team's scope off the roster. Best-effort: one left on it is refused on every pass, and does nothing. */
+async function forgetTeamScope(env: Env, scope: ScopeId): Promise<void> {
+  try {
+    await teamSweeper(env)?.forgetScope(scope);
+  } catch (err) {
+    console.error('sweeper forget failed', err);
+  }
+}
+
+const teamSweeper = (env: Env): ScopeSweeperDo | undefined =>
+  env.SWEEPER?.get(env.SWEEPER.idFromName(SCOPE_SWEEPER_NAME)) as unknown as ScopeSweeperDo | undefined;
 
 /** A globally-unique, URL-safe team slug from its name + the tenant id tail. */
 function teamSlug(name: string, tenantId: string): string {
@@ -6140,8 +6167,11 @@ function teamScope({ host, node }: TeamContext) {
 
 /**
  * Delete the path's team — the Settings danger zone. The in-scope operation checks
- * ownership and revokes the roster; confirmation is checked against this team's name.
- * Apps are deprovisioned, the tenant is tombstoned, and identity links are severed.
+ * ownership, revokes the roster and records the request to end the tenant; confirmation is
+ * checked against this team's name. Apps are deprovisioned and the members' logins severed here;
+ * the tenant's end on the platform is the executor's (`team-deletion.ts`). It is run here once the
+ * apps are offline, and by the sweeper for as long as it has not landed, so a failure from here on
+ * delays the delete and never loses it.
  */
 async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ deleted: true }> {
   const { c, host, node } = ctx;
@@ -6150,6 +6180,11 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
     throw new HTTPException(400, { message: 'type the organization name to confirm deletion' });
   }
   const dash = await teamScope(ctx);
+  // Before the delete commits: afterwards no member is left who could ask again.
+  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
+  if (!(await enrollTeamScope(c.env, node.tenantId, node.scopeId))) {
+    throw new HTTPException(503, { message: 'the organization could not be deleted just now, and nothing was changed — try again in a moment' });
+  }
   // Owner check + roster revocation, in-scope, BEFORE any platform effect.
   const { members } = (await dash.invoke('dashboard/delete-team', {})) as {
     members: Array<{ principal: string; roleKey: string }>;
@@ -6157,7 +6192,6 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
   // Deprovision every app — the same per-app path as deleting one by hand, so
   // shared-plane scopes archive and hostnames stop resolving (`deprovisionAll`: best-effort per app).
   const apps = await allApps(dash);
-  const cp = controlPlaneFor(c.env, node.tenantId, node.principal);
   // Every app's issuer, resolved while the auth-servers are still among the apps (#1619).
   const issuers = await teamIssuersFor(host, cp, apps);
   await deprovisionAll(apps.map((a) => a.app_scope_id), async (id) => {
@@ -6169,19 +6203,11 @@ async function deleteTeamIn(ctx: TeamContext, confirm: string): Promise<{ delete
       ...(mcpIssuerScopeId ? { mcpIssuerScopeId } : {}),
     });
   }, async (id) => cp?.releaseBoundTo(scopeId.parse(id)));
-  await host.admin.setTenantStatus(STAFF, node.tenantId, 'deleting');
-  for (const m of members) {
-    const principal = principalId.parse(m.principal);
-    try {
-      await host.admin.unlinkIdentity(STAFF, node.tenantId, principal);
-    } catch {
-      // an already-unlinked member (e.g. left earlier) is fine
-    }
-    // The shared plane's mirrored link goes with it: best-effort, but logged (#1343). It is
-    // tried even when the local unlink found nothing, since a member who left earlier may
-    // be exactly the one whose shared unlink failed then.
-    await unmirrorIdentityLink({ tenantId: node.tenantId, principal, plane: () => cp, log: (line) => console.error(JSON.stringify(line)) });
-  }
+  // The logins go now, whatever the platform answers below; the shared directory's links go with the tenant.
+  for (const m of members) await host.admin.unlinkIdentity(STAFF, node.tenantId, principalId.parse(m.principal));
+  await hostFor(c.env, { teamDeletion: true })
+    .drainDue(node.tenantId, node.scopeId)
+    .catch((e: unknown) => console.error('dashboard: team delete left to the sweeper', { tenantId: node.tenantId, reason: e instanceof Error ? e.message : String(e) }));
   forgetTenant(resolveMemoFor(c.env.CONTROL_PLANE), node.tenantId);
   deleteCookie(c, TEAM_COOKIE, { path: '/' });
   return { deleted: true };

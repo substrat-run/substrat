@@ -122,7 +122,10 @@ export async function builderTenantsFor(
   // The pool must exist to ask which tenants a login is in (central topology). Idempotent.
   await admin.registerIdentityPool(BUILDER_RESOLVER, { provider: PROVIDER, topology: 'central', tenantId: null });
   const tenants = await host.identityTenantRows(BUILDER_RESOLVER, PROVIDER, user.id);
-  return tenants.map(({ id, slug, name }) => ({ id, slug, name }));
+  // A deleted team is no workspace, even where its link has not been taken away yet.
+  return tenants
+    .filter((t) => t.status !== 'deleting' && t.status !== 'reaped')
+    .map(({ id, slug, name }) => ({ id, slug, name }));
 }
 
 /**

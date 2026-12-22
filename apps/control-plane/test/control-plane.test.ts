@@ -381,6 +381,9 @@ describe('builder auth — live self-serve path', () => {
       calls = 0;
       expect(await resolveWhoami(host, oidcEnv, whoamiRequest(session))).toEqual({ user: full.user });
       expect(calls).toBe(0);
+      // A deleted team is no workspace, even while its link is still there.
+      await host.admin.setTenantStatus(RESOLVER, previous[0]!.id, 'deleting');
+      expect((await resolveWhoami(host, oidcEnv, whoamiRequest(session, ''))).tenants).toEqual(previous.slice(1));
     } finally {
       await host.close();
     }

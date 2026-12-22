@@ -33,6 +33,7 @@ import {
 } from '@substrat-run/kernel';
 import { INVITES_PERM, sendInvite, acceptInvite, revokeInvite, readInvitation } from '@substrat-run/engine-invites';
 import { refuseUnlistedModels } from './model-setting.js';
+import { TEAM_DELETE_REQUESTED, teamDeleteRequestedPayload, teamEntity } from './team-deletion.js';
 
 // ============================================================================
 // The Dashboard — the tenant-facing self-service surface, built AS a Substrat
@@ -178,7 +179,8 @@ export const dashboardManifest = moduleManifest.parse({
     },
   ],
   // #1184: a removal is asked of the kernel's membership executor, as an add is by the invites engine.
-  events: { emits: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1 }], consumes: [] },
+  // A deleted team is asked of the platform the same way (`team-deletion.ts`).
+  events: { emits: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1 }, { type: TEAM_DELETE_REQUESTED, schemaVersion: 1 }], consumes: [] },
   migrations: { journalDir: './migrations', compatibleFrom: '0.0.1' },
   attachmentTargets: [],
   entitlementKey: 'dashboard',
@@ -1616,8 +1618,9 @@ const leaveSelfOp: OperationHandler<undefined, void> = async (ctx) => {
  * Delete the organization — the roster half. OWNER-ONLY: `manage-members` is the base
  * gate, and the roster (not a new permission key) is the owner check, mirroring how
  * `remove-member` protects the owner row. Revokes every roster row and returns the
- * active members so the worker can sever their identity links — the platform effects
- * (deprovision apps, tenant → `deleting`) happen host-side after this asserts.
+ * active members so the worker can sever their identity links at once. Open invitations are
+ * withdrawn, so nobody joins a team that is ending. The tenant's own end is asked for by the
+ * event, in this transaction, and carried out by the executor in `team-deletion.ts`.
  */
 const deleteTeamOp: OperationHandler<undefined, { members: Array<{ principal: string; roleKey: string }> }> = async (ctx) => {
   assertAllowed(await ctx.check(DASHBOARD_PERM.manageMembers));
@@ -1629,7 +1632,18 @@ const deleteTeamOp: OperationHandler<undefined, { members: Array<{ principal: st
     throw substratError('permission_denied', 'permission denied: only the owner can delete the organization');
   }
   const active = ctx.sql.query<DashboardMemberRow>(`SELECT * FROM dashboard_members WHERE status IN ('active','joining')`);
-  ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE status IN ('active','joining')`);
+  const invited = ctx.sql.query<{ invitation_id: string }>(
+    `SELECT invitation_id FROM dashboard_members WHERE status = 'invited' AND invitation_id IS NOT NULL`,
+  );
+  for (const { invitation_id } of invited) revokeInvite(ctx, invitation_id);
+  ctx.sql.exec(`UPDATE dashboard_members SET status = 'revoked' WHERE status IN ('active','joining','invited')`);
+  ctx.emit({
+    type: TEAM_DELETE_REQUESTED,
+    schemaVersion: 1,
+    entity: teamEntity(ctx.tenantId),
+    piiClass: 'none',
+    payload: teamDeleteRequestedPayload.parse({ deletedBy: ctx.principal }),
+  });
   return {
     members: active
       .filter((m) => m.principal)
@@ -2464,5 +2478,9 @@ export const dashboardModule: ModuleRegistration = {
   // `member.remove-requested` is emitted from `removeMemberOp`'s code, not an operation's `emits`
   // (its payload is not drawn from the output), so its shape is stated here for the generated
   // AsyncAPI contract (#3367): the membership executor's own parse, which is what reads it.
-  emittedPayloads: [{ type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1, payload: memberRemoveRequestedPayload }],
+  // The team's delete request is emitted from `deleteTeamOp` the same way.
+  emittedPayloads: [
+    { type: MEMBER_REMOVE_REQUESTED, schemaVersion: 1, payload: memberRemoveRequestedPayload },
+    { type: TEAM_DELETE_REQUESTED, schemaVersion: 1, payload: teamDeleteRequestedPayload },
+  ],
 };
