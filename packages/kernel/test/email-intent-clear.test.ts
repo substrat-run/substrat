@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAIL_IN_ADDRESS_KIND, SEND_EMAIL_KIND, mailInAddressIntent, sendEmailRequest } from '@substrat-run/contracts';
+import { DELIVER_LOGOUT_KIND, MAIL_IN_ADDRESS_KIND, SEND_EMAIL_KIND, mailInAddressIntent, sendEmailRequest } from '@substrat-run/contracts';
 import { CLEARED_EMAIL_MARKER, clearedEmailPayload, clearedIntentPayload } from '../src/email-intent.js';
 import { messagesOf } from '../src/delivery-broker.js';
 
@@ -93,5 +93,13 @@ describe('clearedIntentPayload: a mail-in address request (#3374)', () => {
     expect(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, JSON.stringify({ action: 'revoke' }), AT)).toBeNull();
     expect(clearedIntentPayload(MAIL_IN_ADDRESS_KIND, 'not json', AT)).toBeNull();
     expect(clearedIntentPayload('connection-bind', JSON.stringify({ ...ask, connectionId: 'c' }), AT)).toBeNull();
+  });
+});
+
+describe('clearedIntentPayload: a back-channel logout', () => {
+  it('keeps the app it was for and nothing else, once', () => {
+    const once = clearedIntentPayload(DELIVER_LOGOUT_KIND, JSON.stringify({ scopeId: 's', logoutToken: 'a.b.c', other: 'a.b.c' }), AT)!;
+    expect(JSON.parse(once)).toEqual({ scopeId: 's', [CLEARED_EMAIL_MARKER]: { reason: 'settled', at: AT, fields: ['logoutToken', 'other'] } });
+    expect(clearedIntentPayload(DELIVER_LOGOUT_KIND, once, AT)).toBeNull();
   });
 });
