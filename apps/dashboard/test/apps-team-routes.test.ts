@@ -367,6 +367,14 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
   });
 
   it('neither offers nor installs the catalog app nothing serves, and grants nothing for it', async () => {
+    // Nor when the shared plane lists a row under the same slug.
+    env = {
+      ...env,
+      CONTROL_PLANE_SVC: rewrittenPlane(env.CONTROL_PLANE_SVC, (p) => p === '/api/verticals', (body) => {
+        const page = body as { entries: unknown[] };
+        return { ...page, entries: [...page.entries, { slug: 'protocol', name: 'Documents', source: 'cli', listed: true, ownerTenant: null, installsBlocked: false, createdAt: '2026-01-01T00:00:00.000Z' }] };
+      }),
+    };
     const offered = (await (await get(`/api/teams/${tenant}/catalog`, tenant)).json()) as Array<{ slug: string }>;
     expect(offered.map((r) => r.slug)).not.toContain('protocol');
     planeCalls = [];

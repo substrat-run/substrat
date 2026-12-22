@@ -1332,7 +1332,8 @@ async function teamCatalogIn(ctx: TeamContext) {
   const [local, remote] = await Promise.all([readCatalog(host.admin, STAFF), cp.listCatalog()]);
   const rows = availableCatalog(local, { tenantId: ctx.node.tenantId });
   for (const v of remote) {
-    if (!rows.some((r) => r.slug === v.slug)) {
+    // The install refuses a catalog entry marked unserved, whatever the plane lists under its slug.
+    if (CATALOG[v.slug]?.connected !== false && !rows.some((r) => r.slug === v.slug)) {
       rows.push({
         slug: v.slug,
         name: v.name,
