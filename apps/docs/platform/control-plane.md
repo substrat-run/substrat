@@ -106,7 +106,7 @@ one covers what, because only one of them is a backup in the usual sense.
 | What is lost | What covers it |
 |---|---|
 | A scope's data, wrongly changed | **Durable Object point-in-time recovery** — ~30 days, continuous, per scope. A destructive rewind of the live app. |
-| A scope, reaped | **The copy the reap takes first.** A reap wipes DO storage irreversibly, so the control plane stores a full-fidelity dump *before any byte goes* and records its address on the admin-log entry. |
+| A scope, reaped | **The copy the reap takes first.** A reap wipes DO storage irreversibly, so the control plane stores a full-fidelity dump *before any byte goes* and records its address on the admin-log entry. That copy, and every earlier backup of the scope, is deleted within 30 days of the reap: sooner when it already had an earlier end, or when an operator's retention window is shorter. |
 | A scope, wanted elsewhere | **`scope pull` / snapshots** — a non-destructive copy that leaves the live app alone (see [Snapshots](/concepts/snapshots)). |
 | **The directory itself** | **The scheduled directory backup**, below. |
 

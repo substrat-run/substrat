@@ -4144,7 +4144,7 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
         <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--status-danger-fg)' }}>Danger zone</div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5, flex: 1 }}>
-            Deleting {app.name} takes {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'its hostname'} offline and deletes its data, test copies included. The audit history is retained.
+            Deleting {app.name} takes {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'its hostname'} offline and deletes its data, test copies included. Its backups are deleted within 30 days. The audit history is retained.
           </div>
           <Button variant="danger" onClick={() => setOpen(true)}>Delete app</Button>
         </div>
@@ -4160,10 +4160,13 @@ function GeneralSettings({ teamId, app, onDeleted, authServers }: { teamId: stri
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div style={{ background: 'var(--status-danger-bg)', borderRadius: 6, padding: '12px 14px', fontSize: 12.5, color: 'var(--status-danger-fg)', lineHeight: 1.6 }}>
-            This cannot be undone. The moment you confirm:
+            You cannot undo this. The moment you confirm:
             <div>→ {app.hostname ? <span style={{ fontFamily: 'var(--font-mono)' }}>{app.hostname}</span> : 'the app hostname'} goes dark</div>
             <div>→ members lose access to this app</div>
             <div>→ its data is deleted, with every snapshot and test environment copied from it</div>
+            <div style={{ marginTop: 8 }}>
+              What stays for up to 30 days: a last backup made now, and any earlier backups. Until they are deleted, Substrat support can restore the data into a new app. Uploaded files are not in a backup.
+            </div>
           </div>
           <Input label="Type the app name to confirm" placeholder={app.name} mono value={confirm} onChange={(e) => setConfirm(e.target.value)} />
         </div>

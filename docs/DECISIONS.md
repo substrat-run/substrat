@@ -7,7 +7,7 @@ the entry carries the full rationale.
 `D-*` are plan-layer decisions (strategy, architecture); `K-*` are kernel-layer (contracts,
 data models, lifecycles). The two sequences are historical — one log, two id vocabularies.
 
-181 decisions · 98 plan · 83 kernel
+182 decisions · 98 plan · 84 kernel
 
 | id | date | layer | decision | tracking |
 |---|---|---|---|---|
@@ -185,10 +185,11 @@ data models, lifecycles). The two sequences are historical — one log, two id v
 | [D-95](decisions/D-095-the-browser-client-is-generated-for-every-app-and-is-part-of-the-surface-a-release-is-held-to.md) | 2026-12-10 | plan | The browser client is generated for every app, and is part of the surface a release is held to <br>*amends D-76* | #4361 |
 | [K-78](decisions/K-078-a-live-page-asks-again-when-told-and-it-is-told-only-when-its-own-answer-changed.md) | 2026-12-10 | kernel | A live page asks again when told, and it is told only when its own answer changed | #4361 |
 | [D-96](decisions/D-096-a-call-between-two-apps-runs-as-the-signed-in-person-in-either-direction-and-may-name-the-scope-it-means.md) | 2026-12-11 | plan | A call between two apps runs as the signed-in person in either direction, and may name the scope it means <br>*amends D-90, K-63* | #3161, #3436 |
-| [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* | #286, #3314 |
+| [K-79](decisions/K-079-a-release-that-changes-the-database-is-served-only-after-the-data-it-migrates-is-copied.md) | 2026-12-11 | kernel | A release that changes the database is served only after the data it migrates is copied <br>*amends K-33, D-37* <br>*amended by K-84* | #286, #3314 |
 | [K-80](decisions/K-080-a-person-s-peer-call-may-start-a-process-which-keeps-that-call-s-ceiling-and-calling-app-at-every-step.md) | 2026-12-11 | kernel | A person's peer call may start a process, which keeps that call's ceiling and calling app at every step <br>*amends K-77* | #3475 |
 | [K-81](decisions/K-081-a-queued-call-from-another-app-may-start-a-process-which-runs-each-step-as-that-app-and-stops-at-the-next-step-once-its-grant-is-revoked.md) | 2026-12-12 | kernel | A queued call from another app may start a process, which runs each step as that app and stops at the next step once its grant is revoked <br>*amends K-77* | #3475 |
 | [D-97](decisions/D-097-a-proof-on-the-deployed-edge-that-needs-a-migration-runs-in-test-with-a-migration-a-person-acknowledges.md) | 2026-12-17 | plan | A proof on the deployed edge that needs a migration runs in TEST, with a migration a person acknowledges | #3466 |
 | [K-82](decisions/K-082-a-scope-whose-roles-are-its-own-effects-membership-in-its-own-store-with-the-removal-fence-beside-the-role.md) | 2026-12-17 | kernel | A scope whose roles are its own effects membership in its own store, with the removal fence beside the role <br>*amends K-22* | #1343 |
 | [K-83](decisions/K-083-a-shared-issuer-runs-better-auth-in-its-stateless-worker-and-its-configuration-object-keeps-configuration-only.md) | 2026-12-17 | kernel | A shared issuer runs Better Auth in its stateless worker, and its configuration object keeps configuration only <br>*amends K-71* |  |
 | [D-98](decisions/D-098-a-connection-may-reach-the-address-its-customer-typed-in-for-its-own-calls-and-no-other.md) | 2026-12-19 | plan | A connection may reach the address its customer typed in, for its own calls and no other <br>*amends D-46* | #4846 |
+| [K-84](decisions/K-084-the-backups-of-a-deleted-app-are-deleted-30-days-after-it.md) | 2026-12-22 | kernel | The backups of a deleted app are deleted 30 days after it <br>*amends K-79* | #36, #557 |

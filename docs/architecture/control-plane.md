@@ -385,9 +385,7 @@ stored copies is an **operator-chosen window**
 ([#557](https://github.com/substrat-run/substrat/issues/557), the leg
 [#36](https://github.com/substrat-run/substrat/issues/36) left unmade):
 `SCOPE_BACKUP_RETENTION_DAYS` names how many days the sweep keeps a copy, and unset —
-the default — keeps every copy forever, the same opt-in posture as the reap windows.
-Dropping a copy is dropping the *only* recoverable form of a reaped scope's data, so the
-window is a deliberate choice, never a shipped TTL. (Erasure does not wait for it: #37
+the default — keeps a living app's copies for good, the same opt-in posture as the reap windows. (Erasure does not wait for it: #37
 seals per-subject payloads under per-subject DEKs, so an old copy's PII exposure is
 bounded by key destruction — this window is the cost/hygiene bound, not the privacy one.)
 `GET /platform/retention` returns the backup and archive (§4.4) windows to staff. A zero-day
@@ -396,7 +394,12 @@ response means the host did not report its policy.
 **The copies a promote takes are the exception (K-79).** Each is born with its own end, 30 days on, filed at
 `scope-backup-expiry/<expiresAt>/<t>/<s>/<capturedAt>` before the copy's first entry is stored. Every sweep
 deletes the copies whose end has passed, read from those keys alone, so it reaches no backup a person
-took and no copy a reap left, whatever window is set or not set.
+took of a living app, whatever window is set or not set.
+**A deleted scope's copies are the other (K-84).** Every path that ends a scope (a scope or tenant reap, a fork's or
+preview's delete, the sweeps) files the same kind of end for each copy it has, 30 days on: the reap's own,
+a person's, and one cut off half-way. That comes after the wipe and before the directory row changes, so a refused
+delete ends nothing and a failed one is finished by asking again. A shorter operator window still wins.
+Nothing files an end for the copies of a scope deleted before this was built.
 Jurisdiction-pinned scopes are refused outright until a per-jurisdiction store exists
 (K-32), because the reap must not wipe what the platform may not legally copy.
 

@@ -165,7 +165,9 @@ Route groups map one-to-one onto the `HostAdmin` capability groups:
   entries: its pages, and the writes caught while it was taken. `POST
   /scopes/:s/backups/:capturedAt/restore` loads one back into the scope, entry by entry, and
   is what a reap's `backupRef` names. With `{ "sourceScopeId" }` it loads a backup of another
-  scope of the tenant instead, so a reaped scope's backup lands in a new scope. `GET /scopes/:s/backups/:capturedAt` returns the whole
+  scope of the tenant instead, so a reaped scope's backup lands in a new scope. Deleting a scope gives every backup of it an
+  `expiresAt` 30 days on, unless it already has a sooner one, and the list shows it; an operator's
+  retention window can delete a backup before that. `GET /scopes/:s/backups/:capturedAt` returns the whole
   dump only for a backup stored in one entry, and answers `413` for one stored in several. Then there is
   `/scopes/:s/subjects/:id/shred`, which redacts the spine payloads and destroys the sealing
   key in one audited, idempotent call — returning **a receipt the DSAR response is written

@@ -88,7 +88,8 @@ function scopePrefix(tenantId: string, scopeId: string): string {
  * Where a copy born with an end is filed by that end (K-79): an empty object whose key says which copy
  * ends when. Outside `scopes/`, so it is never listed as a copy, and sorted by its date, so the pass
  * that deletes them reads the ended ones first and stops at the first that has not. A copy with no
- * marker (one a person or a reap took) is never reached by that pass.
+ * marker (one a person took of an app that lives) is never reached by that pass. Deleting the scope
+ * files one for each copy it has (K-84, `endAll`).
  */
 const EXPIRY_PREFIX = 'scope-backup-expiry/';
 
@@ -307,6 +308,31 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
           return entry.tables;
         },
       };
+    },
+
+    async endAll({ tenantId, scopeId, expiresAt }) {
+      const prefix = scopePrefix(tenantId, scopeId);
+      // By the name each copy is filed under, which is what the deleting pass addresses. A copy with
+      // entries and no manifest did not finish, or is still being written: it ends like the others.
+      const copies = new Map<string, Record<string, string> | undefined>();
+      for (const { key, customMetadata } of await listAll(r2, prefix)) {
+        const [name, ...entry] = key.slice(prefix.length).split('/');
+        if (entry.length > 0) copies.set(name!, copies.get(name!));
+        else if (name!.endsWith('.json')) copies.set(name!.slice(0, -'.json'.length), customMetadata ?? {});
+      }
+      for (const [capturedAt, meta] of copies) {
+        const own = meta?.expiresAt && Date.parse(meta.expiresAt) <= Date.parse(expiresAt) ? meta.expiresAt : undefined;
+        // The manifest first, so a listing says when the copy goes, and then the marker for the end the
+        // manifest names, always: a retry after a marker that failed files that end, not a later one.
+        const manifest = meta && !own ? await r2.get(backupKey(tenantId, scopeId, capturedAt)) : null;
+        if (manifest) {
+          await r2.put(backupKey(tenantId, scopeId, capturedAt), await manifest.text(), {
+            httpMetadata: { contentType: 'application/json' },
+            customMetadata: { ...meta, expiresAt },
+          });
+        }
+        await r2.put(expiryKey(own ?? expiresAt, tenantId, scopeId, capturedAt), '');
+      }
     },
   };
 }
@@ -786,10 +812,10 @@ export async function pruneScopeBackups(bucket: unknown, options: PruneOptions):
 const EXPIRED_COPIES_PER_PASS = 20;
 
 /**
- * Delete the copies whose own end has passed (K-79): the safety copies a promote took, and nothing
- * else. It reads only the ends filed under `scope-backup-expiry/`, so it runs on every pass at the
- * cost of one list, and needs no window: the end was given to the copy when it was taken. A backup a
- * person took and the copy a reap leaves have none, and stay (`pruneScopeBackups` is their rule).
+ * Delete the copies whose own end has passed: the safety copies a promote took (K-79) and the copies
+ * of a deleted scope (K-84), and nothing else. It reads only the ends filed under
+ * `scope-backup-expiry/`, so it runs on every pass at the cost of one list, and needs no window. A
+ * backup a person took of an app that lives has none, and stays (`pruneScopeBackups` is its rule).
  *
  * The manifest goes first, so a pass cut short leaves entries no backup names, never a backup missing
  * its entries; the marker goes last, so the next pass finishes what this one left. A marker that
