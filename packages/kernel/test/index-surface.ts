@@ -683,6 +683,8 @@ export const INDEX_VALUE_EXPORTS = [
   // #2614 (RFC §3): the hold's statements, one rule both adapters' directories run.
   'beginOutsideConnectorStartIn',
   'beginStoreDriverRolloutIn',
+  // K-68 step 3e: a billing rollup's retention horizon, which a tenant's directory object prunes its meter days to.
+  'billingRollupHorizon',
   'bindExportBreakRefusal',
   'bindExportBreaksOf',
   'bindLinkMintCheck',
@@ -1359,6 +1361,8 @@ export const INDEX_VALUE_EXPORTS = [
   'pruneRequestDayRows',
   'pruneScopeStorageRows',
   // K-69 step 6: one tenant's storage samples past retention, after its meter reading and the lake's copy; both adapters run it.
+  // K-68 step 3e: one tenant's meter days past retention, in its own directory object.
+  'pruneTenantMeterDayRows',
   'pruneTenantScopeStorageRows',
   'publishedMigrationDigest',
   // #3540: when a scope's purges are next due, read from its trashed rows; both adapters arm and run by it.
@@ -1448,6 +1452,8 @@ export const INDEX_VALUE_EXPORTS = [
   'recordMeterDayRows',
   'recordOrphanSweepLicence',
   'recordOwnershipSteps',
+  // K-68 step 3e: one tenant's row of the pass's meter snapshot, taken in its own directory object.
+  'recordPassMeterDayRow',
   'recordRequestDayRows',
   'recordScopeAdmin',
   'recordScopeMembership',

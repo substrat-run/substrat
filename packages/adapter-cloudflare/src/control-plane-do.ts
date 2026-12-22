@@ -76,7 +76,9 @@ import {
   listMeterDayRows,
   listMeterDayTakeRows,
   pruneMeterDayRows,
+  billingRollupHorizon,
   recordWokenMeterDayRows,
+  recordPassMeterDayRow,
   compareMeterDayRows,
   pruneTenantScopeStorageRows,
   recordMeterDayRows,
@@ -540,6 +542,7 @@ import {
   type LedgerStore,
 } from './directory-tenant-ledgers.js';
 import { SUPPORT_GRANTS, type AppOwner, type SupportGrantOp, type SupportGrantOpResult } from './directory-tenant-support-grants.js';
+import { METER_DAYS, type MeterDayOp, type MeterDayOpResult } from './directory-tenant-meter-days.js';
 import {
   forgetScopeStorageIn,
   SCOPE_STORAGE,
@@ -612,7 +615,7 @@ import {
   type TransitionOutcome,
   type OwnedBeside,
 } from './directory-tenant-scopes.js';
-import { connectionTenantIn, CUTOVER_RETRY_MS, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
+import { connectionTenantIn, CUTOVER_RETRY_MS, cutBackTenantsSql, cutoverCoverageOf, cutOverTenantsSql, cutoverFlagIn, cutoverFlagsPage, cutoverLive, cutoverParityPage, directoryCutoverFor, PARITY_PAGE_MAX, tenantCutoverParityOf, type CarriedWrite, type CutoverParityPage, type CutoverAdminEntry, type CutoverPreflight, type CutoverRow, type CutoverStatus, type DirectoryCutover, type TenantCutoverParity, rewindRegistryFenced, routeConnectionIn, unrouteConnectionIn } from './directory-cutover.js';
 import {
   CONNECTION_GRANTS,
   CONNECTIONS,
@@ -8965,11 +8968,87 @@ export class ControlPlaneDO extends DurableObject {
 
   // -- the daily meter snapshot (#2501) — kernel `meter-days.ts` -------------------
   // One transaction: the snapshot's reads and its rows are one instant of the directory.
-  recordMeterDay(input: MeterDayTakeInput): MeterDayTakeResult {
-    return this.ctx.storage.transactionSync(() => recordMeterDayRows(doRedactionSql(this.sql), input));
+  //
+  // K-68 step 3e, the twentieth family (`directory-tenant-meter-days.ts`): a cut-over tenant's readings are
+  // taken, listed and pruned in its own object, from the rows it holds. The pass takes the day here over
+  // every other tenant, then asks each cut-over tenant's object for its row. The fleet's list and the dual
+  // run's comparison read this directory's copy.
+
+  /** Whether the tenant's meter readings are its object's. */
+  private meterDaysCutOver(tenantId: string | undefined): tenantId is string {
+    return tenantId !== undefined && (this.directoryCutover?.cutOverFor(tenantId, METER_DAYS) ?? false);
   }
 
-  listMeterDays(filter?: MeterDayFilter): MeterDay[] {
+  private meterDayFirst<T extends MeterDayOpResult['meterDay']>(tenantId: string, op: MeterDayOp): Promise<T> {
+    return this.directoryCutover!.tupleWrite<MeterDayOpResult>(tenantId, { kind: 'meterDay', op }).then((r) => r.meterDay as T);
+  }
+
+  recordMeterDay(input: MeterDayTakeInput): MeterDayTakeResult | Promise<MeterDayTakeResult> {
+    const elsewhere = this.directoryCutover && !('error' in input) ? cutOverTenantsSql(METER_DAYS) : undefined;
+    const taken = this.ctx.storage.transactionSync(() => recordMeterDayRows(doRedactionSql(this.sql), input, elsewhere));
+    if ('error' in input) return taken;
+    // Asked on every pass of the day, not only the one that took it: an object that did not answer is
+    // asked again, and one that already holds its row writes nothing. With no cut-over built too, since
+    // a tenant cut back after the day was taken may still be owed its row.
+    const due = this.meterDayDueElsewhere(taken.day);
+    if (due.length === 0) return taken;
+    return this.recordMeterDayElsewhere(due, input.at).then((recorded) => ({ ...taken, tenants: taken.tenants + recorded }));
+  }
+
+  /** Where the pass's last page of cut-over tenants owed a row ended. In memory: a reset starts it over. */
+  private meterDayDueAfter = '';
+
+  /**
+   * The tenants whose row of `day` was left to their objects, that are not reaped and have no row of it
+   * here: those cut over, and those cut back since the day was taken. At most `PRUNE_TENANTS` a pass, from where the last page ended and wrapping: one whose object keeps failing, or whose row is
+   * written but not yet drained here, does not hold the page.
+   */
+  private meterDayDueElsewhere(day: string): string[] {
+    const left = [
+      this.directoryCutover ? cutOverTenantsSql(METER_DAYS) : null,
+      cutBackTenantsSql(this.sql, METER_DAYS, '(SELECT taken_at FROM _substrat_meter_day_takes WHERE day = ?1)'),
+    ].filter((s) => s !== null);
+    if (left.length === 0) return [];
+    const page = (after: string, limit: number): string[] => (this.sql.exec(
+      `SELECT t.tenant_id FROM tenants t
+        WHERE t.status <> 'reaped' AND t.tenant_id IN (${left.join(' UNION ')}) AND t.tenant_id > ?2
+          AND NOT EXISTS (SELECT 1 FROM ${METER_DAYS} d WHERE d.day = ?1 AND d.tenant_id = t.tenant_id)
+        ORDER BY t.tenant_id LIMIT ${limit}`,
+      day,
+      after,
+    ).toArray() as { tenant_id: string }[]).map((r) => r.tenant_id);
+    const after = this.meterDayDueAfter;
+    const tenants = page(after, PRUNE_TENANTS);
+    if (tenants.length < PRUNE_TENANTS && after !== '') tenants.push(...page('', PRUNE_TENANTS - tenants.length).filter((t) => t <= after));
+    this.meterDayDueAfter = tenants.at(-1) ?? '';
+    return tenants;
+  }
+
+  /** Each tenant's row of the pass's day, in its object, or here once cut back. One that fails is asked again by the next pass. */
+  private async recordMeterDayElsewhere(tenants: readonly string[], at: string): Promise<number> {
+    let recorded = 0;
+    for (const tenantId of tenants) {
+      const input = { tenantId: tenantId as TenantId, at };
+      try {
+        // Asked again for each: a tenant cut back, between passes or while an earlier one was awaited, is
+        // read and written here.
+        if (!this.meterDaysCutOver(tenantId)) {
+          if (this.ctx.storage.transactionSync(() => recordPassMeterDayRow(doRedactionSql(this.sql), input)).recorded) recorded++;
+          continue;
+        }
+        if ((await this.meterDayFirst<WokenMeterDayResult>(tenantId, { kind: 'pass', at })).recorded) recorded++;
+      } catch (err) {
+        console.error(`meter days: ${tenantId}'s reading was not taken; the next pass asks again`, err);
+      }
+    }
+    return recorded;
+  }
+
+  listMeterDays(filter?: MeterDayFilter): MeterDay[] | Promise<MeterDay[]> {
+    if (this.meterDaysCutOver(filter?.tenantId)) {
+      if (filter!.limit !== undefined) assertRowLimit('limit', filter!.limit); // refused here, with its code
+      return this.directoryCutover!.tupleRead<MeterDay[]>(filter!.tenantId!, { kind: 'meterDayRead', q: { kind: 'list', filter: filter! } });
+    }
     return listMeterDayRows(doRedactionSql(this.sql), filter);
   }
 
@@ -8977,15 +9056,25 @@ export class ControlPlaneDO extends DurableObject {
     return listMeterDayTakeRows(doRedactionSql(this.sql), filter);
   }
 
-  pruneMeterDays(limit: number, retentionMonths: number | null): number {
-    return this.ctx.storage.transactionSync(() =>
-      pruneMeterDayRows(doRedactionSql(this.sql), Date.now(), limit, retentionMonths),
+  pruneMeterDays(limit: number, retentionMonths: number | null): number | Promise<number> {
+    const now = Date.now();
+    let pruned = this.ctx.storage.transactionSync(() =>
+      pruneMeterDayRows(doRedactionSql(this.sql), now, limit, retentionMonths, this.hereOnly),
     );
+    const horizon = billingRollupHorizon(now, retentionMonths);
+    if (horizon === null) return pruned;
+    const due = this.expiredElsewhere('meterDays', [METER_DAYS, '_substrat_meter_days_woken'].map((table) => ({ table, where: 'day < ?', params: [horizon] })));
+    if (due.length === 0) return pruned;
+    return this.pruneElsewhere(due, (tenantId) => this.meterDayFirst<number>(tenantId, { kind: 'prune', limit, months: retentionMonths }), (gone) => {
+      pruned += gone;
+    }).then(() => pruned);
   }
 
   // K-69 dual run (owner decision 2026-12-21): one tenant's reading on its due-work object's first wake
-  // of a day, read from this directory as the pass's snapshot is, so the two compare like for like.
-  recordWokenMeterDay(input: { tenantId: TenantId; at: string }): WokenMeterDayResult {
+  // of a day, read from this directory as the pass's snapshot is, so the two compare like for like. A
+  // cut-over tenant's is read and written in its object, as its row of the pass's is.
+  recordWokenMeterDay(input: { tenantId: TenantId; at: string }): WokenMeterDayResult | Promise<WokenMeterDayResult> {
+    if (this.meterDaysCutOver(input.tenantId)) return this.meterDayFirst<WokenMeterDayResult>(input.tenantId, { kind: 'woken', at: input.at });
     return this.ctx.storage.transactionSync(() => recordWokenMeterDayRows(doRedactionSql(this.sql), input));
   }
 

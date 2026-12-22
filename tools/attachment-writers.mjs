@@ -93,6 +93,7 @@ export const COMPUTED_TARGETS = {
   'packages/kernel/src/derived-handlers.ts': { sites: 1, reason: "writes a module's own declared table through ctx.sql, which refuses every _substrat_* target (#954)" },
   'packages/kernel/src/entity-state.ts': { sites: 1, reason: "a constant naming the kernel's entity-state moves table" },
   'packages/kernel/src/table-ownership.ts': { sites: 1, reason: "a constant naming the kernel's table-ownership table" },
+  'packages/kernel/src/meter-days.ts': { sites: 1, reason: "one tenant's daily meter reading, into _substrat_meter_days or _substrat_meter_days_woken: billing rows in the control plane, never a scope's" },
   'packages/kernel/src/system-switch-record.ts': { sites: 2, reason: "the kill switch's own record tables" },
   'packages/kernel/src/module-erasure.ts': { sites: 2, reason: "an FTS5 'secure-delete' control row on a search index" },
   'packages/kernel/src/search-index.ts': { sites: 5, reason: 'FTS5 index control rows and the triggers that keep a search index in step' },

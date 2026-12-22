@@ -80,6 +80,7 @@ import { runLedgerOp, runLedgerRead, type LedgerOp, type LedgerOpResult, type Le
 import { readTenantRowIn, runPeerRead, runTenantRowOp, type PeerRead, type PeerReadResult, type TenantRowOp, type TenantRowOpResult } from './directory-tenant-row.js';
 import { runStorageOp, runStorageRead, type StorageOp, type StorageOpResult, type StorageRead, type StorageReadResult } from './directory-tenant-storage.js';
 import { runSupportGrantOp, runSupportGrantRead, type SupportGrantOp, type SupportGrantOpResult, type SupportGrantRead } from './directory-tenant-support-grants.js';
+import { runMeterDayOp, runMeterDayRead, type MeterDayOp, type MeterDayOpResult, type MeterDayRead } from './directory-tenant-meter-days.js';
 import type { HostnameRow, ScopeRow } from './control-plane-do.js';
 import type { CarriedWrite } from './directory-cutover.js';
 
@@ -378,7 +379,9 @@ export type TupleOp =
   // The nineteenth family: K-82's rollback copy (`copyMembershipIn`), its position beside the tuples it
   // sets; and a support grant (`directory-tenant-support-grants.ts`).
   | { kind: 'membershipCopy'; copy: MembershipCopy; row: TupleAdminEntry; reserved: string[] }
-  | { kind: 'supportGrant'; op: SupportGrantOp };
+  | { kind: 'supportGrant'; op: SupportGrantOp }
+  // The twentieth family: the tenant's daily meter readings (`directory-tenant-meter-days.ts`).
+  | { kind: 'meterDay'; op: MeterDayOp };
 
 /**
  * What each op answers: `write` nothing, `assignRole` its refusal, `membership` its result,
@@ -416,7 +419,8 @@ export type TupleOpResult =
   | StorageOpResult
   | TenantRowOpResult
   | MembershipCopyResult
-  | SupportGrantOpResult;
+  | SupportGrantOpResult
+  | MeterDayOpResult;
 
 /** A connect-link unit names its tenant in its key: one of another tenant's is not this object's to run. */
 function sameTenant(tenantId: string, named: string): void {
@@ -532,6 +536,8 @@ export function runTupleOp(store: TupleStore, tenantId: string, op: TupleOp): Tu
       return copyMembershipIn(store, op.copy, op.row, op.reserved);
     case 'supportGrant':
       return runSupportGrantOp({ sql: store.sql, admin: (entry) => store.admin(entry), touched: store.touched }, tenantId, op.op);
+    case 'meterDay':
+      return runMeterDayOp({ sql: store.sql, touched: store.touched }, tenantId, op.op);
     case 'connection':
       return runConnectionOp(store, (entry) => store.admin(entry), tenantId, op.op, (subject, relation, object, expiresAt) =>
         writeTenantTupleIn(store, tenantId, subject, relation, object, expiresAt),
@@ -567,7 +573,8 @@ export type TupleRead =
   | { kind: 'storageRead'; q: StorageRead }
   | { kind: 'tenantRow' }
   | { kind: 'peerRead'; q: PeerRead }
-  | { kind: 'supportGrantRead'; q: SupportGrantRead };
+  | { kind: 'supportGrantRead'; q: SupportGrantRead }
+  | { kind: 'meterDayRead'; q: MeterDayRead };
 
 export function runTupleRead(
   sql: SqlStorage,
@@ -599,6 +606,7 @@ export function runTupleRead(
   | ReturnType<typeof readTenantRowIn>
   | PeerReadResult
   | ReturnType<typeof runSupportGrantRead>
+  | ReturnType<typeof runMeterDayRead>
   | boolean
   | null {
   switch (q.kind) {
@@ -654,5 +662,7 @@ export function runTupleRead(
       return runPeerRead(sql, kernelSql, tenantId, q.q);
     case 'supportGrantRead':
       return runSupportGrantRead(sql, tenantId, q.q);
+    case 'meterDayRead':
+      return runMeterDayRead(sql, tenantId, q.q);
   }
 }

@@ -1,11 +1,13 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import { tenantOwnerOf, ulid } from '@substrat-run/kernel';
+import { recordPassMeterDayRow, recordWokenMeterDayRows, runPlatformSweep, tenantOwnerOf, ulid, type ScopeHost } from '@substrat-run/kernel';
 import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts';
+import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
+import { doRedactionSql } from '../src/sql.js';
 
 /**
  * K-68 (directory split), step 3e: a tenant's role definitions read from, and first written to, its
@@ -2977,4 +2979,123 @@ describe('directory cut-over, K-82’s rollback copy and the support grants (K-6
     expect((await registryStub(env.DIRECTORY_REGISTRY).readClaim('tenant-id', t))?.state).not.toBe('tombstone');
     expect(await directory.setTenantStatus(t, 'suspended')).toBe('active');
   });
+});
+
+describe('directory cut-over, the daily meter readings (K-68 step 3e)', () => {
+  const OLD = '2020-01-15T12:00:00.000Z';
+  const daysIn = (stub: DurableObjectStub, table: string, tenantId: string) =>
+    runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec(`SELECT day, tenant_id, read_at, status, billable, scopes FROM ${table} WHERE tenant_id = ? ORDER BY day`, tenantId).toArray());
+  /** An old reading of each kind for the tenant, and one of the pass's for the other tenant: both past a month's retention. */
+  const withOldDays = (sql: SqlStorage, w: World): void => {
+    const read = doRedactionSql(sql);
+    recordPassMeterDayRow(read, { tenantId: w.t as never, at: OLD });
+    recordWokenMeterDayRows(read, { tenantId: w.t as never, at: OLD });
+    recordPassMeterDayRow(read, { tenantId: w.other as never, at: OLD });
+  };
+
+  /** One platform sweep's meter-snapshot phase over the directory, on a host with nothing else to do. */
+  const sweepOf = (directory: Pick<Directory, 'listMeterDayTakes' | 'recordMeterDay'>) =>
+    runPlatformSweep({
+      admin: {
+        listScopes: async () => [],
+        listConnections: async () => [],
+        listMeterDayTakes: async (_actor: unknown, filter: object) => directory.listMeterDayTakes(filter),
+        recordMeterDay: async (_actor: unknown, input: { at: string }) => directory.recordMeterDay(input),
+      },
+      drainDue: async () => ({ attempted: 0, delivered: 0, retrying: 0, deadLettered: 0 }),
+    } as unknown as ScopeHost, { actor: 'staff:test' as never, fetch: async () => new Response(), sweepers: {}, drainRetries: false, meterSnapshot: {} });
+  /** The next call for a reading to a tenant's object fails, and only that one. */
+  const objectFailsOnce = (directory: Directory) =>
+    runInDurableObject(directory, (instance) => {
+      const target = instance as unknown as { meterDayFirst?: (...args: unknown[]) => Promise<unknown> };
+      target.meterDayFirst = async () => {
+        delete target.meterDayFirst;
+        throw new Error('the object is away');
+      };
+    });
+
+  // About 7 s locally, like the other families' round trips in this file: a backfill, two comparisons and two flips
+  // are what a family is held to. The timeout is over 3x that.
+  it('a verified tenant’s readings are taken, listed and pruned in its own object, the pass taking the rest here, and handed back whole', async () => {
+    const { directory, world } = await verified(withOldDays);
+    const { t, other } = world;
+    // The rows from before the flip reached the object by the backfill.
+    expect(await daysIn(tenantObject(t), '_substrat_meter_days', t)).toHaveLength(1);
+    expect((await flip(directory, t, 'on')).tables).toEqual(expect.arrayContaining(['_substrat_meter_days', '_substrat_meter_days_woken']));
+
+    const at = new Date().toISOString();
+    const today = at.slice(0, 10);
+    // The pass takes the day here for the other tenant, and asks the cut-over tenant's object for its row.
+    expect(await directory.recordMeterDay({ at })).toEqual({ day: today, taken: true, tenants: 2 });
+    const objectDays = await daysIn(tenantObject(t), '_substrat_meter_days', t);
+    expect(objectDays.map((r) => r['day'])).toEqual(['2020-01-15', today]);
+    expect((await daysIn(directory, '_substrat_meter_days', other)).map((r) => r['day'])).toEqual(['2020-01-15', today]);
+    // Another pass of the day writes nothing anywhere: the object holds its row.
+    await directory.settleDirectoryMirror();
+    expect(await directory.recordMeterDay({ at })).toEqual({ day: today, taken: false, tenants: 0 });
+
+    // The first wake's reading is the object's, and the first of the day stands.
+    expect(await directory.recordWokenMeterDay({ tenantId: t as never, at })).toEqual({ day: today, recorded: true });
+    expect(await directory.recordWokenMeterDay({ tenantId: t as never, at })).toEqual({ day: today, recorded: false });
+    // Any other directory path that would write a reading first is refused.
+    await expect(runInDurableObject(directory, (_i, state) => state.storage.sql.exec(`DELETE FROM _substrat_meter_days WHERE tenant_id = ?`, t)))
+      .rejects.toThrow(/directory cut-over/);
+    // One tenant's list is read from the object, not the copy.
+    await directory.settleDirectoryMirror();
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_meter_days SET billable = 1 - billable WHERE tenant_id = ? AND day = ?`, t, today));
+    expect((await directory.listMeterDays({ tenantId: t as never, since: today })).map((d) => d.billable)).toEqual([objectDays[1]!['billable'] === 1]);
+    await asFallback(directory, (sql) => sql.exec(`UPDATE _substrat_meter_days SET billable = 1 - billable WHERE tenant_id = ? AND day = ?`, t, today));
+
+    // The retention prunes the other tenant's here and asks the object for the cut-over tenant's, which the copy shows expired.
+    expect(await directory.pruneMeterDays(100, 1)).toBe(2);
+    await directory.settleDirectoryMirror();
+    for (const stub of [tenantObject(t), directory]) {
+      expect((await daysIn(stub, '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([today]);
+      expect((await daysIn(stub, '_substrat_meter_days_woken', t)).map((r) => r['day'])).toEqual([today]);
+    }
+    expect((await daysIn(directory, '_substrat_meter_days', other)).map((r) => r['day'])).toEqual([today]);
+
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+    expect(await flip(directory, t, 'off')).toMatchObject({ state: 'off' });
+    // Back in the directory, nothing lost: the readings the object took stand here.
+    expect(await daysIn(directory, '_substrat_meter_days', t)).toEqual(await daysIn(tenantObject(t), '_substrat_meter_days', t));
+    expect(await directory.recordWokenMeterDay({ tenantId: t as never, at })).toEqual({ day: today, recorded: false });
+    await compareAgain(directory);
+    expect(await verdictOf(directory, t)).toMatchObject({ verified: true, differs: 0, missing: 0, extra: 0 });
+  }, 30_000);
+
+  it('a tenant whose object did not answer the pass that took the day has its row recorded by the next pass', async () => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await objectFailsOnce(directory);
+
+    const first = await sweepOf(directory);
+    expect(first.meterSnapshot).toMatchObject({ taken: true, tenants: 1, failed: 0 });
+    expect(await daysIn(tenantObject(t), '_substrat_meter_days', t)).toEqual([]);
+    const second = await sweepOf(directory);
+    expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
+    expect((await daysIn(tenantObject(t), '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
+  }, 30_000);
+
+  it.each(['on', 'off'] as const)('a tenant flipped off while its row of the day is outstanding has it recorded in the directory, the switch then %s', async (after) => {
+    const { directory, world } = await verified();
+    const t = world.t;
+    await flip(directory, t, 'on');
+    await objectFailsOnce(directory);
+    const first = await sweepOf(directory);
+    expect(first.meterSnapshot).toMatchObject({ taken: true, tenants: 1 });
+    await flip(directory, t, 'off');
+    expect(await daysIn(directory, '_substrat_meter_days', t)).toEqual([]);
+    const second = after === 'on' ? await sweepOf(directory) : await runInDurableObject(directory, async (instance, state) => {
+      const held = (instance as unknown as { env: object }).env;
+      const restarted = new ControlPlaneDO(state, { ...held, DIRECTORY_CUTOVER: 'off' } as never);
+      expect((restarted as unknown as { directoryCutover: unknown }).directoryCutover).toBeNull();
+      return sweepOf(restarted as never);
+    });
+    expect(second.meterSnapshot).toMatchObject({ day: first.meterSnapshot!.day, taken: false, tenants: 1, failed: 0 });
+    expect((await daysIn(directory, '_substrat_meter_days', t)).map((r) => r['day'])).toEqual([first.meterSnapshot!.day]);
+  }, 30_000);
 });

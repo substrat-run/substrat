@@ -195,8 +195,12 @@ export function meterDayRowsAt(
  *
  * With an error, it records only the attempt and its run. It never overwrites a day already taken:
  * a snapshot that committed after its caller stopped waiting still stands.
+ *
+ * `elsewhere`, when given, is a subquery of the tenant ids whose rows another store takes (the hosted
+ * directory's cut-over tenants, K-68 step 3e): they are not read or written here, and `tenants` counts
+ * the rows this call wrote. Each of them takes its own with {@link recordPassMeterDayRow}.
  */
-export function recordMeterDayRows(sql: RedactionSql, input: MeterDayTakeInput): MeterDayTakeResult {
+export function recordMeterDayRows(sql: RedactionSql, input: MeterDayTakeInput, elsewhere?: string): MeterDayTakeResult {
   const readAt = new Date(input.at).toISOString() as Instant;
   const day = readAt.slice(0, 10);
   if ('error' in input) {
@@ -221,12 +225,13 @@ export function recordMeterDayRows(sql: RedactionSql, input: MeterDayTakeInput):
   if (prior[0]?.taken_at) return { day, taken: false, tenants: 0 };
 
   // The three projections `readMeters` folds, read whole: which rows count is the fold's to say.
-  const tenants = (sql('SELECT tenant_id, slug, status FROM tenants', []) as {
+  const here = elsewhere === undefined ? '' : ` WHERE tenant_id NOT IN (${elsewhere})`;
+  const tenants = (sql(`SELECT tenant_id, slug, status FROM tenants${here}`, []) as {
     tenant_id: string;
     slug: string;
     status: string;
   }[]).map((r) => ({ tenantId: r.tenant_id as TenantId, slug: r.slug, status: r.status as TenantStatus }));
-  const scopes = (sql('SELECT tenant_id, status, archived_from_status, vertical FROM scopes', []) as {
+  const scopes = (sql(`SELECT tenant_id, status, archived_from_status, vertical FROM scopes${here}`, []) as {
     tenant_id: string;
     status: string;
     archived_from_status: string | null;
@@ -237,7 +242,7 @@ export function recordMeterDayRows(sql: RedactionSql, input: MeterDayTakeInput):
     archivedFromStatus: r.archived_from_status as ScopeStatus | null,
     vertical: r.vertical,
   }));
-  const entitlements = (sql('SELECT tenant_id, entitlement_key, plan, expires_at FROM _substrat_entitlements', []) as {
+  const entitlements = (sql(`SELECT tenant_id, entitlement_key, plan, expires_at FROM _substrat_entitlements${here}`, []) as {
     tenant_id: string;
     entitlement_key: string;
     plan: string | null;
@@ -364,12 +369,34 @@ export function listMeterDayTakeRows(sql: RedactionSql, filter: MeterDayTakeFilt
  * (`BILLING_ROLLUP_RETENTION_MONTHS`). A record outlives a day still being pruned, so that day stays
  * marked taken. Returns how many snapshot rows went.
  */
-export function pruneMeterDayRows(sql: RedactionSql, nowMs: number, limit: number, months: number | null): number {
-  const pruned = pruneBillingDays(sql, { rows: '_substrat_meter_days', records: '_substrat_meter_day_takes' }, nowMs, limit, months);
+export function pruneMeterDayRows(
+  sql: RedactionSql,
+  nowMs: number,
+  limit: number,
+  months: number | null,
+  only?: (table: string) => string | undefined,
+): number {
+  const pruned = pruneBillingDays(sql, { rows: '_substrat_meter_days', records: '_substrat_meter_day_takes' }, nowMs, limit, months, only?.('_substrat_meter_days'));
   // The woken copy (K-69 dual run) ages out on the same horizon, in the same batch size. It has no
   // record table, and the pass's records are the pass's to prune, so only its rows go.
   const horizon = billingRollupHorizon(nowMs, months);
-  if (horizon !== null) sql(boundedRetentionDelete('_substrat_meter_days_woken', 'day'), [horizon, assertRowLimit('limit', limit)]);
+  if (horizon !== null) {
+    sql(boundedRetentionDelete('_substrat_meter_days_woken', 'day', only?.('_substrat_meter_days_woken')), [horizon, assertRowLimit('limit', limit)]);
+  }
+  return pruned;
+}
+
+/**
+ * One tenant's rows of both tables older than a retention of `months`, at most `limit` of each: a
+ * store that holds one tenant's days and none of the pass's records (the hosted tenant's directory
+ * object, K-68 step 3e). Returns how many snapshot rows went, as {@link pruneMeterDayRows} does.
+ */
+export function pruneTenantMeterDayRows(sql: RedactionSql, tenantId: TenantId, nowMs: number, limit: number, months: number | null): number {
+  const capped = assertRowLimit('limit', limit);
+  const horizon = billingRollupHorizon(nowMs, months);
+  if (horizon === null) return 0;
+  const pruned = sql(boundedRetentionDelete('_substrat_meter_days', 'day', 'tenant_id = ?'), [horizon, tenantId, capped]).length;
+  sql(boundedRetentionDelete('_substrat_meter_days_woken', 'day', 'tenant_id = ?'), [horizon, tenantId, capped]);
   return pruned;
 }
 
@@ -388,9 +415,28 @@ export interface WokenMeterDayResult {
  * the day stands: a later one writes nothing. A reaped or unknown tenant has no row, as in the pass's.
  */
 export function recordWokenMeterDayRows(sql: RedactionSql, input: { tenantId: TenantId; at: string }): WokenMeterDayResult {
+  return recordTenantReading(sql, '_substrat_meter_days_woken', input);
+}
+
+/**
+ * One tenant's row of the pass's snapshot (`_substrat_meter_days`) for the UTC day of `at`, read and
+ * folded as {@link recordMeterDayRows} reads and folds the fleet's, in the caller's transaction: for a
+ * store that holds that tenant's rows and not the pass's records (the hosted tenant's directory object,
+ * K-68 step 3e), asked by the pass that left the tenant out (`elsewhere`). The first row of the day
+ * stands; a reaped or unknown tenant has none.
+ */
+export function recordPassMeterDayRow(sql: RedactionSql, input: { tenantId: TenantId; at: string }): WokenMeterDayResult {
+  return recordTenantReading(sql, '_substrat_meter_days', input);
+}
+
+function recordTenantReading(
+  sql: RedactionSql,
+  table: '_substrat_meter_days' | '_substrat_meter_days_woken',
+  input: { tenantId: TenantId; at: string },
+): WokenMeterDayResult {
   const readAt = new Date(input.at).toISOString() as Instant;
   const day = readAt.slice(0, 10);
-  if ((sql('SELECT 1 AS x FROM _substrat_meter_days_woken WHERE day = ? AND tenant_id = ?', [day, input.tenantId]) as unknown[]).length) {
+  if ((sql(`SELECT 1 AS x FROM ${table} WHERE day = ? AND tenant_id = ?`, [day, input.tenantId]) as unknown[]).length) {
     return { day, recorded: false };
   }
   const t = [input.tenantId];
@@ -419,7 +465,7 @@ export function recordWokenMeterDayRows(sql: RedactionSql, input: { tenantId: Te
   const [row] = meterDayRowsAt(readAt, { tenants, scopes, entitlements });
   if (!row) return { day, recorded: false };
   sql(
-    `INSERT INTO _substrat_meter_days_woken (day, tenant_id, read_at, status, billable, scopes, verticals, entitlements)
+    `INSERT INTO ${table} (day, tenant_id, read_at, status, billable, scopes, verticals, entitlements)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       row.day,

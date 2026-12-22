@@ -1913,7 +1913,7 @@ export {
   type ScopeStorageReadingInput,
   STORAGE_HISTORY_LIMIT_MAX,
 } from './storage-gauge.js';
-export { BILLING_ROLLUP_RETENTION_MONTHS } from './billing-retention.js';
+export { BILLING_ROLLUP_RETENTION_MONTHS, billingRollupHorizon } from './billing-retention.js';
 export {
   REQUEST_ROLLUP_DDL,
   REQUEST_ROLLUP_LIMIT_DEFAULT,
@@ -1992,6 +1992,8 @@ export {
   pruneMeterDayRows,
   recordMeterDayRows,
   recordWokenMeterDayRows,
+  recordPassMeterDayRow,
+  pruneTenantMeterDayRows,
   compareMeterDayRows,
   METER_DAY_COMPARE_MAX_DAYS,
   type WokenMeterDayResult,

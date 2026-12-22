@@ -70,6 +70,9 @@ export function pushDayWindow(filter: { since?: string; until?: string }, where:
  * `months`, oldest first, then the `records` of the days that are gone. `months` null deletes
  * nothing. A record goes only once its day holds no row, so a day still being pruned stays marked
  * done and is not rolled up again in between. Returns how many rows went.
+ *
+ * `only`, when given, narrows the rows deleted (a SQL condition on the rows table, binding nothing):
+ * the hosted directory leaves the rows another store prunes alone (K-68 step 3e).
  */
 export function pruneBillingDays(
   sql: RedactionSql,
@@ -77,11 +80,12 @@ export function pruneBillingDays(
   nowMs: number,
   limit: number,
   months: number | null,
+  only?: string,
 ): number {
   const capped = assertRowLimit('limit', limit);
   const horizon = billingRollupHorizon(nowMs, months);
   if (horizon === null) return 0;
-  const pruned = sql(boundedRetentionDelete(tables.rows, 'day'), [horizon, capped]).length;
+  const pruned = sql(boundedRetentionDelete(tables.rows, 'day', only), [horizon, capped]).length;
   sql(
     `DELETE FROM ${tables.records}
       WHERE day < ? AND NOT EXISTS (SELECT 1 FROM ${tables.rows} d WHERE d.day = ${tables.records}.day)`,
