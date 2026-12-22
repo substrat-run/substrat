@@ -4564,9 +4564,11 @@ function retainedReapDepsFor(
   resolveRef = resolveVerticalRefFor(env),
   resolveVersion = resolveVerticalVersionFor(env),
 ) {
+  const provisioner = provisionHostnameFor(env);
   return {
     host,
     stores: platformStoresFor(env),
+    ...(provisioner ? { provisioner } : {}),
     ...(resolveRef ? { resolveRef } : {}),
     ...(resolveVersion ? { resolveVersion } : {}),
     sourceBuilds: sourceBuildService(env.SOURCE_BUILDER, env.SERVICE_TOKEN),
@@ -5047,6 +5049,8 @@ export async function reapExpiredSnapshot(
     drivers?: readonly StoreDriverRegistration[];
     /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
     backups?: Pick<ScopeBackupStore, 'endAll'>;
+    /** As `reapRetainedScope`'s. */
+    provisioner?: Pick<CustomHostnameProvisioner, 'remove'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -5061,7 +5065,7 @@ export async function reapExpiredSnapshot(
   await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId, { expiredBy: new Date().toISOString() });
   const fenceStores = rec ? await declaredScopeStoresFence(deps.stores, host.admin, rec, deps.drivers ?? STORE_DRIVERS) : undefined;
   // An expired fork can still be routed: stop routing before the wipe (#2285, L6).
-  if (rec) await unrouteScope(host.admin, actor, rec);
+  if (rec) await unrouteScope(host.admin, actor, rec, deps.provisioner);
   // Its own sign-in clients go once nothing routes to it, and before the row (#1704).
   await retireClientsOfReapedScope({ admin: host.admin, actor, issuerClient: deps.issuerClient }, rec);
   if (fenceStores) await fenceStores();
@@ -5101,6 +5105,8 @@ export async function reapRetainedScope(
     sourceBuilds?: Pick<import('@substrat-run/contracts').SourceBuildService, 'scopeWorkspace'>;
     /** Where the scope's backups are, which its reap gives an end (K-84). Absent where the platform has none. */
     backups?: Pick<ScopeBackupStore, 'endAll'>;
+    /** Removes a custom domain's Cloudflare object with its row. A throw keeps the row, and the next pass retries. */
+    provisioner?: Pick<CustomHostnameProvisioner, 'remove'>;
   },
   tenantId: TenantId,
   scopeId: ScopeId,
@@ -5121,7 +5127,7 @@ export async function reapRetainedScope(
   const workspace = rec ? await reapedWorkspaceOf({ admin: host.admin, actor }, deps.sourceBuilds, rec) : undefined;
   if (resolveRef) await claimScopeScriptReap({ admin: host.admin, actor }, tenantId, scopeId);
   else await assertNoUnreachableScopeCopies(host.admin, actor, tenantId, scopeId);
-  // Past its retention it is archived, so the router no longer serves it, and reapScope below releases its names.
+  // Past its retention it is archived, so the router no longer serves it; its names are released below, once the reap is committed.
   // Built here, before it runs, so its stores are named (a refusal) before anything is touched.
   const mark = () => host.admin.markScopeStoresFenced(actor, tenantId, scopeId, opts);
   const fence = rec ? await declaredScopeStoresFence(deps.stores, host.admin, rec, deps.drivers ?? STORE_DRIVERS, mark) : null;
@@ -5134,6 +5140,8 @@ export async function reapRetainedScope(
   // The directory deadline still applies when there are no declared stores or managed clients.
   if (opts.archivedBy !== undefined || opts.deletingBy !== undefined) await mark();
   if (fence) await fence();
+  // Before the scope is `reaped`: a retry skips a reaped scope, so a name left then stays bound.
+  await unrouteScope(host.admin, actor, { tenantId, id: scopeId }, deps.provisioner);
   if (resolveRef) {
     // As the snapshot reap above: a stranded script is recorded, then the reap goes on.
     const { storageStranded } = await drainScopeScriptCopies({ admin: host.admin, actor, resolveRef }, tenantId, scopeId);
@@ -6568,14 +6576,8 @@ export default {
         recordSweepRun,
         recordFailure,
         drainRetries: false,
-        deleteSnapshotFn: (tenantId, scopeId) => reapExpiredSnapshot({
-          host,
-          stores: platformStoresFor(env),
-          issuerClient: resolveVerticalForScopeFor(env),
-          ...(resolveRef ? { resolveRef } : {}),
-          ...(resolveVersion ? { resolveVersion } : {}),
-          ...(env.SCOPE_BACKUPS ? { backups: createR2BackupStore(env.SCOPE_BACKUPS) } : {}),
-        }, tenantId, scopeId),
+        deleteSnapshotFn: (tenantId, scopeId) =>
+          reapExpiredSnapshot({ ...retainedReapDeps, issuerClient: resolveVerticalForScopeFor(env) }, tenantId, scopeId),
         // §4.4 storage reap — opt-in via SCOPE_RETENTION_DAYS. Same orchestrated shape as
         // the snapshot delete: wipe the scope's DO in the vertical deployment that holds it
         // (its storage is CP-less), then the in-process reapScope for the directory

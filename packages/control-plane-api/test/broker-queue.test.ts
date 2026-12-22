@@ -105,6 +105,14 @@ describe('/tenants/:tenantId/scopes/:scopeId/broker/queue (#3877)', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it("shows a mail's addresses and never its text, even to the tenant's own credential", () => {
+    const body = JSON.stringify({ id: '1', kind: 'send-email', payload: JSON.stringify({ to: 'ada@example.com', text: 's3cr3t' }) });
+    const mail = { ...delivery, kind: 'intent', type: 'send-email', body };
+    const [seen] = queueView({ ...queue, deliveries: [mail] }, true).deliveries;
+    expect(seen!.body).toContain('ada@example.com');
+    expect(seen!.body).not.toContain('s3cr3t');
+  });
+
   it("gives the tenant's own credential content and staff none, records each read, and refuses another tenant at the pin", async () => {
     asked.length = 0;
     const tenant = await read(asTenant);

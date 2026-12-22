@@ -125,7 +125,11 @@ import {
   peerSwitch,
   repositoryAssociationRequest,
   verticalSlug,
+  hiddenQueryRefusal,
+  hiddenTableRefusal,
+  viewedDumpTables,
   viewedPlatformRequest,
+  viewedTablePage,
   scopeText,
   systemSwitch,
   DEFAULT_DENIAL_LIMIT,
@@ -4447,7 +4451,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const backup = wantsBackup === true && !marked ? await backupScope(c, tenantId, scope) : null;
         const vertical = await verticalForScope(c, scope);
         // Archived above, so the router no longer serves it (`READ_ROUTE_SQL` wants an active scope of
-        // an active tenant), and reapScope below releases its names.
+        // an active tenant); its names are released below, once the reap is committed.
         const fenceStores = await platformStoresFence(c, scope, { outlives: true, whileTenantDeleting: true });
         // #3261, D-72: past the backup and the stores' preflight, which touch nothing, and before
         // the fence and the wipe, so an auth-server that cannot be reached stops the reap here.
@@ -4455,6 +4459,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await removeManagedSignIn(managedSignInDeps(c), tenantId, scope.id, () =>
           c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         await fenceStores();
+        // Before the scope is `reaped`: a retry skips a reaped scope, so a name left then stays bound.
+        await unrouteScope(c.var.admin, actor, scope, options.provisionHostname);
         if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
         await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         // Tenant teardown reaps every scope and releases every name by design — force past
@@ -9028,9 +9034,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * "HTTP 409 from scrive" and nothing more, while the nine words that were the entire diagnosis
    * ("requires valid personal number field") sat one hop away.
    *
-   * `payload` rides along deliberately: what was SENT next to what came back is the difference
-   * between reading an error and fixing it. A connector's secret lives in the sealed directory,
-   * never in an intent, and a back-channel logout's signed token is hidden (`viewedPlatformRequest`).
+   * `payload` and `result` show only what the intent's kind lists (`viewedPlatformRequest`): which
+   * event a delivery carried, whom a mail was to. Never the message, a link, a code or a token, and
+   * nothing at all of a kind that lists nothing. The error is whole.
    * The rows are the tenant's own scope's, behind the same K-3 addressing as every other scope read.
    */
   app.get('/tenants/:tenantId/scopes/:scopeId/intents', async (c) => {
@@ -9596,16 +9602,18 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     });
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
-    return c.json(
-      await delegatedRead(
-        c, tenantId, scopeId, scope, 'readScopeTable', input,
-        {
-          viaVertical: (v) => v.readScopeTable(scopeId, input),
-          colocated: () => c.var.admin.readScopeTable(c.get('actor'), tenantId, scopeId, input),
-        },
-        (r) => r.rows.length,
-      ),
+    const hidden = hiddenTableRefusal(input.table);
+    if (hidden) return refuse(c, 'validation_failed', hidden);
+    // Judged by the table asked for, never by the name the deployment answered with.
+    const page = await delegatedRead(
+      c, tenantId, scopeId, scope, 'readScopeTable', input,
+      {
+        viaVertical: (v) => v.readScopeTable(scopeId, input),
+        colocated: () => c.var.admin.readScopeTable(c.get('actor'), tenantId, scopeId, input),
+      },
+      (r) => r.rows.length,
     );
+    return c.json({ ...viewedTablePage({ ...page, table: input.table }), table: page.table });
   });
 
   // The SQL console (#219): one read-only statement, POSTed because SQL does not
@@ -9619,6 +9627,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const input = queryScopeInput.parse(await c.req.json());
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+    const hidden = hiddenQueryRefusal(input.sql);
+    if (hidden) return refuse(c, 'validation_failed', hidden);
     return c.json(
       await delegatedRead(
         // The SQL is the argument the co-located branch logs, so it is the argument
@@ -11110,7 +11120,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Stop routing first: that is the fast path, which ends new requests. A call already past the
     // router, or signed and still on its way, is what the fence below is for (D-71). It would
     // otherwise recreate the store object after the wipe, and nothing left could reach it.
-    await unrouteScope(c.var.admin, actor, scope);
+    await unrouteScope(c.var.admin, actor, scope, options.provisionHostname);
     // A preview fork reaped through this door (the console's Prune/Retire, the dashboard's
     // Retire) holds sign-in clients and an MCP registration at its team's auth servers (#1704):
     // archived, cleared and retired here exactly as `reapPreview` does. Anything else is a no-op.
@@ -11456,7 +11466,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // working: the ciphertext never left the object, and nothing turns it back into a
     // person. A dump taken before sealing existed passes through untouched.
     const opened = await openDump(mergeDumpPages([tables]), sealerFor(c, tenantId, scopeId));
-    return c.json({ ...held.header, stores: [...held.header.stores, ...pagedStores], tables: opened });
+    return c.json({ ...held.header, stores: [...held.header.stores, ...pagedStores], tables: viewedDumpTables(opened, true) });
   });
 
   // Take a backup WITHOUT reaping — the standalone copy (a pre-migration checkpoint, an
@@ -12489,7 +12499,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // one canonical path either way.
       const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
       const vertical = await verticalForScope(c, scope);
-      const tables = vertical ? await readScopeForExport(vertical, scopeId, exportBudget(), { retry: retryTransient }) : dump.tables;
+      const read = vertical ? await readScopeForExport(vertical, scopeId, exportBudget(), { retry: retryTransient }) : dump.tables;
+      const tables = viewedDumpTables(read, full);
       if (full) {
         // Store tables are opaque. The platform reads them from the store script (#2207); a
         // store it cannot name or reach refuses the pull rather than omitting it.
@@ -12594,7 +12605,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       for (const scope of live) {
         const dump = await c.var.admin.exportScope(actor, tenantId, scope.id);
         const vertical = await verticalForScope(c, scope);
-        const tables = vertical ? await readScopeForExport(vertical, scope.id, budget, { retry: retryTransient }) : dump.tables;
+        const read = vertical ? await readScopeForExport(vertical, scope.id, budget, { retry: retryTransient }) : dump.tables;
+        const tables = viewedDumpTables(read, full);
         data.push({
           ...dump,
           tables: mask ? await maskDump(tables, mask) : tables,
@@ -13502,7 +13514,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const { holder, kept } = await keptCopyIn(script, { tenantId, id: scopeId }, scopeId);
     if (!kept) return refuse(c, 'conflict', `scope ${scopeId} has no kept copy in '${script}'`);
     const dump = await c.var.admin.exportScope(actor, tenantId, scopeId);
-    const tables = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
+    const read = await readScopeForExport(holder, scopeId, exportBudget(), { retry: retryTransient, quiet: true });
+    const tables = viewedDumpTables(read, full === 'true');
     if (full === 'true') return c.json({ ...dump, tables, masked: false, script, kept });
     const mask = await createPseudonymizer(options.maskSalt ?? crypto.randomUUID());
     return c.json({ ...dump, tables: await maskDump(tables, mask), masked: true, script, kept });
@@ -18834,7 +18847,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     else await assertNoUnreachableScopeCopies(c.var.admin, actor, preview.tenantId, preview.id);
     const fenceStores = await platformStoresFence(c, preview);
     // A preview is still routed until its row goes: unroute before the wipe.
-    await unrouteScope(c.var.admin, actor, preview);
+    await unrouteScope(c.var.admin, actor, preview, options.provisionHostname);
     // A fork's own sign-in clients and MCP registration go once nothing routes to it, and before
     // the row (#1704): an unroute that fails leaves the preview signing in, and a failure here
     // leaves the preview in place (archived first, so no push still running wires it again), so

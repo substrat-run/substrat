@@ -1,5 +1,4 @@
 import {
-  LIST_PAGE_MAX,
   mayHoldScopeStores,
   scopeStoresDeclaredIn,
   STORE_DRIVERS,
@@ -25,8 +24,9 @@ import {
   type ScopeDumpTable,
   type StoreDriverRegistration,
 } from '@substrat-run/contracts';
-import { callReservedStoreOperation, readStoreDump, type HostAdmin, type ReservedStoreCall } from '@substrat-run/kernel';
+import { callReservedStoreOperation, readStoreDump, releaseScopeHostnames, type HostAdmin, type ReservedStoreCall } from '@substrat-run/kernel';
 import { ControlPlaneError } from '@substrat-run/control-plane-client';
+import type { CustomHostnameProvisioner } from './custom-hostnames.js';
 import { storedDeployManifest } from './deploy.js';
 
 /**
@@ -148,25 +148,25 @@ export async function runningVersionOf(
  * unbinding is immediate. Unbind is idempotent: a retry after a failed wipe finds nothing left
  * to remove. A hostname set merely non-active would not hold — the issuance reconcile heals a
  * platform hostname back to `active`.
+ *
+ * With `provisioner`, a custom domain's Cloudflare object goes before its row, which holds the only
+ * record of the object's id. One that cannot be removed throws (502) with that row kept, so the reap
+ * stops there and its retry finishes the release.
  */
 export async function unrouteScope(
   admin: Pick<HostAdmin, 'listHostnames' | 'unbindHostname'>,
   actor: PlatformActorId,
   scope: Pick<Scope, 'tenantId' | 'id'>,
+  provisioner?: Pick<CustomHostnameProvisioner, 'remove'>,
 ): Promise<void> {
-  // Every page: an unbind deletes the row, so each read starts again from the first hostname left.
-  // A row still listed after its unbind would loop forever, so it refuses instead.
-  const unbound = new Set<string>();
-  for (;;) {
-    const page = await admin.listHostnames(actor, { tenantId: scope.tenantId, scopeId: scope.id, limit: LIST_PAGE_MAX });
-    if (page.length === 0) return;
-    for (const { hostname } of page) {
-      if (unbound.has(hostname)) throw new Error(`hostname '${hostname}' is still bound after its unbind`);
-      // Only while the row still names this scope: a name rebound elsewhere since the list stays bound.
-      await admin.unbindHostname(actor, hostname, { tenantId: scope.tenantId, scopeId: scope.id });
-      unbound.add(hostname);
+  await releaseScopeHostnames(admin, actor, scope, async ({ hostname, customHostnameId }) => {
+    if (!customHostnameId || !provisioner) return;
+    try {
+      await provisioner.remove(customHostnameId);
+    } catch (e) {
+      throw new ControlPlaneError(502, `the custom domain '${hostname}' could not be released: ${e instanceof Error ? e.message : String(e)}`);
     }
-  }
+  });
 }
 
 /**

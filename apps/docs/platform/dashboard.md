@@ -145,7 +145,9 @@ is enforced below the seam — raw writes would bypass the event log and forge i
 read is audited. Both read the app's data **as stored, personal data included**: the app's own
 rows and the payloads of events classed as personal, which the Observability **Events** explorer
 withholds from its payload groupings. That is deliberate. They are the owning team's own query
-tools, and the same personal data sits in the domain tables anyway. Every table read and every
+tools, and the same personal data sits in the domain tables anyway. One thing is withheld from both: what a request
+to the platform carries, such as the text of a mail waiting to be sent. Its kind, state, attempts and error
+show. Every table read and every
 console query is recorded in the platform's access log, statement included. The explorer has two
 known limits: the PII class is per event, so an event classed `none` that carries personal data is
 still grouped by payload field, and grouping by actor lists principals, which are pseudonymous
