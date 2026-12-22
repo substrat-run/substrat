@@ -4450,7 +4450,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         const backup = wantsBackup === true && !marked ? await backupScope(c, tenantId, scope) : null;
         const vertical = await verticalForScope(c, scope);
         // Archived above, so the router no longer serves it (`READ_ROUTE_SQL` wants an active scope of
-        // an active tenant), and reapScope below releases its names.
+        // an active tenant); its names are released below, once the reap is committed.
         const fenceStores = await platformStoresFence(c, scope, { outlives: true, whileTenantDeleting: true });
         // #3261, D-72: past the backup and the stores' preflight, which touch nothing, and before
         // the fence and the wipe, so an auth-server that cannot be reached stops the reap here.
@@ -4458,6 +4458,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await removeManagedSignIn(managedSignInDeps(c), tenantId, scope.id, () =>
           c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         await fenceStores();
+        // Before the scope is `reaped`: a retry skips a reaped scope, so a name left then stays bound.
+        await unrouteScope(c.var.admin, actor, scope, options.provisionHostname);
         if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
         await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
         // Tenant teardown reaps every scope and releases every name by design — force past
@@ -11116,7 +11118,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // Stop routing first: that is the fast path, which ends new requests. A call already past the
     // router, or signed and still on its way, is what the fence below is for (D-71). It would
     // otherwise recreate the store object after the wipe, and nothing left could reach it.
-    await unrouteScope(c.var.admin, actor, scope);
+    await unrouteScope(c.var.admin, actor, scope, options.provisionHostname);
     // A preview fork reaped through this door (the console's Prune/Retire, the dashboard's
     // Retire) holds sign-in clients and an MCP registration at its team's auth servers (#1704):
     // archived, cleared and retired here exactly as `reapPreview` does. Anything else is a no-op.
@@ -18833,7 +18835,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     else await assertNoUnreachableScopeCopies(c.var.admin, actor, preview.tenantId, preview.id);
     const fenceStores = await platformStoresFence(c, preview);
     // A preview is still routed until its row goes: unroute before the wipe.
-    await unrouteScope(c.var.admin, actor, preview);
+    await unrouteScope(c.var.admin, actor, preview, options.provisionHostname);
     // A fork's own sign-in clients and MCP registration go once nothing routes to it, and before
     // the row (#1704): an unroute that fails leaves the preview signing in, and a failure here
     // leaves the preview in place (archived first, so no push still running wires it again), so

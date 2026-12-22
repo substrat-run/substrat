@@ -116,7 +116,8 @@ transition is validated (an illegal one fails closed) and audited:
   abandoned — and the archive records the status it left.
 - **Reap** is what releases the storage. Only an archived scope can be reaped. Staff reap one by
   hand, which is refused while the scope still holds a hostname. Reaping a deleted tenant archives and
-  reaps each of its scopes. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
+  reaps each of its scopes. Those reaps, and the retention sweep's, release every hostname the scope
+  still holds first. The sweep reaps archived scopes when a deployment opts in with a retention window (`reapArchivedAfterDays`; on the
   hosted control plane, `SCOPE_RETENTION_DAYS`) and a scope has been archived longer than it. Without a
   window, an archived scope of a live tenant stays, and stays metered, until someone reaps it. A
   deleted tenant has a window of its own (`TENANT_RETENTION_DAYS`), which takes its scopes with it.

@@ -807,7 +807,7 @@ import {
   verticalOwnerNow,
 } from '@substrat-run/kernel';
 import { fenceAttachmentSweep, missingAttachmentStore, sweepOrphanAttachments, unsettledCopyRefusal, type OrphanSweepReport, type OrphanSweepRequest } from '@substrat-run/kernel';
-import { ConnectorRevokeUnsupported } from '@substrat-run/kernel';
+import { ConnectorRevokeUnsupported, releaseScopeHostnames } from '@substrat-run/kernel';
 import { assertWireAuthFilter, wireAuthAccessTarget, COPY_RESTORE_FENCE_LAPSED, scopeScriptCopyOf, type CopyRestoreFence, type ScopeCopyMoveConfirmation, type ErasureEpochStamp, type SubjectErasureFence, type VerticalScopeStore, type DeploymentWireAuthFilter, type WireDownChannelRecord, type OutsideConnectorReleaseFilter, type OutsideConnectorReleaseRecord, type StudioAdmissionRecord, type PassReceiptPriorRecord, type StoreDriverAttestationRecord, type StoreDriverGoodRolloutRecord, type WireWalkPassRecord, type ScopeCopyBackfillResult, type ScopeCopyRole, type ScopeScriptCopyRow } from '@substrat-run/kernel';
 import { attributedView, isModuleErasureCounts, moduleErasurePlan, moduleRowsErased, callReservedStoreOperation, readStoreDump, writeStoreDump, callScopeStore, observeStoreCall, proofCheckedStoreInvoke, replayStoreErasures, storeOnBehalfUnverifiable, type ReservedStoreResult, scopeStoreLifecycleOf, scopeStoreRunnersOf, type ScopeStoreHostOptions, type ScopeStoreLifecycle, type ScopeStoreRunner, type ScopeStoreStubOptions, type StoreErasureReplay, type StoreStub } from '@substrat-run/kernel';
 import { PLATFORM_BINDING_PREFIX, PLATFORM_STORE_CODE, SCOPE_STORE_ACTOR_HEADER, parseTraceparent, scopeSignIn, scopeStoreBindingName, scopeStoreObjectName, STORE_CALL_URL, storeAnswerOf, StoreError, TRACEPARENT_HEADER, type ReservedStoreOperation, type StoreRequest } from '@substrat-run/contracts';
@@ -12810,7 +12810,7 @@ export class CloudflareScopeHost implements ScopeHost {
         // visible, reversible step, and it is the wall that stops the irreversible wipe
         // from ever landing on an app that is still online (§4.4). `force` is the
         // deliberate-teardown bypass (tenant reap / retention sweep), where every name is
-        // being released anyway; the interactive per-scope reap never sets it.
+        // released below instead; the interactive per-scope reap never sets it.
         const bound = opts?.force ? [] : await this.cp.listHostnames({ scopeId, limit: 1 });
         if (bound.length > 0) {
           throw substratError('conflict',
@@ -12828,6 +12828,8 @@ export class CloudflareScopeHost implements ScopeHost {
             `scope ${scopeId} holds ${unreaped.length} child scope(s) not reaped (${unreaped.join(', ')}): a child is reaped before its parent`,
           );
         }
+        // Past every refusal, and before the flip: nothing visits a reaped scope again.
+        if (opts?.force) await releaseScopeHostnames(this.admin, actor, { tenantId, id: scopeId });
         await this.wipeScopeStores(tenantId, scopeId);
         await this.scopeStub(scopeId).destroyStorage();
         // The recoverable copy the caller stored first (#493), named in the audit entry so

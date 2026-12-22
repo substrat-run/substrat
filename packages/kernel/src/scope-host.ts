@@ -4876,7 +4876,9 @@ export interface HostAdmin {
    * Refuses (fail closed) while the scope still holds a bound hostname — a serving app
    * always does, so the wipe cannot land on one that is still online; unbind it first.
    * `force` is the deliberate-teardown bypass (tenant reap §4.8, retention sweeps §4.4),
-   * where releasing every name is the point; interactive per-scope reap never sets it.
+   * where releasing every name is the point: every name still bound is released, each audited,
+   * before the wipe and the flip, so a reap that fails part-way releases the rest when it is run
+   * again. Interactive per-scope reap never sets it.
    *
    * `backupRef` names the recoverable copy the caller stored before calling (#493) and is
    * carried into the admin-log entry. The reap itself neither takes nor verifies the

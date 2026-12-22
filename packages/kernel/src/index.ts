@@ -1692,6 +1692,8 @@ export {
   tenantReapDueAt,
 } from './owned-reaps.js';
 export type { OwnedReap, OwnedReapKind, OwnedReapsOptions } from './owned-reaps.js';
+// The hostnames of a scope that is ending, released: both adapters' forced reap and the control plane's.
+export { releaseScopeHostnames } from './release-hostnames.js';
 // #3314: a fork-before-promote snapshot expires, so the snapshot GC reaps it.
 export { PRE_PROMOTE_SNAPSHOT_TTL_MS, prePromoteSnapshotExpiresAt } from './snapshot-retention.js';
 // #2316: a vertical's declared connection landings, granted and bound by the connector pass.

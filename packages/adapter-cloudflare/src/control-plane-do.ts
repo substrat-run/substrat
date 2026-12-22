@@ -4901,6 +4901,9 @@ export class ControlPlaneDO extends DurableObject {
       ]) {
         this.sql.exec(`DELETE FROM ${table} WHERE tenant_id = ?`, tenantId);
       }
+      // Each scope's reap released its names; any bound to one since go here. Through the scopes, whose
+      // index narrows it: `hostnames` has none on the tenant.
+      this.sql.exec('DELETE FROM hostnames WHERE scope_id IN (SELECT scope_id FROM scopes WHERE tenant_id = ?)', tenantId);
       // K-70 (the owner, 2026-12-17): the tenant's admin archive lives as long as the tenant. Its key
       // goes with the reap and its tombstone stays, so no row of the tenant is ever sealed readable again.
       adminArchiveKeyRecords(doRedactionSql(this.sql)).tombstone(adminArchiveOwnerOf(tenantId), new Date().toISOString());
