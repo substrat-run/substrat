@@ -17,6 +17,14 @@ import { DASHBOARD_CP_ACTOR } from './membership.js';
 export const TEAM_DELETE_REQUESTED = 'team.delete-requested';
 export const TEAM_DELETION_EXECUTOR_ID = 'dashboard-team-deletion';
 
+/**
+ * How long the sweeper leaves a delete to the request that made it. That request takes the apps
+ * offline through the team's own scope, which refuses once the tenant is `deleting`, so a pass that
+ * landed in between would leave the remaining apps running with nothing to repeat them. Longer than
+ * any delete takes; the request's own drain does not wait.
+ */
+export const TEAM_DELETION_SWEEP_HOLD_MS = 10 * 60_000;
+
 /** The person is for the platform's admin log only; which team it is comes from the event's own envelope. */
 export const teamDeleteRequestedPayload = z.object({ deletedBy: principalId });
 
@@ -36,6 +44,8 @@ export function registerTeamDeletion(
     plane(tenantId: TenantId, deletedBy: PrincipalId): TeamDeletionPlane;
     /** The team is gone on both sides: its scope needs no more sweeping. */
     finished(scopeId: ScopeId): Promise<void>;
+    /** Whether to leave the event for a later pass. The sweeper's (`TEAM_DELETION_SWEEP_HOLD_MS`); the delete's own drain has none. */
+    held?(occurredAt: string): boolean;
   },
 ): void {
   host.registerExecutor(
@@ -43,6 +53,9 @@ export function registerTeamDeletion(
     TEAM_DELETE_REQUESTED,
     async (admin, event) => {
       const { tenantId } = event;
+      if (deps.held?.(event.occurredAt)) {
+        throw new Error('the request that deleted this team may still be taking its apps offline');
+      }
       const plane = deps.plane(tenantId, teamDeleteRequestedPayload.parse(event.payload).deletedBy);
       // A team that never reached the shared directory has nothing to end there. Any other refusal throws.
       if (await plane.getTenant()) {

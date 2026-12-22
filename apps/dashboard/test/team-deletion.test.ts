@@ -12,12 +12,20 @@ import { SERVICE_TOKEN, tenantPlane } from './tenant-plane.js';
  * Deleting a team, from the dashboard's own route to a real control plane with a directory of its
  * own, as deployed. Marking only the dashboard's directory left the platform's tenant `active`.
  */
-const shared = vi.hoisted(() => ({ host: null as unknown, executors: new Set<string>() }));
+type Executor = Parameters<SqliteScopeHost['registerExecutor']>[2];
+const shared = vi.hoisted(() => ({
+  host: null as unknown,
+  executors: new Map<string, unknown>(),
+  sweeperHost: null as unknown as (env: unknown) => SqliteScopeHost,
+}));
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {}, WorkerEntrypoint: class {} }));
 vi.mock('@substrat-run/adapter-cloudflare', () => ({
   defineScopeDO: () => class {},
-  defineScopeSweeperDO: () => class {},
+  defineScopeSweeperDO: (opts: { host: (env: unknown) => SqliteScopeHost }) => {
+    shared.sweeperHost = opts.host;
+    return class {};
+  },
   SCOPE_SWEEPER_NAME: 'scope-sweeper',
   ControlPlaneDO: class {},
   CloudflareScopeHost: class {
@@ -25,12 +33,14 @@ vi.mock('@substrat-run/adapter-cloudflare', () => ({
       return new Proxy(shared.host as SqliteScopeHost, {
         get(t, key) {
           if (key === 'registerModule') return () => undefined;
-          // One SQLite host stands in for every request's: an executor is mounted on it once.
+          // One SQLite host stands in for every request's: an executor is mounted on it once, and runs
+          // as the host built last registered it.
           if (key === 'registerExecutor') {
             return (...args: Parameters<SqliteScopeHost['registerExecutor']>) => {
-              if (shared.executors.has(args[0])) return;
-              shared.executors.add(args[0]);
-              t.registerExecutor(args[0], args[1], args[2], { ...args[3], baseDelayMs: 0 });
+              const mounted = shared.executors.has(args[0]);
+              shared.executors.set(args[0], args[2]);
+              if (mounted) return;
+              t.registerExecutor(args[0], args[1], (...call) => (shared.executors.get(args[0]) as Executor)(...call), { ...args[3], baseDelayMs: 0 });
             };
           }
           const value = Reflect.get(t, key) as unknown;
@@ -57,6 +67,8 @@ let dirs: string[];
 let host: SqliteScopeHost;
 let plane: SqliteScopeHost;
 let env: Record<string, unknown>;
+/** Runs before the plane answers a request. */
+let before: (method: string, path: string) => Promise<void>;
 /** Whether the plane answers a request; a refused one never reaches it. */
 let answers: (method: string, path: string) => boolean;
 const roster = new Map<string, string>();
@@ -69,6 +81,7 @@ beforeEach(async () => {
   shared.executors.clear();
   roster.clear();
   answers = () => true;
+  before = async () => undefined;
   for (const module of MODULES) host.registerModule(module);
   for (const h of [host, plane]) await h.admin.registerIdentityPool(staff, { provider: PLATFORM_IDENTITY_PROVIDER, topology: 'central', tenantId: null });
   const api = tenantPlane(plane, service);
@@ -78,6 +91,7 @@ beforeEach(async () => {
       fetch: async (url: string | URL | Request, init?: RequestInit) => {
         const u = new URL(String(url));
         const path = u.pathname.replace(/^\/api/, '');
+        await before(init?.method ?? 'GET', path);
         if (!answers(init?.method ?? 'GET', path)) return new Response('unavailable', { status: 503 });
         return api.request(`${path}${u.search}`, init);
       },
@@ -94,6 +108,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   await host.close();
   await plane.close();
@@ -127,6 +142,9 @@ const remove = (t: TenantId, confirm: string, sub: string) =>
     method: 'POST', headers: { cookie: `sb_session=${sub}`, 'content-type': 'application/json' }, body: JSON.stringify({ confirm }),
   }, env);
 
+/** One pass of the sweeper over the team's scope. */
+const sweep = (t: { tenant: TenantId; dash: ReturnType<typeof scopeId.parse> }) => shared.sweeperHost(env).drainDue(t.tenant, t.dash);
+
 const statusOf = async (h: SqliteScopeHost, t: TenantId) => (await h.admin.getTenant(staff, t))?.status;
 
 describe('deleting a team ends its tenant on the platform', () => {
@@ -159,6 +177,36 @@ describe('deleting a team ends its tenant on the platform', () => {
     expect(await statusOf(plane, t.tenant)).toBe('deleting');
     expect(await statusOf(host, t.tenant)).toBe('deleting');
     expect(roster.size).toBe(0);
+  });
+
+  it('takes every app offline when the sweeper passes in the middle of the delete', async () => {
+    const t = await team('owner', 'Team A');
+    const second = scopeId.parse(ulid());
+    await (await host.getScope(t.owner, t.tenant, t.dash)).invoke('dashboard/provision-app', { appScopeId: second, verticalSlug: 'acme/desk', name: 'Desk 2' });
+    await plane.provisionScope(staff, { tenantId: t.tenant, scopeId: second, vertical: 'acme/desk' });
+    await plane.admin.activateScope(staff, t.tenant, second);
+    await plane.admin.bindHostname(staff, { hostname: `two-${t.hostname}`, tenantId: t.tenant, scopeId: second, surface: 'app', region: null, canonical: true });
+    const passes: unknown[] = [];
+    before = async (method, path) => {
+      if (method === 'POST' && path.endsWith('/archive') && passes.length === 0) passes.push(await sweep(t));
+    };
+    expect((await remove(t.tenant, 'Team A', 'owner')).status).toBe(200);
+    expect(passes).toEqual([expect.objectContaining({ delivered: 0, retrying: 1 })]);
+    for (const app of [t.appScope, second]) expect((await plane.admin.getScopeRecord(staff, t.tenant, app))?.status).toBe('archived');
+    expect(await plane.admin.listHostnames(staff, { tenantId: t.tenant })).toEqual([]);
+    // The delete's own drain still ends the tenant at once.
+    expect(await statusOf(plane, t.tenant)).toBe('deleting');
+    expect(await statusOf(host, t.tenant)).toBe('deleting');
+  });
+
+  it('leaves a delete whose request died to the sweeper, once the request cannot be running', async () => {
+    const t = await team('owner', 'Team A');
+    await (await host.getScope(t.owner, t.tenant, t.dash)).invoke('dashboard/delete-team', {});
+    expect(await sweep(t)).toMatchObject({ delivered: 0, retrying: 1 });
+    expect(await statusOf(plane, t.tenant)).toBe('active');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 10 * 60_000 });
+    expect(await sweep(t)).toMatchObject({ delivered: 1 });
+    expect(await statusOf(plane, t.tenant)).toBe('deleting');
   });
 
   it('finishes a delete that stopped half way, without starting its window again', async () => {

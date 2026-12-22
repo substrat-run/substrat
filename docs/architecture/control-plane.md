@@ -1391,7 +1391,8 @@ active ──delete──▶ deleting ──(grace window / staff "reap now")─
   move a tenant's own credential reaches: its own tenant, into `deleting`, and never back. A repeat
   keeps the first `deletingAt`. The dashboard asks through an event written in the owner-checked
   transaction, and its executor (`apps/dashboard/src/team-deletion.ts`) repeats it until it lands, so
-  neither side failing half-way leaves the tenant `active`. The dashboard also archives the team's apps
+  neither side failing half-way leaves the tenant `active`. The sweeper's repeats start ten minutes
+  after the delete, so none lands while the request is still taking the apps offline. The dashboard also archives the team's apps
   and unbinds their names first, so an un-delete by staff brings back the tenant and its data, and the
   apps, names and logins have to be restored by hand.
 - **A deleting tenant does nothing new.** The router serves none of its hostnames. Its logins are
