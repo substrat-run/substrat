@@ -263,7 +263,7 @@ it('remembers where a platform app gets its tokens, for no other client, and for
 
 it('two sign-outs that sign at the same time do not both take an app’s last place', async () => {
   fill(MAX_PENDING_SIGN_OUTS_PER_APP - 1, () => SCOPE.desk);
-  await Promise.all([signOut('s1', ['desk']), signOut('s2', ['desk'])]);
+  await Promise.all([signOut('s1', ['desk'], 'one'), signOut('s2', ['desk'], 'two')]);
   expect(pending()).toHaveLength(MAX_PENDING_SIGN_OUTS_PER_APP);
   expect(queued()).toHaveLength(1);
 });
