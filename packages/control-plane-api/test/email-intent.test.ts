@@ -514,6 +514,19 @@ describe('send-email as a transactional platform intent (#2102)', () => {
     expect(w.sent).toEqual([{ as: 'platform', to: 'bo@example.com' }]);
   });
 
+  it('keeps what a refusal quotes of the mail out of the row and the failure record', async () => {
+    const w = await world();
+    w.senders.platform = async () => {
+      throw Object.assign(new Error('refused link https://app.example/r?t=s3cr3t42 to ada@example.com (code 918273), error 10021'), { status: 400 });
+    };
+    const id = await w.stub.invoke<string>('mailer/send', { ...MAIL, text: 'https://app.example/r?t=s3cr3t42 or 918273' });
+    await w.drain();
+    const row = await w.intent(id);
+    expect(row.lastError).toContain('ada@example.com');
+    expect(row.lastError).toContain('10021');
+    expect(row.lastError).not.toMatch(/s3cr3t42|918273/);
+  });
+
   it('module code is refused a malformed mail inside the operation, not at drain time', async () => {
     const w = await world();
     await expect(w.stub.invoke('mailer/send', { ...MAIL, to: 'not an address' })).rejects.toThrow();

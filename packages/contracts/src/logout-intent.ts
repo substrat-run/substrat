@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { scopeId, type ScopeId } from './ids.js';
-import { isPlatformRequest, type PlatformRequestEntry } from './platform-request.js';
 
 /**
  * A back-channel logout as a platform intent: an issuer asks the platform to tell one app that a
@@ -49,15 +48,4 @@ export const clearedLogoutRequest = z
 export function logoutTargetOf(payload: unknown): { scopeId?: ScopeId } {
   const named = z.object({ scopeId }).safeParse(payload);
   return named.success ? named.data : {};
-}
-
-/**
- * An intent as a person may see it. A pending logout still holds its signed token, which stays
- * between the issuer, the platform and the app; every other intent is returned unchanged. Only the
- * app is shown, so a token written under another name does not show either.
- */
-export function viewedPlatformRequest(entry: PlatformRequestEntry): PlatformRequestEntry {
-  if (entry.kind !== DELIVER_LOGOUT_KIND || !isPlatformRequest(entry)) return entry;
-  if (clearedLogoutRequest.safeParse(entry.payload).success) return entry;
-  return { ...entry, payload: { ...logoutTargetOf(entry.payload), logoutToken: '[redacted]' } };
 }
