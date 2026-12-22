@@ -167,8 +167,8 @@ from a cross-site navigation, so a hostile page linking to `?federated` cannot h
 issuer a valid hint (logout CSRF against the issuer session). What that link gets is
 whatever the issuer does without one: a confirmation page where the issuer asks. The
 platform's auth server does not ask for a request naming an enabled client, so there the
-link does end the issuer session, and every app signed in through it hears by back-channel
-logout. It signs the person out and exposes nothing. The route also withholds the hint from
+link does end the issuer session, and tells every client that registered a back-channel logout
+address. It signs the person out and exposes nothing. The route also withholds the hint from
 an `http:` end-session endpoint (loopback excepted, for the dev issuer), because it is a
 signed assertion about who is signed in, travelling in a URL the browser keeps in history
 and `Referer`. A session minted
@@ -196,6 +196,27 @@ separate from the sign-in callbacks, so an origin alone or a callback URL regist
 sign-in buys nothing at sign-out; the mismatch does not fail loudly, the person is signed out
 and simply left at the issuer. See [signing
 out in vertical-auth](/reference/vertical-auth#signing-out-and-the-issuer-s-own-session).
+
+### Checking a logout token
+
+An issuer can also tell an app that a session ended, by posting a signed `logout_token` to an
+address the app registered ([OpenID Connect Back-Channel Logout
+1.0](https://openid.net/specs/openid-connect-backchannel-1_0.html)). `verifyLogoutToken(env, token)`
+checks one: the signature against the issuer's keys, `iss`, `aud`, `iat` and `exp` (with 60 seconds
+for clock skew), the logout event, a `sid` or a `sub`, no `nonce`, and a `typ` made for something
+else refused. It returns `{ issuer, sid?, sub?, issuedAt }`. A token that must not be acted on throws
+`LogoutTokenRefused`, which is a 400; any other error means the issuer's keys could not be read, so
+the token was never judged and may be sent again.
+
+The session carries the issuer's session id when its ID token has a `sid`, and
+`verifySessionEnvelope` returns it as `issuerSid`, to compare with the token's `sid`. It is not the
+envelope's own `sid`, which is this app's key for a stored refresh token. A session without one is
+still valid: the issuer names none, or the person signed in before the session carried it. Only its
+`sub` can match.
+
+**Nothing here ends a session yet.** The mounted routes have no address for an issuer to post to, and
+the session is a signed cookie with no store to mark it ended in. A caller that wants this keeps
+that mark itself, and ends only sessions made up to `issuedAt`, so a repeated token changes nothing.
 
 ### The sign-in after a sign-out
 
