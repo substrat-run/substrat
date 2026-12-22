@@ -13344,6 +13344,8 @@ export class SqliteScopeHost implements ScopeHost {
         // Where the scope lifecycle is held (#1713) — read by the lifecycle delivery's targets.
         if (parsed.lifecycle) installSpec.lifecycle = parsed.lifecycle;
         if (parsed.surfaces) installSpec.surfaces = parsed.surfaces;
+        // D-84: the catalog's hint that the app is a plugin (`vertical.plugin`).
+        if (parsed.plugin) installSpec.plugin = true;
         const installSpecJson = Object.keys(installSpec).length ? JSON.stringify(installSpec) : null;
         const existing = readVertical(parsed.slug);
         if (existing) {

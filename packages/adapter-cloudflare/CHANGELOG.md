@@ -1,5 +1,37 @@
 # @substrat-run/adapter-cloudflare
 
+## 0.276.0
+
+### Minor Changes
+
+- 1c1f8b2: The install catalog marks a plugin (D-84): a push whose model declares `plugin: true` records `plugin` on the app's registry row, and the tenant plane's `listCatalog` carries it. Behind `PLUGIN_CATALOG_HOST_FILTER=on` on the dashboard, off by default, a team's New-app catalog lists a plugin only where an active install offers every contract it uses, as the install preflight plans it.
+
+### Patch Changes
+
+- da1c432: A directory object's mirror apply no longer reads a table whole: a hostname's release finds its crossing by an index, and a row's update no longer assigns its own key, which made the registry check every tenant.
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/kernel@0.276.0
+
+## 0.275.0
+
+### Minor Changes
+
+- 4e16fa6: A retention for version archive scripts, switched off: with `ARCHIVE_SCRIPT_RETENTION=delete` the control plane's scheduled pass deletes a bounded number of archive scripts per pass that nothing runs or names (`archiveScriptDeleteRefusal`): never one production, an earlier major, a live scope, an environment or an unfinished copy uses, none younger than 14 days, and none of the last five versions a channel was promoted to. `report` logs what it would delete. The version is kept and marked `bundlePrunedAt` (`HostAdmin.markVersionBundlePruned`, a directory column on both hosts, audited as `pruneVersionBundle`; the directory refuses a bind onto a marked version, and `HostAdmin.clearVersionBundlePruned` takes a mark back when a hold read after it still needs the script, audited as `unpruneVersionBundle`), and a promote, backout, serve, bind or preview of it is refused with a 409 that asks for a push. A push whose registration fails now deletes the script it uploaded unless a version records it.
+- 7c81c11: K-68 step 3f (B2): behind `DIRECTORY_TENANT_CLAIMS=registry`, off by default, the directory registry decides a tenant's creation (it leases the id and slug before the row is written and confirms them after) and its removal (it tombstones the id and frees the slug before a reap empties the rows).
+- 98bd6ec: The fleet's connection list can read a stream from the tenant objects to the lake, dated, behind `DIRECTORY_CONNECTIONS_LAKE=on` (the send) and `DIRECTORY_FLEET_LISTS=registry` (the read) (K-68 3f, B3).
+- 3000ec6: The fleet's scope list can be read from the apps' install indexes, dated, behind `DIRECTORY_FLEET_LISTS=registry` (K-68 3f, B3).
+
+### Patch Changes
+
+- Updated dependencies [4e16fa6]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+  - @substrat-run/kernel@0.275.0
+
 ## 0.274.0
 
 ### Minor Changes

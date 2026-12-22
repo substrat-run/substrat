@@ -1,5 +1,28 @@
 # @substrat-run/console
 
+## 0.16.3
+
+### Patch Changes
+
+- 63567b2: The console's Meters page draws cost and billing per day above its tables: stacked bars by tenant, Cloudflare cost class or app, or cost against billed, over 7, 30 or 90 days. `GET /meters/platform-costs` carries the per-day cuts by class and app (`series`), optional on a plane from before it.
+- Updated dependencies [63567b2]
+- Updated dependencies [da1c432]
+- Updated dependencies [1c1f8b2]
+  - @substrat-run/contracts@0.270.0
+  - @substrat-run/control-plane-api@0.276.0
+  - @substrat-run/kernel@0.276.0
+
+## 0.16.2
+
+### Patch Changes
+
+- Updated dependencies [4e16fa6]
+- Updated dependencies [98bd6ec]
+- Updated dependencies [3000ec6]
+  - @substrat-run/contracts@0.269.0
+  - @substrat-run/kernel@0.275.0
+  - @substrat-run/control-plane-api@0.275.0
+
 ## 0.16.1
 
 ### Patch Changes

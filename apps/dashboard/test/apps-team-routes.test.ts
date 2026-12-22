@@ -365,6 +365,26 @@ describe('the Apps read routes take their team from the path (#2170)', () => {
     expect(anon.every((r) => !r.owned)).toBe(true);
   });
 
+  it('marks a plugin in the catalog, and behind PLUGIN_CATALOG_HOST_FILTER asks the preflight of it alone (D-84)', async () => {
+    await host.admin.registerVertical(staff, { slug: 'second/shop', name: 'Shop', source: 'cli', ownerTenant: second });
+    await host.admin.registerVertical(staff, { slug: 'second/notes', name: 'Notes', source: 'cli', ownerTenant: second, plugin: true });
+    const slugs = async () => ((await (await get(`/api/teams/${second}/catalog`, second)).json()) as Array<{ slug: string; plugin?: boolean }>)
+      .filter((r) => r.slug.startsWith('second/'));
+    // Off: today's catalog, with the plugin marked.
+    const off = await slugs();
+    expect(off.find((r) => r.slug === 'second/notes')).toMatchObject({ plugin: true });
+    expect(off.find((r) => r.slug === 'second/shop')).not.toHaveProperty('plugin');
+    // On, with a plane whose plan finds no host: the plugin is left out, and only it was asked about.
+    env = {
+      ...env,
+      PLUGIN_CATALOG_HOST_FILTER: 'on',
+      CONTROL_PLANE_SVC: rewrittenPlane(env.CONTROL_PLANE_SVC, (p) => p.endsWith('/install-preflight'), () => ({ contracts: { plugin: true, hosts: [] } })),
+    };
+    planeCalls = [];
+    expect((await slugs()).map((r) => r.slug)).toEqual(['second/shop']);
+    expect(planeCalls.filter((c) => c.includes('install-preflight'))).toEqual([expect.stringContaining('vertical=second%2Fnotes')]);
+  });
+
   it('exposes the expected assistant read tool names exactly', () => {
     expect(exposedReads(dashboardRoutes).map(([name]) => name)).toEqual([
       'dashboard/list-apps', 'dashboard/get-app-install-steps', 'dashboard/get-app-concept',

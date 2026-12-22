@@ -121,6 +121,7 @@ import {
   type StoreResponse,
 } from '@substrat-run/contracts';
 import { inject, injectionReference, resolutionCallerOf, type InjectionEnv } from './credential-injection.js';
+import { GATED_CALLER_HEADER, GATED_FENCE_VAR } from './gated-caller.js';
 import { admitOnBudget, budgetLimitsOf, settleOnBudget, spentDetail } from './public-read-budget.js';
 
 /** D-86: the budget object, exported from the entry so wrangler can bind it as `PUBLIC_READ_BUDGET`. */
@@ -282,6 +283,12 @@ export interface Env extends InjectionEnv {
    * the platform's own plumbing and closed only on what a builder actually declared.
    */
   OUTBOUND_POLICY?: OutboundPolicy;
+  /**
+   * D-91: the trusted half of the gate path (`trustedGatedCall`). Anything but `on`: every call through
+   * the gate is refused as today. Even `on` trusts only a release whose upload marked it `isolated`,
+   * which no uploader does yet. Set in no environment.
+   */
+  GATED_FENCE?: string;
   /**
    * D-86: who may make a public read, beside declaring one. `on`: every app. `apps` (#4880): only the
    * apps `PUBLIC_READ_APPS` names, over https on every hop. Anything else, or absent: nobody, and a
@@ -1102,15 +1109,43 @@ export interface GatedCaller {
   version: string;
   /** The version's declared outbound hosts; `null` for a version pushed before it declared any. */
   hosts: string[] | null;
+  /**
+   * The upload's mark that this release's script isolate runs platform code alone (broker RFC §6.4),
+   * so the caller a platform exit writes on a call ({@link GATED_CALLER_HEADER}) is the platform's and
+   * not app code's. Only `true` in the props counts. **No uploader sets it yet**: §6.4 does not hold
+   * for any release, and the condition the uploader will test is that work's to define.
+   */
+  isolated: boolean;
 }
 
 function gatedCallerOf(props: unknown): GatedCaller | null {
   if (typeof props !== 'object' || props === null) return null;
-  const { app, version, hosts } = props as Record<string, unknown>;
+  const { app, version, hosts, isolated } = props as Record<string, unknown>;
   if (typeof app !== 'string' || app === '' || typeof version !== 'string' || version === '') return null;
-  if (hosts === null) return { app, version, hosts: null };
+  const mark = isolated === true;
+  if (hosts === null) return { app, version, hosts: null, isolated: mark };
   if (!Array.isArray(hosts) || !hosts.every((h) => typeof h === 'string')) return null;
-  return { app, version, hosts: hosts as string[] };
+  return { app, version, hosts: hosts as string[], isolated: mark };
+}
+
+
+const NAME = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+/** A gated call's platform-written caller, or null when it is missing or malformed in any part. */
+function gatedIdentityOf(raw: string | null): { tenant: string; scope: string; primary: boolean } | null {
+  if (raw === null || raw.length > 512) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  const { tenant, scope, primary, ...rest } = parsed as Record<string, unknown>;
+  if (Object.keys(rest).length > 0) return null;
+  if (typeof tenant !== 'string' || !NAME.test(tenant) || typeof scope !== 'string' || !NAME.test(scope)) return null;
+  if (typeof primary !== 'boolean') return null;
+  return { tenant, scope, primary };
 }
 
 /**
@@ -1133,9 +1168,15 @@ function gatedCallerOf(props: unknown): GatedCaller | null {
  * What the deployed gate gives today is its judgement (the deny list and the declared hosts) and its
  * log line; a call it admits still ends here.
  */
-export async function fenceGatedCall(request: Request, props: unknown, env: Env): Promise<Response> {
+export async function fenceGatedCall(request: Request, props: unknown, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const hostname = new URL(request.url).hostname;
   const caller = gatedCallerOf(props);
+  // The caller header never leaves the platform, whichever path the call takes.
+  const named = request.headers.get(GATED_CALLER_HEADER);
+  if (named !== null) (request = new Request(request)).headers.delete(GATED_CALLER_HEADER);
+  if (caller !== null && caller.isolated && env[GATED_FENCE_VAR] === 'on') {
+    return trustedGatedCall(request, caller, gatedIdentityOf(named), env, ctx);
+  }
   if (caller === null) {
     console.warn(JSON.stringify({ event: 'egress.refused', verdict: 'refused', host: hostname, vertical: null, tenant: null, gate: true }));
     return problemResponse(
@@ -1161,7 +1202,55 @@ export async function fenceGatedCall(request: Request, props: unknown, env: Env)
   );
 }
 
-export default {
+/**
+ * The trusted half of the gate path (D-91, broker RFC §8.1): a call through the gate from a release
+ * whose upload marked its script isolate as running platform code alone, with the fence's switch on.
+ * Then the caller a platform exit wrote is the platform's, and the call is judged as a dispatch for
+ * that tenant and scope is: the declared hosts, #2005 for a copy, and credential injection for that
+ * caller alone. Narrower than a dispatch on purpose:
+ *
+ * - a caller missing or malformed in any part is refused (`refused`), never read as the install;
+ * - a version that declared no hosts is refused, where a dispatch would only meter it;
+ * - the platform, the relay and the internal lines (peer, store, MCP, public read) are refused: a
+ *   call through the gate goes to a third party or nowhere;
+ * - nothing else of a dispatch's policy is carried (no peer calls, stores, public read, connection or
+ *   candidate), so those doors refuse as they do for a policy without them.
+ */
+async function trustedGatedCall(
+  request: Request,
+  caller: GatedCaller,
+  identity: { tenant: string; scope: string; primary: boolean } | null,
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<Response> {
+  const hostname = new URL(request.url).hostname;
+  const refuse = (detail: string): Response => {
+    const gated: Env = { ...env, OUTBOUND_POLICY: { slug: caller.app, tenant: identity?.tenant ?? '', hosts: caller.hosts, primary: false } };
+    return outboundRefused(gated, 'refused', hostname, caller.app, `${detail} (D-91)`);
+  };
+  if (identity === null) return refuse('a call through the egress gate names no caller a platform exit wrote, so nothing is sent');
+  if (caller.hosts === null) return refuse('a call through the egress gate is sent only for a version that declares its outbound hosts');
+  if (
+    isPeerCallHost(hostname) ||
+    isMcpLineHost(hostname) ||
+    isStoreCallHost(hostname) ||
+    isPublicReadLineHost(hostname) ||
+    isPlatformHost(hostname, baseDomains(env)) ||
+    hostname.toLowerCase() === relayHost(env)
+  ) {
+    return refuse('a call through the egress gate goes to a third-party host, never to the platform');
+  }
+  const policy: OutboundPolicy = {
+    slug: caller.app,
+    tenant: identity.tenant,
+    scope: identity.scope,
+    hosts: caller.hosts,
+    primary: identity.primary,
+  };
+  return fence.fetch(request, { ...env, OUTBOUND_POLICY: policy }, ctx);
+}
+
+const fence = {
   async fetch(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
     const hostname = new URL(request.url).hostname;
     // #3476: `null` unless injection is switched on AND the request names a credential, so with the
@@ -1299,3 +1388,5 @@ export default {
     );
   },
 };
+
+export default fence;

@@ -1833,7 +1833,7 @@ twelfth once a module's own tables were, #2068):
    granularity, so it cannot list shared replies separately from the reached
    `savedReply` entity.
    The other in-repo models still warned on by `lint:model` are shop, tock, todo,
-   callout, meridian, handlebar, and engine-invites. Their own subject links need
+   callout, meridian, and engine-invites. Their own subject links need
    adoption before their table data is inside this guarantee.
 3. **Copies already handed out are beyond reach.** A `?full=true` export a customer holds
    is theirs; so is any backup taken *before* sealing existed, which stays readable until

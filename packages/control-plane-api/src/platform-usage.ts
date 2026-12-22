@@ -405,6 +405,37 @@ export function foldStaffPlatformCosts(inputs: PlatformUsageInputs): StaffPlatfo
     },
     truncated: inputs.requests.truncated || inputs.storage.truncated,
     unbilled: unbilledOf(inputs, reads),
+    series: seriesOf(all, inputs, reads),
+  };
+}
+
+/** The staff reading's per-day cuts by dimension and by app, and the unbilled cost per day, for the console's chart. */
+function seriesOf(all: readonly PricedLine[], inputs: PlatformUsageInputs, reads: ReadonlySet<string>): NonNullable<StaffPlatformCosts['series']> {
+  const money = (of: readonly PricedLine[]) => {
+    const p = pricedOf(of);
+    return { costUsd: p.costUsd, priceUsd: p.priceUsd ?? '0' };
+  };
+  // One row per day, dimension and tenant: the rollup keeps one per script and attribution.
+  const folded = new Map<string, NonNullable<StaffPlatformCosts['series']>['unbilled'][number]>();
+  for (const t of inputs.costs.totals) {
+    if (!reads.has(t.day) || COST_DIMENSION_BILLED[t.dimension] !== null) continue;
+    const cost = unbilledListCostOf(t.dimension, t.quantity, t.day);
+    if (cost === null || compareDecimal(cost, '0') <= 0) continue;
+    const key = JSON.stringify([t.day, t.dimension, t.tenantId]);
+    const held = folded.get(key);
+    if (held) held.costUsd = addDecimal(held.costUsd, cost);
+    else folded.set(key, { day: t.day, dimension: t.dimension, tenantId: t.tenantId as TenantId | null, costUsd: cost });
+  }
+  const unbilled = [...folded.values()];
+  return {
+    days: [...groupBy(all, (l) => l.day)]
+      .map(([day, of]) => ({
+        day,
+        byDimension: [...groupBy(of, (l) => l.dimension)].map(([dimension, d]) => ({ dimension, ...money(d) })).sort(byCostDesc((d) => d.costUsd)),
+        byVertical: [...groupBy(of, (l) => l.vertical)].map(([vertical, v]) => ({ vertical, ...money(v) })).sort(byCostDesc((v) => v.costUsd)),
+      }))
+      .sort((a, b) => a.day.localeCompare(b.day)),
+    unbilled,
   };
 }
 

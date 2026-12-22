@@ -64,7 +64,7 @@ Point `emitTables` at the adopter's entities and diff against their journal. One
 no runtime, no AGPL, and it tells them exactly where their two descriptions of the app
 already disagree. That is how 54 of 55 tables were measured in #695, and it is what six
 demos and six of the seven engines run today — `demos/callout` and `demos/handlebar` as
-`test/emit-parity.test.ts`, `demos/{manyfold,meridian,rally,shop}` and
+`test/emit-parity.test.ts` (both demos since removed), `demos/{manyfold,meridian,rally,shop}` and
 `engines/{absence,booking,invites,invoicing,protocol,workorder}` as `test/entities.test.ts`.
 (`engines/metering` is the one without it.)
 
