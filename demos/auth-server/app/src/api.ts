@@ -384,6 +384,7 @@ export async function revokeUserSession(sessionToken: string): Promise<void> {
   if (error) throw new Error(error.message ?? 'could not revoke that session');
 }
 
+/** End every session of a person, and every token applications hold for them. They can sign in again at once. */
 export async function revokeUserSessions(userId: string): Promise<void> {
   const { error } = await authClient.admin.revokeUserSessions({ userId });
   if (error) throw new Error(error.message ?? 'could not revoke their sessions');

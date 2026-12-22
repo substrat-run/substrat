@@ -305,6 +305,15 @@ Lifting the ban, or a timed one running out, lets them sign in again. Nothing fr
 back, so each app asks them to sign in. What a password reset does not reach, a ban does not either:
 the app's own session, and a JWT access token until it expires.
 
+### What revoking all sessions ends
+
+An administrator of the auth server can revoke all of a person's sessions. That ends the same things
+a ban does, and does not block the person: they can sign in again at once, and what apps get from the
+new sign-in works. An app refreshing at that very moment is refused too.
+
+Revoking one session, signing out, and a person ending their other sessions are not this. They end
+sessions, and refresh tokens with `offline_access` stay.
+
 ## Status
 
 Real and in production — it is what signs you in to the platform apps today. `0.x`: the surface
