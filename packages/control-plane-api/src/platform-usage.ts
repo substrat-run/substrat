@@ -463,8 +463,8 @@ function unbilledOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): No
  * The list cost of every dimension no tenant is billed on, per day and tenant: what both the totals and the
  * per-day series read, so they always agree. Cloudflare's own script list is priced only on a day read before
  * the catalog was counted. The script fee is charged beyond the plan's included scripts: the day's fee is
- * worked out once on the count over the plan and shared over the holders by what they hold, the last holder
- * taking the rounding, so the shares add up to the day's fee however the holdings are grouped.
+ * worked out once on the count over the plan and shared over the holders by what they hold, rounded
+ * cumulatively, so the shares add up to the day's fee however the holdings are grouped.
  */
 function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>): { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] {
   const out: { day: string; dimension: CostDimension; tenantId: string | null; costUsd: string }[] = [];
@@ -485,12 +485,15 @@ function unbilledLinesOf(inputs: PlatformUsageInputs, reads: ReadonlySet<string>
     const count = catalog.get(day) ?? 0;
     const total = unbilledListCostOf('wfp_catalog_script_days', String(Math.max(0, count - WFP_SCRIPTS_INCLUDED)), day);
     if (total === null || total === '0') continue;
+    // Rounded cumulatively: a share is what the running total gained, so none can come out negative.
+    let held = '0';
     let given = '0';
-    rows.forEach((r, i) => {
-      const share = i === rows.length - 1 ? addDecimal(total, `-${given}`) : mulDivDecimal(total, r.quantity, count);
-      given = addDecimal(given, share);
-      out.push({ day, dimension: 'wfp_catalog_script_days', tenantId: r.tenantId, costUsd: share });
-    });
+    for (const r of rows) {
+      held = addDecimal(held, r.quantity);
+      const upTo = mulDivDecimal(total, held, count);
+      out.push({ day, dimension: 'wfp_catalog_script_days', tenantId: r.tenantId, costUsd: sub(upTo, given) });
+      given = upTo;
+    }
   }
   return out;
 }

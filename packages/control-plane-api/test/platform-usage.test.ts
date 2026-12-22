@@ -217,6 +217,24 @@ describe("the catalog's script count on a day no analytics were read for", () =>
     expect(out.scripts?.days).toEqual([{ day: READ, catalog: 1_002, cloudflare: null, feeUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(out.unbilled?.costUsd).toBe(wfpScriptFeeOf(1_002, READ));
   });
+
+  it("shares a fee of a few micro-dollars with no holder's share below zero", () => {
+    // One script over the plan on a 31-day month: each share rounded on its own would leave the last below zero.
+    const day = '2026-12-20';
+    const holders = [['996', A], ['1', B], ['1', C], ['1', tenantId.parse(ulid())], ['1', tenantId.parse(ulid())], ['1', tenantId.parse(ulid())]] as const;
+    const out = foldStaffPlatformCosts({
+      since: day,
+      until: day,
+      readAt: '2026-12-21T06:00:00.000Z',
+      reads: [],
+      costs: { totals: holders.map(([quantity, tenant]) => ({ day, tenantId: tenant, attribution: 'scope' as const, vertical: null, kind: 'live' as const, dimension: 'wfp_catalog_script_days' as const, quantity })), scopes: [] },
+      requests: { rows: [], truncated: false },
+      storage: { rows: [], truncated: false },
+      schedule: [],
+    });
+    expect(out.unbilled!.costUsd).toBe(wfpScriptFeeOf(1_001, day));
+    expect(out.unbilled!.tenants.filter((t) => t.costUsd.startsWith('-'))).toEqual([]);
+  });
 });
 
 describe('the scheduled wakes, carved out of the rows (K-69, #3316)', () => {
