@@ -30,6 +30,7 @@
  * is why the export route's masking default does not apply here.
  */
 
+import { ControlPlaneError } from '@substrat-run/control-plane-client';
 import type {
   DirectoryBackup,
   DirectoryCopyByReference,
@@ -157,7 +158,7 @@ export async function endBackupsOfDeletedScope(
  * The ends are filed on both sides of `remove`. Before: a bucket that fails leaves the scope there to
  * be asked for again. After: a backup taken meanwhile may have been stored since the first pass, and
  * have found the scope still there when it looked. One stored after `remove` finds it gone, and
- * ends itself.
+ * ends itself. The scope is gone by then, so a second pass that fails says that the delete took effect.
  */
 export async function removeScopeEndingBackups<T>(
   store: Pick<ScopeBackupStore, 'endAll'> | undefined,
@@ -168,7 +169,13 @@ export async function removeScopeEndingBackups<T>(
   const expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString();
   await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
   const removed = await remove();
-  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
+  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt).catch((e: unknown) => {
+    throw new ControlPlaneError(
+      502,
+      `scope ${scopeId} was deleted, but a backup stored during the delete may have been left without an end ` +
+        `(${e instanceof Error ? e.message : String(e)}). Do not delete it again: ask for a backup of it, which is refused and files the end`,
+    );
+  });
   return removed;
 }
 

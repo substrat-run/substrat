@@ -244,17 +244,21 @@ describe('the sweep unroutes an expired snapshot before its wipe, and only then 
     const removed: string[] = [];
     let down = true;
     const provisioner = { remove: async (id: string) => { if (down) throw new Error('cloudflare is down'); removed.push(id); } };
-    const deps = { host, stores, drivers: [graph], provisioner };
+    const { backups, ended } = endsOf(host);
+    const deps = { host, stores, drivers: [graph], provisioner, backups };
     const bound = async () => await host.admin.listHostnames(staff, { tenantId: t, scopeId: scope });
 
     await expect(reapRetainedScope(deps, t, scope)).rejects.toThrow(/could not be released: cloudflare is down/);
     // Not reaped, and the row that names the object is kept: the retry has something to finish.
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('archived');
     expect((await bound()).find((h) => h.hostname === custom)?.customHostnameId).toBe('cf-1');
+    // The backups end after the names go, so this try ended none (K-84).
+    expect(ended).toEqual([]);
 
     down = false;
     await reapRetainedScope(deps, t, scope);
     expect(removed).toEqual(['cf-1']);
+    expect(ended.map((e) => e.status)).toEqual(['archived', 'reaped']);
     expect(await bound()).toEqual([]);
     expect((await host.admin.getScopeRecord(staff, t, scope))?.status).toBe('reaped');
   });

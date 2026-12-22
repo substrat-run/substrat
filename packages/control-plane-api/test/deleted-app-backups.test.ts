@@ -29,6 +29,9 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
   let app: ReturnType<typeof createControlPlaneApi>;
   /** What the bucket refuses to write; each test starts with nothing refused. */
   let refuses: (key: string) => boolean = () => false;
+  /** Whether a custom domain's object can be removed, and the ones that were. */
+  let edgeDown = false;
+  const removedAtEdge: string[] = [];
   const { bucket } = fakeBucket(2, { failOn: (key) => refuses(key) });
   const store = createR2BackupStore(bucket);
   const data = new Map<string, ScopeDumpTable[]>();
@@ -51,6 +54,14 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
       authenticate: UNSAFE_devPlatformActorAuth(),
       verticals: { 'demo-vert': vertical },
       scopeBackups: store,
+      provisionHostname: {
+        create: async () => ({ customHostnameId: 'unused', status: 'verifying', validationRecords: [] }),
+        check: async () => ({ customHostnameId: 'unused', status: 'verifying', validationRecords: [] }),
+        remove: async (id) => {
+          if (edgeDown) throw new Error('edge unavailable');
+          removedAtEdge.push(id);
+        },
+      },
     });
     await host.admin.registerVertical(staff, { slug: 'demo-vert', name: 'Demo', source: 'builtin' });
   });
@@ -60,6 +71,7 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
   });
   beforeEach(() => {
     refuses = () => false;
+    edgeDown = false;
     onRead = async () => undefined;
   });
 
@@ -153,6 +165,49 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     expect((await call(`/tenants/${t}/reap`, 'POST')).status).toBe(200);
     for (const s of scopes) expectEnded(await list(t, s), 1);
     expect((await list(neighbour, other)).map((b) => b.expiresAt)).toEqual([undefined]);
+  });
+
+  it("a tenant's reap releases the names, then ends the copies, and a try that stops at either is finished by the next", async () => {
+    const t = await team();
+    const s = await install(t);
+    await backUp(t, s);
+    const hostname = `shop-${s.toLowerCase()}.example.com`;
+    await host.admin.bindHostname(staff, { hostname, tenantId: t, scopeId: s, surface: 'app', region: null, canonical: false });
+    await host.admin.setHostnameIssuance(staff, hostname, { status: 'active', customHostnameId: `cf-${s}`, validationRecords: [] });
+    await host.admin.setTenantStatus(staff, t, 'deleting');
+    const state = async () => ({
+      names: (await host.admin.listHostnames(staff, { tenantId: t })).length,
+      ended: (await list(t, s)).filter((b) => b.expiresAt).length,
+      scope: (await host.admin.getScopeRecord(staff, t, s))?.status,
+    });
+    const reap = async () => (await call(`/tenants/${t}/reap`, 'POST')).status;
+
+    edgeDown = true;
+    expect(await reap()).toBe(502);
+    expect(await state()).toEqual({ names: 1, ended: 0, scope: 'archived' });
+
+    edgeDown = false;
+    refuses = (key) => key.startsWith('scopes/');
+    expect(await reap()).toBeGreaterThanOrEqual(500);
+    expect(await state()).toEqual({ names: 0, ended: 0, scope: 'archived' });
+
+    refuses = () => false;
+    expect(await reap()).toBe(200);
+    expect(await state()).toEqual({ names: 0, ended: 1, scope: 'reaped' });
+    expectEnded(await list(t, s), 1);
+    expect(removedAtEdge).toEqual([`cf-${s}`]);
+  });
+
+  it('a delete that took effect says so when the second pass over its copies fails', async () => {
+    const t = await team();
+    const s = await install(t, forkOf(await install(t)));
+    await backUp(t, s);
+    let markers = 0;
+    refuses = (key) => key.startsWith('scope-backup-expiry/') && ++markers > 1;
+    const res = await call(`/tenants/${t}/scopes/${s}`, 'DELETE');
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain(`scope ${s} was deleted`);
+    expect(await host.admin.getScopeRecord(staff, t, s)).toBeUndefined();
   });
 
   it('a reap whose ends cannot be filed is not finished, and asking again ends every copy', async () => {
