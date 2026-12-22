@@ -5,6 +5,7 @@ import { roleDefinition, upstreamReferenceMarker } from '@substrat-run/contracts
 import { ControlPlaneDO } from '../src/control-plane-do.js';
 import { registryStub, tenantDirectoryStub } from '../src/directory-objects.js';
 import { CUTOVER_TABLES, recordOwedIn } from '../src/directory-cutover.js';
+import { mirrorOwnerRowsSql } from '../src/directory-mirror.js';
 import { exported, memoryBucket } from './directory-object-export-fixture.js';
 import { insertOf, NOW, seed, type World } from './directory-split-fixture.js';
 import { doRedactionSql } from '../src/sql.js';
@@ -63,6 +64,11 @@ async function compareAgain(directory: Directory): Promise<void> {
     state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
     state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
   });
+  await finished(directory);
+}
+
+/** The comparison run in effect settled until it is done. */
+async function finished(directory: Directory): Promise<void> {
   for (let i = 0; i < 50; i++) {
     await directory.settleDirectoryVerify();
     const status = await directory.directoryVerifyStatus();
@@ -320,6 +326,41 @@ describe('directory cut-over (K-68 step 3e)', () => {
     await directory.settleDirectoryMirror();
     await compareAgain(directory);
     expect((await flip(directory, world.t, 'on')).tables).toContain('_substrat_connect_links');
+  });
+
+  it('refuses a flip whose comparison was half done when the dual-write was stopped and resumed: a row removed meanwhile is in neither', async () => {
+    const { directory, world } = await verified();
+    const owner = `tenant:${world.t}`;
+    await runInDurableObject(directory, (_i, state) => {
+      state.storage.sql.exec(`DELETE FROM directory_mirror_verify_run`);
+      state.storage.sql.exec(`DELETE FROM directory_mirror_verify`);
+    });
+    // Walk until this tenant is in progress with its roles already compared.
+    const rolesCompared = () => runInDurableObject(directory, (_i, state) => {
+      const row = state.storage.sql.exec(
+        `SELECT r.tables, o.ord FROM directory_mirror_verify_run r JOIN directory_mirror_verify o ON o.owner = r.current AND o.run = r.run WHERE r.current = ?`, owner,
+      ).toArray()[0] as { tables: string; ord: number } | undefined;
+      if (!row) return false;
+      const tables = (JSON.parse(row.tables) as string[]).filter((table) => mirrorOwnerRowsSql(table, 't', 'tenant') !== null);
+      return row.ord > tables.indexOf('_substrat_roles');
+    });
+    for (let i = 0; i < 200 && !(await rolesCompared()); i++) await directory.settleDirectoryVerify(1);
+    expect(await rolesCompared()).toBe(true);
+
+    expect(await directory.setDirectoryMirrorStopped(true, 'staff:test')).toMatchObject({ enabled: false });
+    await runInDurableObject(directory, (_i, state) => void state.storage.sql.exec(`DELETE FROM _substrat_roles WHERE tenant_id = ?`, world.t));
+    expect(await directory.setDirectoryMirrorStopped(false, 'staff:test')).toMatchObject({ enabled: true });
+    await refilled(directory);
+    await finished(directory);
+    await directory.settleDirectoryMirror();
+
+    // The object still holds the role the directory removed, and the walk had already passed it.
+    expect(await rolesIn(tenantObject(world.t), world.t)).toHaveLength(1);
+    expect(await directory.directoryCutoverPreflight(world.t)).toMatchObject({ status: 'blocked', reason: 'the comparison has not finished for this tenant' });
+    expect(await directory.cutOverTenantDirectory(world.t, 'on', 'staff:test')).toEqual({ refused: expect.stringMatching(/the comparison has not finished/) });
+    // A whole comparison sees it.
+    await compareAgain(directory);
+    expect(await verdictOf(directory, world.t)).toMatchObject({ verified: false, extra: 1 });
   });
 
   it('a write the object made whose fallback never landed is in flight, and a flip off drains it before reads return', async () => {
