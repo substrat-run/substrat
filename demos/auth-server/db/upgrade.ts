@@ -216,6 +216,28 @@ export function upgradeLegacySchema(sql: SqlExec): SchemaUpgrade {
 }
 
 /**
+ * Let a client name a person who is not in this object (K-71): on an issuer whose people are in
+ * partitions, `oauth_client.user_id` without its foreign key to `user`, as `CONFIG_STATEMENTS`
+ * (`src/partition-schema.ts`) declares it. No SQLite can hold that key across two objects, and
+ * with it every client an administrator registers is refused. Run by the partition switch alone
+ * (`src/partition-switch.ts`), so an issuer that is one object keeps the key.
+ *
+ * The column is dropped and added back, because SQLite cannot drop a constraint in place, and
+ * dropping the TABLE would cascade to every row that references a client. It loses no value: the
+ * switch turns on only while `user` is empty, and the key itself then admits nothing but NULL. A
+ * second run finds no key and does nothing. Run it in a transaction: between the statements the
+ * column is gone.
+ */
+export function releaseClientRegistrant(sql: SqlExec): void {
+  const keys = sql.exec('PRAGMA foreign_key_list("oauth_client")').toArray() as { from: string }[];
+  if (!keys.some((key) => key.from === 'user_id')) return;
+  sql.exec('DROP INDEX IF EXISTS oauth_client_user_id_idx');
+  sql.exec('ALTER TABLE oauth_client DROP COLUMN user_id');
+  sql.exec('ALTER TABLE oauth_client ADD COLUMN user_id TEXT');
+  sql.exec('CREATE INDEX oauth_client_user_id_idx ON oauth_client (user_id)');
+}
+
+/**
  * Take the personal number out of every BankID placeholder address (#2938). Accounts created
  * before the placeholder went random carry `<personal number>@bankid.placeholder.invalid`, and
  * `user.email` is read by far more than sign-in. BankID sign-in itself is untouched, because

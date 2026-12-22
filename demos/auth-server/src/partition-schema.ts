@@ -17,6 +17,11 @@ import { MAY_BELONG_TO_NOBODY, PERSON_MODELS } from './partition-route.js';
  * the issuer's own code does across objects: removing a client deletes its tokens and consents
  * in every partition. Keys between a person's own rows (a session's user, a token's session)
  * stay, since they are always in one partition.
+ *
+ * A live issuer's own object is created from `SCHEMA_STATEMENTS` before its switch is on, so the
+ * switch takes a client's key to its registrant out (`releaseClientRegistrant`, `db/upgrade.ts`).
+ * That is the one such key a row there can use: the token tables keep theirs, always NULL, since a
+ * token that names a person is in their partition.
  */
 
 /** A model's table, as the emitter names it (`scripts/gen-schema.mts`): snake case. */
