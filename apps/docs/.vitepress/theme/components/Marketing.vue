@@ -76,8 +76,6 @@ onMounted(() => {
 // which is the strongest evidence that an engine is an option rather than a tax.
 const demos = [
   {
-  },
-  {
     name: 'Manyfold', domain: 'headless CMS', layer: 'kernel', href: '/verticals/manyfold',
     body: 'Draft → review → publish that cannot skip, append-only revisions, freeze-on-publish with a content hash. One tenant runs many sites, each its own scope.',
     uses: 'kernel only — no published module',
