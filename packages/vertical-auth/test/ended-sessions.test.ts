@@ -66,8 +66,8 @@ describe('which sessions a logout ends', () => {
   it('is not moved back by an older logout delivered late, nor on by a repeated one', () => {
     const { store } = storeAt();
     store.record(all);
-    store.record({ ...all, issuedAt: at(20) });
     store.record(all);
+    store.record({ ...all, issuedAt: at(20) });
     expect(store.endedBy(ann({ issuedAt: at(50) }))).toEqual([ISSUER]);
     expect(store.endedBy(ann({ issuedAt: at(51) }))).toEqual([]);
   });
