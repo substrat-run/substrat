@@ -520,7 +520,9 @@ with no session behind it. How long it can act for someone who did:
 
 - **While the calling app's own session for them lives**, up to that session's lifetime, and while
   the auth server keeps honouring the refresh token.
-- **A ban at the auth server stops it** at the next exchange, so within five minutes.
+- **A ban at the auth server stops it** at the next exchange, so within five minutes. It also ends
+  every session they have there and every refresh token, and lifting it brings none of them back:
+  see [What a ban ends](/reference/oidc-rp#what-a-ban-ends).
 - **Blocking them in the calling app stops it** within the plugin's kept-answer lifetime, five minutes.
 - **Signing out of the calling app stops it**: the sign-out deletes the refresh token it kept.
 - **Signing out at the auth server alone does not.** The refresh token outlives that session, and

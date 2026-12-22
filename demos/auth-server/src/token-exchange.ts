@@ -318,12 +318,10 @@ async function verifiedSubject(deps: TokenExchangeDeps, token: string): Promise<
  * which userinfo leaves out too, #2938), and otherwise `email` with `email_verified` as a
  * boolean. `sub` is the user's id: no pairwise secret is configured (`auth.ts`).
  *
- * The ban is judged here because nothing upstream of an exchange judges it: the `admin`
- * plugin refuses a banned user only when a session is CREATED, the plugin's refresh grant
- * reads no ban, and a refresh token outlives the session it was issued under
- * (`oauth_refresh_token.session_id` is `ON DELETE SET NULL`). So a subject token minted from a
- * kept refresh token after a ban would otherwise still act for the person. A ban whose
- * `ban_expires` (epoch ms) has passed is no ban, as the `admin` plugin reads it.
+ * The ban is judged here because a subject token is a JWT, which no ban can end: a ban deletes
+ * what is stored and the plugin's token endpoint refuses the person (`refuseBlocked` in `auth.ts`),
+ * but a JWT issued just before it verifies until it expires, and would otherwise still act for
+ * them. A ban whose `ban_expires` (epoch ms) has passed is no ban, as the `admin` plugin reads it.
  */
 async function userAddressOf(deps: TokenExchangeDeps, sub: string): Promise<{ email?: string; email_verified?: boolean } | null> {
   const row = await (deps.people ?? localPeople(deps.sql)).ofUser(sub, 'userAddress', sub);
@@ -579,6 +577,8 @@ async function accessFor(
   if (!grant || !grant.channels.includes('mcp')) {
     return refuse('invalid_grant', 'the delegation behind this assertion has been revoked');
   }
+  // And the person: banned since the assertion was minted, they are acted for by nobody, as at A.
+  if (!(await userAddressOf(deps, assertion['sub'] as string))) return refuse('invalid_grant', 'the subject is not a user of this issuer');
 
   if (subjectType !== TOKEN_TYPE.jwt) return refuse('invalid_request', `an assertion is presented as ${TOKEN_TYPE.jwt}`);
   const requestedType = form.get('requested_token_type');

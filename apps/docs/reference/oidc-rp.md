@@ -294,6 +294,17 @@ none. To shut somebody out of an app at once, block them or remove them in that 
 Changing a password while signed in is not a reset: other sessions stay unless the request asks
 for them to end (`revokeOtherSessions`), and refresh tokens with `offline_access` stay either way.
 
+### What a ban ends
+
+Banning somebody at the platform's auth server, or setting them `active: false` over SCIM, ends the
+same things a completed password reset does: every session they have there, and every refresh token
+and stored access token apps hold for them. While the ban lasts they cannot sign in, and no app gets
+a new token for them, from a refresh token or from a sign-in already under way.
+
+Lifting the ban, or a timed one running out, lets them sign in again. Nothing from before it comes
+back, so each app asks them to sign in. What a password reset does not reach, a ban does not either:
+the app's own session, and a JWT access token until it expires.
+
 ## Status
 
 Real and in production — it is what signs you in to the platform apps today. `0.x`: the surface

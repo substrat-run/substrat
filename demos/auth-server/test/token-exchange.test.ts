@@ -704,21 +704,21 @@ describe('token exchange C: the actor asks, in one step, for a token for the hos
   });
 
   /**
-   * A refresh token outlives the issuer session it came under, and the plugin's refresh grant
-   * reads no ban, so a master can still mint a live subject token for a banned person. The
-   * exchange is where the ban is judged, at C and at A alike, in the no-user refusal's words.
+   * A subject token, and the assertion A mints, are JWTs: issued just before a ban, they verify
+   * after it. So each exchange judges the ban itself, in the no-user refusal's words.
    */
-  it('acts for nobody banned at this issuer, at C or A, and a ban that has run out is no ban', async () => {
+  it('acts for nobody banned at this issuer, at A, B or C, and a ban that has run out is no ban', async () => {
     const refusal = { error: 'invalid_grant', error_description: 'the subject is not a user of this issuer' };
-    const both = async () => [await stageC(await actorLogin()), await stageA(await idTokenFor(CLIENT.desk.id))];
+    const minted = await assertion();
+    const all = async () => [await stageC(await actorLogin()), await stageA(await idTokenFor(CLIENT.desk.id)), await stageB(minted)];
 
     sql.exec("UPDATE user SET banned = 1, ban_expires = NULL WHERE id = 'user-ann'");
-    for (const res of await both()) expect(res).toMatchObject({ status: 400, body: refusal });
+    for (const res of await all()) expect(res).toMatchObject({ status: 400, body: refusal });
     sql.exec("UPDATE user SET ban_expires = ? WHERE id = 'user-ann'", (now + 60) * 1000);
-    for (const res of await both()) expect(res).toMatchObject({ status: 400, body: refusal });
+    for (const res of await all()) expect(res).toMatchObject({ status: 400, body: refusal });
 
     sql.exec("UPDATE user SET ban_expires = ? WHERE id = 'user-ann'", (now - 60) * 1000);
-    for (const res of await both()) expect(res.status).toBe(200);
+    for (const res of await all()) expect(res.status).toBe(200);
     // And A, like C, acts for no subject that is not a user here.
     expect((await stageA(await idTokenFor(CLIENT.desk.id, { sub: 'user-nobody' }))).body).toMatchObject(refusal);
   });
