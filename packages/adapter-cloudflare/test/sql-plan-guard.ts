@@ -93,6 +93,14 @@ function stoppedByLimit(query: string, plan: string[]): boolean {
 }
 
 /**
+ * A shape whose plan is not the same everywhere: `(a, b) IN (SELECT …)`. workerd as the suites run it searches
+ * the key for each row of the list; the SQLite Cloudflare runs SCANs the whole outer table instead, so the
+ * tombstone prune read every version row on every apply in production and passed every local test. No local
+ * plan shows it, so the shape itself is refused: read the page, then write by key.
+ */
+const PLANNED_DIFFERENTLY = /\([^()]*,[^()]*\)\s+(?:NOT\s+)?IN\s*\(\s*SELECT\b/i;
+
+/**
  * A step that reads every row of a table, or sorts rows no index has put in order. `SCAN <table>`
  * (or its alias) reads the whole table; through an index it is still a scan, since only `SEARCH`
  * narrows. Not it: a scan of what is no stored table (a recursive CTE's working set, a table function,
@@ -104,6 +112,7 @@ export function offendingSteps({ query, plan }: Pick<PlannedStatement, 'query' |
   // A one-row insert reads nothing: what its plan names is the programs of the triggers it fires, judged
   // where they are written (the statements they run are not this one).
   if (/^INSERT INTO [^ ]+ \([^)]*\) VALUES \(/i.test(query)) return [];
+  if (PLANNED_DIFFERENTLY.test(query)) return ['(a, b) IN (SELECT …): a SCAN on Cloudflare, whatever the plan is here'];
   const bounded = stoppedByLimit(query, plan);
   return plan.filter((step) => {
     if (/USE TEMP B-TREE FOR ORDER BY/.test(step)) return true;

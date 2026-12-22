@@ -24,8 +24,17 @@ Runs the dual-write, its claims, the backfill, the comparison, a tenant's summar
 install index against objects that hold rows, records every statement each Durable Object runs, and asks
 SQLite for its `EXPLAIN QUERY PLAN`. A statement fails the test if its plan has a step that
 
-- reads a table whole (`SCAN <table>`, through an index or not) and no `LIMIT` ends it, or
-- sorts rows no index has put in order (`USE TEMP B-TREE FOR ORDER BY`).
+- reads a table whole (`SCAN <table>`, through an index or not) and no `LIMIT` ends it,
+- sorts rows no index has put in order (`USE TEMP B-TREE FOR ORDER BY`), or
+- has the shape `(a, b) IN (SELECT …)`, whatever its plan here (next paragraph).
+
+**The plan here is not always the plan there.** On 2026-12-22 the mirror was turned on in production and read
+about 0.45 million rows per apply, with this test and the budget below both green. The tombstone prune was one
+`DELETE … WHERE (tbl, row_key) IN (SELECT … LIMIT 100)`. The workerd the suites run searches the key; the SQLite
+Cloudflare runs scans the whole table and filters it by the list, so every apply read every version row the object
+held, with nothing to prune. Measured in the test environment: 13 359 rows read in a table of 13 358, while the
+inner select read 1. The newest workerd on npm plans it like the old one, so a newer runtime does not close the
+gap. The shape is refused instead, and section 3 measures the test environment before production.
 
 What it does not fail: a scan of a recursive CTE, `json_each` or the schema; a keyset page read in index
 order that a `LIMIT` stops (its first page is the first rows); a one-row insert.
@@ -77,8 +86,9 @@ and then grown to 4 000 (parked changes, releases, version rows with tombstones,
 batch **read** (the sum of the cursors' `rowsRead`, which is what Cloudflare bills) must stay inside
 `APPLY_ROWS_READ_BUDGET` (500 plus 30 a change) and must not exceed the small object's by more than the
 bounded pages an apply is allowed (parked retry 50, tombstone prune 100, releases and crossings 20 each).
-Measured when written: 487 rows in a tenant object and 451 in the registry for the grown objects, against 191
-and 132 for the small ones. Remove #4927's index and the same batch reads 8 477 rows: the test fails by naming
+It counts with the plans of the workerd it runs in, so a statement Cloudflare plans differently passes it.
+Measured since the prune deletes by key: 285 rows in a tenant object and 258 in the registry for the grown
+objects, against 152 and 98 for the small ones. Remove #4927's index and the same batch reads 8 477 rows: the test fails by naming
 the statement.
 
 The budget moves only with a reason in the PR. A statement added to the apply path that reads a page is
@@ -127,6 +137,11 @@ only to see a leak early (a leak of 2.5 billion an hour is over the ceiling in t
 
 ### The sequence per switch
 
+0. The switch has been on in the test environment, with the code about to run in production, for an hour. Divide
+   that hour's rows read by its calls, per object: a call reads hundreds of rows, or a few thousand where the
+   export and projection switches are on (they read the schema per transaction). A quotient near the size of
+   `directory_mirror_rows`, or one that rises by a row per applied row, is a table read whole: stop here. The
+   test environment was reading its tables whole the same way when production was switched on, and nobody looked.
 1. Run the watch once **before** the switch (`--at` now): it prints the baseline hour per namespace.
 2. The owner turns the switch on in the environment. Note the time.
 3. Run the watch at once, then every hour for 24 hours. At the first STOP: turn the switch off, say so, and
