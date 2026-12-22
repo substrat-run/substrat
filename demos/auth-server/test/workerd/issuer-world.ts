@@ -5,6 +5,7 @@
  */
 import { env, runInDurableObject } from 'cloudflare:test';
 import { expect } from 'vitest';
+import { CLIENT_REDIRECTS_CONFIG_PREFIX, DELIVER_LOGOUT_KIND, deliverLogoutRequest, oidcCallbackUrl } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import type { AuthServerDO } from '../../src/auth-do.js';
 import { partitionName } from '../../src/partition-rpc.js';
@@ -24,7 +25,8 @@ const b64url = (bytes: ArrayBuffer) =>
 export async function issuer(partitioned: boolean) {
   const scope = ulid();
   const stub = env.AUTH.get(env.AUTH.idFromName(scope)) as unknown as DurableObjectStub<AuthServerDO>;
-  await stub.provisionInstance({ tenantId: ulid(), scopeId: scope, slug: 'auth', name: 'Auth' }, [
+  const tenantId = ulid();
+  await stub.provisionInstance({ tenantId, scopeId: scope, slug: 'auth', name: 'Auth' }, [
     ...(partitioned ? [{ key: 'substrat:partitions', value: String(PARTITIONS) }] : []),
     { key: 'ADMIN_EMAIL', value: ANN.email },
     { key: 'ADMIN_PASSWORD', value: ANN.password },
@@ -45,39 +47,59 @@ export async function issuer(partitioned: boolean) {
   };
   const signedIn = async (cookie: string) => (await (await send('/get-session', { cookie })).json()) !== null;
 
-  const registered = await post('/oauth2/register', {
-    client_name: 'App', redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none', backchannel_logout_uri: LOGOUT_URI,
-  });
-  expect(registered.status, await registered.clone().text()).toBe(201);
-  const { client_id } = (await registered.json()) as { client_id: string };
-  const token = (form: Record<string, string>) =>
-    send('/oauth2/token', { 'content-type': 'application/x-www-form-urlencoded' }, new URLSearchParams({ ...form, client_id }).toString());
+  const register = async (body: Record<string, unknown>): Promise<string> => {
+    const registered = await post('/oauth2/register', { client_name: 'App', token_endpoint_auth_method: 'none', ...body });
+    expect(registered.status, await registered.clone().text()).toBe(201);
+    return ((await registered.json()) as { client_id: string }).client_id;
+  };
+  /** One application, as a browser and its server see the issuer. */
+  const application = (client_id: string, redirect: string) => {
+    const token = (form: Record<string, string>) =>
+      send('/oauth2/token', { 'content-type': 'application/x-www-form-urlencoded' }, new URLSearchParams({ ...form, client_id }).toString());
 
-  type Tokens = { access_token: string; refresh_token: string };
-  const verifier = 'v'.repeat(64);
-  /** Send the browser holding `cookie` through authorize, answering the unspent code. */
-  const authorize = async (cookie: string, scope = 'openid offline_access'): Promise<string> => {
-    const asked = await send(`/oauth2/authorize?${new URLSearchParams({
-      response_type: 'code', client_id, redirect_uri: REDIRECT, scope, state: 'st',
-      code_challenge: b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))), code_challenge_method: 'S256',
-    })}`, { 'sec-fetch-mode': 'navigate', cookie });
-    // Consent is asked once for each person; their next device goes straight back with a code.
-    let back = asked.headers.get('location')!;
-    if (!back.startsWith(REDIRECT)) {
-      const consent = await post('/oauth2/consent', { accept: true, oauth_query: back.split('?')[1] }, cookie);
-      back = ((await consent.json()) as { url: string }).url;
-    }
-    return new URL(back).searchParams.get('code')!;
+    type Tokens = { access_token: string; refresh_token: string; id_token?: string };
+    const verifier = 'v'.repeat(64);
+    /** Send the browser holding `cookie` through authorize, answering the unspent code. */
+    const authorize = async (cookie: string, scope = 'openid offline_access'): Promise<string> => {
+      const asked = await send(`/oauth2/authorize?${new URLSearchParams({
+        response_type: 'code', client_id, redirect_uri: redirect, scope, state: 'st',
+        code_challenge: b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))), code_challenge_method: 'S256',
+      })}`, { 'sec-fetch-mode': 'navigate', cookie });
+      // Consent is asked once for each person; their next device goes straight back with a code.
+      let back = asked.headers.get('location')!;
+      if (!back.startsWith(redirect)) {
+        const consent = await post('/oauth2/consent', { accept: true, oauth_query: back.split('?')[1] }, cookie);
+        back = ((await consent.json()) as { url: string }).url;
+      }
+      return new URL(back).searchParams.get('code')!;
+    };
+    const redeem = (code: string) => token({ grant_type: 'authorization_code', code, redirect_uri: redirect, code_verifier: verifier });
+    /** Sign the browser holding `cookie` in to the application, keeping its refresh token. */
+    const openApp = async (cookie: string, scope?: string): Promise<Tokens> => {
+      const res = await redeem(await authorize(cookie, scope));
+      expect(res.status, await res.clone().text()).toBe(200);
+      return (await res.json()) as Tokens;
+    };
+    const refresh = (t: Tokens) => token({ grant_type: 'refresh_token', refresh_token: t.refresh_token });
+    return { authorize, redeem, openApp, refresh };
   };
-  const redeem = (code: string) => token({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: verifier });
-  /** Sign the browser holding `cookie` in to the application, keeping its refresh token. */
-  const openApp = async (cookie: string, scope?: string): Promise<Tokens> => {
-    const res = await redeem(await authorize(cookie, scope));
-    expect(res.status, await res.clone().text()).toBe(200);
-    return (await res.json()) as Tokens;
+  const { authorize, redeem, openApp, refresh } = application(await register({ redirect_uris: [REDIRECT], backchannel_logout_uri: LOGOUT_URI }), REDIRECT);
+  /** An app the platform runs on `hostname`: it registers no logout address, and the platform delivers its hostname. */
+  const platformApp = async (hostname: string) => {
+    const redirect = oidcCallbackUrl(hostname);
+    const clientId = await register({ redirect_uris: [redirect] });
+    const appScope = ulid();
+    await stub.setInstanceConfig([{ key: CLIENT_REDIRECTS_CONFIG_PREFIX + appScope, value: JSON.stringify({ clientId, hostnames: [hostname] }) }]);
+    return { clientId, appScope, ...application(clientId, redirect) };
   };
-  const refresh = (t: Tokens) => token({ grant_type: 'refresh_token', refresh_token: t.refresh_token });
-  const userinfo = async (t: Tokens) => (await send('/oauth2/userinfo', { authorization: `Bearer ${t.access_token}` })).status;
+  /** The logouts waiting for the platform, oldest first, taken as its drain would by settling them. */
+  const takeLogouts = async () => {
+    const rows = await runInDurableObject(stub, (_i, state) =>
+      state.storage.sql.exec("SELECT id, payload FROM platform_request WHERE kind = ? AND status = 'pending' ORDER BY rowid", DELIVER_LOGOUT_KIND).toArray());
+    for (const r of rows) await stub.settlePlatformRequest(tenantId, scope, String(r.id), { status: 'done' });
+    return rows.map((r) => deliverLogoutRequest.parse(JSON.parse(String(r.payload))));
+  };
+  const userinfo = async (t: { access_token: string }) => (await send('/oauth2/userinfo', { authorization: `Bearer ${t.access_token}` })).status;
 
   /** Run `fn` over the SQLite of every object holding people, one after another. */
   const inPeople = async <T>(fn: (sql: SqlStorage) => T): Promise<T[]> => {
@@ -88,7 +110,30 @@ export async function issuer(partitioned: boolean) {
     for (const s of stores) answers.push(await runInDurableObject(s as DurableObjectStub, (_i, state) => fn(state.storage.sql)));
     return answers;
   };
-  return { stub, send, post, signIn, signedIn, authorize, redeem, openApp, refresh, userinfo, inPeople };
+  return { stub, scope, tenantId, send, post, signIn, platformApp, takeLogouts, signedIn, authorize, redeem, openApp, refresh, userinfo, inPeople };
+}
+
+export type World = Awaited<ReturnType<typeof issuer>>;
+export type ScimSet = (active: boolean, query?: string) => Promise<Response>;
+
+/** Bo, provisioned over SCIM (it changes only whom it made), with a password to sign in with. */
+export async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet }> {
+  const at = (path: string, headers: Record<string, string>, method: string, body: unknown) =>
+    i.stub.fetch(new Request(`${ORIGIN}${path}`, { method, headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }));
+  const registered = await at('/__admin/clients', { cookie: admin }, 'POST', { application_type: 'machine', client_name: 'Portal', client_credentials_scopes: ['users:provision'] });
+  const { client_id, client_secret } = (await registered.json()) as { client_id: string; client_secret: string };
+  const minted = await at('/__oauth-token', {}, 'POST', { grant_type: 'client_credentials', client_id, client_secret, audience: `${ORIGIN}/scim/v2` });
+  const bearer = { authorization: `Bearer ${((await minted.json()) as { access_token: string }).access_token}` };
+  const created = await at('/scim/v2/Users', bearer, 'POST', {
+    schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: 'bo', emails: [{ value: BO.email, primary: true }],
+  });
+  expect(created.status, await created.clone().text()).toBe(201);
+  const { id } = (await created.json()) as { id: string };
+  expect((await i.post('/admin/set-user-password', { userId: id, newPassword: BO.password }, admin)).status).toBe(200);
+  const scim: ScimSet = (active, query = '') => at(`/scim/v2/Users/${id}${query}`, bearer, 'PATCH', {
+    schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', value: { active } }],
+  });
+  return { id, scim };
 }
 
 export const SHAPES = [['its own object', false], ['partitions', true]] as const;

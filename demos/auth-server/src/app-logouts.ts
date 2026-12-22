@@ -245,7 +245,7 @@ export async function writeLogouts(w: LogoutWriter, ended: EndedHere): Promise<n
     failed++;
     cause = error;
   }
-  for (const [app, count] of dropped) log.warn('back-channel logout dropped: too many are waiting for the platform', { app, dropped: count });
+  for (const [app, count] of dropped) log.warn('back-channel logout dropped: too many are waiting for the platform', { appScope: app, dropped: count });
   if (failed) log.error('back-channel logout not written', { failed, error: cause });
   return written;
 }

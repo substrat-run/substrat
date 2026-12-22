@@ -5,14 +5,12 @@
  * own object and on one keeping them in partition objects (K-71).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ANN, BO, ORIGIN, SHAPES, issuer } from './issuer-world.js';
+import { ANN, BO, SHAPES, issuer, provisionBo, type ScimSet, type World } from './issuer-world.js';
 
 beforeEach(() => { vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 200 })); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-type World = Awaited<ReturnType<typeof issuer>>;
 type Door = { block(i: World, admin: string, id: string, scim: ScimSet): Promise<Response>; lift(i: World, admin: string, id: string, scim: ScimSet): Promise<Response | void> };
-type ScimSet = (active: boolean) => Promise<Response>;
 
 /** Every way a person is blocked here, and how that block ends. */
 const DOORS: Record<string, Door> = {
@@ -32,26 +30,6 @@ const DOORS: Record<string, Door> = {
     lift: (_i, _admin, _id, scim) => scim(true),
   },
 };
-
-/** Bo, provisioned over SCIM (it changes only whom it made), with a password to sign in with. */
-async function provisionBo(i: World, admin: string): Promise<{ id: string; scim: ScimSet }> {
-  const at = (path: string, headers: Record<string, string>, method: string, body: unknown) =>
-    i.stub.fetch(new Request(`${ORIGIN}${path}`, { method, headers: { origin: ORIGIN, 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }));
-  const registered = await at('/__admin/clients', { cookie: admin }, 'POST', { application_type: 'machine', client_name: 'Portal', client_credentials_scopes: ['users:provision'] });
-  const { client_id, client_secret } = (await registered.json()) as { client_id: string; client_secret: string };
-  const minted = await at('/__oauth-token', {}, 'POST', { grant_type: 'client_credentials', client_id, client_secret, audience: `${ORIGIN}/scim/v2` });
-  const bearer = { authorization: `Bearer ${((await minted.json()) as { access_token: string }).access_token}` };
-  const created = await at('/scim/v2/Users', bearer, 'POST', {
-    schemas: ['urn:ietf:params:scim:schemas:core:2.0:User'], userName: 'bo', emails: [{ value: BO.email, primary: true }],
-  });
-  expect(created.status, await created.clone().text()).toBe(201);
-  const { id } = (await created.json()) as { id: string };
-  expect((await i.post('/admin/set-user-password', { userId: id, newPassword: BO.password }, admin)).status).toBe(200);
-  const scim: ScimSet = (active) => at(`/scim/v2/Users/${id}`, bearer, 'PATCH', {
-    schemas: ['urn:ietf:params:scim:api:messages:2.0:PatchOp'], Operations: [{ op: 'replace', value: { active } }],
-  });
-  return { id, scim };
-}
 
 describe.each(SHAPES)('blocking a person, people in %s', (_where, partitioned) => {
   it.each(Object.entries(DOORS))('%s: ends what they had, and none of it comes back', async (_door, { block, lift }) => {
