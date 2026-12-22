@@ -429,7 +429,7 @@ export function BoundScopes({
         open={dialog === 'retire'}
         danger
         title={`Retire ${plural(chosen.length, 'install')}`}
-        description="For each: its names are released, it is archived, then its storage is wiped. A backup is taken first — if it can’t be, that install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted 30 days later. There is no restore from here."
+        description="For each: its names are released, it is archived, then its storage is wiped. A backup is taken first — if it can’t be, that install is left archived, not wiped. Snapshot forks are deleted outright. Every backup of a wiped install or a deleted fork is itself deleted within 30 days. There is no restore from here."
         confirmLabel="Retire"
         confirmDisabled={!isRetireArmed(typed, chosen.length)}
         busy={busy}

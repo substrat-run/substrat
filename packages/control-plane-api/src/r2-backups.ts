@@ -321,16 +321,17 @@ export function createR2BackupStore(bucket: unknown): ScopeBackupStore {
         else if (name!.endsWith('.json')) copies.set(name!.slice(0, -'.json'.length), customMetadata ?? {});
       }
       for (const [capturedAt, meta] of copies) {
-        // Its own end was filed before the manifest that names it, so there is nothing to add.
-        if (meta?.expiresAt && Date.parse(meta.expiresAt) <= Date.parse(expiresAt)) continue;
-        await r2.put(expiryKey(expiresAt, tenantId, scopeId, capturedAt), '');
-        // Written again with its end, so a listing says when the copy goes.
-        const manifest = meta && (await r2.get(backupKey(tenantId, scopeId, capturedAt)));
-        if (!manifest) continue;
-        await r2.put(backupKey(tenantId, scopeId, capturedAt), await manifest.text(), {
-          httpMetadata: { contentType: 'application/json' },
-          customMetadata: { ...meta, expiresAt },
-        });
+        const own = meta?.expiresAt && Date.parse(meta.expiresAt) <= Date.parse(expiresAt) ? meta.expiresAt : undefined;
+        // The manifest first, so a listing says when the copy goes, and then the marker for the end the
+        // manifest names, always: a retry after a marker that failed files that end, not a later one.
+        const manifest = meta && !own ? await r2.get(backupKey(tenantId, scopeId, capturedAt)) : null;
+        if (manifest) {
+          await r2.put(backupKey(tenantId, scopeId, capturedAt), await manifest.text(), {
+            httpMetadata: { contentType: 'application/json' },
+            customMetadata: { ...meta, expiresAt },
+          });
+        }
+        await r2.put(expiryKey(own ?? expiresAt, tenantId, scopeId, capturedAt), '');
       }
     },
   };

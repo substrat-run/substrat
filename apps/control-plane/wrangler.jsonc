@@ -457,7 +457,7 @@
 	// copies) and CP_ACCESS_LOG_RETENTION_DAYS (the access-log/ batches in the directory
 	// bucket below) in secrets/platform.<env>.env, both declared in the secrets map (#990)
 	// so an unchosen policy reads as unchosen. Unset ⇒ a living app's copies are kept for good, and a
-	// deleted app's go 30 days after the delete (K-84).
+	// deleted app's go within 30 days of the delete (K-84).
 	// Absent this binding, a reap that asks for a backup is refused 501 rather than
 	// silently wiping (the asymmetry is in ControlPlaneApiOptions.scopeBackups).
 	//

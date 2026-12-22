@@ -261,7 +261,7 @@ its own URL (`settings/environment` …) so deep links survive:
   deletes its data, along with every snapshot and test environment copied from it; a backup is taken
   first where the platform has a backup store, and the audit history is retained; where that backup would not
   hold all the data, the data is kept, and the dashboard says why and whom to ask). That backup, and any
-  taken earlier of the app or its copies, are deleted 30 days after the delete. Until then Substrat support can restore the
+  taken earlier of the app or its copies, are deleted within 30 days of the delete. Until then Substrat support can restore the
   data into a new app. Uploaded files are not in a backup. It also carries the **Identity** card: the
   `substrat:auth` choice made at install (which issuer the app trusts), readable and editable after
   the fact — the client secret is write-only.

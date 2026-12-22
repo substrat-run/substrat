@@ -267,7 +267,7 @@ import {
   createR2BackupStore,
   type ScopeBackupStore,
   createR2DirectoryBackupStore,
-  endBackupsOfDeletedScope,
+  removeScopeEndingBackups,
   backupDirectoryIfDue,
   DIRECTORY_COPY_PASS_BUDGET_MS,
   parseDirectoryCopyByReference,
@@ -5074,8 +5074,7 @@ export async function reapExpiredSnapshot(
     const vertical = await resolveVersion(rec.vertical, rec.verticalVersionId, actor, rec);
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
-  await endBackupsOfDeletedScope(deps.backups, tenantId, scopeId);
-  await host.deleteSnapshot(actor, tenantId, scopeId);
+  await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.deleteSnapshot(actor, tenantId, scopeId));
 }
 
 /**
@@ -5144,10 +5143,9 @@ export async function reapRetainedScope(
     if (vertical) await vertical.deleteScope({ tenantId, scopeId });
   }
   await workspace?.remove(mark);
-  await endBackupsOfDeletedScope(deps.backups, tenantId, scopeId);
   // Automated retention / tenant-teardown reap: force past the bound-hostname guard
   // (that guard stops the interactive per-scope mistake, not the aged-out sweep).
-  await host.admin.reapScope(actor, tenantId, scopeId, { force: true });
+  await removeScopeEndingBackups(deps.backups, tenantId, scopeId, () => host.admin.reapScope(actor, tenantId, scopeId, { force: true }));
 }
 
 /** Each declared store's size, for the storage gauge (#2207). Refuses as the fence does. */

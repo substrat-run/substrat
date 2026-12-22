@@ -409,6 +409,21 @@ describe('stored-copy retention (#557)', () => {
     ]);
   });
 
+  it('an end whose marker could not be written is filed by the retry at the date the listing already names (K-84)', async () => {
+    let down = true;
+    const { bucket, objects } = fakeBucket(100, { failOn: (key) => down && key.startsWith('scope-backup-expiry/') });
+    const store = createR2BackupStore(bucket);
+    const at = { tenantId: 'ten1', scopeId: 'sc1' };
+    await putDump(store, null, dumpAt('2026-07-01T00:00:00.000Z', at.tenantId, at.scopeId));
+    await expect(store.endAll({ ...at, expiresAt: '2026-08-01T00:00:00.000Z' })).rejects.toThrow();
+    down = false;
+    await store.endAll({ ...at, expiresAt: '2026-08-09T00:00:00.000Z' });
+    expect((await store.list(at)).map((b) => b.expiresAt)).toEqual(['2026-08-01T00:00:00.000Z']);
+    expect([...objects.keys()].filter((k) => k.startsWith('scope-backup-expiry/'))).toEqual([
+      'scope-backup-expiry/2026-08-01T00:00:00.000Z/ten1/sc1/2026-07-01T00:00:00.000Z',
+    ]);
+  });
+
   // The ULID alphabet (Crockford base32), used to mint ids whose timestamp is known.
   const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
   const ulidAt = (iso: string, tail: string): string => {

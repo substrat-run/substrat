@@ -186,7 +186,7 @@ export const sayMoment = (iso: string): string => Number.isFinite(Date.parse(iso
 export function backupRetention(retention: PlatformRetention | null): string {
   const days = retention?.scopeBackupDays;
   if (days === undefined) return 'Backup retention is unknown.';
-  if (days === null) return 'No age limit is set for a living scope’s backups. A deleted scope’s go after 30 days.';
+  if (days === null) return 'No age limit is set for a living scope’s backups. A deleted scope’s go within 30 days.';
   if (days === 0) return 'The next sweep can remove this backup.';
   return `Manual backups are eligible for removal after ${days} ${days === 1 ? 'day' : 'days'}.`;
 }

@@ -17,7 +17,7 @@ tracking: ["#286", "#3314"]
 > backup in the platform's own store, and it is kept for 30 days.
 >
 > **Amended by K-84 (2026-12-22, awaiting the owner).** The backups of a deleted app, the copy its reap leaves
-> among them, end 30 days after the delete.
+> among them, end 30 days after the delete at the latest.
 
 **The copy comes before the new code.** K-33 and D-37 serve a promoted version first and then move the
 installs onto it. The copy of each install was part of that second half, so it was read through code that was

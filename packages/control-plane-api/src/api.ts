@@ -586,7 +586,7 @@ import type {
   ScopeBackupWriter,
   ScopeDumpHeader,
 } from './backups.js';
-import { endBackupsOfDeletedScope } from './backups.js';
+import { endBackupsOfDeletedScope, removeScopeEndingBackups } from './backups.js';
 import { discardMoves, moveStores, moveStoresOrHandOff, movesOf, type MovedStore, type StoreMovePlan, type StoreRequestBudget } from './store-move.js';
 import {
   newStoreMoveJob,
@@ -4457,13 +4457,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         await fenceStores();
         if (vertical) await vertical.deleteScope({ tenantId, scopeId: scope.id });
         await workspace?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, scope.id, { whileTenantDeleting: true }));
-        await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scope.id);
         // Tenant teardown reaps every scope and releases every name by design — force past
         // the bound-hostname guard (which fences the interactive per-scope reap route below).
-        await c.var.admin.reapScope(actor, tenantId, scope.id, {
-          force: true,
-          ...(backup ? { backupRef: backupRefOf(backup) } : {}),
-        });
+        await removeScopeEndingBackups(options.scopeBackups, tenantId, scope.id, () =>
+          c.var.admin.reapScope(actor, tenantId, scope.id, {
+            force: true,
+            ...(backup ? { backupRef: backupRefOf(backup) } : {}),
+          }));
       }
       await c.var.admin.reapTenant(actor, tenantId);
       return c.json(await c.var.admin.getTenant(actor, tenantId));
@@ -7313,8 +7313,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const fork = await c.var.admin.getScopeRecord(actor, tenantId, snapId);
     if (!fork?.forkedFrom) return;
     await reapScopeStorage(c, fork);
-    await endBackupsOfDeletedScope(options.scopeBackups, tenantId, snapId);
-    await c.var.host.deleteSnapshot(actor, tenantId, snapId);
+    await removeScopeEndingBackups(options.scopeBackups, tenantId, snapId, () => c.var.host.deleteSnapshot(actor, tenantId, snapId));
   };
 
   /**
@@ -11151,8 +11150,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       // storage-before-row ordering deleteSnapshot itself keeps, so a crash
       // between the two converges on retry.
       const storageStranded = await reapScopeStorage(c, scope);
-      await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);
-      await c.var.host.deleteSnapshot(actor, tenantId, scopeId);
+      await removeScopeEndingBackups(options.scopeBackups, tenantId, scopeId, () => c.var.host.deleteSnapshot(actor, tenantId, scopeId));
       return c.json({ deleted: scopeId, ...(storageStranded ? { storageStranded: true } : {}) });
     } catch (e) {
       if (e instanceof ControlPlaneError) {
@@ -11468,6 +11466,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const scopeId = scopeIdSchema.parse(c.req.param('scopeId'));
     const scope = await c.var.admin.getScopeRecord(c.get('actor'), tenantId, scopeId);
+    // K-84: a backup that finished after its scope was deleted, and could not be given its end then, is
+    // given it by the caller's retry, which is refused below.
+    if (!scope || scope.status === 'reaped') await endBackupsOfDeletedScope(options.scopeBackups, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
     // D-69 (#2854): a backup whose stores take more than one request goes on in a job. A call
     // naming it (`capturedAt`) is answered with where it got to; one naming none is answered for
@@ -12434,11 +12435,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         if (await reapScopeStorage(c, member, { outlives: true }, { managed: true })) storageStranded = true;
         const copy = backups.get(member.id);
         await workspaces.get(member.id)?.remove(() => c.var.admin.markScopeStoresFenced(actor, tenantId, member.id));
-        // The copy this reap took and every earlier one: kept 30 days, never for good (K-84).
-        await endBackupsOfDeletedScope(options.scopeBackups, tenantId, member.id);
-        await c.var.admin.reapScope(actor, tenantId, member.id, {
-          ...(copy ? { backupRef: backupRefOf(copy) } : {}),
-        });
+        // The copy this reap took and every earlier one: kept 30 days at most, never for good (K-84).
+        await removeScopeEndingBackups(options.scopeBackups, tenantId, member.id, () =>
+          c.var.admin.reapScope(actor, tenantId, member.id, {
+            ...(copy ? { backupRef: backupRefOf(copy) } : {}),
+          }));
       }
       const reaped = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
       const children = family.filter((m) => m.id !== scopeId).map((m) => ({ scopeId: m.id, backup: backups.get(m.id) ?? null }));
@@ -18848,9 +18849,9 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const vertical = await verticalForScope(c, preview);
       if (vertical) await vertical.deleteScope({ tenantId: preview.tenantId, scopeId: preview.id });
     }
-    await endBackupsOfDeletedScope(options.scopeBackups, preview.tenantId, preview.id);
     // Co-located hosts have no script ref; their storage is wiped by deleteSnapshot.
-    await c.var.host.deleteSnapshot(actor, preview.tenantId, preview.id);
+    await removeScopeEndingBackups(options.scopeBackups, preview.tenantId, preview.id, () =>
+      c.var.host.deleteSnapshot(actor, preview.tenantId, preview.id));
     return { storageStranded };
   };
 

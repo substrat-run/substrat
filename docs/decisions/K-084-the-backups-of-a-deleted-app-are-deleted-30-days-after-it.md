@@ -22,7 +22,9 @@ that would go sooner keeps its own end.
 
 **The end is filed after the scope's data is wiped and before the directory records the scope gone.** A
 delete that is refused earlier leaves the backups of a living app as they were. One that fails while filing
-them leaves the scope there to be asked for again, and asking again moves no end that was filed.
+them leaves the scope there to be asked for again, and asking again moves no end that was filed. It is filed
+once more after the directory's record, for a backup that was still being taken. Where a self-hosted control
+plane holds the scope itself, the wipe and the record are one step, so there the end comes before the wipe.
 
 **A living app's backups are as before.** One that a person took has no end, and an operator may choose a window for all of
 them (#557). For a deleted app the sooner of the two holds.

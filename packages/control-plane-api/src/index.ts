@@ -706,7 +706,7 @@ export type {
   DirectoryCopyPause,
   DirectoryCopyStage,
 } from './backups.js';
-export { DELETED_SCOPE_BACKUP_TTL_MS, endBackupsOfDeletedScope } from './backups.js';
+export { DELETED_SCOPE_BACKUP_TTL_MS, removeScopeEndingBackups } from './backups.js';
 export {
   createR2AccessLogSink,
   createR2BackupStore,

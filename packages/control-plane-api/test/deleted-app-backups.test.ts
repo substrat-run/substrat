@@ -10,6 +10,7 @@ import {
   DELETED_SCOPE_BACKUP_TTL_MS,
   DEV_ACTOR_HEADER,
   pruneEndedScopeBackups,
+  removeScopeEndingBackups,
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
@@ -189,5 +190,34 @@ describe('the backups of a deleted app end 30 days after the delete (K-84)', () 
     await backUp(t, s);
     expectEnded(await list(t, s), 1);
     expect((await call(`/tenants/${t}/scopes/${s}/backups`, 'POST')).status).toBe(409);
+  });
+
+  it('a backup stored between the first ends and the scope going is ended too', async () => {
+    const t = await team();
+    const s = await install(t);
+    // The scope is still there when this backup looks, so only the delete can end it.
+    await removeScopeEndingBackups(store, t, s, async () => {
+      expect((await backUp(t, s)).expiresAt).toBeUndefined();
+      expect((await list(t, s)).map((b) => b.expiresAt)).toEqual([undefined]);
+    });
+    expectEnded(await list(t, s), 1);
+  });
+
+  it.each(['reaped', 'gone'])('a backup that outran its delete and could not be ended is ended by the retry (scope %s)', async (left) => {
+    const t = await team();
+    const s = await install(t, left === 'gone' ? forkOf(await install(t)) : {});
+    onRead = async () => {
+      onRead = async () => undefined;
+      if (left === 'reaped') await host.admin.archiveScope(staff, t, s);
+      const res = left === 'reaped' ? await call(`/tenants/${t}/scopes/${s}/reap`, 'POST', { backup: false }) : await call(`/tenants/${t}/scopes/${s}`, 'DELETE');
+      expect(res.status).toBe(200);
+      refuses = (key) => key.startsWith('scope-backup-expiry/');
+    };
+    expect((await call(`/tenants/${t}/scopes/${s}/backups`, 'POST')).status).toBeGreaterThanOrEqual(500);
+    refuses = () => false;
+    expect((await call(`/tenants/${t}/scopes/${s}/backups`, 'POST')).status).toBe(left === 'reaped' ? 409 : 404);
+    expectEnded(await list(t, s), 1);
+    await pruneEndedScopeBackups(bucket, { now: () => new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS + 60_000) });
+    expect(await list(t, s)).toEqual([]);
   });
 });

@@ -138,17 +138,38 @@ export interface ScopeBackupStore {
 export const DELETED_SCOPE_BACKUP_TTL_MS = 30 * 86_400_000;
 
 /**
- * End the copies of a scope being deleted (K-84). Every path that ends a scope calls it after the
- * scope's storage is wiped and before the directory records the scope gone: a delete refused
- * earlier leaves a live app's backups as they were, and one that fails here still finds the scope when
- * it is asked again. Nothing without a store.
+ * End the copies of a scope that is gone, or going (K-84). Nothing without a store.
  */
 export async function endBackupsOfDeletedScope(
   store: Pick<ScopeBackupStore, 'endAll'> | undefined,
   tenantId: string,
   scopeId: string,
+  expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString(),
 ): Promise<void> {
-  await store?.endAll({ tenantId, scopeId, expiresAt: new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString() });
+  await store?.endAll({ tenantId, scopeId, expiresAt });
+}
+
+/**
+ * Take a scope out of the directory with its copies ended (K-84). Every path that ends a scope does it
+ * here, once the deployment holding the scope's storage has wiped it. (A co-located host wipes inside
+ * `remove`, so there a wipe that fails leaves the ends filed, and the delete is to be asked for again.)
+ *
+ * The ends are filed on both sides of `remove`. Before: a bucket that fails leaves the scope there to
+ * be asked for again. After: a backup taken meanwhile may have been stored since the first pass, and
+ * have found the scope still there when it looked. One stored after `remove` finds it gone, and
+ * ends itself.
+ */
+export async function removeScopeEndingBackups<T>(
+  store: Pick<ScopeBackupStore, 'endAll'> | undefined,
+  tenantId: string,
+  scopeId: string,
+  remove: () => Promise<T>,
+): Promise<T> {
+  const expiresAt = new Date(Date.now() + DELETED_SCOPE_BACKUP_TTL_MS).toISOString();
+  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
+  const removed = await remove();
+  await endBackupsOfDeletedScope(store, tenantId, scopeId, expiresAt);
+  return removed;
 }
 
 /**
