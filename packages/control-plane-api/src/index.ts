@@ -170,6 +170,9 @@ export {
   type ArchiveScriptHolds, type ArchiveScriptPass,
 } from './archive-script-retention.js';
 export {
+  CATALOG_SCRIPT_FRESH_DAYS, catalogScriptsOnDay, createCatalogScriptReader, readCatalogScripts, type CatalogScripts,
+} from './catalog-scripts.js';
+export {
   assertNoUnreachableScopeCopies, claimScopeScriptReap, drainScopeScriptCopies, retryScopeScriptCopy, retryScopeScriptCopies, reapScopeScriptCopies,
   settleExpiredScopeScriptCopies, sweepScopeScriptCopies, type ScopeCopyObserver, type ScopeCopyOutcome,
 } from './scope-copy-cleanup.js';
@@ -652,6 +655,7 @@ export {
   createCfObservabilityReader,
   createCloudflareUsageDayReader,
   createRouterRequestDayReader,
+  listDispatchScripts,
   COST_USAGE_PAGE,
   REQUEST_ROLLUP_ROW_LIMIT,
 } from './cf-observability.js';

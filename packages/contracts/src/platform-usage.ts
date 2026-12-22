@@ -117,6 +117,8 @@ export const COST_DIMENSION_BILLED: Readonly<Record<CostDimension, PlatformUsage
   // The namespace's script count: Cloudflare bills it and no tenant is charged for it yet, so it is
   // cost the platform carries (`UNBILLED_LIST_RATES`), not a line any price or allowance reads.
   wfp_script_days: null,
+  // The catalog's own count: the basis of the script fee the platform carries (`UNBILLED_LIST_RATES`).
+  wfp_catalog_script_days: null,
 };
 
 /** Workers for Platforms: the scripts the plan includes, and the price of each one beyond them, per month. */
@@ -138,10 +140,13 @@ export function wfpScriptFeeOf(scripts: number, day: string): string {
  * A rollup dimension no tenant is billed on but Cloudflare charges the account for, with its list
  * rate: how the staff reading shows "cost we do not charge for" (`unbilled`). Dated like the other
  * list rates. `usd` is per `per` units a MONTH, charged per day over the month's days, as storage is.
- * The account's first 1,000 scripts are free, an allowance this per-script cost does not subtract.
+ * The account's first 1,000 scripts are free: this per-script rate does not subtract them, the fold that
+ * reads a day's count does (`unbilledOf`).
  */
 export const UNBILLED_LIST_RATES: readonly { effectiveFrom: string; rates: Readonly<Partial<Record<CostDimension, { usd: string; per: number; unit: string }>>> }[] = [
-  { effectiveFrom: '2000-01-01', rates: { wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
+  // The catalog's count is the basis. Cloudflare's own list (`wfp_script_days`) keeps its rate only for a day read before
+  // the catalog was counted; the fold prices it only on such a day, so the two are never charged together.
+  { effectiveFrom: '2000-01-01', rates: { wfp_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' }, wfp_catalog_script_days: { usd: '0.02', per: 1, unit: 'scripts per month' } } },
 ];
 
 /** A cost dimension's list cost where no tenant is billed on it, USD; null when it has none or no rate is in force. */
@@ -471,6 +476,19 @@ export const staffPlatformCosts = z.object({
   }),
   /** A source capped its rows, so request or storage figures are a lower bound. */
   truncated: z.boolean(),
+  /** The scripts in the dispatch namespace, counted from the catalog and reconciled against Cloudflare's list. Absent from a plane from before the count. */
+  scripts: z
+    .object({
+      /** The scripts the plan includes: the count's first this many cost nothing. */
+      included: z.number().int(),
+      /**
+       * Per read day: the scripts the catalog holds live (null: the day was read without the catalog's count), and the dispatch namespace's own count when
+       * Cloudflare was asked (null: it was not, no token or no namespace, so nothing was reconciled), and
+       * the day's list-price fee on the catalog's count beyond `included` (`wfpScriptFeeOf`).
+       */
+      days: z.array(z.object({ day: utcDay, catalog: z.number().int().nonnegative().nullable(), cloudflare: z.number().int().nonnegative().nullable(), feeUsd: usd.nullable() })),
+    })
+    .optional(),
   /**
    * Cost Cloudflare charges the account that no tenant is billed on (`UNBILLED_LIST_RATES`): the
    * dispatch namespace's scripts. List price, per dimension and per tenant (null: no tenant), the

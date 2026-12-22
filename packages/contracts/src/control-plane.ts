@@ -2705,7 +2705,12 @@ export const costQuantity = z.string().regex(/^\d+(\.\d{1,6})?$/);
  *   per script (Cloudflare bills $0.02 a script-month over the first 1,000, as the day's average
  *   count). Not an analytics dataset: the namespace's script list, read when the day is, so a script
  *   made and removed between two reads is never counted. Measured and attributed, NOT billed to a
- *   tenant (`COST_DIMENSION_BILLED`): it appears as cost the platform carries (`unbilled`).
+ *   tenant (`COST_DIMENSION_BILLED`): it is the figure the catalog's count is reconciled against.
+ * - `wfp_catalog_script_days`: the scripts the platform's OWN catalog says are live on the day, one per
+ *   script, attributed like `wfp_script_days` (by stem and kind). The basis of the script fee: it needs
+ *   no Cloudflare credential, and it moves when the catalog does (a pruned archive script leaves it the
+ *   day it is marked), where Cloudflare's list also holds what a failed push left behind. Measured and
+ *   attributed, NOT billed to a tenant: it appears as cost the platform carries (`unbilled`).
  */
 /**
  * `dispatch_scripts`: how many Workers for Platforms scripts the dispatch namespace held when the day was
@@ -2729,6 +2734,7 @@ export const costDimension = z.enum([
   'span_bytes',
   'dispatch_scripts',
   'wfp_script_days',
+  'wfp_catalog_script_days',
 ]);
 export type CostDimension = z.infer<typeof costDimension>;
 
@@ -2911,6 +2917,12 @@ export const cloudflareUsageDay = z.object({
    * list was, and for a backfilled day: a day without it says nothing of script count.
    */
   scripts: z.array(z.object({ script: z.string().min(1) })).optional(),
+  /**
+   * The scripts the platform's catalog holds live on the day (`wfp_catalog_script_days`): the versions'
+   * archive scripts not marked pruned by then, and, for a day read within two days, the serving,
+   * environment and unfinished-copy scripts it names. Absent when the catalog was not read.
+   */
+  catalogScripts: z.array(z.object({ script: z.string().min(1) })).optional(),
   /**
    * #3358: Workers Logs lines (`logs`) and traces' spans (`spans`) per script, from the telemetry
    * query, with the tenant and scope a line named (null for a span, and for a line that named

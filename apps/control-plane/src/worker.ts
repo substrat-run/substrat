@@ -99,7 +99,7 @@ import {
   type ErrorCode,
 } from '@substrat-run/contracts';
 import { SCOPE_PROMPT_PATH } from '@substrat-run/contracts/wire-headers';
-import type { Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
+import type { CloudflareUsageDay, Connection, HostnameBinding, ManifestImports, PlatformActorId, PlatformRequestId, Scope, Tenant, TenantId, ScopeId } from '@substrat-run/contracts';
 import { brokerRetirementCensus } from './delivery-broker-census.js';
 import { liveRuleCheck } from './delivery-live-rule-check.js';
 import {
@@ -247,6 +247,10 @@ import {
   type CfObservabilityOptions,
   createRouterRequestDayReader,
   createCloudflareUsageDayReader,
+  createCatalogScriptReader,
+  catalogScriptsOnDay,
+  readCatalogScripts,
+  listDispatchScripts,
   createCfDoNamespaceReader,
   createR2AccessLogSink,
   createPipelinesEventSink,
@@ -451,6 +455,7 @@ import {
 } from '@substrat-run/connector-mail-in';
 import { failureDigestWatermark, sendFailureDigest } from './failure-alerts.js';
 import { fileCostJumpAlert } from './cost-alerts.js';
+import { fileScriptDriftAlert } from './script-drift-alert.js';
 import { fileNotHeld, undrainedOrNotHeld } from './event-drain-not-held.js';
 import { oidcStaffSessionReader, oidcStaffBearerReader, staffRefusalOf, type StaffAuthEnv } from './staff-auth.js';
 import { regionalConfig } from './region-configure.js';
@@ -3034,16 +3039,44 @@ export function servingCeilingOptionsFor(
  */
 export function cloudflareCostsFor(
   env: Pick<Env, 'CF_API_TOKEN' | 'CF_ACCOUNT_ID' | 'CLOUDFLARE_COST_ROLLUP' | 'OBSERVABILITY_VOLUME_ROLLUP' | 'DISPATCH_NAMESPACE'>,
+  /**
+   * The catalog the script count is taken from. With it, every day carries the scripts the platform's
+   * own directory holds live (`wfp_catalog_script_days`), and the rollup runs without a Cloudflare
+   * credential too: a day then holds the catalog's count alone and stays unread (`catalogOnly`).
+   */
+  catalog?: { admin: HostAdmin; actor: PlatformActorId },
 ): CostRollupSweepOptions | undefined {
-  if (env.CLOUDFLARE_COST_ROLLUP !== 'on' || !env.CF_API_TOKEN || !env.CF_ACCOUNT_ID) return undefined;
+  if (env.CLOUDFLARE_COST_ROLLUP !== 'on') return undefined;
+  const credentialed = Boolean(env.CF_API_TOKEN && env.CF_ACCOUNT_ID);
+  if (!credentialed && !catalog) return undefined;
+  const cloudflare = credentialed
+    ? createCloudflareUsageDayReader({
+        accountId: env.CF_ACCOUNT_ID!,
+        apiToken: env.CF_API_TOKEN!,
+        observabilityVolume: env.OBSERVABILITY_VOLUME_ROLLUP === 'on',
+        // The namespace the deploys go to, when one is named: its scripts are counted into each day.
+        ...(env.DISPATCH_NAMESPACE ? { dispatchNamespace: env.DISPATCH_NAMESPACE } : {}),
+      })
+    : null;
+  const catalogScripts = catalog ? createCatalogScriptReader(catalog) : null;
+  // The catalog's count alone, holding no analytics. A catalog that could not be read fails the day:
+  // it is asked again, not kept without its count.
+  const count = catalogScripts
+    ? async (day: string): Promise<CloudflareUsageDay> => {
+        const scripts = await catalogScripts(day);
+        if (scripts === null) throw new Error('the catalog scripts could not be read');
+        return { day, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: scripts };
+      }
+    : null;
+  // Without a credential a day holds no analytics: the catalog's count is all of it.
+  if (!cloudflare) return { catalogOnly: true, read: count! };
+  if (!count) return { read: cloudflare };
   return {
-    read: createCloudflareUsageDayReader({
-      accountId: env.CF_ACCOUNT_ID,
-      apiToken: env.CF_API_TOKEN,
-      observabilityVolume: env.OBSERVABILITY_VOLUME_ROLLUP === 'on',
-      // The namespace the deploys go to, when one is named: its scripts are counted into each day.
-      ...(env.DISPATCH_NAMESPACE ? { dispatchNamespace: env.DISPATCH_NAMESPACE } : {}),
-    }),
+    count,
+    read: async (day) => {
+      const usage = await cloudflare(day);
+      return { ...usage, catalogScripts: (await count(day)).catalogScripts! };
+    },
   };
 }
 
@@ -6464,7 +6497,7 @@ export default {
       const cloudflareCosts = ((costs) =>
         costs && servingCeiling
           ? { ...costs, onRecorded: (day: string) => servingCeiling.afterCostDay(host.admin, SWEEP_ACTOR, day) }
-          : costs)(cloudflareCostsFor(env));
+          : costs)(cloudflareCostsFor(env, { admin: host.admin, actor: SWEEP_ACTOR }));
       // #2501: the storage gauge's database and attachment reads go through one deployment per scope.
       const gaugeReaders = storageGaugeReadersFor(env, host.admin);
       // #1840: what the drain row is stamped with — the drain phase's end, or the pass start
@@ -6837,6 +6870,27 @@ export default {
           if (outcome.status === 'filed') console.log('cost-jump', outcome.message);
         } catch (err) {
           console.error('cost-jump: not judged', err instanceof Error ? err.message : String(err));
+        }
+        // The same once-a-day moment reconciles the dispatch namespace's scripts against the catalog
+        // the script fee is counted from. Needs a token and a namespace; without them it asks nothing
+        // and says so here. Contained: loud, never sunk.
+        try {
+          const day = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+          const namespace = env.DISPATCH_NAMESPACE;
+          const listed = env.CF_API_TOKEN && env.CF_ACCOUNT_ID && namespace
+            ? () => listDispatchScripts({ accountId: env.CF_ACCOUNT_ID!, apiToken: env.CF_API_TOKEN!, namespace, fetch: globalFetch })
+            : null;
+          const outcome = await fileScriptDriftAlert({
+            admin: host.admin,
+            actor: SWEEP_ACTOR,
+            day,
+            namespaceScripts: listed,
+            catalogScripts: async () => catalogScriptsOnDay(await readCatalogScripts(host.admin, SWEEP_ACTOR), new Date().toISOString().slice(0, 10), Date.now()),
+          });
+          if (outcome.status === 'filed') console.log('script-drift', outcome.message);
+          else if (outcome.reason === 'not-configured') console.log('script-drift: not reconciled (no Cloudflare token or dispatch namespace)');
+        } catch (err) {
+          console.error('script-drift: not reconciled', err instanceof Error ? err.message : String(err));
         }
       }
 

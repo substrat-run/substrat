@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, scopeId, tenantId, type CloudflareUsageDay } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId, wfpScriptFeeOf, type CloudflareUsageDay } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, mintTenantToken, SERVICE_TOKEN_HEADER, tenantTokenAuth, UNSAFE_devPlatformActorAuth } from '../src/index.js';
+import { foldStaffPlatformCosts } from '../src/platform-usage.js';
 
 /**
  * Platform usage, priced (#3316): the tenant's reading (price only) and staff's (cost, markup,
@@ -63,7 +64,11 @@ beforeAll(async () => {
       { namespaceId: 'ns-dir', objectId: hex('e'), name: `tenant:${C}`, rowsRead: 0, rowsWritten: 4_000_000, storageWriteUnits: 0, duration: 0 },
     ],
     namespaces: [{ id: 'ns-dir', script: 'substrat-control-plane', class: 'TenantDirectoryDO' }],
+    // The catalog's count is the basis, and the plan includes 1,000 scripts: 1,002 leave two to pay for.
+    // Cloudflare's own list is the reconciliation's (`dispatch_scripts`), not a second charge.
     scripts: [{ script: 'substrat-router' }, { script: 'stray-app' }],
+    catalogScripts: Array.from({ length: 1_002 }, (_, i) => ({ script: `stray-app-${i}` })),
+    dispatchScripts: 1_010,
   };
   expect((await app.request('/meters/cloudflare-costs/days', { method: 'POST', headers: asStaff, body: JSON.stringify(usage) })).status).toBe(201);
   const at = `${READ}T06:00:00.000Z`;
@@ -177,9 +182,11 @@ describe('/meters/platform-costs (#3316)', () => {
     });
     // Scripts in the dispatch namespace have a list price and no tenant price: shown, charged to no one.
     // Two scripts for a month of DAYS_IN_MONTH days is two scripts-days at $0.02 a month each.
-    const each = (0.02 / DAYS_IN_MONTH).toFixed(6);
-    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_script_days', costUsd: expect.stringMatching(new RegExp(`^${(Number(each) * 2).toFixed(5)}`)) }]);
+    // 1,002 scripts leave two to pay for, charged once on the day whatever the grouping.
+    expect(body.unbilled.byDimension).toEqual([{ dimension: 'wfp_catalog_script_days', costUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(body.unbilled.tenants).toEqual([{ tenantId: null, costUsd: body.unbilled.costUsd }]);
+    // The catalog's count, Cloudflare's beside it, and the day's fee on what is over the plan.
+    expect(body.scripts).toEqual({ included: 1_000, days: [{ day: READ, catalog: 1_002, cloudflare: 1_010, feeUsd: wfpScriptFeeOf(1_002, READ) }] });
     expect(body.totals.priceUsd).toBe('10');
     // The chart's cuts by dimension and by app each add up to the day's cost and price (attributed + residual); only billed lines carry a price.
     const [day] = body.series.days;
@@ -188,9 +195,45 @@ describe('/meters/platform-costs (#3316)', () => {
       expect(total(rows, 'costUsd')).toBeCloseTo(11.02, 6);
       expect(total(rows, 'priceUsd')).toBeCloseTo(10, 6);
     }
-    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_script_days', tenantId: null, costUsd: expect.any(String) }]);
+    expect(body.series.unbilled).toEqual([{ day: READ, dimension: 'wfp_catalog_script_days', tenantId: null, costUsd: wfpScriptFeeOf(1_002, READ) }]);
     expect(body.days.map((d: { day: string; read: boolean }) => [d.day, d.read])).toEqual([[READ, true], [UNREAD, false]]);
     expect(body.rates.find((r: { dimension: string }) => r.dimension === 'rows-written')).toEqual({ dimension: 'rows-written', usd: '1.00', per: 1_000_000, unit: 'rows written' });
+  });
+});
+
+describe("the catalog's script count on a day no analytics were read for", () => {
+  it('is shown and priced, while the day stays unread', () => {
+    const out = foldStaffPlatformCosts({
+      since: READ,
+      until: READ,
+      readAt: `${UNREAD}T06:00:00.000Z`,
+      reads: [],
+      costs: { totals: [{ day: READ, tenantId: null, attribution: 'unmapped', vertical: null, kind: 'live', dimension: 'wfp_catalog_script_days', quantity: '1002' }], scopes: [] },
+      requests: { rows: [], truncated: false },
+      storage: { rows: [], truncated: false },
+      schedule: [],
+    });
+    expect(out.state).toBe('not-read');
+    expect(out.scripts?.days).toEqual([{ day: READ, catalog: 1_002, cloudflare: null, feeUsd: wfpScriptFeeOf(1_002, READ) }]);
+    expect(out.unbilled?.costUsd).toBe(wfpScriptFeeOf(1_002, READ));
+  });
+
+  it("shares a fee of a few micro-dollars with no holder's share below zero", () => {
+    // One script over the plan on a 31-day month: each share rounded on its own would leave the last below zero.
+    const day = '2026-12-20';
+    const holders = [['996', A], ['1', B], ['1', C], ['1', tenantId.parse(ulid())], ['1', tenantId.parse(ulid())], ['1', tenantId.parse(ulid())]] as const;
+    const out = foldStaffPlatformCosts({
+      since: day,
+      until: day,
+      readAt: '2026-12-21T06:00:00.000Z',
+      reads: [],
+      costs: { totals: holders.map(([quantity, tenant]) => ({ day, tenantId: tenant, attribution: 'scope' as const, vertical: null, kind: 'live' as const, dimension: 'wfp_catalog_script_days' as const, quantity })), scopes: [] },
+      requests: { rows: [], truncated: false },
+      storage: { rows: [], truncated: false },
+      schedule: [],
+    });
+    expect(out.unbilled!.costUsd).toBe(wfpScriptFeeOf(1_001, day));
+    expect(out.unbilled!.tenants.filter((t) => t.costUsd.startsWith('-'))).toEqual([]);
   });
 });
 

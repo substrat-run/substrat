@@ -50,6 +50,7 @@ export const DIMENSION_LABEL: Record<string, string> = {
   'container-disk': 'Container disk',
   'container-egress': 'Container egress',
   wfp_script_days: 'Script fee',
+  wfp_catalog_script_days: 'Script fee',
 };
 
 /** Whether the plane's answer carries the per-day cuts the class and app breakdowns need. */

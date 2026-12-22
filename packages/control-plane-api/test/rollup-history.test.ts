@@ -191,6 +191,22 @@ describe('the rollups across the window (K-70)', () => {
   });
 });
 
+describe('a day counted from the catalog before its analytics were read (#4948)', () => {
+  it('keeps the count in the lake as part of the read that completes the day', async () => {
+    const day = dayAt(70);
+    const counted = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    await host.admin.recordCostDay!(staff, { day, attemptedAt: counted, catalogOnly: true, usage: { ...usage(day, {}), catalogScripts: [{ script: 'crm@acme' }] } });
+    await ship(2 * 3_600_000);
+    await host.admin.recordCostDay!(staff, { day, attemptedAt: new Date().toISOString(), usage: usage(day, { 'crm@acme': 4 }) });
+    await ship();
+    const window = { since: day, until: day };
+    const held = await host.admin.sumCostDays!(staff, window);
+    expect(held.totals.map((r) => r.dimension).sort()).toEqual(['wfp_catalog_script_days', 'worker_cpu_us']);
+    await host.admin.pruneDirectoryLakeWindow!(staff, 'cost_days', directoryLakeWindowStart('cost_days', NOW), 100);
+    expect(await rollupReads(deps('on')).sumCostDays!(staff, window)).toEqual(held);
+  });
+});
+
 describe('meter days keep their billing periods', () => {
   it.each([
     ['2026-03-01T00:30:00.000Z', '2026-02-01T00:00:00.000Z'],

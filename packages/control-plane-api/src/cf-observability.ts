@@ -3116,6 +3116,46 @@ type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 
 /**
+ * The names of every script a Workers for Platforms dispatch namespace holds, from Cloudflare's own
+ * list (the cost rollup's per-tenant split and the daily reconciliation against the catalog read it).
+ * Cloudflare pages it by cursor, 1,000 at a time. Needs a token with Workers Scripts Read.
+ */
+export async function listDispatchScripts(opts: {
+  accountId: string;
+  apiToken: string;
+  namespace: string;
+  /** What the list is asked with: a plain `fetch`, or the platform's `globalFetch` (a connector response). */
+  fetch?: (input: string, init: { headers: Record<string, string> }) => Promise<{ ok: boolean; status: number; text(): Promise<string> }>;
+}): Promise<string[]> {
+  const send = opts.fetch ?? ((input: string, init: { headers: Record<string, string> }) => fetch(input, init));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let cursor = '';
+  for (let page = 0; page < SCRIPT_PAGES_MAX; page += 1) {
+    const res = await send(
+      `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(opts.namespace)}/scripts?per_page=${SCRIPT_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
+      { headers: { authorization: `Bearer ${opts.apiToken}` } },
+    );
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Cloudflare dispatch namespace script list failed: HTTP ${res.status} ${text.slice(0, 200)}`);
+    const body = JSON.parse(text) as { result?: Array<{ id?: unknown }>; result_info?: { cursor?: unknown } };
+    const rows = body.result ?? [];
+    let added = 0;
+    for (const r of rows) {
+      if (typeof r.id !== 'string' || !r.id || seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r.id);
+      added += 1;
+    }
+    const next = typeof body.result_info?.cursor === 'string' ? body.result_info.cursor : '';
+    // Done on a short page, or one that adds nothing new (a cursor that does not advance).
+    if (rows.length < SCRIPT_PAGE || added === 0 || next === '' || next === cursor) return out;
+    cursor = next;
+  }
+  throw new Error(`Cloudflare dispatch namespace script list holds more than ${SCRIPT_PAGES_MAX} pages`);
+}
+
+/**
  * The Cloudflare cost rollup's reader (#3316, #3311): one closed UTC day of the billed Workers and
  * Durable Objects analytics, as Cloudflare reports them, for the platform sweep to attribute
  * through the directory. Three GraphQL datasets, each read in keyset pages:
@@ -3235,35 +3275,10 @@ export function createCloudflareUsageDayReader(opts: {
     throw new Error(`Cloudflare Durable Object namespace list holds more than ${NAMESPACE_PAGES_MAX} pages`);
   };
 
-  // The namespace's script names, once per reader: Cloudflare pages them by cursor, 1,000 at a time.
+  // The namespace's script names, once per reader.
   let scriptList: Promise<NonNullable<CloudflareUsageDay['scripts']>> | undefined;
-  const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> => {
-    const out: NonNullable<CloudflareUsageDay['scripts']> = [];
-    const seen = new Set<string>();
-    let cursor = '';
-    for (let page = 0; page < SCRIPT_PAGES_MAX; page += 1) {
-      const res = await send(
-        `https://api.cloudflare.com/client/v4/accounts/${opts.accountId}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts?per_page=${SCRIPT_PAGE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-        { headers: { authorization: headers.authorization } },
-      );
-      const text = await res.text();
-      if (!res.ok) throw new Error(`Cloudflare dispatch namespace script list failed: HTTP ${res.status} ${text.slice(0, 200)}`);
-      const body = JSON.parse(text) as { result?: Array<{ id?: unknown }>; result_info?: { cursor?: unknown } };
-      const rows = body.result ?? [];
-      let added = 0;
-      for (const r of rows) {
-        if (typeof r.id !== 'string' || !r.id || seen.has(r.id)) continue;
-        seen.add(r.id);
-        out.push({ script: r.id });
-        added += 1;
-      }
-      const next = typeof body.result_info?.cursor === 'string' ? body.result_info.cursor : '';
-      // Done on a short page, or one that adds nothing new (a cursor that does not advance).
-      if (rows.length < SCRIPT_PAGE || added === 0 || next === '' || next === cursor) return out;
-      cursor = next;
-    }
-    throw new Error(`Cloudflare dispatch namespace script list holds more than ${SCRIPT_PAGES_MAX} pages`);
-  };
+  const listScripts = async (namespace: string): Promise<NonNullable<CloudflareUsageDay['scripts']>> =>
+    (await listDispatchScripts({ accountId: opts.accountId, apiToken: opts.apiToken, namespace, fetch: send })).map((script) => ({ script }));
 
   const num = (v: unknown): number => {
     const n = typeof v === 'number' ? v : Number(v);

@@ -132,7 +132,37 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
   const coverage = reading
     ? `${reading.since} – ${reading.until} · ${reading.readDays} of ${reading.totalDays} days read${reading.lastReadAt ? `, last ${new Date(reading.lastReadAt).toLocaleString()}` : ''}${reading.truncated ? ' · request or storage rows capped: a lower bound' : ''}`
     : 'Reading…';
+  const scriptColumns: TableColumn<NonNullable<StaffPlatformCosts['scripts']>['days'][number]>[] = [
+    { header: 'Day', key: 'day', mono: true },
+    { header: 'Catalog', align: 'right', render: (r) => <span style={mono}>{r.catalog === null ? 'not counted' : r.catalog.toLocaleString()}</span> },
+    { header: 'Over plan', align: 'right', render: (r) => <span style={mono}>{r.catalog === null ? '—' : Math.max(0, r.catalog - (reading?.scripts?.included ?? 0)).toLocaleString()}</span> },
+    { header: 'Fee that day', align: 'right', render: (r) => <span style={{ ...mono, fontWeight: 600 }}>{usd(r.feeUsd)}</span> },
+    { header: 'Cloudflare', align: 'right', render: (r) => <span style={{ ...mono, ...muted }}>{r.cloudflare === null ? 'not read' : r.cloudflare.toLocaleString()}</span> },
+    {
+      header: 'Difference',
+      align: 'right',
+      render: (r) => <span style={{ ...mono, ...muted }}>{r.cloudflare === null || r.catalog === null ? '—' : (r.cloudflare - r.catalog).toLocaleString()}</span>,
+    },
+  ];
   const failing = reading?.days.filter((d) => !d.read && d.error) ?? [];
+  // Shown on an unread period too: the catalog's count needs no analytics.
+  const scriptCount = reading?.scripts && (
+    <div>
+      <div style={{ fontSize: 13, fontWeight: 600, margin: '4px 0 8px' }}>
+        Script count{' '}
+        <span style={{ fontWeight: 400, ...muted }}>
+          the catalog's live scripts; the first {reading.scripts.included.toLocaleString()} are in the plan, each one beyond costs $0.02 a month
+        </span>
+      </div>
+      {reading.scripts.days.length > 0 && reading.scripts.days.every((d) => d.cloudflare === null) && (
+        <div role="status" style={{ fontSize: 13, marginBottom: 8, color: 'var(--text-secondary)' }}>
+          <Badge status="warning">No Cloudflare count</Badge>{' '}
+          Cloudflare's count was not recorded for any day here, so this table has nothing to compare the catalog's with. Reading it takes a token with Workers Scripts Read and a dispatch namespace.
+        </div>
+      )}
+      <Table label="Script count per day" columns={scriptColumns} rows={[...reading.scripts.days].reverse()} paged emptyText="No day has a script count yet." />
+    </div>
+  );
 
   return (
     <Card
@@ -146,6 +176,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
         <div role="status" style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
           <strong>The cost rollup has read no day in this period.</strong> The scheduled pass reads each closed day after 03:00 UTC (and catches up three days per pass); a backfilled day appears once it is loaded. Nothing here means zero usage.
           {failing.length > 0 && <> Last failure: <span style={mono}>{failing[failing.length - 1]!.error}</span></>}
+          {scriptCount}
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -160,7 +191,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
               <Stat
                 label="Dispatch scripts"
                 value={usd(reading.unbilled.costUsd)}
-                meta={`${reading.unbilled.byDimension.map((d) => `${d.dimension === 'wfp_script_days' ? 'dispatch scripts' : d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price, charged to no tenant`}
+                meta={`${reading.unbilled.byDimension.map((d) => `${d.dimension === 'wfp_catalog_script_days' ? 'scripts (catalog)' : d.dimension} ${usd(d.costUsd)}`).join(' · ') || 'nothing'}; list price, charged to no tenant`}
               />
             )}
           </div>
@@ -202,6 +233,7 @@ export function PlatformCosts({ api, tenants, onOpenTenant }: { api: Api; tenant
             </div>
             <Table label="Unattributed residual per day" columns={residualColumns} rows={[...reading.residual.days].reverse()} paged emptyText="Everything read is attributed to a tenant." />
           </div>
+          {scriptCount}
           <p style={{ margin: 0, fontSize: 12, ...muted }}>
             List rates: {reading.rates.map((r) => `${r.dimension} $${r.usd} per ${r.per.toLocaleString()} ${r.unit}`).join(' · ')}. Storage write units are not priced: SQLite-backed objects bill rows written.
           </p>

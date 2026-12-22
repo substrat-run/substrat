@@ -1245,6 +1245,16 @@ export interface ScopeObjectsSweepReport {
 export interface CostRollupSweepOptions {
   /** One UTC day of raw usage. A throw fails the day; a read that could only answer part of it must throw. */
   read: (day: string) => Promise<CloudflareUsageDay>;
+  /**
+   * `read` answers the catalog's script count alone, with no analytics to ask. Each day is then
+   * counted once and left unread, so a later pass that can read the analytics still takes it.
+   */
+  catalogOnly?: boolean;
+  /**
+   * The catalog's script count of a day alone, asked when `read` fails: the count needs no analytics,
+   * and what only the directory's present state names cannot be counted once the day is old.
+   */
+  count?: (day: string) => Promise<CloudflareUsageDay>;
   /** The most days read in one pass. Default `COST_ROLLUP_DAYS_PER_PASS`. `0` pauses reading; the prune still runs. */
   batch?: number;
   /** 1 to `COST_ROLLUP_MAX_LOOKBACK_DAYS`. Default `COST_ROLLUP_LOOKBACK_DAYS`. */
@@ -4189,6 +4199,8 @@ async function sweepCostRollup(
     if (batch > 0) {
       const reads = await admin.listCostRollupDays!(actor);
       let previous = previousAttempt(reads);
+      // Counted already, from the catalog alone: without analytics there is nothing more to ask it.
+      const counted = new Set(rollup.catalogOnly ? reads.filter((r) => r.readAt === null && r.error === null).map((r) => r.day) : []);
       const due = requestRollupDueDays({
         nowMs,
         reads,
@@ -4196,14 +4208,14 @@ async function sweepCostRollup(
         settleMs: rollup.settleMs ?? COST_ROLLUP_SETTLE_MS,
         retryMs: rollup.retryMs ?? COST_ROLLUP_RETRY_MS,
         horizon: billingRollupHorizon(nowMs, months),
-      });
+      }).filter((day) => !counted.has(day));
       const take = due.slice(0, batch);
       out.due = due.length;
       out.deferred = due.length - take.length;
       for (const day of take) {
         try {
           const usage = await withinDeadline(rollup.read(day), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the cost rollup read');
-          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage })).recorded;
+          out.recorded += (await admin.recordCostDay!(actor, { day, attemptedAt: now(), usage, ...(rollup.catalogOnly ? { catalogOnly: true } : {}) })).recorded;
           out.read += 1;
           previous = NO_ATTEMPT;
           if (rollup.onRecorded) {
@@ -4219,6 +4231,20 @@ async function sweepCostRollup(
           out.streak = run;
           if (repeated) out.repeated += 1;
           else report.errors.push({ kind: 'cost-rollup', id: day, error });
+          // This day, and the two newest due, which the directory's present state still speaks for.
+          // Never an earlier one: a day this pass has read would lose its analytics. Each is stamped
+          // with the failure's instant, so the failed day, first in day order, stays the last attempt.
+          if (rollup.count) {
+            for (const counting of new Set([day, ...due.slice(-2).filter((d) => d > day)])) {
+              if (reads.some((r) => r.day === counting && r.rows !== null)) continue;
+              try {
+                const usage = await withinDeadline(rollup.count(counting), rollup.readTimeoutMs ?? COST_ROLLUP_READ_TIMEOUT_MS, 'the catalog script count');
+                out.recorded += (await admin.recordCostDay!(actor, { day: counting, attemptedAt, usage, catalogOnly: true })).recorded;
+              } catch {
+                // The day's failure is recorded below, and the count is asked for again with it.
+              }
+            }
+          }
           await admin
             .recordCostDay!(actor, { day, attemptedAt, error, failingSince: run.since, failingCount: run.failures })
             .catch(() => undefined);

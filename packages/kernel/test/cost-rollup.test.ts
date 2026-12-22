@@ -282,6 +282,23 @@ describe('the Cloudflare cost rollup', () => {
     ]);
   });
 
+  it("counts the catalog's scripts the same way, under its own dimension and key (wfp_catalog_script_days)", () => {
+    const { sql } = directory();
+    const rows = attributeCostDay(
+      { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }, { script: PER_VERSION }, { script: PER_VERSION }, { script: 'unknown-app' }, { script: `${STABLE}_e01kq00000000000000000000v2` }] },
+      readCostDirectory(sql, DAY),
+    )
+      .map((r) => [r.script, r.dimension, r.tenantId ?? '-', r.kind, r.quantity].join(' '))
+      .sort();
+    // A script named twice is one script.
+    expect(rows).toEqual([
+      `catalog-count:${STABLE}:live wfp_catalog_script_days ${OWNER} live 1`,
+      `catalog-count:${STABLE}:preview wfp_catalog_script_days ${OWNER} preview 1`,
+      `catalog-count:${STABLE}_e01kq00000000000000000000v2:live wfp_catalog_script_days ${OWNER} live 1`,
+      'catalog-count:unknown-app:live wfp_catalog_script_days - live 1',
+    ]);
+  });
+
   it('attributes a day read before its scopes were known once their object ids are recorded', async () => {
     const { sql, host } = directory();
     await sweep(host, { cloudflareCosts: costs(async () => USAGE) });
@@ -358,6 +375,52 @@ describe('the Cloudflare cost rollup', () => {
     expect(due(0)).toEqual([]);
   });
 
+  it('counts a day from the catalog alone once, leaves it unread, and keeps that count when the analytics are read', async () => {
+    const { sql, host } = directory();
+    const counted = () => listCostDayRows(sql).filter((r) => r.dimension === 'wfp_catalog_script_days').map((r) => r.script);
+    let asked = 0;
+    const catalogOnly = {
+      ...costs(async () => (asked++, { day: DAY, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script: STABLE }] })),
+      catalogOnly: true,
+      retryMs: 0,
+    };
+    await sweep(host, { cloudflareCosts: catalogOnly });
+    await sweep(host, { cloudflareCosts: catalogOnly });
+    expect(asked).toBe(1);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, readAt: null, rows: 1, error: null }]);
+    // The credential is back: the day is still due, and the catalog has moved on since it was counted.
+    const later = await sweep(host, { cloudflareCosts: { ...costs(async () => ({ ...USAGE, catalogScripts: [{ script: PER_VERSION }] })), retryMs: 0 } });
+    expect(later.cloudflareCosts).toMatchObject({ due: 1, read: 1 });
+    expect(counted()).toEqual([`catalog-count:${STABLE}:live`]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: DAY, readAt: NOW, rows: 15 }]);
+  });
+
+  it('counts the days from the catalog while the analytics fail, and keeps that count when they are read later', async () => {
+    const { sql, host } = directory();
+    const EARLIER = '2026-11-19';
+    const usageOf = (day: string, script: string) => ({ day, workers: [], doInvocations: [], doObjects: [], namespaces: [], catalogScripts: [{ script }] });
+    const failing = {
+      ...costs(async () => Promise.reject(new Error('GraphQL: not authorized'))),
+      count: async (day: string) => usageOf(day, STABLE),
+      lookbackDays: 2,
+      retryMs: 0,
+    };
+    const first = await sweep(host, { cloudflareCosts: failing });
+    expect(first.errors).toEqual([{ kind: 'cost-rollup', id: EARLIER, error: 'GraphQL: not authorized' }]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([
+      { day: EARLIER, readAt: null, rows: 1, error: 'GraphQL: not authorized' },
+      { day: DAY, readAt: null, rows: 1, error: null },
+    ]);
+    // The same failure again is the same standing one: the counts beside it did not end the run.
+    const second = await sweep(host, { cloudflareCosts: failing });
+    expect(second.errors).toEqual([]);
+    expect(second.cloudflareCosts).toMatchObject({ repeated: 1, streak: { failures: 2 } });
+    // Read late, when the directory no longer names what it did: the count taken then stands.
+    await sweep(host, { cloudflareCosts: { ...costs(async (day) => usageOf(day, PER_VERSION)), lookbackDays: 2, retryMs: 0 } });
+    expect(listCostDayRows(sql).map((r) => `${r.day} ${r.script}`)).toEqual([`${EARLIER} catalog-count:${STABLE}:live`, `${DAY} catalog-count:${STABLE}:live`]);
+    expect(listCostRollupDayRows(sql)).toMatchObject([{ day: EARLIER, readAt: NOW, rows: 1 }, { day: DAY, readAt: NOW, rows: 1 }]);
+  });
+
   it('keeps a failed day unread and its rows untouched, and asks a failed scope again only after the retry', async () => {
     const { sql, host, db } = directory();
     const failing = await sweep(host, {
@@ -405,5 +468,7 @@ describe('the dispatch namespace script count (#3316)', () => {
     const rows = attributeCostDay({ ...base, dispatchScripts: 1_200 }, dir);
     expect(rows).toMatchObject([{ script: 'dispatch-namespace', dimension: 'dispatch_scripts', attribution: 'platform', tenantId: null, quantity: '1200' }]);
     expect(attributeCostDay(base, dir)).toEqual([]);
+    // An empty namespace is a reading, not a list that was never read.
+    expect(attributeCostDay({ ...base, dispatchScripts: 0 }, dir)).toMatchObject([{ dimension: 'dispatch_scripts', quantity: '0' }]);
   });
 });
