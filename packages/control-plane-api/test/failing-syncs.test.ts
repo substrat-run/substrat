@@ -65,6 +65,9 @@ describe('failing syncs', () => {
       await run({ kind: 'connector', unit: ids[key]!, connectionId: ids[key], tenantId: tenant, outcome, at: ago(hours), error: outcome === 'ok' ? null : `${outcome} ${hours}h ago` });
     }
   };
+  /** A sweep that started. With no outcome row after it, the pass died in it. */
+  const attempt = (key: string, hours: number) =>
+    run({ kind: 'connector-attempt', unit: ids[key]!, connectionId: ids[key], outcome: 'started', tenantId: null, at: ago(hours) });
   const fires = async (scope: ScopeId, operation: string, history: [number, SweepRunInput['outcome']][]) => {
     for (const [hours, outcome] of history) {
       await run({ kind: 'schedule', unit: `${scope}:${operation}`, operation, tenantId: acme, scopeId: scope, outcome, at: ago(hours), error: outcome === 'failed' ? `boom ${hours}h ago` : null });
@@ -145,6 +148,47 @@ describe('failing syncs', () => {
     });
     const report = await readFailingSyncs(admin, staff, { tenantId: acme });
     expect(units(report)).toEqual([ids.failing]);
+  });
+
+  it('keeps the clock of a crash-looping connection when a retry finishes and fails', async () => {
+    await connect('retried', other);
+    await sweeps('retried', other, [[72, 'ok']]);
+    await attempt('retried', 60);
+    await attempt('retried', 50);
+    // This one finished: its attempt and its outcome are one sweep.
+    await attempt('retried', 0.2);
+    await sweeps('retried', other, [[0.1, 'failed']]);
+    // A pause lifted, and every sweep since died: the newest outcome is still the skip.
+    await connect('resumed', other);
+    await sweeps('resumed', other, [[40, 'skipped']]);
+    await attempt('resumed', 30);
+    const byUnit = new Map((await read()).entries.map((e) => [e.unit, e]));
+    expect(byUnit.get(ids.retried!)).toMatchObject({ attempts: 3, reason: 'failed 0.1h ago' });
+    expect(Date.parse(byUnit.get(ids.retried!)!.since)).toBeLessThan(Date.now() - 59 * 3_600_000);
+    expect(byUnit.get(ids.resumed!)).toMatchObject({ attempts: 1 });
+    await host.admin.revokeConnection(staff, connectionId.parse(ids.retried));
+    await host.admin.revokeConnection(staff, connectionId.parse(ids.resumed));
+  });
+
+  it('reads nothing of its own for a connection that succeeded within the day', async () => {
+    let reads = 0;
+    const admin = new Proxy(host.admin, {
+      get: (target, p) => {
+        const method = (Reflect.get(target, p) as (...a: unknown[]) => unknown).bind(target);
+        return p === 'listSweepRuns' ? (...a: unknown[]) => ((reads += 1), method(...a)) : method;
+      },
+    });
+    const cost = async () => {
+      reads = 0;
+      await readFailingSyncs(admin, staff, { tenantId: acme });
+      return reads;
+    };
+    const before = await cost();
+    for (const key of ['healthy-1', 'healthy-2', 'healthy-3']) {
+      await connect(key, acme);
+      await sweeps(key, acme, [[1, 'ok']]);
+    }
+    expect(await cost()).toBe(before);
   });
 
   it('clears by itself on the next success', async () => {

@@ -43,6 +43,45 @@ async function walk(admin: FailingSyncAdmin, actor: PlatformActorId, query: NonN
 
 const newerThan = (a: SweepRunEntry, b: SweepRunEntry) => a.at > b.at || (a.at === b.at && a.id > b.id);
 
+/**
+ * The connector rows of the last day, newest first, read for every connection together: which
+ * succeeded, and each one's newest row. It stops once a page names no new connection, so what is
+ * missing here is only read on its own, never taken as failing.
+ */
+async function recentSweeps(
+  admin: FailingSyncAdmin,
+  actor: PlatformActorId,
+  connections: { id: string }[],
+  window: { since: string; tenantId?: TenantId },
+) {
+  const succeeded = new Set<string>();
+  const newest = new Map<string, SweepRunEntry>();
+  let cursor: string | undefined;
+  for (let page = 0; page < DISCOVERY_PAGES && succeeded.size < connections.length; page++) {
+    const batch = await admin.listSweepRuns(actor, { kind: 'connector', ...window, limit: PAGE, ...(cursor ? { cursor } : {}) });
+    const seen = newest.size + succeeded.size;
+    for (const r of batch) {
+      if (!newest.has(r.unit)) newest.set(r.unit, r);
+      if (r.outcome === 'ok') succeeded.add(r.unit);
+    }
+    if (batch.length < PAGE || newest.size + succeeded.size === seen) break;
+    cursor = batch[batch.length - 1]!.id;
+  }
+  return { succeeded, newest };
+}
+
+/**
+ * The sweeps that failed since the last success, newest first: each `failed` row, and each attempt
+ * no outcome followed before the next one, which is a sweep the pass died in (#3324).
+ */
+function failuresSince(ok: SweepRunEntry | undefined, outcomes: SweepRunEntry[], attempts: SweepRunEntry[]) {
+  const after = (rows: SweepRunEntry[]) => rows.filter((r) => !ok || newerThan(r, ok));
+  const inOrder = [...after(outcomes), ...after(attempts)].sort((a, b) => (newerThan(a, b) ? -1 : 1));
+  return inOrder.filter((r, i) =>
+    r.kind === 'connector-attempt' ? i === 0 || inOrder[i - 1]!.kind === 'connector-attempt' : r.outcome === 'failed',
+  );
+}
+
 export async function readFailingSyncs(
   admin: FailingSyncAdmin,
   actor: PlatformActorId,
@@ -62,28 +101,37 @@ export async function readFailingSyncs(
   };
   const gone = (status: string) => status === 'archiving' || status === 'archived' || status === 'reaped';
 
-  const connections = await admin.listConnections(actor, options.tenantId ? { tenantId: options.tenantId } : {});
+  const listed = await admin.listConnections(actor, options.tenantId ? { tenantId: options.tenantId } : {});
+  const connections = listed.filter((c) => c.revokedAt === null);
+  const recent = await recentSweeps(admin, actor, connections, {
+    since: overdueBefore,
+    ...(options.tenantId ? { tenantId: options.tenantId } : {}),
+  });
+  // Read one by one only from here: a connection that succeeded within the day cannot be listed.
   for (const c of connections) {
-    if (c.revokedAt !== null) continue;
+    if (recent.succeeded.has(c.id)) continue;
     const unit = c.id;
     const of = { kind: 'connector', unit, tenantId: c.tenantId } as const;
-    const [newest] = await admin.listSweepRuns(actor, { ...of, limit: 1 });
-    if (newest && newest.outcome !== 'ok' && newest.outcome !== 'failed') continue;
-    // An attempt with no outcome after it is a sweep the pass died in (#3324). Written with no tenant.
-    const attempts = (await admin.listSweepRuns(actor, { kind: 'connector-attempt', unit, limit: PAGE })).filter(
-      (a) => !newest || newerThan(a, newest),
-    );
-    if (newest?.outcome === 'ok' && attempts.length === 0) continue;
+    const newest = recent.newest.get(unit) ?? (await admin.listSweepRuns(actor, { ...of, limit: 1 }))[0];
+    // An attempt row is written with no tenant.
+    const attempted = { kind: 'connector-attempt', unit } as const;
+    if (newest && newest.outcome !== 'ok' && newest.outcome !== 'failed') {
+      const [last] = await admin.listSweepRuns(actor, { ...attempted, limit: 1 });
+      // Nothing has been started since the skip: it is not being attempted.
+      if (!last || !newerThan(last, newest)) continue;
+    }
     const [ok] = await admin.listSweepRuns(actor, { ...of, outcome: 'ok', limit: 1 });
-    const failed = await walk(admin, actor, { ...of, outcome: 'failed', ...(ok ? { since: ok.at } : {}) }, UNIT_PAGES);
-    const failures = [...attempts, ...failed.rows.filter((r) => !ok || newerThan(r, ok))].sort((a, b) => (newerThan(a, b) ? -1 : 1));
+    const from = ok ? { since: ok.at } : {};
+    const outcomes = await walk(admin, actor, { ...of, ...from }, UNIT_PAGES);
+    const attempts = await walk(admin, actor, { ...attempted, ...from }, UNIT_PAGES);
+    const failures = failuresSince(ok, outcomes.rows, attempts.rows);
     const first = failures[failures.length - 1];
     if (!first || first.at > overdueBefore) continue;
     const served = (await scopesOf(c.tenantId)).filter((s) =>
       c.ownerScopeId ? s.id === c.ownerScopeId : s.vertical === c.vertical,
     );
     if (served.length > 0 && served.every((s) => gone(s.status))) continue;
-    truncated ||= failed.truncated;
+    truncated ||= outcomes.truncated || attempts.truncated;
     entries.push({
       kind: 'connector',
       unit,

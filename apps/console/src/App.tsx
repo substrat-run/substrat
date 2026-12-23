@@ -182,19 +182,20 @@ export function App() {
     });
   }, []);
 
-  // Re-read on each page change, so a sync that has succeeded leaves without a reload.
+  // On a timer, not per page change: each read is recorded in the access log.
   const [failingSyncs, setFailingSyncs] = useState<{ report?: FailingSyncReport; error?: string }>({});
+  const loadFailingSyncs = useCallback(
+    () =>
+      api.listFailingSyncs().then(
+        (report) => setFailingSyncs({ report }),
+        (e: unknown) => setFailingSyncs({ error: (e as Error).message }),
+      ),
+    [api],
+  );
   useEffect(() => {
-    if (!authed) return;
-    let live = true;
-    api.listFailingSyncs().then(
-      (report) => live && setFailingSyncs({ report }),
-      (e: unknown) => live && setFailingSyncs({ error: (e as Error).message }),
-    );
-    return () => {
-      live = false;
-    };
-  }, [api, authed, view]);
+    if (authed) void loadFailingSyncs();
+  }, [authed, loadFailingSyncs]);
+  useAutoRefresh(loadFailingSyncs, { enabled: authed, intervalMs: 5 * 60_000 });
 
   useEffect(() => {
     document.documentElement.dataset['theme'] = dark ? 'dark' : 'light';
