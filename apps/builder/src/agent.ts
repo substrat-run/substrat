@@ -648,7 +648,8 @@ export class BuilderAgent extends DurableObject<Env> {
 		const sb = log.sandbox(sandboxLike(raw, deadline));
 		let entry: ProjectEntry | undefined;
 		let revision: string | undefined;
-		const arrived = Date.now();
+		// A waited-for build keeps its place among the accepted ones, which join the queue later than it.
+		const place = accepted ? undefined : this.#accepted.arrive(slug);
 		try {
 			await this.#keepBuildRecord(buildId);
 			if (accepted && accepted.attempt > 1) {
@@ -679,14 +680,16 @@ export class BuilderAgent extends DurableObject<Env> {
 			staged?.();
 			await log.begin('wait for the build queue');
 			let waitMs = accepted ? queueWaitMs(accepted.startBy, Date.now()) : BUILD_WAIT_MS;
-			if (!accepted) {
+			if (place) {
 				// An accepted build that lost a start is not in the queue until its next one, and this
 				// newer build must not land before it.
 				const until = Date.now() + waitMs;
-				for (let older; (older = await this.#accepted.before(slug, arrived)); await new Promise((resolve) => setTimeout(resolve, BUILD_POLL_MS))) {
-					if (Date.now() >= until) throw new BuildWaitExpired({ what: `a build of ${slug}`, since: older.acceptedAt });
+				for (let since; (since = await place.inFront()) !== undefined; await new Promise((resolve) => setTimeout(resolve, BUILD_POLL_MS))) {
+					if (Date.now() >= until) throw new BuildWaitExpired({ what: `a build of ${slug}`, since });
 				}
 				waitMs = Math.max(0, until - Date.now());
+				// Nothing is awaited from here until the queue has taken the build.
+				place.leave();
 			}
 			return await this.#builds.run(slug, () => this.#busy && this.#studioSlug === slug, async () => {
 				// What a build's meter counts starts here: the wait above is the platform's, not the tenant's.
@@ -835,6 +838,7 @@ export class BuilderAgent extends DurableObject<Env> {
 			if (error instanceof SourceBuildError) return refuse(422, `platform build failed: ${detail}`);
 			return diagnosedResponse(500, `platform build failed: ${detail}`, cause);
 		} finally {
+			place?.leave();
 			await raw.destroy().catch(() => undefined);
 		}
 	}

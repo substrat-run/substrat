@@ -21,7 +21,7 @@
  *   own reasons does not throw: the run records it `failed`, and it is over.
  * - A restart counts as an attempt, and after `ACCEPTED_ATTEMPTS` the build ends `interrupted`.
  * - Builds of one vertical start in the order they were accepted, each once the one before it is
- *   over, its hand-over included. So a build started again never lands after a newer push of its app.
+ *   over, its hand-over included. A waited-for build has its place in that order too (`arrive`). So a build started again never lands after a newer push of its app.
  * - A build that waited out its vertical's queue is not failed, as a waited-for build is (that
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
@@ -211,6 +211,8 @@ export interface AcceptedBuildsOptions {
 export class AcceptedBuilds {
 	/** The builds this isolate is running. A reset empties it, which is how the alarm tells. */
 	readonly #running = new Set<string>();
+	/** The waited-for builds not yet in the build queue, by vertical, in the order they arrived. A reset ends them. */
+	readonly #waiting = new Map<string, Array<{ at: number }>>();
 	/** The accept of each id under way, which the next one of the same id waits for. */
 	readonly #accepting = new Map<string, Promise<boolean>>();
 	readonly #attempts: number;
@@ -301,9 +303,32 @@ export class AcceptedBuilds {
 		return (await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values().next().value;
 	}
 
-	/** A build of `slug` accepted before `at` that is not over: a waited-for build arriving then builds after it. */
-	async before(slug: string, at: number): Promise<AcceptedBuild | undefined> {
-		return [...(await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values()].find((b) => b.slug === slug && b.acceptedAt < at);
+	/**
+	 * Takes the place in `slug`'s order of a waited-for build arriving now: it builds after every build
+	 * accepted or arrived before it, and an accepted build that comes later is not started before it has
+	 * left. `inFront` answers when the build ahead of it came, or undefined once it is first; it leaves
+	 * as it joins the build queue, which keeps the order from there, or when it gives up.
+	 */
+	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void } {
+		const place = { at: this.#now() };
+		const places = this.#waiting.get(slug) ?? [];
+		this.#waiting.set(slug, [...places, place]);
+		return {
+			inFront: async () => {
+				const accepted = [...(await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values()].find((b) => b.slug === slug && b.acceptedAt <= place.at);
+				const first = this.#waiting.get(slug)?.[0];
+				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at);
+			},
+			leave: () => {
+				const now = this.#waiting.get(slug) ?? [];
+				if (!now.includes(place)) return;
+				const left = now.filter((p) => p !== place);
+				if (left.length) this.#waiting.set(slug, left);
+				else this.#waiting.delete(slug);
+				// What was held behind it may start. A ring that fails leaves the alarm's own next one.
+				void this.#ring().catch((error) => console.error('source.build.accepted.ring_failed', { slug }, error));
+			},
+		};
 	}
 
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
@@ -345,7 +370,8 @@ export class AcceptedBuilds {
 			}
 			const behind = inFront.has(slug);
 			const heldInFront = inFront.get(slug);
-			if ((behind && !heldInFront) || (build.retryAt ?? 0) > this.#now()) {
+			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt) ?? false;
+			if (behindWaiting || (behind && !heldInFront) || (build.retryAt ?? 0) > this.#now()) {
 				if (!behind) inFront.set(slug, undefined);
 				left++;
 				continue;
@@ -432,6 +458,11 @@ export class AcceptedBuilds {
 	/** Forgets a build that has ended, and rings the alarm at once for one that waited behind it. */
 	async #over(build: AcceptedBuild): Promise<void> {
 		await this.#forget(build);
+		await this.#ring();
+	}
+
+	/** Sets the alarm to now when a build is stored. */
+	async #ring(): Promise<void> {
 		if (await this.first()) await this.storage.setAlarm(this.#now());
 	}
 

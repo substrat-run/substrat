@@ -41,7 +41,8 @@ const lost = () => new Error('Network connection lost.');
 function world(project?: object) {
 	const kept = new Map<string, unknown>();
 	if (project) kept.set('source-registry', { currentId: null, projects: [project] });
-	let alarm: number | null = null;
+	let alarm: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
+	let ringing: Promise<void> = Promise.resolve();
 	const storage = {
 		get: async (key: string) => structuredClone(kept.get(key)),
 		put: async (key: string | Record<string, unknown>, value?: unknown) => {
@@ -50,8 +51,12 @@ function world(project?: object) {
 		delete: async (keys: string | string[]) => [keys].flat().filter((k) => kept.delete(k)).length,
 		list: async ({ prefix }: { prefix: string }) => new Map([...kept].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, structuredClone(v)])),
 		sync: async () => undefined,
-		getAlarm: async () => alarm,
-		setAlarm: async (at: number) => { alarm = at; },
+		getAlarm: async () => alarm?.at ?? null,
+		// One alarm at a time, the last one set, rung when it is due and never while it is being handled.
+		setAlarm: async (at: number) => {
+			clearTimeout(alarm?.timer);
+			alarm = { at, timer: setTimeout(() => { alarm = null; ringing = ringing.then(() => agent.alarm()); }, Math.max(0, at - Date.now())) };
+		},
 	};
 	const repository = { name: 'project-1', remote: 'https://acct.artifacts.cloudflare.net/project-1.git' };
 	const published: string[] = [];
@@ -66,7 +71,7 @@ function world(project?: object) {
 			return Response.json({ id: `version-of-${release[1]}`, admission: 'admitted' });
 		} },
 	};
-	const agent = new BuilderAgent({ storage } as never, env as never);
+	const agent: BuilderAgent = new BuilderAgent({ storage } as never, env as never);
 	return {
 		published,
 		record: (n: number) => kept.get(`${RECORD_PREFIX}${id(n)}`) as BuildRecord,
@@ -82,19 +87,8 @@ function world(project?: object) {
 			method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-tenant': TENANT, 'x-substrat-build-id': id(n) },
 			body: JSON.stringify({ slug: 'todo', request: { version: '1.0.0', revision: 'a'.repeat(40) } }),
 		})),
-		/** Lets `ms` pass, ringing the object's alarm whenever it is due. */
-		pass: async (ms: number) => {
-			for (const until = Date.now() + ms; ;) {
-				await vi.advanceTimersByTimeAsync(0);
-				if (alarm === null || alarm > until) {
-					await vi.advanceTimersByTimeAsync(Math.max(0, until - Date.now()));
-					if (alarm === null || alarm > until) return;
-				}
-				await vi.advanceTimersByTimeAsync(Math.max(0, alarm - Date.now()));
-				alarm = null;
-				await agent.alarm();
-			}
-		},
+		/** Lets `ms` pass, the object's alarm ringing in it. */
+		pass: (ms: number) => vi.advanceTimersByTimeAsync(ms),
 	};
 }
 
@@ -193,5 +187,28 @@ describe('an accepted build whose container fails under it', () => {
 		await w.pass(ALL_WAITS);
 		await waited;
 		expect(w.published).toEqual([id(1), id(2), id(3)]);
+	});
+
+	it('and those behind it build in the order they came, whichever way each was asked for', async () => {
+		containers.exec = async (name, command) => {
+			if (name === `build:${id(1)}` && command.includes('pnpm install')) await new Promise((resolve) => setTimeout(resolve, 10_950));
+			return undefined;
+		};
+		const w = world();
+		await w.accept(1);
+		await w.pass(1);
+		const waited: Promise<unknown>[] = [];
+		// Told apart by when each looks again: the later one does first after build 1 ends, and the alarm before both.
+		await w.pass(899);
+		waited.push(w.waitedFor(2).then(() => w.published.push(id(2))));
+		await w.pass(100);
+		waited.push(w.waitedFor(3).then(() => w.published.push(id(3))));
+		await w.pass(100);
+		await w.accept(4);
+		await w.pass(60_000);
+		await Promise.all(waited);
+		expect(w.published).toEqual([id(1), id(2), id(3), id(4)]);
+		// The last is started as its turn comes, not when the alarm next happens to ring.
+		expect(Date.parse(w.record(4).steps.at(-1)!.startedAt) - Date.parse(w.record(1).steps[0]!.startedAt)).toBeLessThan(15_000);
 	});
 });
