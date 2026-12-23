@@ -33,6 +33,7 @@ import worker, {
   oncePerScope,
   pendingWrites,
   platformRequestSweepRun,
+  failedDrainsByReason,
   recordPlatformRequestPass,
   requestRollupFor,
   requestRollupLogOf,
@@ -40,6 +41,7 @@ import worker, {
   storeStorageReaderFor,
   timedDrain,
 } from '../src/worker.js';
+import { DRAIN_ROW_ERROR_CHARS } from '../src/constants.js';
 import { warmControlPlane } from './do-warmup.js';
 
 /**
@@ -112,6 +114,47 @@ describe('platformRequestSweepRun (#1840)', () => {
     const run = platformRequestSweepRun(report({ errors: [{ kind: 'platform-request', id: 's1', error: 'boom' }] }), AT);
     expect(run.outcome).toBe('failed');
     expect(run.error).toMatch(/1 scope drain\(s\) failed/);
+  });
+
+  const refused = (id: string) => ({
+    kind: 'platform-request' as const,
+    id,
+    error: `app refused introspection (404): {"status":404,"detail":"unknown scope for tenant: (${ulid()}, ${id})","requestId":"${ulid()}"}`,
+  });
+
+  it('a long list is cut to what the ledger keeps, after every other fact, sharing the room across reasons (#4140)', () => {
+    const many = Array.from({ length: 300 }, () => ulid()).sort();
+    const down = Array.from({ length: 40 }, () => ulid()).sort();
+    const run = platformRequestSweepRun(
+      report({
+        platformRequestTotals: { ...totals, skipped: 1, unreachable: 2, unsettleable: 3 },
+        errors: [...[...many].reverse().map(refused), ...down.map((id) => ({ kind: 'platform-request' as const, id, error: 'down' }))],
+      }),
+      AT,
+    );
+    const said = run.error!;
+    expect(said.length).toBeLessThanOrEqual(DRAIN_ROW_ERROR_CHARS);
+    expect(said).toMatch(/^340 scope drain\(s\) failed; 1 scope\(s\) skipped.*2 scope\(s\) had no reachable.*3 pending intent\(s\).*; failed scopes — /);
+    // Both reasons name ids, lowest first, and each says how many it left out.
+    expect(said).toContain(`404 unknown scope for tenant: (<id>, <id>): ${many[0]}, ${many[1]}`);
+    expect(said).toContain(`down: ${down[0]}, ${down[1]}`);
+    for (const [ids, reason] of [[many, '404 unknown'], [down, 'down:']] as const) {
+      const part = said.slice(said.indexOf(reason)).split(' | ')[0]!;
+      const named = ids.filter((id) => part.includes(id)).length;
+      expect(part.endsWith(`and ${ids.length - named} more`)).toBe(true);
+    }
+  });
+
+  it('reasons that do not fit are counted, never cut mid-way (#4140)', () => {
+    const errors = Array.from({ length: 100 }, (_, i) => ({ kind: 'platform-request' as const, id: ulid(), error: `${'x'.repeat(100)} ${i}` }));
+    const said = failedDrainsByReason(errors, 1_000);
+    expect(said.length).toBeLessThanOrEqual(1_000);
+    expect(said).toMatch(/ \| and \d+ more scope\(s\) under other reasons$/);
+  });
+
+  it('a body whose detail is not JSON is kept as it came, and the row survives (#4140)', () => {
+    const error = 'app refused introspection (500): {"detail":"C:\\qdir"}';
+    expect(failedDrainsByReason([{ kind: 'platform-request', id: 's1', error }], 2_000)).toBe(`${error}: s1`);
   });
 
   it('so does an ACTIVE scope the drain stepped over for a failed migration', () => {

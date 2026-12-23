@@ -3,9 +3,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { plantRetiredChannelMove } from './setup/retired-channel-row.js';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid, type HostAdmin } from '@substrat-run/kernel';
-import { platformActorId, scopeId, tenantId, type ChannelHistoryEntry } from '@substrat-run/contracts';
+import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
 import {
   archiveScriptDeleteRefusal,
   deploymentRefFor,
@@ -27,6 +28,7 @@ describe('archiveScriptDeleteRefusal', () => {
   const holds: ArchiveScriptHolds = {
     vertical: { servingRef: 'acme-ledger', servingVersionId: ulid(), earlierMajors: [] },
     recentlyPromoted: new Set(),
+    unreadablyPromoted: new Set(),
     scopes: [],
     environments: [],
     copies: [],
@@ -50,6 +52,7 @@ describe('archiveScriptDeleteRefusal', () => {
     ['a copy not done', { holds: { ...holds, copies: [{ scopeId: scope.id, scriptRef: ref, state: 'kept' as const }] } }, 'kept copy'],
     ['a push inside the grace', { version: { ...version, createdAt: new Date(now - 13 * DAY).toISOString() } }, 'less than 14 days'],
     ['a recent promotion', { holds: { ...holds, recentlyPromoted: new Set([id]) } }, 'last 5 promotions'],
+    ['a history row that cannot be read', { holds: { ...holds, unreadablyPromoted: new Set([id]) } }, 'cannot read'],
   ])('keeps it for %s', (_what, change, reason) => {
     expect(archiveScriptDeleteRefusal({ slug, version, holds, now, ...change })).toContain(reason);
   });
@@ -60,12 +63,18 @@ describe('archiveScriptDeleteRefusal', () => {
   });
 });
 
-it('keeps the last N promotions of each channel, newest first, a version counted once', async () => {
-  const entry = (channel: string, versionId: string, day: number) =>
-    ({ id: ulid(), verticalSlug: 'x', channel, versionId, fromVersionId: null, actor: 'a', at: new Date(Date.UTC(2026, 11, day)).toISOString() }) as ChannelHistoryEntry;
-  const history = [entry('prod', 'a', 1), entry('prod', 'b', 2), entry('prod', 'a', 3), entry('prod', 'c', 4), entry('beta', 'd', 1)];
-  const admin = { listChannelHistory: async () => history } as unknown as HostAdmin;
-  expect([...(await recentlyPromotedVersions(admin, platformActorId.parse(ulid()), 'x', 2))].sort()).toEqual(['a', 'c', 'd']);
+it('keeps the last N promotions, a version counted once, and every version an unreadable row names', async () => {
+  const entry = (channel: string, versionId: string, day: number, fromVersionId: string | null = null) =>
+    ({ id: ulid(), verticalSlug: 'ledger', channel, versionId, fromVersionId, actor: 'a', at: new Date(Date.UTC(2026, 11, day)).toISOString() });
+  const history = [
+    entry('prod', 'a', 1), entry('prod', 'b', 2), entry('prod', 'a', 3), entry('prod', 'c', 4),
+    // Three on a retired channel: all are kept, the oldest and what it replaced included.
+    entry('dev', 'd', 1, 'e'), entry('dev', 'f', 2), entry('dev', 'g', 3),
+    // A prod row that fails the schema some other way is held the same way.
+    { ...entry('prod', 'h', 1), at: 'not a date' },
+  ];
+  const admin = { listStoredChannelHistory: async () => history } as unknown as HostAdmin;
+  expect([...(await recentlyPromotedVersions(admin, platformActorId.parse(ulid()), 'ledger', 2))].sort()).toEqual(['a', 'c', 'd', 'e', 'f', 'g', 'h']);
 });
 
 describe('the retention and the refusals it leads to, over the pure host', () => {
@@ -292,4 +301,35 @@ describe('a push whose registration fails after its upload', () => {
     expect((await push('acme2')).status).toBeGreaterThanOrEqual(500);
     expect(deleteVerticalScript).toHaveBeenCalledTimes(1);
   });
+});
+
+// Rows from before the dev and staging channels were retired are still in the history, and today's schema refuses them.
+it('runs past a history row on a retired channel, keeping both versions it names and pruning the rest', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cp-retired-channel-'));
+  const host = new SqliteScopeHost({ dir });
+  const staff = platformActorId.parse(ulid());
+  const deleteScript = vi.fn(async () => ({ deleted: true }));
+  const slug = 'ledger';
+  try {
+    const owner = tenantId.parse(ulid());
+    await host.admin.createTenant(staff, { id: owner, slug: 'acme', name: 'Acme' });
+    await host.admin.registerVertical(staff, { slug, name: 'Ledger', source: 'cli', ownerTenant: owner });
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const id = ulid();
+      await host.admin.publishVersion(staff, { id, verticalSlug: slug, version: `1.0.${id.toLowerCase()}`, manifestDigest: 'm', permissionDigest: 'p', migrationDigest: 'g', deploymentRef: deploymentRefFor(slug, id) });
+      await host.admin.admitVersion(staff, id);
+      ids.push(id);
+    }
+    const [named, from, free] = ids as [string, string, string];
+    plantRetiredChannelMove(dir, slug, named, from);
+    const pass = await pruneArchiveScripts({ admin: host.admin, actor: staff, deleteScript, now: Date.now() + 30 * DAY }, { mode: 'delete', rotation: 0 });
+    expect(pass.deleted).toEqual([deploymentRefFor(slug, free)]);
+    expect(deleteScript.mock.calls).toEqual([[deploymentRefFor(slug, free)]]);
+    const pruned = await Promise.all(ids.map(async (v) => Boolean((await host.admin.getVersion(staff, v))?.bundlePrunedAt)));
+    expect(pruned).toEqual([false, false, true]);
+  } finally {
+    await host.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

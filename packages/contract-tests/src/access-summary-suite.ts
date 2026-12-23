@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { platformActorId, tenantId, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
+import { platformActorId, principalId, tenantId, type PlatformActorId, type TenantId } from '@substrat-run/contracts';
 import { ACCESS_SUMMARY_METHOD, ulid, type ScopeHost } from '@substrat-run/kernel';
 
 /** K-73: what the access-summary suite needs of an adapter. */
@@ -56,6 +56,22 @@ export function accessSummaryContractSuite(adapterName: string, makeFixture: () 
         // Closed: the actor's next read is its own row again.
         await host.admin.getTenant(sweep, a);
         expect((await rowsOf(host, sweep)).map((r) => r.method).sort()).toEqual([ACCESS_SUMMARY_METHOD, 'getTenant'].sort());
+      } finally {
+        await cleanup();
+      }
+    });
+
+    it('leaves a read made for a person its own row, whoever makes it', async () => {
+      const { host, cleanup } = await makeFixture();
+      const sweep = platformActorId.parse(ulid());
+      try {
+        const a = await newTenant(host, platformActorId.parse(ulid()));
+        const person = { principal: principalId.parse(ulid()), tenantId: a };
+        await host.admin.summarizeAccess!(sweep);
+        await host.admin.getTenant(sweep, a);
+        await host.admin.attributed!(person).getTenant(sweep, a);
+        expect((await rowsOf(host, sweep)).map((r) => [r.method, r.onBehalfOf])).toEqual([['getTenant', person]]);
+        expect(await host.admin.flushAccessSummary!(sweep)).toMatchObject({ reads: 1 });
       } finally {
         await cleanup();
       }

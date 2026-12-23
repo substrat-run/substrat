@@ -100,6 +100,7 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
   let verified: string[];
   // What the plane's intent journal answers; the default `[]` is a clean journal.
   let intents: unknown[];
+  let failingSyncs: Record<string, unknown>[] | null = [];
   // What the connect door sent the plane's upsert (vertical-connectors.md §7.2).
   let upserts: Record<string, unknown>[];
   let refuseUpsert: boolean;
@@ -138,6 +139,7 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
     for (const m of MODULES) host.registerModule(m);
     revoked = [];
     verified = [];
+    failingSyncs = [];
     intents = [];
     upserts = [];
     refuseUpsert = false;
@@ -228,6 +230,7 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
           // The links the app itself mailed: none here, so the panel lists the dashboard's own.
           if (path === `/tenants/${tenant}/connect-links`) return Response.json([]);
           if (path === `/tenants/${tenant}/scopes/${appScope}/intents`) return Response.json(intents);
+          if (path === '/failing-syncs') return failingSyncs ? Response.json({ entries: failingSyncs, truncated: false }) : new Response('down', { status: 500 });
           if (path === '/sweep-runs' || path === '/ops-failures') return Response.json({ entries: [], nextCursor: null });
           if (path === `/tenants/${tenant}/identities`) return Response.json([]);
           return Response.json({ error: `unexpected ${method} ${path}` }, { status: 500 });
@@ -370,6 +373,26 @@ describe('a Fortnox fleet on one app (#1267 follow-up)', () => {
     expect(upserts).toEqual([]);
     expect(revoked).toEqual([]);
     expect(verified).toEqual([]);
+  });
+
+  it('marks the connection whose sweep keeps failing on both pages, and says so when that read fails', async () => {
+    const stuck = byLabel('Alfa AB').id;
+    const failing = { since: '2026-11-01T00:00:00.000Z', attempts: 4, lastSuccessAt: null, reason: 'the sweep did not complete' };
+    failingSyncs = [{ kind: 'connector', connectionId: stuck, ...failing }];
+    type View = { syncCheckFailed?: boolean; providers: { connections: { id: string; failing: unknown }[] }[] };
+    const pages = async () =>
+      Promise.all(
+        [`/apps/${appScope}/integrations`, '/integrations'].map(async (path) =>
+          (await (await app.request(`/api/teams/${tenant}${path}`, { headers: { cookie: 'sb_session=sub-owner' } }, env)).json()) as View,
+        ),
+      );
+    for (const page of await pages()) {
+      const connections = page.providers.flatMap((p) => p.connections);
+      expect(connections.filter((c) => c.failing !== null)).toEqual([expect.objectContaining({ id: stuck, failing })]);
+      expect(page.syncCheckFailed).toBeUndefined();
+    }
+    failingSyncs = null;
+    for (const page of await pages()) expect(page.syncCheckFailed).toBe(true);
   });
 
   it('lists every live company of the fleet, newest first, and says the provider is multi-account', async () => {

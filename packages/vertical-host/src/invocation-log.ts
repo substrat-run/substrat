@@ -80,6 +80,7 @@ import {
   STORE_CALL_LOG_CAP,
   STORE_CALL_SINK_KEY,
   tallyStoreCall,
+  type McpLine,
   type OutputFieldsReport,
   type ReadLine,
   type StoreCallSinkSlot,
@@ -125,6 +126,8 @@ export interface InvocationRecord extends StoreCallTally, OutboundRecording, Aut
   emitted?: EmittedReport;
   /** #4361: what each read of a batch came to. Written by `POST <base>/reads` alone. */
   reads?: readonly ReadLine[];
+  /** #4841: what an MCP request asked for. Written by the MCP endpoint alone. */
+  mcp?: McpLine;
   /** #2762: the `ctx.log` lines the operation call wrote — `InvokeOptions.onLogLines`. */
   logLines?: number;
   /**
@@ -695,6 +698,7 @@ function writeLineOrThrow<Env>(stamp: InvocationStamp, done: Finished<Env>, opti
     ...(record.storeCalls && record.storeCalls.length > 0 ? { storeCalls: record.storeCalls } : {}),
     ...(record.storeCallsDropped ? { storeCallsDropped: record.storeCallsDropped } : {}),
     ...(record.reads ? { reads: record.reads } : {}),
+    ...(record.mcp ? { mcp: record.mcp } : {}),
     ...(record.outboundCalls && record.outboundCalls.length > 0 ? { outboundCalls: record.outboundCalls } : {}),
     ...(record.outboundCallsDropped ? { outboundCallsDropped: record.outboundCallsDropped } : {}),
     ...(record.authChecks?.length ? { authChecks: record.authChecks } : {}),

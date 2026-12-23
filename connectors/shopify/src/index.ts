@@ -35,7 +35,7 @@ import {
 import { orderChange, productChange, updatedAtOf } from './commerce.js';
 import { shopDomain, ShopDomainError } from './shop-domain.js';
 import { SeenIds } from './seen.js';
-import { RowFailures, verdictOf, SHOPIFY_ROW_ATTEMPTS, ShopifyRowStall, type ShopifyRowFailure } from './failures.js';
+import { RowFailures, budgetSpent, verdictOf, SHOPIFY_ROW_ATTEMPTS, ShopifyRowStall, type ShopifyRowFailure } from './failures.js';
 
 export {
   ShopifyApi,
@@ -363,12 +363,14 @@ async function walkChanged<T extends { id: string; updatedAt: string }>(
       }
       if (r.at !== null && cursor.at !== null && (r.at < cursor.at || (r.at === cursor.at && cursor.landedAt.includes(id)))) continue;
       let landed = false;
+      // An unreadable row reads nothing more, so it cannot be what spent the pass.
+      const first = r.row !== null && failures.firstTried();
       try {
         if (r.row === null) throw r.error;
         landed = await land(r.row);
         failures.landed(resource, r.id);
       } catch (err) {
-        const verdict = verdictOf(err);
+        const verdict = verdictOf(err, first);
         if (verdict === 'pass') throw err;
         const outcome = failures.fail(resource, r.id, r.at, err, verdict, operation);
         if (outcome !== 'skip') throw outcome;
@@ -554,9 +556,12 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
   const parseProduct = (r: unknown): ShopifyProduct => shopifyProduct.parse(r);
   const parseOrder = (r: unknown): ShopifyOrder => shopifyOrder.parse(r);
 
+  let retried = false;
   /** Try each skipped record again by id: landed, it leaves the list; gone, nothing is left to land. */
   async function retrySkipped<T extends { id: string; updatedAt: string }>(resource: ShopifyResource, parse: (r: unknown) => T, land: (r: T) => Promise<boolean>, walk: Walk): Promise<void> {
     for (const skipped of failures.retryable(resource)) {
+      const first = !retried;
+      retried = true;
       let modifiedAt = skipped.modifiedAt;
       try {
         const raw = await api.record(resource, skipped.id, customers);
@@ -570,8 +575,10 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
         if (await land(r.row)) walk.landed += 1;
         failures.landed(resource, skipped.id);
       } catch (err) {
-        if (verdictOf(err) === 'pass') throw err;
-        failures.retryFailed(skipped, modifiedAt, err, operation);
+        const pass = verdictOf(err) === 'pass';
+        // The first retry to spend the pass goes to the back, or it would come first at every round.
+        if (!pass || (first && budgetSpent(err))) failures.retryFailed(skipped, modifiedAt, err, operation);
+        if (pass) throw err;
       }
     }
   }
@@ -584,8 +591,11 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
     try {
       await run();
     } catch (err) {
-      if (err instanceof ShopifyRowStall) failure ??= err;
-      else {
+      if (err instanceof ShopifyRowStall) {
+        failure ??= err;
+        // The record spent the pass's share: no later step can read anything.
+        if (budgetSpent(err.cause)) ended = true;
+      } else {
         failure = err;
         ended = true;
       }
@@ -594,16 +604,21 @@ export async function syncShopifyScope(ctx: ScopedConnectionContext, options: Sh
   await step(() => walkChanged(api, 'products', parseProduct, landProduct, failures, operation, products, pages, until, customers, moved));
   await step(() => walkChanged(api, 'orders', parseOrder, landOrder, failures, operation, orders, pages, until, customers, moved));
   if (reconcileDue) {
-    // Skipped records are tried again as a round starts: slowly, since each costs a read.
+    // Skipped records are tried again as a round starts: slowly, since each costs a read. The round is
+    // saved first, so a retry that ends the pass leaves the next one to go on with the check (#4445).
     if (reconciling === undefined) {
       await step(async () => {
-        await retrySkipped('products', parseProduct, landProduct, products);
-        await retrySkipped('orders', parseOrder, landOrder, orders);
+        reconciling = { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 };
+        await save();
+        for (const resource of failures.retryOrder()) {
+          if (resource === 'products') await retrySkipped('products', parseProduct, landProduct, products);
+          else await retrySkipped('orders', parseOrder, landOrder, orders);
+        }
       });
     }
     const refused: { id: number; error: unknown }[] = [];
     await step(async () => {
-      const round: ShopifyReconcileRound = { ...(reconciling ?? { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 }) };
+      const round: ShopifyReconcileRound = { ...reconciling! };
       reconciling = round;
       const budget = { chunks: options.reconcileChunksPerSync ?? SHOPIFY_RECONCILE_CHUNKS_PER_SYNC };
       for (const seen of round.resource === 'products' ? [seenProducts, seenOrders] : [seenOrders]) {

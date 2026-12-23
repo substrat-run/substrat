@@ -93,13 +93,19 @@ function landingOf(err: unknown): { cause: unknown; said: string | undefined } {
 const notTheRecordsStatus = (status: number): boolean =>
   status === 401 || status === 403 || status === 404 || status === 407 || status === 408 || status === 429 || status >= 500;
 
-/** How a failure on one record is judged (see {@link ShopifyRowFailure}). */
-export function verdictOf(err: unknown): RowVerdict {
+/** Whether the pass's share of the sweep ran out: the kernel's `SweepBudgetSpent`, matched by name as below. */
+export const budgetSpent = (err: unknown): boolean => err instanceof Error && err.name === 'SweepBudgetSpent';
+
+/**
+ * How a failure on one record is judged (see {@link ShopifyRowFailure}). `first` says the record was the
+ * first one the pass tried: a share that ran out on it was spent by its own read, not by those before it.
+ */
+export function verdictOf(err: unknown, first = false): RowVerdict {
   if (err instanceof ShopifyMappingError) return 'unreadable';
   // A Zod refusal of the store's row: matched by name, since the contracts' Zod and ours may be two copies.
   if (err instanceof Error && err.name === 'ZodError') return 'unreadable';
-  // The pass's share ran out (the kernel's `SweepBudgetSpent`, by name as above): it would end any record's read.
-  if (err instanceof Error && err.name === 'SweepBudgetSpent') return 'pass';
+  // Spent by the records before it, it says nothing about this one. On the first, waiting would never end (#4445).
+  if (budgetSpent(err)) return first ? 'failing' : 'pass';
   if (err instanceof ShopifyApiError) return err.shopWide ? 'pass' : 'failing';
   const { cause } = landingOf(err);
   // Over the hosted hop the landing call fails as the control-plane client's error: a status and the
@@ -125,6 +131,7 @@ export function failureMessage(err: unknown, operation: string): string {
     return clip(`the shop's row does not read as Shopify's: ${at}: ${issue?.message ?? 'malformed'}`);
   }
   if (err instanceof ShopifyApiError) return clip(`reading it, the shop answered ${err.status}${err.code ? ` (${err.code})` : ''}`);
+  if (budgetSpent(err)) return 'reading it took more than one pass may read, or longer than one pass may take';
   const { said } = landingOf(err);
   return clip(said ?? `the app's '${operation}' did not take it; the reason is on the platform's failure record`);
 }
@@ -157,6 +164,7 @@ export class RowFailures {
   private readonly skippedRows: ShopifyRowFailure[];
   /** Records that failed in this pass, which a retry in the same pass would only read again. */
   private readonly failedNow = new Set<string>();
+  private tried = false;
 
   constructor(
     previous: { stalled?: readonly ShopifyRowFailure[]; skipped?: readonly ShopifyRowFailure[] } | undefined,
@@ -164,6 +172,13 @@ export class RowFailures {
   ) {
     this.stalled = new Map((previous?.stalled ?? []).map((f) => [f.resource, f]));
     this.skippedRows = [...(previous?.skipped ?? [])];
+  }
+
+  /** Called as the walk tries a record: whether it is the first one this pass tries, of either resource. */
+  firstTried(): boolean {
+    const first = !this.tried;
+    this.tried = true;
+    return first;
   }
 
   /**
@@ -236,6 +251,12 @@ export class RowFailures {
       .filter((f) => f.resource === resource && !this.failedNow.has(`${resource}:${f.id}`))
       .sort((a, b) => (a.failedAt < b.failedAt ? -1 : a.failedAt > b.failedAt ? 1 : a.id - b.id))
       .slice(0, SHOPIFY_SKIPPED_RETRIES);
+  }
+
+  /** Which resource's skipped records to retry first: the longest-waiting one's, so neither holds the other back. */
+  retryOrder(): ShopifyRowFailure['resource'][] {
+    const oldest = (resource: ShopifyRowFailure['resource']): string => this.retryable(resource)[0]?.failedAt ?? '';
+    return oldest('orders') < oldest('products') ? ['orders', 'products'] : ['products', 'orders'];
   }
 
   get stalledRows(): ShopifyRowFailure[] {

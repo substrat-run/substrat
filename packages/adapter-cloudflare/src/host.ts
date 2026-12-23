@@ -390,7 +390,7 @@ import {
 } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
-import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
+import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -740,6 +740,7 @@ import {
   backgroundPauseRefusal,
   lifecycleRefusal,
   scopeNotHeldRefusal,
+  unknownScopeRefusal,
   isPrimaryScope,
   isPrimaryScopeRow,
   sealingKeysForReach,
@@ -3704,6 +3705,11 @@ export interface CloudflareScopeHostOptions {
    */
   eventDrainDelegation?: EventDrainDelegation;
   /**
+   * K-73: the access summary this host's reads join, shared by every host one scheduled pass builds.
+   * Never shared across passes or with a request. Unset, the host has one of its own.
+   */
+  accessSummary?: AccessSummarySlot;
+  /**
    * The vertical's declared permission surface (#2430): its `definePermissions(...)` value, the one
    * `substrat push` and `lint:permissions` read. Given, `registerModule` refuses a module its
    * `modules` leaves out, as the pure host does. The ScopeDO takes the same through
@@ -3762,7 +3768,7 @@ const SNAPSHOT_ATTEMPTS = 3;
 const SNAPSHOT_CATCH_UP_BATCHES = 50;
 
 const unknownScopeForTenant = (tenantId: string, scopeId: string) =>
-  substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+  substratError('not_found', unknownScopeRefusal(tenantId, scopeId));
 
 /**
  * #2035: the line a CP-less host writes when a door refuses a scope whose tenant is not recorded —
@@ -4312,8 +4318,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly publishLoginTeams: boolean;
   /** K-82: `CloudflareScopeHostOptions.ownRoles`. */
   private readonly ownRoles: boolean;
-  /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
-  private readonly accessSummary: { current: AccessSummary | null } = { current: null };
+  /** K-73: the summary the actor's reads are folded into, if one is open (`summarizeAccess`). */
+  private readonly accessSummary: AccessSummarySlot;
   private readonly withdrawn = new Map<string, string>(); // operation → module
   /** Operation → who binds it (module, SKU flag, its declared schedules) — the §4.3 gate's
    *  input, resolved per invoke by the kernel's `requiredEntitlementFor` (#1654). */
@@ -4362,6 +4368,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.servicePrincipals = options.servicePrincipals;
     this.publishLoginTeams = options.publishLoginTeams === true;
     this.ownRoles = options.ownRoles === true;
+    this.accessSummary = options.accessSummary ?? new AccessSummarySlot();
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
@@ -11486,6 +11493,19 @@ export class CloudflareScopeHost implements ScopeHost {
           }),
         );
       },
+      listStoredChannelHistory: async (actor, verticalSlug: string) => {
+        const rows = await this.cp.listChannelHistory(verticalSlug);
+        await this.recordAccess(actor, 'listChannelHistory', {}, { verticalSlug }, rows.length);
+        return rows.map((r) => ({
+          id: r.id,
+          verticalSlug: r.vertical_slug,
+          channel: r.channel,
+          versionId: r.version_id,
+          fromVersionId: r.from_version_id,
+          actor: r.actor,
+          at: r.at,
+        }));
+      },
       bindingImpact: async (actor, tenantId, scopeId, versionId: string, opts): Promise<ExportBreak[]> => {
         const { v, scope } = await bindTarget(tenantId, scopeId, versionId);
         // #2178: a move no acknowledgement passes is refused here too, so a caller asking first
@@ -13626,11 +13646,17 @@ export class CloudflareScopeHost implements ScopeHost {
        */
       /**
        * K-73 (amends K-24; #3326): the platform's bookkeeping reads, one access-log row per pass.
-       * The slot is a box shared with every view of this host, so a view neither forks it nor
-       * shadows it.
+       * The slot is shared with every view of this host, so a view neither forks it nor shadows it,
+       * and with every other host given the same one.
        */
       summarizeAccess: async (actor) => {
-        this.accessSummary.current = openAccessSummary(this.accessSummary.current, actor, new Date().toISOString());
+        const slot = this.accessSummary;
+        const nested = slot.current !== null;
+        slot.current = openAccessSummary(slot.current, actor, new Date().toISOString(), ulid());
+        if (nested || !slot.keeper) return;
+        // Kept before the first read, so a pass that dies at any point has left that it began.
+        await slot.keep(Date.now(), true);
+        await this.recordUnfinishedSummaries(slot.keeper);
       },
       flushAccessSummary: async (actor) => {
         const s = this.accessSummary.current;
@@ -13638,7 +13664,10 @@ export class CloudflareScopeHost implements ScopeHost {
         s.depth -= 1;
         if (s.depth > 0) return null;
         this.accessSummary.current = null;
-        if (s.empty) return null;
+        if (s.empty) {
+          await this.accessSummary.drop(s.id);
+          return null;
+        }
         const result = s.result();
         // Straight to the directory, past `recordAccess`: the summary is not folded into itself, and
         // its params carry their own, wider cap.
@@ -13653,6 +13682,8 @@ export class CloudflareScopeHost implements ScopeHost {
           onBehalfOf: null,
           at: new Date().toISOString(),
         });
+        // After the row: one that was not written leaves the copy, and the next pass writes it.
+        await this.accessSummary.drop(s.id);
         return result;
       },
       recordDelegatedRead: async (actor, record) => {
@@ -14737,9 +14768,11 @@ export class CloudflareScopeHost implements ScopeHost {
     resultCount: number,
   ): Promise<void> {
     // K-73: an actor being summarized adds to its pass's one row instead of writing its own.
-    const summary = this.accessSummary.current;
-    if (summary && summary.actor === actor) {
+    // One made for a person (#2860) keeps its row, which names them; the summary has no place to.
+    const summary = this.accessSummary.for(actor, this.onBehalfOf);
+    if (summary) {
       summary.add(method, target, resultCount);
+      await this.accessSummary.keep(Date.now());
       return;
     }
     await this.cp.recordAccess({
@@ -14754,6 +14787,32 @@ export class CloudflareScopeHost implements ScopeHost {
       onBehalfOf: this.onBehalfOf,
       at: new Date().toISOString(),
     });
+  }
+
+  /**
+   * K-73: the row of each pass that died with its summary open. A failure is said and leaves the copy
+   * for the next pass. A process killed between the row and the drop writes the row twice, with the
+   * same `since`: twice on record, never missing.
+   */
+  private async recordUnfinishedSummaries(keeper: AccessSummaryKeeper): Promise<void> {
+    try {
+      for (const kept of await keeper.unfinished()) {
+        await this.cp.recordAccess({
+          id: ulid(),
+          actor: kept.actor,
+          method: ACCESS_SUMMARY_METHOD,
+          tenantId: null,
+          scopeId: null,
+          params: kept.params,
+          resultCount: kept.resultCount,
+          onBehalfOf: null,
+          at: new Date().toISOString(),
+        });
+        await keeper.drop(kept.id);
+      }
+    } catch (err) {
+      console.error('access summary: an unfinished pass was not recorded; the next one tries again', err);
+    }
   }
 
   private async recordAdmin(
@@ -15879,9 +15938,9 @@ export class CloudflareScopeHost implements ScopeHost {
      *  platform predating step 5b never unbinds anything. */
     contractBindings?: readonly ContractBindingTo[];
   }): Promise<{
-    /** #2993 part 3: the type the scope holds, when the call named one. */
+    /** #2993 part 3: the type the scope holds, when the call named one or it is not `home` (#4137). */
     scopeType?: string;
-    /** #2995: the parent the scope holds, when the call named one. */
+    /** #2995: the parent the scope holds, whether or not the call named it (#4137). Absent: it has none. */
     parentScopeId?: string;
     switchedOff?: SwitchedOff[];
     /** #2185: when `entityGrants` were reconciled, how many shapes' retirements this reconcile
@@ -15907,7 +15966,9 @@ export class CloudflareScopeHost implements ScopeHost {
     const ownerRoleApplies = !this.scopeTypePlan.declared || this.scopeTypePlan.roles.get(scopeType)?.has(ownerRoleKey) === true;
     // #2995: then its parent, also before anything migrates. Judged against the store, which holds the
     // link the first provision fixed; whether the parent may hold this child is the directory's call.
-    const parentScopeId = input.parentScopeId === undefined
+    // #4137: a scope of another type than `home` is asked for the one it holds, so a reconcile, which
+    // names none, can say which child it ran for. Asking fixes nothing: only a named parent is written.
+    const parentScopeId = input.parentScopeId === undefined && scopeType === HOME_SCOPE_TYPE
       ? undefined
       : unwrapReply(await this.scopeStub(input.scopeId).fixScopeParentReply(input.parentScopeId, input.scopeId));
     // #2430: refused before anything is written, rather than at the top-up after the projection.
@@ -16008,7 +16069,7 @@ export class CloudflareScopeHost implements ScopeHost {
       }));
     }
     return {
-      ...(input.scopeType !== undefined ? { scopeType } : {}),
+      ...(input.scopeType !== undefined || scopeType !== HOME_SCOPE_TYPE ? { scopeType } : {}),
       ...(typeof parentScopeId === 'string' ? { parentScopeId } : {}),
       ...(carry ? { switchedOff } : {}),
       ...(shapes ? { retirementsLeftOpen: shapes.retirementsLeftOpen ?? 0 } : {}),

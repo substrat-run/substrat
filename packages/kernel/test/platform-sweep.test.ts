@@ -910,6 +910,22 @@ describe('runPlatformSweep', () => {
     expect(report.platformRequestTotals.done).toBe(1); // the other scope still drained
   });
 
+  it('a drain that throws ScopeNotHeld is standing: named apart from the errors, never a storage read (#4140)', async () => {
+    const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
+    const report = await runPlatformSweep(fakeHost({ scopes }), {
+      actor: ACTOR,
+      fetch: FETCH,
+      sweepers: {},
+      drainPlatformRequestsFn: async (_t, s) => {
+        if (s === scopes[0]!.id) throw new ScopeNotHeld('the scope is not held here');
+        return { drained: 1, done: 1, failed: 0, pending: 0, attempted: [] };
+      },
+    });
+    expect(report.platformRequestNotHeld).toEqual([{ tenantId: T, scopeId: scopes[0]!.id }]);
+    expect(report.errors).toEqual([]);
+    expect(report.platformRequestTotals).toMatchObject({ done: 1, unreachable: 0 });
+  });
+
   it('counts a scope whose drain reached no deployment as unreachable (#1840)', async () => {
     const scopes = [{ id: sid(), tenantId: T }, { id: sid(), tenantId: T }];
     const report = await runPlatformSweep(fakeHost({ scopes }), {

@@ -35,7 +35,7 @@ import {
 import { modifiedAtOf, orderChange, productChange } from './commerce.js';
 import { storeBaseUrl, StoreUrlError, woocommerceStoreRef } from './store-url.js';
 import { SeenIds, type SeenResource } from './seen.js';
-import { RowFailures, verdictOf, WOOCOMMERCE_ROW_ATTEMPTS, WooCommerceRowStall, type WooCommerceRowFailure } from './failures.js';
+import { RowFailures, budgetSpent, verdictOf, WOOCOMMERCE_ROW_ATTEMPTS, WooCommerceRowStall, type WooCommerceRowFailure } from './failures.js';
 
 export {
   WooCommerceApi,
@@ -429,12 +429,14 @@ async function walkChanged<T extends { id: number }>(
       const id = String(r.id);
       if (r.at !== null && cursor.at !== null && (r.at < cursor.at || (r.at === cursor.at && cursor.landedAt.includes(id)))) continue;
       let landed = false;
+      // An unreadable row reads nothing more, so it cannot be what spent the pass.
+      const first = r.row !== null && failures.firstTried();
       try {
         if (r.row === null) throw r.error;
         landed = await land(r.row);
         failures.landed(resource, r.id);
       } catch (err) {
-        const verdict = verdictOf(err);
+        const verdict = verdictOf(err, first);
         // Not this record's fault: every one after it would fail the same way, so the pass ends.
         if (verdict === 'pass') throw err;
         const outcome = failures.fail(resource, r.id, r.at, err, verdict, operation);
@@ -603,6 +605,7 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
   const productAt = (r: WcProduct): Instant => modifiedAtOf(r, 'product');
   const orderAt = (r: WcOrder): Instant => modifiedAtOf(r, 'order');
 
+  let retried = false;
   /**
    * Try each skipped record again by id (#3241): landed, it leaves the list; gone or trashed at the
    * store, there is nothing left to land (the reconcile reports a delivered one's removal); failing
@@ -616,6 +619,8 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
     walk: Walk,
   ): Promise<void> {
     for (const skipped of failures.retryable(resource)) {
+      const first = !retried;
+      retried = true;
       let modifiedAt = skipped.modifiedAt;
       try {
         const raw = await api.record(resource, skipped.id);
@@ -629,8 +634,10 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
         if (await land(r.row)) walk.landed += 1;
         failures.landed(resource, skipped.id);
       } catch (err) {
-        if (verdictOf(err) === 'pass') throw err;
-        failures.retryFailed(skipped, modifiedAt, err, operation);
+        const pass = verdictOf(err) === 'pass';
+        // The first retry to spend the pass goes to the back, or it would come first at every round.
+        if (!pass || (first && budgetSpent(err))) failures.retryFailed(skipped, modifiedAt, err, operation);
+        if (pass) throw err;
       }
     }
   }
@@ -646,8 +653,11 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
       await run();
     } catch (err) {
       // A failure that ends the pass is the one to report, over a record an earlier step waits at.
-      if (err instanceof WooCommerceRowStall) failure ??= err;
-      else {
+      if (err instanceof WooCommerceRowStall) {
+        failure ??= err;
+        // The record spent the pass's share: no later step can read anything.
+        if (budgetSpent(err.cause)) ended = true;
+      } else {
         failure = err;
         ended = true;
       }
@@ -656,15 +666,20 @@ export async function syncWooCommerceScope(ctx: ScopedConnectionContext, options
   await step(() => walkChanged(api, 'products', parseProduct, productAt, landProduct, failures, operation, products, pages, moved));
   await step(() => walkChanged(api, 'orders', parseOrder, orderAt, landOrder, failures, operation, orders, pages, moved));
   if (reconcileDue) {
-    // Skipped records are tried again as a round starts: slowly, since each costs a read.
+    // Skipped records are tried again as a round starts: slowly, since each costs a read. The round is
+    // saved first, so a retry that ends the pass leaves the next one to go on with the check (#4445).
     if (reconciling === undefined) {
       await step(async () => {
-        await retrySkipped('products', parseProduct, productAt, landProduct, products);
-        await retrySkipped('orders', parseOrder, orderAt, landOrder, orders);
+        reconciling = { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 };
+        await save();
+        for (const resource of failures.retryOrder()) {
+          if (resource === 'products') await retrySkipped('products', parseProduct, productAt, landProduct, products);
+          else await retrySkipped('orders', parseOrder, orderAt, landOrder, orders);
+        }
       });
     }
     await step(async () => {
-      const round: WooCommerceReconcileRound = { ...(reconciling ?? { startedAt: new Date(now()).toISOString(), resource: 'products', after: 0 }) };
+      const round: WooCommerceReconcileRound = { ...reconciling! };
       reconciling = round;
       const budget = { chunks: options.reconcileChunksPerSync ?? WOOCOMMERCE_RECONCILE_CHUNKS_PER_SYNC, reads: WOOCOMMERCE_MAX_PAGE };
       for (const seen of round.resource === 'products' ? [seenProducts, seenOrders] : [seenOrders]) {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { plantRetiredChannelMove } from './setup/retired-channel-row.js';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId } from '@substrat-run/contracts';
@@ -128,6 +129,16 @@ describe('POST /verticals/:slug/pruned-marks', () => {
       [bound, expect.stringContaining('(archived)')],
     ]));
     expect(result.marked.map((m) => m.versionId)).toEqual([free]);
+  });
+
+  it('marks past a history row on a retired channel, and reports the version it names as in use', async () => {
+    const [named, free] = [await publish(), await publish()];
+    plantRetiredChannelMove(dir, slug, named, null);
+    later();
+    const result = await mark({ apply: true });
+    expect(result.inUseMissing).toEqual([{ versionId: named, ref: deploymentRefFor(slug, named), reason: expect.stringContaining('cannot read') }]);
+    expect(result.marked.map((m) => m.versionId)).toEqual([free]);
+    expect(await prunedAt(named)).toBeNull();
   });
 
   it('marks nothing for an app that is served from a script the list does not hold', async () => {

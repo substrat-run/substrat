@@ -43,9 +43,26 @@ export function connectionsOf(providers: AccountIntegration[]): OverviewConnecti
   return providers.flatMap((p) => p.connections.map((c) => ({ provider: p.provider, providerName: p.name, connection: c })));
 }
 
-/** Connections that need someone: an error, or a credential that expired. A revoked one was disconnected on purpose. */
+/** How a sync that keeps failing reads: since when, how often it was tried, and what the last try said. */
+export function failingText(f: NonNullable<ConnectionView['failing']>, now = Date.now()): string {
+  const tries = `${f.attempts} failed ${f.attempts === 1 ? 'attempt' : 'attempts'}`;
+  const since = f.lastSuccessAt
+    ? `No successful sync since ${relativeTime(f.lastSuccessAt, now)}: ${tries}, the first ${relativeTime(f.since, now)}`
+    : `No successful sync on record: ${tries}, the oldest kept from ${relativeTime(f.since, now)}`;
+  return f.reason ? `${since}. Last: ${f.reason}` : `${since}.`;
+}
+
+/** An expired credential says so even while its sync fails too: reconnecting is what fixes it. */
+export function syncOnly(c: ConnectionView): NonNullable<ConnectionView['failing']> | null {
+  return c.status === 'expired' || c.status === 'revoked' ? null : (c.failing ?? null);
+}
+
+/**
+ * Connections that need someone: an error, a credential that expired, or a sync that keeps failing.
+ * A revoked one was disconnected on purpose.
+ */
 function troubled(c: OverviewConnection): boolean {
-  return c.connection.status === 'error' || c.connection.status === 'expired';
+  return c.connection.status === 'error' || c.connection.status === 'expired' || !!c.connection.failing;
 }
 
 function usedBy(c: OverviewConnection['connection']): string {
@@ -62,12 +79,14 @@ const APP_PHRASE: Partial<Record<FleetVerdict, string>> = {
   unknown: 'could not be judged',
 };
 
-/** "Fortnox is erroring on its side", or a count when more than one supplier is in trouble. */
+/** "Fortnox is erroring on its side", "needs reconnecting" or "’s sync is failing", or a count when more than one supplier is in trouble. */
 function supplierClause(bad: OverviewConnection[]): string | null {
   const names = [...new Set(bad.map((c) => c.providerName))];
   if (names.length === 0) return null;
   if (names.length > 1) return `${names.length} integrations need attention`;
-  return bad.some((c) => c.connection.status === 'error') ? `${names[0]} is erroring on its side` : `${names[0]} needs reconnecting`;
+  if (bad.some((c) => c.connection.status === 'error')) return `${names[0]} is erroring on its side`;
+  // Reconnecting fixes an expired credential, not a sweep that dies or a refused landing.
+  return bad.some((c) => c.connection.status === 'expired') ? `${names[0]} needs reconnecting` : `${names[0]}’s sync is failing`;
 }
 
 function sentence(s: string): string {
@@ -94,6 +113,8 @@ export function statusSentence(input: {
   healthRead: 'ok' | 'failed';
   integrations: AccountIntegration[] | 'failed';
   partial?: boolean;
+  /** The failing-sync read did not happen, so no connection is known to be syncing. */
+  syncUnchecked?: boolean;
 }): { headline: string; detail: string } {
   const { apps } = input;
   const running = apps.filter((a) => a.verdict !== 'installing').length;
@@ -103,7 +124,7 @@ export function statusSentence(input: {
   const badConns = conns.filter(troubled);
   const supplier = supplierClause(badConns);
   // Appended to a headline whose own clause has no read failure in it.
-  const unreadTail = integrationsUnread ? '; integrations could not be read' : '';
+  const unreadTail = integrationsUnread ? '; integrations could not be read' : input.syncUnchecked ? '; syncs could not be checked' : '';
 
   if (apps.length === 0) return { headline: `No apps yet${unreadTail}.`, detail: '' };
 
@@ -113,7 +134,7 @@ export function statusSentence(input: {
     return {
       headline: integrationsUnread
         ? 'App health and integrations could not be read.'
-        : `App health could not be read${supplier ? `, and ${supplier}` : ''}.`,
+        : `App health could not be read${supplier ? `, and ${supplier}` : ''}${unreadTail}.`,
       detail: ['No app is reported as working until its health can be read.', known ? `${known} more below.` : null].filter(Boolean).join(' '),
     };
   }
@@ -125,7 +146,7 @@ export function statusSentence(input: {
     return {
       headline: `All ${n} working${unreadTail}.`,
       detail: [
-        'Nothing is failing, overdue or unchecked.',
+        input.syncUnchecked ? 'No app is failing or overdue.' : 'Nothing is failing, overdue or unchecked.',
         connected ? `${connected === 1 ? 'The one integration is' : `All ${connected} integrations are`} connected.` : null,
       ]
         .filter(Boolean)
@@ -135,8 +156,8 @@ export function statusSentence(input: {
 
   const appPart = problems.length === 1 ? `${problems[0]!.name} ${APP_PHRASE[problems[0]!.verdict]}` : problems.length > 1 ? `${problems.length} apps need attention` : null;
   const headline = !appPart
-    ? `Your apps are working, but ${supplier}.`
-    : `${ok.length > 0 ? 'Mostly working. ' : ''}${ok.length > 0 ? appPart : appPart.charAt(0).toUpperCase() + appPart.slice(1)}${supplier ? `, and ${supplier}` : unreadTail}.`;
+    ? `Your apps are working, but ${supplier}${unreadTail}.`
+    : `${ok.length > 0 ? 'Mostly working. ' : ''}${ok.length > 0 ? appPart : appPart.charAt(0).toUpperCase() + appPart.slice(1)}${supplier ? `, and ${supplier}` : ''}${unreadTail}.`;
 
   // In the Needs attention list's order, so the items named here are its first rows.
   const items = [
@@ -156,7 +177,7 @@ function lowerFirst(s: string): string {
 
 /** A connection in error ranks with the failing apps, an expired one with the stale. */
 function connRank(c: OverviewConnection): number {
-  return c.connection.status === 'error' ? VERDICTS.failing.rank : VERDICTS.stale.rank;
+  return c.connection.status === 'error' || syncOnly(c.connection) ? VERDICTS.failing.rank : VERDICTS.stale.rank;
 }
 
 /**
@@ -182,7 +203,11 @@ function supplierError(provider: string, c: ConnectionView): string {
 
 function connectionDetail(c: OverviewConnection): string {
   const conn = c.connection;
-  if (conn.status === 'expired') return `${c.providerName}’s credential has expired, so ${usedBy(conn)} cannot reach it until it is reconnected.`;
+  if (conn.status === 'expired') {
+    const expired = `${c.providerName}’s credential has expired, so ${usedBy(conn)} cannot reach it until it is reconnected.`;
+    return conn.failing ? `${expired} ${failingText(conn.failing)}` : expired;
+  }
+  if (conn.failing) return failingText(conn.failing);
   const e = supplierError(c.providerName, conn);
   return `${e.charAt(0).toUpperCase()}${e.slice(1)}.`;
 }
@@ -222,13 +247,14 @@ export function attentionRows(input: { apps: FleetRow[]; integrations: AccountIn
     ? connectionsOf(input.integrations)
         .filter(troubled)
         .map((c) => {
-          const err = c.connection.status === 'error';
+          const failing = !!syncOnly(c.connection);
+          const err = failing || c.connection.status === 'error';
           return {
             rank: connRank(c),
             row: {
               key: `conn:${c.connection.id}`,
               status: (err ? 'danger' : 'warning') as AttentionRow['status'],
-              badge: err ? 'error' : 'expired',
+              badge: failing ? 'sync failing' : err ? 'error' : 'expired',
               what: c.providerName,
               where: `connection · ${usedBy(c.connection)}`,
               text: connectionDetail(c),
@@ -271,15 +297,20 @@ const CONN_STATE: Record<ConnectionView['status'], { state: string; tone: Integr
   revoked: { state: 'Disconnected', tone: 'neutral', rank: 3 },
 };
 
+/** A connection's state on the list: a sync that keeps failing outranks what its record says. */
+function stateOf(c: ConnectionView) {
+  return syncOnly(c) ? { state: 'Sync failing', tone: 'danger' as const, rank: 0 } : CONN_STATE[c.status];
+}
+
 export function integrationRows(providers: AccountIntegration[], now = Date.now()): IntegrationRow[] {
   return providers
     .filter((p) => p.connections.length > 0)
     .map((p) => {
-      const worst = [...p.connections].sort((a, b) => CONN_STATE[a.status].rank - CONN_STATE[b.status].rank)[0]!;
-      const s = CONN_STATE[worst.status];
+      const worst = [...p.connections].sort((a, b) => stateOf(a).rank - stateOf(b).rank)[0]!;
+      const s = stateOf(worst);
       const apps = [...new Set(p.connections.flatMap((c) => (c.apps.length ? c.apps.map((a) => a.name) : [c.vertical])))];
-      const of = p.connections.length > 1 ? `${p.connections.filter((c) => c.status === worst.status).length} of ${p.connections.length} connections · ` : '';
-      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + connectionText(p.name, worst, now), rank: s.rank };
+      const of = p.connections.length > 1 ? `${p.connections.filter((c) => stateOf(c).state === s.state).length} of ${p.connections.length} connections · ` : '';
+      return { provider: p.provider, name: p.name, used: apps.join(' · '), state: s.state, tone: s.tone, text: of + (syncOnly(worst) ? failingText(worst.failing!, now) : connectionText(p.name, worst, now) + (worst.status === 'expired' && worst.failing ? `. ${failingText(worst.failing, now)}` : '')), rank: s.rank };
     })
     .sort((a, b) => a.rank - b.rank)
     .map(({ rank: _rank, ...row }) => row);

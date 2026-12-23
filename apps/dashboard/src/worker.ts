@@ -3508,6 +3508,25 @@ async function appIntegrationTarget({ host, node }: TeamContext, appScopeId: str
  * app — a connector dispatch with no live connection settles pending and retries, so
  * connecting later heals every queued delivery.
  */
+/**
+ * A connection row as the integration screens show it, carrying what keeps failing about its sweep.
+ * `unchecked` is a failed read: the screen says so rather than showing every connection as well.
+ */
+async function syncStanding(cp: TenantNarrowedControlPlane) {
+  const failing = await cp.failingSyncs();
+  const byConnection = new Map((failing ?? []).flatMap((s) => (s.connectionId ? [[s.connectionId, s] as const] : [])));
+  return {
+    unchecked: failing === null,
+    view: (r: Parameters<typeof connectionView>[0]) => {
+      const s = byConnection.get(r.id);
+      return {
+        ...connectionView(r),
+        failing: s ? { since: s.since, attempts: s.attempts, lastSuccessAt: s.lastSuccessAt, reason: s.reason } : null,
+      };
+    },
+  };
+}
+
 async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
   const { c, host, node } = ctx;
   const { appRow } = await appIntegrationTarget(ctx, appScopeId);
@@ -3535,7 +3554,9 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
         if (choice) paysThrough.set(spec.provider, { chosen: choice.chosen, bound: choice.bound });
       }),
   );
+  const sync = await syncStanding(cp);
   return {
+    ...(sync.unchecked ? { syncCheckFailed: true } : {}),
     providers: specs.map((spec) => {
       const p = spec.provider;
       const live = liveConnectionFor(rows, p);
@@ -3545,9 +3566,9 @@ async function getAppIntegrationsIn(ctx: TeamContext, appScopeId: string) {
         ...providerForm(spec, c.env),
         required: declared.includes(spec),
         // The single-connection answer, kept for clients that predate the fleet.
-        connection: live ? connectionView(live) : null,
+        connection: live ? sync.view(live) : null,
         // Every live row, newest first — one per company for an account-keyed provider.
-        connections: liveConnectionsFor(rows, p).map(connectionView),
+        connections: liveConnectionsFor(rows, p).map(sync.view),
       };
     }),
   };
@@ -3918,7 +3939,7 @@ async function getAppIntegrationActivityIn(
     certificate,
     mailSenders,
     // Current health, read in this request. The list page's copy can be minutes old.
-    connection: connectionView(connection),
+    connection: (await syncStanding(cp)).view(connection),
     // #1232: newest first — the strip renders it verbatim.
     sweepRuns: sweepRuns.map((r) => ({
       id: r.id,
@@ -4018,7 +4039,9 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
       : verticals.size > 0
         ? verticals.has(vertical)
         : !declares(spec.provider, vertical);
+  const sync = await syncStanding(cp);
   return {
+    ...(sync.unchecked ? { syncCheckFailed: true } : {}),
     providers: cards.map((card) => {
       const { spec } = card;
       const live = rows.filter(
@@ -4035,7 +4058,7 @@ async function teamIntegrationsIn({ c, host, node }: TeamContext) {
       return {
         ...providerForm(spec, c.env),
         connections: live.map((r) => ({
-          ...connectionView(r),
+          ...sync.view(r),
           vertical: r.vertical,
           // #3201: a scope's own connection is that one app's, not every app of its vertical's.
           apps: apps

@@ -182,6 +182,10 @@ One product or order that cannot land never holds up the ones after it, or the o
 - **Any other failure on one record** — reading its variations, or your app's landing operation
   throwing for it — makes that resource's walk **wait** at it, and the pass tries it first next
   time. Orders and the hourly check still run. After three passes in a row it is skipped too.
+- **A record too large for one pass** — a product with so many variations that reading them alone
+  uses all one pass may read or the time it may take — is waited at the same way, and skipped after
+  three passes. Nothing else runs in those passes, since nothing is left to read with. A limit that
+  earlier records used up is never counted against the record it stopped at.
 - A failure that is not about one record — the key refused, the store rate-limiting, the landing
   permission taken away — ends the pass as before, and nothing is skipped.
 

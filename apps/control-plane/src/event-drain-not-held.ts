@@ -1,6 +1,6 @@
 import type { PlatformActorId, Scope, ScopeId, TenantId } from '@substrat-run/contracts';
 import { ScopeNotHeld, type EventDrainReport, type HostAdmin, type UndrainedEvents } from '@substrat-run/kernel';
-import { isScopeNotHeld, notHeldIsBenign } from '@substrat-run/control-plane-api';
+import { isScopeNotHeld, isScopeUnknown, notHeldIsBenign } from '@substrat-run/control-plane-api';
 
 /**
  * The Tier-2 drain's read of one ACTIVE scope, when its deployment may answer that it does not hold
@@ -30,6 +30,30 @@ export async function undrainedOrNotHeld(input: {
     const now = await input.record();
     if (await notHeldIsBenign(async () => now)) return [];
     if (now && input.routeOf(now) !== input.routeAtRead) return [];
+    throw new ScopeNotHeld(err instanceof Error ? err.message : String(err));
+  }
+}
+
+/**
+ * The platform-intent drain's read of one ACTIVE scope, when its deployment may refuse the pair as
+ * unknown (#4140, #4319). Only an expiring snapshot fork becomes the standing `ScopeNotHeld`: forks
+ * taken before #3697 were never written into the deployment the directory names, and the expiry reap
+ * removes them. Any other scope refused this way is a fault and stays an error, which the pass names.
+ * Nothing is changed or skipped: the next pass asks again.
+ */
+export async function drainedOrNotHeld<R>(input: {
+  tenantId: TenantId;
+  scopeId: ScopeId;
+  drain: () => Promise<R>;
+  /** The directory's record of the scope, read now. */
+  record: () => Promise<Scope | undefined>;
+}): Promise<R> {
+  try {
+    return await input.drain();
+  } catch (err) {
+    if (!isScopeUnknown(err, input.tenantId, input.scopeId)) throw err;
+    const now = await input.record();
+    if (now?.status !== 'active' || now.kind !== 'archive' || !now.forkedFrom || !now.expiresAt) throw err;
     throw new ScopeNotHeld(err instanceof Error ? err.message : String(err));
   }
 }
@@ -67,7 +91,13 @@ export async function fileNotHeld(input: {
   recorded: Set<string>;
   notHeld: EventDrainReport['notHeld'];
   now?: () => Date;
+  /** Which drain found them; the event drain unless said (#4140). */
+  drain?: { operation: string; message: string };
 }): Promise<void> {
+  const drain = input.drain ?? {
+    operation: 'sweep.event-drain',
+    message: 'the deployment serving this active scope does not hold it, so its events cannot be drained',
+  };
   const now = (input.now ?? (() => new Date()))();
   const current = new Set((input.notHeld ?? []).map((s) => s.scopeId as string));
   for (const id of input.recorded) if (!current.has(id)) input.recorded.delete(id);
@@ -78,19 +108,19 @@ export async function fileNotHeld(input: {
     try {
       const filed = await input.admin.listOpsFailures(input.actor, {
         scopeId: gone.scopeId,
-        operation: 'sweep.event-drain',
+        operation: drain.operation,
         limit: 1,
         ...(gone.expiringFork ? {} : { since }),
       });
       if (filed.length === 0) {
         await input.admin.recordOpsFailure({
           actor: input.actor,
-          operation: 'sweep.event-drain',
+          operation: drain.operation,
           stage: 'not-held',
           tenantId: null,
           scopeId: gone.scopeId,
           code: 'conflict',
-          message: 'the deployment serving this active scope does not hold it, so its events cannot be drained',
+          message: drain.message,
         });
       }
       input.recorded.add(gone.scopeId);
