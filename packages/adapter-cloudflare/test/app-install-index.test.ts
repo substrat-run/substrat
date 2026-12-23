@@ -7,7 +7,9 @@ import type { ControlPlaneDO } from '../src/control-plane-do.js';
 import {
   appInstallIndexStub,
   ensureInstallProjection,
+  forceInstallProjectionIn,
   readInstallProjectionState,
+  runInstallProjection,
   INSTALL_PROJECTION_TABLES,
   type InstallProjectionConfig,
   type TenantInstalls,
@@ -136,6 +138,76 @@ describe('app install index (K-68 step 3f, part B)', () => {
       expect([...new Set(sent.map((s) => s.vertical))].sort()).toEqual([crm, board].sort());
       expect((await index(crm).listScopes({ vertical: crm }))[0]).toMatchObject({ scope_id: s1, status: 'active' });
       expect(await index(board).listScopes({ vertical: board })).toEqual([]);
+    });
+  });
+
+  it('a forced re-projection that arrives while a pass is sending stays due, and the next pass sends what that one did not', async () => {
+    const tenantId = `t-${ulid()}`;
+    const [crm, board, gone] = [app(), app(), app()];
+    const at = new Date().toISOString();
+    // The passes are run by hand on a clock of their own: the object's projection is off, so no alarm is armed.
+    await runInDurableObject(tenantDirectoryStub(env.TENANT_DIRECTORY, tenantId, 'global'), async (_instance, state) => {
+      const sql = state.storage.sql;
+      ensureInstallProjection(sql);
+      const t0 = Date.now();
+      let sent: string[] = [];
+      let sending: (() => Promise<void>) | null = null;
+      const pass = async (nowMs: number) => {
+        sent = [];
+        const outcome = await runInstallProjection(sql, { tenantId, jurisdiction: 'global' }, {
+          send: async (input) => {
+            sent.push(input.vertical);
+            await sending?.();
+            return index(input.vertical).applyTenantInstalls(input);
+          },
+          intervalMs: 4 * MINUTE,
+          retryMs: MINUTE,
+        }, nowMs);
+        const { dueAt } = readInstallProjectionState(sql)!;
+        return { outcome, sent: [...sent].sort(), dueIn: dueAt === null ? null : Date.parse(dueAt) - nowMs };
+      };
+      /** A pass held in its first send, `gone` forced meanwhile, and the send then let go or failed. */
+      const forcedMidSend = async (nowMs: number, fail: boolean) => {
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        let running!: ReturnType<typeof pass>;
+        await new Promise<void>((entered) => {
+          sending = async () => {
+            entered();
+            await held;
+            if (fail) throw new Error('index away');
+          };
+          running = pass(nowMs);
+        });
+        forceInstallProjectionIn(sql, [gone], nowMs + 1);
+        release();
+        const done = await running;
+        sending = null;
+        return done;
+      };
+
+      sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES (?, ?, ?, ?), (?, ?, ?, ?)`,
+        `s-${ulid()}`, tenantId, crm, at, `s-${ulid()}`, tenantId, board, at);
+      expect(await pass(t0)).toMatchObject({ sent: [crm, board].sort(), dueIn: null });
+
+      // Only crm changed, so the pass that is held sends crm alone. The force it met is still due after it.
+      sql.exec(`UPDATE scopes SET status = 'suspended' WHERE vertical = ?`, crm);
+      const t1 = t0 + 4 * MINUTE;
+      expect(await forcedMidSend(t1, false)).toMatchObject({ sent: [crm], dueIn: 1 });
+      expect(await pass(t1 + 1)).toMatchObject({ outcome: { skipped: 'not-due' }, dueIn: 4 * MINUTE - 1 });
+      // board, and the app the object did not know of, sent empty; crm's rows were really sent. Then at rest.
+      const t2 = t1 + 4 * MINUTE;
+      expect(await pass(t2)).toMatchObject({ sent: [board, gone].sort(), dueIn: null });
+      expect(await index(gone).tenants([tenantId])).toEqual([expect.objectContaining({ tenantId, installs: 0 })]);
+
+      // The held send fails, and keeps failing: retried after a growing wait, never at once, and nothing is lost.
+      sql.exec(`UPDATE scopes SET status = 'active' WHERE vertical = ?`, crm);
+      const t3 = t2 + 4 * MINUTE;
+      expect(await forcedMidSend(t3, true)).toMatchObject({ sent: [crm], dueIn: MINUTE });
+      sending = async () => { throw new Error('index away'); };
+      expect(await pass(t3 + MINUTE)).toMatchObject({ outcome: { sent: 0 }, dueIn: 2 * MINUTE });
+      sending = null;
+      expect(await pass(t3 + 3 * MINUTE)).toMatchObject({ sent: [crm, board, gone].sort(), dueIn: null });
     });
   });
 
