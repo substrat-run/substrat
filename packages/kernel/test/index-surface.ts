@@ -825,6 +825,8 @@ export const INDEX_VALUE_EXPORTS = [
   'copyMoveRenewParams',
   'copyRestoreFence',
   'copyRestoreFenceLapsed',
+  // #4322: a preview's service account its source has none for; vertical-host's door derives it, as personaPrincipal.
+  'copyServicePrincipal',
   // K-70: the stored day rows as the host's list reads them, for the days read back from the lake.
   'costDayKeyAfter',
   'costDayKeyOf',

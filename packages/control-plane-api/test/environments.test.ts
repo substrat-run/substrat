@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type AppEnvironmentView, type ScopeDumpTable } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * An app's environments over the control plane's API (D-83, #3530 step 3): production is listed
@@ -25,6 +26,7 @@ describe('an app\'s environments over the API (D-83)', () => {
 
   const fakeVertical = {
     exportScope: async (): Promise<ScopeDumpTable[]> => [],
+    ...NO_SERVICE_ACCOUNTS,
     restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
     deleteScope: async () => undefined,
   } as unknown as VerticalClient;

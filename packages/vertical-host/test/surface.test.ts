@@ -4163,3 +4163,38 @@ describe('mountPlatformSurface — a seeded preview (#3108)', () => {
     expect((await call(fakeHost(), { seedWorld: world }, '/internal/seed-world', { build: false })).status).toBe(501);
   });
 });
+
+/** #4322: the two ends of a preview's service accounts. The copy check is the scope's own answer. */
+describe('mountPlatformSurface — service accounts on a copy (#4322)', () => {
+  const WIDGET = '01JZ0000000000000000WDGET1';
+  const call = (host: VerticalScopeHost, deps: Parameters<typeof appWith>[1], path: string, body: object = {}) =>
+    appWith(host, deps).request(
+      path,
+      { method: 'POST', headers: authed({ 'content-type': 'application/json' }), body: JSON.stringify({ tenantId: TENANT, scopeId: SCOPE, ...body }) },
+      ENV,
+    );
+
+  it("records a source's accounts only in a scope that reads as a copy", async () => {
+    const carried: unknown[] = [];
+    const serviceAccounts = {
+      read: async () => ({ widget: WIDGET as never }),
+      carry: async (_env: Env, b: object) => (carried.push(b), { missing: [] }),
+    };
+    let copy = false;
+    const host = fakeHost({ isCopyLocal: async () => copy });
+    expect(await (await call(host, { serviceAccounts }, '/internal/service-accounts')).json()).toEqual({ accounts: { widget: WIDGET } });
+    expect((await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: WIDGET } })).status).toBe(409);
+    expect(carried).toEqual([]);
+    copy = true;
+    const res = await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: WIDGET } });
+    expect(await res.json()).toEqual({ missing: [] });
+    expect(carried).toEqual([{ tenantId: TENANT, scopeId: SCOPE, accounts: { widget: WIDGET } }]);
+    // Only principals cross: a value that is anything else, a secret say, is refused.
+    expect((await call(host, { serviceAccounts }, '/internal/service-accounts/carry', { accounts: { widget: 'SECRET' } })).status).toBe(400);
+  });
+
+  it('answers that an app with no service accounts has none', async () => {
+    expect(await (await call(fakeHost(), {}, '/internal/service-accounts')).json()).toEqual({ accounts: {} });
+    expect(await (await call(fakeHost(), {}, '/internal/service-accounts/carry', { accounts: {} })).json()).toEqual({ missing: [] });
+  });
+});

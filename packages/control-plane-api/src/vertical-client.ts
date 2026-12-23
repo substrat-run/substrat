@@ -26,7 +26,7 @@ import {
   type PersonLoginsRequest,
   platformRequestId,
 } from '@substrat-run/contracts';
-import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
+import { PEER_CALL_PLACED_HEADER, PEER_CALL_PLACED_QUEUE, PEER_CALL_QUEUED, PEER_CALL_QUEUED_HEADER, PEER_CALL_QUEUED_QUERY, processRunStatus, queuedPeerAnswer, type ProcessRunStatus, contractBindingsApplied, PERSONAS_PATH, SERVICE_ACCOUNTS_PATH, SERVICE_ACCOUNTS_CARRY_PATH, serviceAccountsAnswer, carriedServiceAccounts, type ServiceAccounts, type ServiceAccountsBody, type CarryServiceAccountsBody, type CarriedServiceAccounts, provisionAnswerShortfall, SEED_WORLD_PATH, seededPersonas, subjectReadPage, z, facetMoveRequested, facetMoveState, facetMoveWithdrawn, facetRolledBack, type FacetMoveRequested, type FacetMoveStateWire, type FacetMoveWithdrawn, type FacetRolledBack, type PersonasBody, type SeedWorldBody, type SeededPersona, type SubjectReadPage, type SubjectReadRequest } from '@substrat-run/contracts';
 import type {
   EntityGrantShape,
   AttachmentRecord,
@@ -1002,6 +1002,40 @@ export class VerticalClient {
   async readPreviewConfig(input: ReadPreviewConfigInput): Promise<Array<{ key: string; value: string }>> {
     const response = await this.postInternal<unknown>('/internal/preview-config', input, 'preview-config');
     return z.object({ entries: z.array(z.object({ key: z.string(), value: z.string() })) }).parse(response).entries;
+  }
+
+  /** The service accounts a scope's deployment records for it (#4322); null when it cannot say. */
+  async serviceAccounts(input: ServiceAccountsBody): Promise<ServiceAccounts | null> {
+    return (await this.serviceAccountsAnswer(SERVICE_ACCOUNTS_PATH, input, serviceAccountsAnswer))?.accounts ?? null;
+  }
+
+  /**
+   * Record a source's service accounts in a copy of it (#4322). Answers the service roles the copy has
+   * no account for, or null from a deployment that predates the route.
+   */
+  async carryServiceAccounts(input: CarryServiceAccountsBody): Promise<CarriedServiceAccounts | null> {
+    return this.serviceAccountsAnswer(SERVICE_ACCOUNTS_CARRY_PATH, input, carriedServiceAccounts);
+  }
+
+  /**
+   * Both service-account verbs' answer. Every preview of every app asks them, so an older deployment
+   * must never fail one: a 404 or 501, and also any 200 that is not this answer (an app's own
+   * catch-all, its HTML shell), reads as null. Both verbs are safe to repeat, so nothing is lost by it.
+   */
+  private async serviceAccountsAnswer<T>(
+    path: string,
+    body: ServiceAccountsBody | CarryServiceAccountsBody,
+    schema: { safeParse(v: unknown): { success: true; data: T } | { success: false } },
+  ): Promise<T | null> {
+    let answer: unknown;
+    try {
+      answer = await this.routeAnswer('service-accounts', { legacy501: true, lost: 'it is safe to repeat' }, () => this.postRaw(path, body));
+    } catch (e) {
+      if (e instanceof ControlPlaneError && e.malformed) return null;
+      throw e;
+    }
+    const parsed = schema.safeParse(answer);
+    return parsed.success ? parsed.data : null;
   }
 
   /**

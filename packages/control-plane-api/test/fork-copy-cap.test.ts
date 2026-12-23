@@ -6,6 +6,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { ulid } from '@substrat-run/kernel';
 import { platformActorId, scopeId, tenantId, type ScopeCopyEstimate, type ScopeDumpPage, type ScopeDumpSample, type ScopeDumpTable } from '@substrat-run/contracts';
 import { createControlPlaneApi, DEV_ACTOR_HEADER, UNSAFE_devPlatformActorAuth, type VerticalClient } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * #3232: a fresh fork estimates the rows it would copy before it copies anything. Over `maxRows` it
@@ -34,6 +35,7 @@ describe('the cost cap in front of a preview fork (#3232)', () => {
       return { tables: [table], next: null, loadStamp: null, revision: 'r1', ...(opts.sample ? { sample: { ...opts.sample, floors: {} } } : {}) };
     },
     exportScope: async () => [table],
+    ...NO_SERVICE_ACCOUNTS,
     restoreScope: async (_t: string, _s: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
     deleteScope: async () => undefined,
   } as unknown as VerticalClient;

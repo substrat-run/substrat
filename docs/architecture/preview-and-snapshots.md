@@ -724,6 +724,16 @@ started. The choice is refused unless the control plane has
 `ENVIRONMENT_RECORDED_CONNECTIONS` on (the API's `environmentRecordedConnections`); leaving it never is.
 A control plane from before the choice reads the row as `none`, so a rollback leaves the environment inert.
 
+An app's **service accounts** (#4322) are recorded in its deployment's directory, role to principal,
+while their role seats are in the scope's data. A preview's deployment therefore holds the seats and
+starts with no record. After the settings carry, on a fork and on every later push, the control plane
+reads the source's record (`POST /internal/service-accounts`: principals alone, never a setting) and hands it
+to the preview's deployment (`/internal/service-accounts/carry`), which refuses a scope its own
+storage does not call a copy. The seat is provisioning's (`seatCopyScopeRole`), so a role revoked at
+the source stays revoked. Only a role the source has no account for is minted, derived from the scope
+and the role so every push finds the same one. A source that cannot answer gives the preview none, and
+the push's notes name the missing roles. A clean-room preview has no source, so all of its accounts are minted.
+
 A **named environment** (D-83, #3530) holds settings of its own on its `app_environments` row
 (`settings`, a JSON object from a declared key to its value; kernel `setEnvironmentSettingIn`). A
 person sets one with `PUT /verticals/:slug/environments/:name/settings/:key` (`substrat environment

@@ -225,6 +225,9 @@ describe('preview fork and carry re-point on real DO namespaces (#1869)', () => 
     return {
       exportScope: (sid: ScopeId) => relay(() => host.exportScopeLocal(sid)),
       exportScopeStamped: (sid: ScopeId) => relay(() => host.exportScopeStampedLocal(sid)),
+      // #4322: an app with no service accounts.
+      serviceAccounts: async () => ({}),
+      carryServiceAccounts: async () => ({ missing: [] }),
       restoreScope: (
         _t: unknown,
         sid: ScopeId,

@@ -330,7 +330,7 @@ describe('every call a client makes, resolved for a scope', () => {
   const each = (args: unknown[], ...names: string[]) => Object.fromEntries(names.map((name) => [name, args]));
   /** Arguments for each method of the client that calls a deployment: enough for it to send its request. */
   const CALLS: Record<string, unknown[]> = {
-    ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'seedWorld', 'personas', 'reconcileInstance',
+    ...each([both], 'provisionInstance', 'configureInstance', 'readPreviewConfig', 'serviceAccounts', 'carryServiceAccounts', 'seedWorld', 'personas', 'reconcileInstance',
       'mintOwnerClaim', 'inviteMember', 'changeMemberRole', 'removeMember', 'transferOwner', 'connectorInvoke', 'connectorOpenAttachment',
       'connectorOpenAttachmentStream', 'connectorGrants', 'roleState', 'checkPreviewClient', 'mintPreviewClient', 'retirePreviewClients',
       'ensureManagedClient', 'pauseManagedClient', 'removeManagedClient', 'ensureStudioClient', 'removeStudioClient', 'deleteScope', 'erasePerson', 'personLogins',
@@ -365,7 +365,7 @@ describe('every call a client makes, resolved for a scope', () => {
     rollbackScopeFromFacet: [T, S],
   };
   /** The methods that send nothing of their own: each is reached through the ones above. */
-  const HELPERS = ['seededAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
+  const HELPERS = ['seededAnswer', 'serviceAccountsAnswer', 'tablePage', 'assertWithinAttachmentBounds', 'connectorStreamAttachment', 'discardMismatchedUpload',
     'attachmentReadUrl', 'previewClientCall', 'postRaw', 'routeAnswer', 'parsedAnswer', 'readAnswer', 'internalSize', 'reach', 'refusal',
     'parseInternal', 'crossVerticalCall', 'postInternal', 'getInternal', 'getInternalWithin', 'getInternalResponse', 'facetMoveAnswer'];
 

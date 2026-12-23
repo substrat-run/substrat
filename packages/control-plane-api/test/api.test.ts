@@ -31,6 +31,7 @@ import {
 import { fakeBucket } from './fake-r2-bucket.js';
 import { createR2DirectoryBackupStore } from '../src/r2-backups.js';
 import type { PlatformRetention } from '../src/platform-runtime.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * The transport contract (control-plane.md §4.5). These drive the HTTP surface
@@ -2128,6 +2129,7 @@ describe('control-plane API', () => {
         exports += 1;
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         restores.push({ scopeId: sid, tables: tables.length });
         return { tables: tables.length };
@@ -2256,6 +2258,7 @@ describe('control-plane API', () => {
           const m = storeOf(ref).get(sid)?.find((tb) => tb.name === '_substrat_meta');
           return { table: '_substrat_meta', columns: m?.columns ?? ['key', 'value'], rows: m?.rows ?? [] };
         },
+        ...NO_SERVICE_ACCOUNTS,
         restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
           calls.push(`restore ${ref} ${sid}`);
           if (failRestoreInto === ref) throw new ControlPlaneError(503, `storage blip in ${ref}`);
@@ -2657,6 +2660,7 @@ describe('control-plane API', () => {
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
       // The transient: the FIRST restore blows up, every later one lands.
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         if (restores.length === 0) {
           restores.push(sid);
@@ -2751,6 +2755,7 @@ describe('control-plane API', () => {
         exports += 1;
         return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         restores.push(sid);
         // The blip: Cloudflare's redacted storage fault, once. VerticalClient surfaces
@@ -2820,6 +2825,7 @@ describe('control-plane API', () => {
           exports += 1;
           return [{ name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] }];
         },
+        ...NO_SERVICE_ACCOUNTS,
         restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
           restores.push(sid);
           const h = hold;
@@ -3071,6 +3077,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => {
         throw new ControlPlaneError(502, 'internal error; reference = 9tsvbrr50lrn5b6qeieuk2kh');
       },
@@ -3147,6 +3154,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => {
         throw new ControlPlaneError(502, 'internal error; reference = q01etq01etq01etq01etq01e');
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => ({ tables: 0 }),
       deleteScope: async () => {},
     } as unknown as VerticalClient;
@@ -3267,6 +3275,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async () => ({ tables: 1 }),
       deleteScope: async () => {},
     } as unknown as VerticalClient;
@@ -3333,6 +3342,7 @@ describe('control-plane API', () => {
       exportScope: async (): Promise<ScopeDumpTable[]> => [
         { name: 't', ddl: 'CREATE TABLE t(id TEXT)', columns: ['id'], rows: [['a']] },
       ],
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, _sid: string, tables: ScopeDumpTable[]) => ({ tables: tables.length }),
       deleteScope: async (_input: { scopeId: string }) => {},
     } as unknown as VerticalClient;
@@ -7767,6 +7777,7 @@ describe('control-plane API — adopt-on-promote (#321)', () => {
         dispatchCalls.push('export');
         return { tables: ensure(ref).get(sc) ?? [], loadStamp: null, revision: null };
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sc: string, tables: ScopeDumpTable[]) => {
         dispatchCalls.push('restore');
         ensure(ref).set(sc, tables);
