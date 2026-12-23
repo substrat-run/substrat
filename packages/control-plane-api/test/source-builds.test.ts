@@ -550,7 +550,8 @@ describe('platform source releases', () => {
     const first = await handOver();
     expect(first.status, await first.clone().text()).toBe(201);
     const published = await first.json();
-    expect(published).toMatchObject({ verticalSlug: 'acme/demo', version: '1.0.0', admission: 'admitted', revision, projectId: 'project-1' });
+    // Handed over by a person on staff, not the builder's service: it waits for an approval of its bytes (D-84).
+    expect(published).toMatchObject({ verticalSlug: 'acme/demo', version: '1.0.0', admission: 'pending', revision, projectId: 'project-1' });
     expect(deploy).toHaveBeenCalledOnce();
     expect(JSON.parse((await host.admin.versionManifest(staff, 'acme/demo', published.id))!).build.id).toBe('build-1');
 
@@ -559,7 +560,7 @@ describe('platform source releases', () => {
     // The builder repeats a hand-over whose answer it lost: the same version and startup warning, no second upload or bill.
     const again = await handOver();
     expect(again.status).toBe(200);
-    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true, warnings: published.warnings });
+    expect(await again.json()).toMatchObject({ id: published.id, admission: 'pending', replayed: true, warnings: published.warnings });
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
 
@@ -596,16 +597,16 @@ describe('platform source releases', () => {
     expect(rows.map((r) => r.actor)).toEqual(service ? [pushedBy, pushedBy] : [staff, staff]);
   });
 
-  // Owner decision 2026-12-21 (#3612, plugin-listing Q3): with bundle admission enforced, the platform's
+  // Owner decision 2026-12-21 (#3612, plugin-listing Q3): the platform's
   // own build of a revision is admitted, listed app or not, and goes to a listed app's prod; a release a
   // person hands over, staff included, waits for an approval of its exact bytes.
   it.each([
     ['the builder', 'admitted', true, PLATFORM_BUILD_ADMISSION_NOTE, 200],
     ['a person on staff', 'pending', false, null, 409],
-  ] as const)('enforce: a listed app’s release handed over by %s lands %s', async (_who, admission, service, note, promoted) => {
+  ] as const)('a listed app’s release handed over by %s lands %s', async (_who, admission, service, note, promoted) => {
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
-      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy, bundleAdmission: 'enforce',
+      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy,
       // What the archive script gives back: the very modules the build produced.
       fetchVerticalModules: async () => {
         const { form: built } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);
