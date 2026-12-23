@@ -2705,13 +2705,13 @@ export const costQuantity = z.string().regex(/^\d+(\.\d{1,6})?$/);
  * - `wfp_script_days`: scripts held in the Workers for Platforms dispatch namespace on the day, one
  *   per script (Cloudflare bills $0.02 a script-month over the first 1,000, as the day's average
  *   count). Not an analytics dataset: the namespace's script list, read when the day is, so a script
- *   made and removed between two reads is never counted. Measured and attributed, NOT billed to a
- *   tenant (`COST_DIMENSION_BILLED`): it is the figure the catalog's count is reconciled against.
+ *   made and removed between two reads is never counted. The list the script
+ *   fee is shared over (`dispatch_scripts` is its size). Measured and attributed, NOT billed to a tenant
+ *   (`COST_DIMENSION_BILLED`): it appears as cost the platform carries (`unbilled`).
  * - `wfp_catalog_script_days`: the scripts the platform's OWN catalog says are live on the day, one per
- *   script, attributed like `wfp_script_days` (by stem and kind). The basis of the script fee: it needs
- *   no Cloudflare credential, and it moves when the catalog does (a pruned archive script leaves it the
- *   day it is marked), where Cloudflare's list also holds what a failed push left behind. Measured and
- *   attributed, NOT billed to a tenant: it appears as cost the platform carries (`unbilled`).
+ *   script, attributed like `wfp_script_days` (by stem and kind). Compared with Cloudflare's
+ *   count, never priced: a version's archive script stays in it until its version is marked pruned
+ *   (`bundlePrunedAt`), so one deleted straight at Cloudflare is still counted. Needs no credential.
  */
 /**
  * `dispatch_scripts`: how many Workers for Platforms scripts the dispatch namespace held when the day was
