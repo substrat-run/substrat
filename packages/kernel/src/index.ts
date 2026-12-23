@@ -712,6 +712,7 @@ export { canonicalInstant, frozenClock, manualClock } from './clock.js';
 export type { ManualClock } from './clock.js';
 export { createUlid, ulid, ulidFloor, ulidTime, type UlidMint } from './ulid.js';
 export {
+  copyServicePrincipal,
   personaPrincipal,
   seatWorld,
   seatWorldWith,

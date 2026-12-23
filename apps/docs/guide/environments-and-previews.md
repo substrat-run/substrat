@@ -135,6 +135,13 @@ The platform delivers those opted-in values on every push. Other settings are no
 the preview deployment's defaults. The preview's database data is retained across pushes. The
 per-install **Identity** choice (`substrat:auth`) is handled separately, as described below.
 
+The app's **service accounts** (`substrat.entry.services`) act on the preview too. On every push the
+preview is told which accounts your production app recorded, so it acts as the same ones, with the
+roles they hold in the copied data: a role you took from one in production stays taken. An account the
+pushed version adds is made for the preview alone. Nothing secret is part of this. Production has to
+run a version pushed with a `@substrat-run/vertical-host` that can answer; until it does, the push
+says which accounts the preview is missing.
+
 Deleting a preview clears the settings delivered into its current deployment; settings
 delivered into an earlier deployment can remain in that deployment's tenant store after a
 later push and reap.

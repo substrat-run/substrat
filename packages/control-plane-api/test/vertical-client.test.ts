@@ -2029,6 +2029,30 @@ describe('VerticalClient.seedWorld against a deployment that predates it (#3108)
   });
 });
 
+// #4322: every preview of every app asks these, so a deployment that never heard of them fails none.
+describe('VerticalClient — service accounts, and a deployment that predates them (#4322)', () => {
+  const answering = (status: number, body: string) =>
+    new VerticalClient({ fetch: (async () => new Response(body, { status })) as unknown as typeof fetch, platformSecret: 'secret' });
+  const both = (c: VerticalClient) =>
+    Promise.all([c.serviceAccounts({ tenantId: t, scopeId: s }), c.carryServiceAccounts({ tenantId: t, scopeId: s, accounts: null })]);
+
+  it.each([
+    ['a 404', 404, 'Not Found'],
+    ['a host that cannot tell a copy', 501, '{}'],
+    ['a catch-all that answers 200', 200, '{"ok":true}'],
+    ["the app's HTML shell", 200, '<!doctype html><title>App</title>'],
+    ['a record holding anything but principals', 200, '{"accounts":{"widget":"SECRET"}}'],
+  ])('reads %s as not known', async (_name, status, body) => {
+    expect(await both(answering(status, body))).toEqual([null, null]);
+  });
+
+  it('answers the record, and passes a refusal on', async () => {
+    const widget = ulid();
+    expect(await answering(200, JSON.stringify({ accounts: { widget } })).serviceAccounts({ tenantId: t, scopeId: s })).toEqual({ widget });
+    await expect(answering(409, '{"error":"not a copy"}').carryServiceAccounts({ tenantId: t, scopeId: s, accounts: {} })).rejects.toMatchObject({ status: 409 });
+  });
+});
+
 /**
  * #2995: a child's provision is done only when the vertical fixed its link in the child's own storage,
  * where its doors read it. One that predates the field strips it and answers no echo, which would leave

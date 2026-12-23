@@ -14,6 +14,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   type VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * #2005: a CP-less hosted vertical has no directory, so it reads a scope's own copy-origin row to
@@ -69,6 +70,7 @@ describe('marking copies as copies, in their own storage (#2005)', () => {
       wipeCarriedCopy: async () => 'unfenced',
       keptCopy: async () => null,
       readTombstoneTable: async () => ({ table: '_substrat_meta', columns: ['key', 'value'], rows: [] }),
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[], opts?: { markCopy?: Lineage }) => {
         // The vertical's own guard: a classification of a primary is refused, as the host does.
         if (opts?.markCopy && isPrimaryScope(opts.markCopy)) throw new ControlPlaneError(409, 'mark-copy refused: primary');

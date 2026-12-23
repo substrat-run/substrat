@@ -21,6 +21,7 @@ import {
   UNSAFE_devPlatformActorAuth,
   VerticalClient,
 } from '../src/index.js';
+import { NO_SERVICE_ACCOUNTS } from './no-service-accounts.js';
 
 /**
  * The one-time fleet repair of legacy preview pins over HTTP (#1724):
@@ -81,6 +82,7 @@ describe('the fleet repair of legacy preview serving pins (#1724)', () => {
         calls.push(`export ${ref} ${sid}`);
         return { tables: storeOf(ref).get(sid) ?? [], loadStamp: null };
       },
+      ...NO_SERVICE_ACCOUNTS,
       restoreScope: async (_t: string, sid: string, tables: ScopeDumpTable[]) => {
         calls.push(`restore ${ref} ${sid}`);
         if (failRestoreInto === ref) throw new ControlPlaneError(503, `storage blip in ${ref}`);

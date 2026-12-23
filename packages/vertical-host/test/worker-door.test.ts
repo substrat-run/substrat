@@ -756,7 +756,7 @@ describe('service accounts', () => {
     const config: Record<string, string> = recorded ? { [SERVICES.record]: JSON.stringify(recorded) } : {};
     const directory = {
       setPendingOwner: vi.fn(async () => ({ ownerAddressReserved: false })),
-      getScopeConfig: vi.fn(async () => ({ ...config })),
+      getScopeConfig: vi.fn(async (): Promise<Record<string, string>> => ({ ...config })),
       setScopeConfig: vi.fn(async (_scope: string, entries: { key: string; value: string }[]) => {
         calls.push('record');
         for (const e of entries) config[e.key] = e.value;
@@ -768,6 +768,7 @@ describe('service accounts', () => {
       if (lacks?.includes(role)) throw substratError('forbidden', `role '${role}' does not exist on this scope's type`);
       calls.push(`grant ${role}`);
     });
+    const seatCopyScopeRole = vi.fn(async (_scope: string, _principal: string, role: string) => void calls.push(`seat ${role}`));
     const built = workerDoor<object>({
       directory: () => directory as never,
       nodeFor: () => node,
@@ -776,13 +777,14 @@ describe('service accounts', () => {
           getScope,
           grantSelfShapesLocal: async () => [],
           assignScopeRole,
+          seatCopyScopeRole,
           ...(lacks ? { scopeTypeHasRole: async (_scope: string, role: string) => !lacks.includes(role) } : {}),
         }) as never,
       envSpec: [],
       services: SERVICES,
     });
     const recordNow = () => JSON.parse(config[SERVICES.record] ?? 'null') as Record<string, string> | null;
-    return { built, calls, directory, getScope, assignScopeRole, recordNow };
+    return { built, calls, directory, getScope, assignScopeRole, seatCopyScopeRole, recordNow };
   }
   const provision = (built: ReturnType<typeof serviceDoor>['built']) => built.platform.onProvision({}, { ...node, owner: ulid() } as never);
   const ctx = { env: {}, req: { raw: new Request('http://x/') } } as never;
@@ -859,6 +861,46 @@ describe('service accounts', () => {
     expect(await built.service(ctx, 'relay')).toBeNull();
     expect(await built.servicePrincipals({}, node)).toEqual([widget]);
     expect(await built.services({}, node)).toEqual({ widget });
+  });
+
+  describe("on a copy of the app's data (#4322)", () => {
+    const copy = (built: ReturnType<typeof serviceDoor>['built'], accounts: Record<string, string> | null) =>
+      built.platform.serviceAccounts.carry({}, { ...node, accounts } as never);
+
+    it("answers its own record, and nothing else of the scope's settings", async () => {
+      const widget = ulid();
+      const { built, directory } = serviceDoor({ widget });
+      directory.getScopeConfig.mockResolvedValue({ [SERVICES.record]: JSON.stringify({ widget }), 'substrat:auth': 'SECRET' });
+      expect(await built.platform.serviceAccounts.read({}, node)).toEqual({ widget });
+      expect(await serviceDoor().built.platform.serviceAccounts.read({}, node)).toEqual({});
+    });
+
+    it('acts as the principals the source recorded, seated by the door that leaves a revoked role revoked', async () => {
+      const [widget, relay] = [ulid(), ulid()];
+      const { built, calls, assignScopeRole, seatCopyScopeRole, recordNow } = serviceDoor();
+      expect(await copy(built, { widget, relay })).toEqual({ missing: [] });
+      expect(recordNow()).toEqual({ widget, relay });
+      expect(calls).toEqual(['record', 'seat widget', 'seat relay']);
+      expect(seatCopyScopeRole).toHaveBeenCalledWith(node.scopeId, widget, 'widget');
+      expect(assignScopeRole).not.toHaveBeenCalled();
+      expect(await built.service(ctx, 'widget')).toMatchObject({ principal: widget });
+    });
+
+    it('mints one the pushed version adds, the same on every push', async () => {
+      const widget = ulid();
+      const [first, second] = [serviceDoor(), serviceDoor()];
+      await copy(first.built, { widget });
+      await copy(second.built, { widget });
+      expect(first.recordNow()!.relay).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+      expect(second.recordNow()).toEqual(first.recordNow());
+      expect(first.recordNow()!.relay).not.toBe(widget);
+    });
+
+    it('mints and seats nothing when the source could not say which it has, and names them', async () => {
+      const { built, calls } = serviceDoor();
+      expect(await copy(built, null)).toEqual({ missing: ['widget', 'relay'] });
+      expect(calls).toEqual([]);
+    });
   });
 
   it('reads a record that is not an object of principals as none', async () => {

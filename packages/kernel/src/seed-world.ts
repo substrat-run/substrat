@@ -206,7 +206,19 @@ const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
  * ulid's is. Web Crypto only.
  */
 export async function personaPrincipal(scopeId: ScopeId, sub: string): Promise<PrincipalId> {
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`persona:${scopeId}:${sub}`)));
+  return derivedPrincipal(`persona:${scopeId}:${sub}`);
+}
+
+/**
+ * The principal a preview gives a service account its source has none for (#4322): derived from the
+ * scope and the role, for the same reason a persona's is.
+ */
+export async function copyServicePrincipal(scopeId: ScopeId, roleKey: string): Promise<PrincipalId> {
+  return derivedPrincipal(`service:${scopeId}:${roleKey}`);
+}
+
+async function derivedPrincipal(seed: string): Promise<PrincipalId> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(seed)));
   let id = CROCKFORD[digest[0]! % 8]!;
   for (let i = 1; i < 26; i++) id += CROCKFORD[digest[i]! % 32];
   return principalId.parse(id);

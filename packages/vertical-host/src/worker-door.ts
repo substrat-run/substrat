@@ -110,9 +110,12 @@ import {
   type PrincipalId,
   type ScopeId,
   type TenantId,
+  type CarriedServiceAccounts,
+  type CarryServiceAccountsBody,
 } from '@substrat-run/contracts';
 import {
   globalFetch,
+  copyServicePrincipal,
   personaPrincipal,
   samePeerVertical,
   seatWorldWith,
@@ -597,6 +600,8 @@ export interface PersonaSeatHost {
    * without it predates the question, and every service role is seated as before.
    */
   scopeTypeHasRole?(scopeId: ScopeId, roleKey: string): Promise<boolean>;
+  /** #4322: seat a role in a copy, leaving a revoked seat revoked; refused where the scope is not one. */
+  seatCopyScopeRole?(scopeId: ScopeId, principal: PrincipalId, roleKey: string): Promise<void>;
 }
 
 /**
@@ -614,6 +619,7 @@ type DoorHooks<E> = Required<
     | 'onProvision'
     | 'onConfigure'
     | 'onReadPreviewConfig'
+    | 'serviceAccounts'
     | 'onDeleteScope'
     | 'resolveOwner'
     | 'ownerSeat'
@@ -1347,6 +1353,14 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
     return out;
   };
 
+  /** The service roles that exist on the scope's type (#2993). */
+  const serviceRolesAt = async (env: E, node: DoorNode, services: DoorServices): Promise<readonly string[]> => {
+    const host = deps.hostFor(env);
+    const has = host.scopeTypeHasRole;
+    if (!has) return services.roles;
+    return (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat();
+  };
+
   /**
    * Mint the service accounts a scope is missing, record them, then give each its role (#3524).
    * Recorded FIRST: the directory and the scope are two stores, and a principal granted with no
@@ -1360,8 +1374,7 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
   const mintServices = async (env: E, node: DoorNode, services: DoorServices): Promise<void> => {
     const host = deps.hostFor(env);
     if (!host.assignScopeRole) throw substratError('unavailable', 'this scope host cannot seat a service account — redeploy it');
-    const has = host.scopeTypeHasRole;
-    const roles = has ? (await Promise.all(services.roles.map(async (role) => ((await has.call(host, node.scopeId, role)) ? [role] : [])))).flat() : services.roles;
+    const roles = await serviceRolesAt(env, node, services);
     const existing = (await servicesOf(env, node)) ?? {};
     const missing = roles.filter((role) => !existing[role]);
     const all = { ...existing, ...Object.fromEntries(missing.map((role) => [role, principalId.parse(ulid())])) };
@@ -1369,6 +1382,28 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       await deps.directory(env, node).setScopeConfig(node.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
     }
     for (const role of roles) await host.assignScopeRole(node.scopeId, all[role]!, role);
+  };
+
+  /**
+   * The service accounts of a copy (#4322), whose data holds its source's seats while this version's
+   * directory starts empty: the source's record, so the copy acts as the principals its data names.
+   * Only a role the source has no account for is minted, as a promote's reconcile would, derived so
+   * every push of the copy finds the same one. A seat the source revoked stays revoked. A source that
+   * could not say which it has (`accounts` null) gives the copy nothing new: a principal minted beside
+   * one it does have could hold a role that one lost.
+   */
+  const carryServices = async (env: E, body: CarryServiceAccountsBody, services: DoorServices): Promise<CarriedServiceAccounts> => {
+    const host = deps.hostFor(env);
+    if (!host.seatCopyScopeRole) throw substratError('unavailable', 'this scope host cannot seat a copy\'s service account — redeploy it');
+    const roles = await serviceRolesAt(env, body, services);
+    const existing = (await servicesOf(env, body)) ?? {};
+    const all: Record<string, PrincipalId> = { ...body.accounts, ...existing };
+    if (body.accounts) for (const role of roles) all[role] ??= await copyServicePrincipal(body.scopeId, role);
+    if (Object.keys(all).some((role) => !existing[role])) {
+      await deps.directory(env, body).setScopeConfig(body.scopeId, [{ key: services.record, value: JSON.stringify(all) }]);
+    }
+    for (const role of roles) if (all[role]) await host.seatCopyScopeRole(body.scopeId, all[role], role);
+    return { missing: roles.filter((role) => !all[role]) };
   };
 
   /** The host's invite-link verb, or a refusal naming it: a host without it was deployed before #1686. */
@@ -1591,6 +1626,10 @@ export function workerDoor<E extends object>(deps: WorkerDoorDeps<E>): WorkerDoo
       },
       onConfigure: (env, b) => deps.directory(env, b).setScopeConfig(b.scopeId, b.entries),
       onReadPreviewConfig: (env, b) => deps.directory(env, b).getScopeConfig(b.scopeId),
+      serviceAccounts: {
+        read: async (env, node) => (await servicesOf(env, node)) ?? {},
+        carry: async (env, body) => (deps.services ? carryServices(env, body, deps.services) : { missing: [] }),
+      },
       onDeleteScope: async (env, scopeId, tenantId) => {
         if (tenantId) await deps.directory(env, { tenantId, scopeId }).deleteScopeConfig(scopeId);
       },

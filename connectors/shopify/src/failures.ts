@@ -1,4 +1,4 @@
-import { errorCodeOf, type ErrorCode } from '@substrat-run/contracts';
+import { errorCodeOf, SCOPE_GATE_REASONS, type ErrorCode } from '@substrat-run/contracts';
 import { ShopifyApiError } from './api.js';
 import { ShopifyMappingError } from './commerce.js';
 
@@ -114,6 +114,8 @@ export function verdictOf(err: unknown, first = false): RowVerdict {
   if (hop !== null && typeof hop === 'object' && typeof hop.status === 'number' && 'body' in hop) {
     return notTheRecordsStatus(hop.status) ? 'pass' : 'failing';
   }
+  // The platform's scope gate, before the app ran: a `conflict` like an app's own, told apart by its reason.
+  if ((cause as { extensions?: { reason?: unknown } } | null)?.extensions?.reason === SCOPE_GATE_REASONS.notActive) return 'pass';
   const code = errorCodeOf(cause);
   return code !== undefined && NOT_THE_RECORDS.has(code) ? 'pass' : 'failing';
 }
