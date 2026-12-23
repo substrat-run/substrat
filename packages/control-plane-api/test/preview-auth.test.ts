@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1726,6 +1726,43 @@ describe('a seeded preview (#3108)', () => {
     const next = await created({ tag: 'studio', versionId: versions[3], empty: true, seed: true });
     expect(next.reused).toBe(false);
     expect(deployments.seeds.at(-1)).toEqual({ version: versions[3], scopeId: next.scopeId, build: true });
+  });
+
+  it('a suspension that fails is said as such, never as a preview that serves nobody', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    deployments.seedFails.push(unfinished());
+    const suspend = vi.spyOn(host.admin, 'suspendScope').mockRejectedValueOnce(new Error('directory unavailable'));
+    const res = await create({ tag: 'studio', versionId: versions[2], empty: true, seed: true });
+    const text = await res.text();
+    suspend.mockRestore();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('Suspending it failed too (directory unavailable)');
+    expect(text).toContain('substrat preview delete --tag studio');
+    expect(text).not.toContain('serves nobody');
+    expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('active');
+  });
+
+  // A named environment's data is the point of it: its preview is suspended, never expired, and every
+  // later push is refused rather than reading it as stale and reaping it.
+  it("a named environment's preview is suspended and kept, and its next push is refused with the way back", async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    const defined = await app.request(`/verticals/${encodeURIComponent(APP)}/environments`, {
+      method: 'POST', headers: asStaff, body: JSON.stringify({ name: 'staging' }),
+    });
+    expect(defined.status, await defined.text()).toBeLessThan(300);
+    deployments.seedFails.push(unfinished());
+    const res = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('substrat environment rm staging --delete-data');
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'suspended', expiresAt: null });
+
+    const again = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
+    expect(again.status).toBe(409);
+    expect(await again.text()).toContain('is suspended');
+    expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
   });
 
   it('a version with no sample world is "unseeded", with no login delivered; seed needs a clean room and an issuer', async () => {

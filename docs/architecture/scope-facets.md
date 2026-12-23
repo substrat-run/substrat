@@ -1103,7 +1103,9 @@ does not retry that refusal: it suspends the preview, so nothing serves it, expi
 if no push comes, and fails the push saying the next one replaces it with an empty preview, which the next
 create does, a preview that is not active being stale. A fresh preview whose seeding fails for any other
 reason is discarded the same way, since it holds nothing but what that seating put there. A named
-environment's preview is pinned, so it is only suspended, and its next push names how to start it again. A
+environment's preview is pinned, so it is only suspended, and every later push to it is refused, naming the
+delete that takes its data (`substrat environment rm --delete-data`), rather than reaped as stale. A
+suspension that fails is said as such, with the delete to run, never as a preview that serves nobody. A
 call through the world target already in flight when the build ends may still commit in the scope: refusing
 its effect there would need a marker the scope stores, and it is not needed, because the scope it lands in
 is the one being discarded. Shown in vertical-host (`test/worker-door.test.ts`, `test/surface.test.ts`) and

@@ -19391,6 +19391,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // its sign-in only while the preview is bound to it. One served in place goes to the script the
     // scope serves, and names none.
     const deliveredVersion = environmentRef === null ? opts.versionId : undefined;
+    // A named environment's suspended preview is refused on every push, whichever script it serves
+    // from: a push that is not in place would otherwise read it as stale and reap it with its data.
+    if (environment && existing?.status === 'suspended') {
+      throw new ControlPlaneError(409,
+        `the preview of the environment '${opts.tag}' is suspended (a sample world built in it did not finish, or an operator ` +
+        `suspended it): delete it with its data (substrat environment rm ${opts.tag} --delete-data) and add it again`);
+    }
     // Refused before any branch below reaches `target`, which is the environment's script here: an
     // environment's preview is reused in place or not at all, never forked afresh into it.
     if (environmentRef !== null) {
@@ -19401,11 +19408,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(409,
           `the environment '${opts.tag}' serves from a script of its own, where its data lives, so it is not forked afresh: ` +
           `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and create it again`);
-      }
-      if (existing?.status === 'suspended') {
-        throw new ControlPlaneError(409,
-          `the preview of the environment '${opts.tag}' is suspended (a sample world built in it did not finish, or an operator ` +
-          `suspended it): delete it with its data (substrat environment rm ${opts.tag} --delete-data) and add it again`);
       }
       if (!existing || existing.status !== 'active') {
         throw new ControlPlaneError(409, `the preview of the environment '${opts.tag}' is ${existing?.status ?? 'missing'}, not active: wait for its create to finish, then serve it again`);
@@ -19615,21 +19617,32 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
      * refusal below is what the push reads either way.
      */
     const discardSeeded = async (previewId: ScopeId, e: unknown, unfinished: boolean): Promise<never> => {
-      await c.var.admin.suspendScope(actor, tenantId, previewId).catch(() => undefined);
+      const status = unfinished ? 409 : e instanceof ControlPlaneError && e.status !== 0 ? e.status : 502;
+      const failed = `seeding the sample world of preview '${opts.tag}' failed (${e instanceof Error ? e.message : String(e)}), ` +
+        'so it may hold part of the world';
+      // A named environment is never replaced by a push (its data is the point of it), so its way
+      // back is the delete that takes its data, whichever script it serves from.
+      const remove = environment
+        ? `substrat environment rm ${opts.tag} --delete-data, then add it again`
+        : `substrat preview delete --tag ${opts.tag}`;
+      // Said as contained only once it is: a preview still active would be reused by the next push,
+      // which renews its expiry and seats without building, reading the half-built world as done.
+      try {
+        await c.var.admin.suspendScope(actor, tenantId, previewId);
+      } catch (suspendFailed) {
+        throw new ControlPlaneError(
+          status,
+          `${failed}. Suspending it failed too (${suspendFailed instanceof Error ? suspendFailed.message : String(suspendFailed)}), ` +
+            `so it may still serve that world: delete it (${remove}) before pushing again.`,
+          undefined,
+          { cause: e },
+        );
+      }
       if (!environment) {
         await c.var.admin.setScopeExpiresAt(actor, tenantId, previewId, new Date().toISOString()).catch(() => undefined);
       }
-      const cause = e instanceof Error ? e.message : String(e);
-      const next = environmentRef !== null
-        ? `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and add it again`
-        : 'the next push replaces it with an empty one';
-      throw new ControlPlaneError(
-        unfinished ? 409 : e instanceof ControlPlaneError && e.status !== 0 ? e.status : 502,
-        `seeding the sample world of preview '${opts.tag}' failed (${cause}), so it may hold part of the world. ` +
-          `The preview is suspended and serves nobody: ${next}.`,
-        undefined,
-        { cause: e },
-      );
+      const next = environment ? `delete it with its data (${remove})` : 'the next push replaces it with an empty one';
+      throw new ControlPlaneError(status, `${failed}. The preview is suspended and serves nobody: ${next}.`, undefined, { cause: e });
     };
     /** #3232: what this create decided to copy, said where the person pushing reads it. */
     let copyNote: string | null = null;
