@@ -892,6 +892,7 @@ export {
   type OutboxSubscriber,
   type PruneDrainedEventsInput,
 } from './outbox-prune.js';
+export { pruneSweepReports, SWEEP_REPORT_PRUNE_BATCH } from './sweep-report-prune.js';
 export {
   advanceMarks,
   BROKER_HELD_RETENTION_MS,

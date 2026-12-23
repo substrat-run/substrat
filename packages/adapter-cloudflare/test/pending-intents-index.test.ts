@@ -38,7 +38,7 @@ describe('the pending intents are read by their partial index (#4282)', () => {
       state.storage.sql.exec(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${SETTLED})
          INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, attempts, requested_at, settled_at)
-         SELECT printf('00%024d', i), 'sweep-runs', '{}', '{}', 'done', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z' FROM n`,
+         SELECT printf('00%024d', i), 'send-email', '{}', '{}', 'done', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z' FROM n`,
       );
     });
     await runInDurableObject(stub(), (_i, state) => state.abort('wake a scope from before #4282')).catch(() => undefined);
@@ -53,7 +53,9 @@ describe('the pending intents are read by their partial index (#4282)', () => {
       const exec = sql.exec.bind(sql);
       sql.exec = ((query: string, ...bindings: unknown[]) => {
         const cursor = exec(query, ...bindings);
-        if (query.includes('_substrat_platform_requests') && !query.startsWith('EXPLAIN')) seen.push({ by, query, bindings, cursor });
+        // The prune beside a report walks a batch of settled rows, which is its own test's to bound.
+        const prune = /WHERE id > \?/.test(query);
+        if (query.includes('_substrat_platform_requests') && !query.startsWith('EXPLAIN') && !prune) seen.push({ by, query, bindings, cursor });
         return cursor;
       }) as typeof sql.exec;
     });

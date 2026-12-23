@@ -101,6 +101,7 @@ import {
   assertReadOnlyQuery,
   refuseEntitlement,
   platformRequestHistoryQuery,
+  pruneSweepReports,
   platformRequestOf,
   type PendingPlatformRequestRawPage,
   type PlatformRequestRawRow,
@@ -11721,6 +11722,7 @@ function scopeClass(
       if (full || (counts.k ?? 0) >= MAX_PENDING_SWEEP_RUNS) {
         return null;
       }
+      const now = instant.parse(new Date().toISOString());
       const id = platformRequestId.parse(this.mintIntentId());
       this.sql.exec(
         `INSERT INTO _substrat_platform_requests
@@ -11730,8 +11732,15 @@ function scopeClass(
         SWEEP_RUNS_KIND,
         payload,
         requestedBy,
-        instant.parse(new Date().toISOString()),
+        now,
       );
+      // #4282: the reports that landed long ago go as new ones come, one bounded batch each time. The
+      // scope that files them is the one that holds them. Never in the way of the report just filed.
+      try {
+        this.revision.transactionSync(() => pruneSweepReports(this.switchSql(), now));
+      } catch (err) {
+        console.error('substrat: pruning settled sweep reports failed; the next report tries again', err);
+      }
       // K-74: no commit follows this write, so nothing else arms the scope's wake or hands the intent
       // off. A scope whose only traffic is its sweeper's report then never asked the control plane,
       // never learned its delivery mode, and its broker never saw an intent (#3704's gap, for this kind).

@@ -169,12 +169,17 @@ CREATE INDEX _substrat_platform_requests_pending
 The partial index (#4282) is what every read of the pending rows takes: the drain's page, the caps,
 the scope's alarm. Settled rows stay in the table and are not in the index.
 
+**One kind is pruned (#4282): the platform's own `sweep-runs` reports.** A report that settled `done`
+has landed in the directory, which is where it is read, so the scope's copy goes after seven days
+(`pruneSweepReports`), at most 500 rows each time the scope files a new one. A pending report, a failed
+one and every other kind stay.
+
 It is **spine** — written only by the kernel (module code may never write `_substrat_*`), read
 and settled only by the platform drain.
 
-**Being spine, it is also reached by subject erasure (#1600).** Nothing ever deletes an intent
-row — that retention is the point of `ctx.platformRequests` and `listPlatformRequestHistory` —
-so a payload holding a person's data would otherwise outlive their erasure indefinitely, here
+**Being spine, it is also reached by subject erasure (#1600).** Nothing ever deletes a
+request somebody made — that retention is the point of `ctx.platformRequests` and
+`listPlatformRequestHistory` — so a payload holding a person's data would otherwise outlive their erasure indefinitely, here
 and in every copy taken from the scope afterwards. `HostAdmin.shredSubject` therefore redacts
 this table alongside the outbox, on the same Tier-1 line (kernel-design.md §13.1): the payload
 is replaced by an obviously-redacted tombstone rather than nulled, because the column is `NOT

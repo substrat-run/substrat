@@ -493,6 +493,7 @@ export const INDEX_VALUE_EXPORTS = [
   // D-92 Q3: support grants, one store both adapters' directories run.
   'SUPPORT_GRANTS_DDL',
   'SUPPORT_GRANT_LIVE_MAX',
+  'SWEEP_REPORT_PRUNE_BATCH',
   'SWEEP_RUNS_INTENT_INDEX',
   'SWEEP_RUN_RETENTION_DAYS',
   // #3540: the actions a switch call's rows carry, which the reconcile parity read judges a receipt by.
@@ -1362,6 +1363,7 @@ export const INDEX_VALUE_EXPORTS = [
   'pruneScopeStorageRows',
   // K-69 step 6: one tenant's storage samples past retention, after its meter reading and the lake's copy; both adapters run it.
   // K-68 step 3e: one tenant's meter days past retention, in its own directory object.
+  'pruneSweepReports',
   'pruneTenantMeterDayRows',
   'pruneTenantScopeStorageRows',
   'publishedMigrationDigest',
