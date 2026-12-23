@@ -247,6 +247,8 @@ class AppDeployments {
   readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
   /** #4322: the service accounts every version's record holds; null, a version from before the question. */
   accounts: Record<string, string> | null = {};
+  /** #4322: every source answers its accounts with a 500, as a broken production version does. */
+  accountsFail = false;
   readonly accountReads: string[] = [];
   readonly carried: Array<{ version: string; scopeId: string; accounts: Record<string, string> | null }> = [];
 
@@ -276,6 +278,7 @@ class AppDeployments {
       },
       serviceAccounts: async (input: { scopeId: string }) => {
         this.accountReads.push(input.scopeId);
+        if (this.accountsFail) throw new ControlPlaneError(500, 'app refused service-accounts: 500');
         return this.accounts;
       },
       carryServiceAccounts: async (input: { scopeId: string; accounts: Record<string, string> | null }) => {
@@ -636,6 +639,16 @@ describe("the app's service accounts on a preview (#4322)", () => {
     const out = await created({ tag: 'pr-7', versionId: versions[1] });
     expect(deployments.carried).toMatchObject([{ accounts: null }]);
     expect(out.notes).toContainEqual(expect.stringMatching(/^Service accounts: .*widget/));
+  });
+
+  it('still delivers the login when the source fails to answer', async () => {
+    const first = await created({ tag: 'pr-7', versionId: versions[1] });
+    deployments.accountsFail = true;
+    const again = await created({ tag: 'pr-7', versionId: versions[2] });
+    expect(again.auth.status).toBe('wired');
+    expect(deployments.auth(versions[2]!, first.scopeId)).toBeDefined();
+    expect(deployments.carried.at(-1)).toMatchObject({ version: versions[2], accounts: null });
+    expect(again.notes).toContainEqual(expect.stringMatching(/^Service accounts: .*widget/));
   });
 
   it('gives a clean room, which has no source, none to carry', async () => {

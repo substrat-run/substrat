@@ -141,6 +141,9 @@ describe('a preview keeps its data across pushes, on real Durable Object namespa
               relay(() => host.discardStagedScopeLocal(sid, stageId)).then(() => undefined),
           }
         : {}),
+      // #4322: an app with no service accounts.
+      serviceAccounts: async () => ({}),
+      carryServiceAccounts: async () => ({ missing: [] }),
       restoreScope: (
         tenant: TenantId,
         sid: ScopeId,

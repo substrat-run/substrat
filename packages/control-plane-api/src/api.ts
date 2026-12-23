@@ -1,4 +1,4 @@
-import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant } from '@substrat-run/contracts';
+import { BUILT_FOR_SCOPE_HEADER, PUSHED_BY_HEADER, platformActorId as platformActorIdSchema, appDependenciesOf, callsOfManifestJson, addDecimal, connectorsOfManifestJson, peopleOfManifestJson, environmentName, PRODUCTION_ENVIRONMENT, brokerDeadLetterTarget, brokerDeadLettersQuery, brokerQueueQuery, queueView, brokerResumeTarget, brokerSendNowTarget, reconcileParityQuery, connectionId, deadLetterView, deliveryRedriveInput, effectiveTraceSampling, verticalTraceSampling, platformRequestId as platformRequestIdSchema, sourceBuildRequest, sourceBuildScalars, sourceBuildResult, RESPOND_ASYNC, DEPLOY_CLIENT_HEADER, deployClientOf, SOURCE_REQUEST_BYTES_MAX, SOURCE_SNAPSHOT_HEADER, SOURCE_SNAPSHOT_LAST, instant, type SourceDeployAccepted, type SourceDeployProgress, type SourceBuildRequest, type SourceBuildService, type RepositoryAssociationResult, type BuiltSource, type VerticalChange, type VerticalChanges, type FacetMoveRequested, type FacetMoveWithdrawn, type FacetRolledBack, facetMoveWaveInput, facetMoveProgressQuery, facetMoveStanding, FACET_MOVE_WAVE_SCOPES_MAX, type FacetMoveWaveInput, type FacetMoveWaveScope, type FacetMoveWaveAnswer, type FacetMoveProgress, type ScopeClassName , type EntitlementGrant, type ServiceAccounts } from '@substrat-run/contracts';
 import type { VerticalVersion } from '@substrat-run/contracts';
 import { SubstratError, tenant as tenantSchema, outsideConnectorProvider, peopleMasterBinding, storePersonActors, versionRetirementInput } from '@substrat-run/contracts';
 import { BUNDLE_NOT_ADMITTED_REASON, bundleAdmissionOutcome, bundleDigestOf } from './bundle-digest.js';
@@ -19382,15 +19382,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       const into = target;
       if (!into) return;
       const source = parent ? await verticalForScope(c, parent) : undefined;
-      const accounts = forked
-        ? parent && source ? await retryTransient(() => source.serviceAccounts({ tenantId, scopeId: parent.id })) : null
-        : {};
+      // A source that still fails after the retries reads as one that cannot say: the preview is already
+      // bound to this version, and a broken production must not keep its settings and login from it.
+      const readSource = async (): Promise<ServiceAccounts | null> => {
+        if (!parent || !source) return null;
+        try {
+          return await retryTransient(() => source.serviceAccounts({ tenantId, scopeId: parent.id }));
+        } catch (e) {
+          if (e instanceof ControlPlaneError) return null;
+          throw e;
+        }
+      };
+      const accounts = forked ? await readSource() : {};
       const carried = await retryTransient(() => into.carryServiceAccounts({ tenantId, scopeId: previewId, accounts }));
       if (carried?.missing.length) {
         servicesNote =
           `Service accounts: the preview has none for ${carried.missing.join(', ')}, so a route acting as one answers as before ` +
-          "provisioning. The version its source runs cannot say which accounts it has: push the app's production version with " +
-          'the current @substrat-run/vertical-host, then push the preview again.';
+          'provisioning. Its source did not say which accounts it has. Check that the app works in production and runs a version ' +
+          'pushed with the current @substrat-run/vertical-host, then push the preview again.';
       }
     };
 
