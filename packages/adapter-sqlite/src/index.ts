@@ -17344,12 +17344,18 @@ export class SqliteScopeHost implements ScopeHost {
         return { existed };
       },
       // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      // The access row is written whatever the opening does: one that throws part-way (a wrapping key
+      // this box does not hold) still leaves a row, counting nothing opened.
       openAdminArchive: async (actor, items) => {
-        const opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
-          .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
-        this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
-          opened.filter((o) => o !== null).length);
-        return opened;
+        let opened: (string | null)[] = [];
+        try {
+          opened = await createSubjectKeys(this.secretBox, adminArchiveKeyRecords(redactionSqlOf(this.directory)))
+            .openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+          return opened;
+        } finally {
+          this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+            opened.filter((o) => o !== null).length);
+        }
       },
       ackDirectoryOutbox: async (actor, upToSeq, ref, keep = []) => {
         let acked = 0;

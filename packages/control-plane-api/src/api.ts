@@ -13922,6 +13922,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     } catch (err) {
       if (!(err instanceof AdminArchiveReadRefused)) throw err;
       if (err.reason === 'unsupported' || err.reason === 'no-lake') throw new ControlPlaneError(501, err.message);
+      // Too many versions, or versions with no readable order, are the lake's state, not the request's.
+      if (err.reason === 'answer-full' || err.reason === 'unordered') return refuse(c, 'conflict', err.message);
       return refuse(c, 'validation_failed', err.message);
     }
   });

@@ -32,7 +32,12 @@ const LAKE_TABLE = 'kernel.directory';
 
 export type AdminArchiveReadStatus = 'opened' | 'missing' | 'no-archive' | 'shredded' | 'unopenable' | 'differs';
 
-export type AdminArchiveReadRefusal = 'unsupported' | 'no-lake' | 'key-outside-alphabet' | 'answer-full';
+/**
+ * Why the read answers nothing: the host or the control plane cannot (`unsupported`, `no-lake`), the id
+ * cannot be asked for (`key-outside-alphabet`), or the lake's versions do not say which is newest
+ * (`answer-full`: more than it reads; `unordered`: a version whose `captured_at` or `seq` does not parse).
+ */
+export type AdminArchiveReadRefusal = 'unsupported' | 'no-lake' | 'key-outside-alphabet' | 'answer-full' | 'unordered';
 
 export class AdminArchiveReadRefused extends Error {
   constructor(readonly reason: AdminArchiveReadRefusal, message: string) {
@@ -58,7 +63,7 @@ export interface AdminArchiveReadDeps {
   lake: LakeQueryEngine | undefined;
 }
 
-const num = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : -1);
+const num = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' && v !== '' ? Number(v) : Number.NaN);
 const capturedMsOf = (v: unknown): number => (typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : Number.NaN);
 const objectOf = (v: unknown): Record<string, unknown> | null => {
   try {
@@ -98,15 +103,20 @@ export async function readAdminArchive(deps: AdminArchiveReadDeps, id: string): 
   }
   if (answered.length === 0) return { id, status: 'missing', capturedAt: null, projection: null, entry: null };
 
-  let newest = answered[0]!;
-  for (const raw of answered.slice(1)) {
-    const [a, b] = [capturedMsOf(raw['captured_at']), capturedMsOf(newest['captured_at'])];
-    if (a > b || (a === b && num(raw['seq']) > num(newest['seq']))) newest = raw;
+  // A version whose order does not parse would compare false against every other, leaving whichever row
+  // the engine answered first as "newest", which may be an older sealed copy. So it is refused instead.
+  const ordered = answered.map((raw) => ({ raw, at: capturedMsOf(raw['captured_at']), seq: num(raw['seq']) }));
+  if (ordered.some((v) => !Number.isFinite(v.at) || !Number.isFinite(v.seq))) {
+    throw new AdminArchiveReadRefused('unordered', `a lake version of ${id} has no readable captured_at or seq, so the newest cannot be told`);
   }
+  let newestAt = ordered[0]!;
+  for (const v of ordered.slice(1)) {
+    if (v.at > newestAt.at || (v.at === newestAt.at && v.seq > newestAt.seq)) newestAt = v;
+  }
+  const newest = newestAt.raw;
   const row = objectOf(newest['row']);
   if (!row) throw new Error(`directory lake: the newest version of admin row ${id} is not a row`);
-  const capturedMs = capturedMsOf(newest['captured_at']);
-  const capturedAt = Number.isNaN(capturedMs) ? null : new Date(capturedMs).toISOString();
+  const capturedAt = new Date(newestAt.at).toISOString();
   const { _archive: rawCell, ...projected } = row;
   const projection = adminLogEntryOfLakeRow(projected);
   const answer = (status: AdminArchiveReadStatus, entry: AdminLogEntry | null = null): AdminArchiveReadResult =>

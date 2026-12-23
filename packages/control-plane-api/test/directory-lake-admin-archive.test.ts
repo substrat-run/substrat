@@ -76,6 +76,10 @@ describe('the admin log\'s whole archive, one row (K-70)', () => {
     const { admin } = adminOf();
     const many = Array.from({ length: 9 }, (_, i): [string, number, unknown] => ['2026-08-01T00:00:00.000Z', i, sealed(WHOLE)]);
     await expect(readAdminArchive({ admin, actor, lake: lakeOf(many) }, ID)).rejects.toMatchObject({ reason: 'answer-full' });
+    // A version whose time does not parse would leave the engine's first row as the newest, which here is
+    // an older sealed copy; refused rather than opened.
+    const unordered = lakeOf([['2026-08-01T00:00:00.000Z', 1, sealed(stored('{"old":true}'))], ['not a time', 2]]);
+    await expect(readAdminArchive({ admin, actor, lake: unordered }, ID)).rejects.toMatchObject({ reason: 'unordered' });
     await expect(readAdminArchive({ admin, actor, lake: lakeOf([]) }, "x' OR '1'='1")).rejects.toMatchObject({ reason: 'key-outside-alphabet' });
     await expect(readAdminArchive({ admin, actor, lake: undefined }, ID)).rejects.toMatchObject({ reason: 'no-lake' });
     const { openAdminArchive: _gone, ...closed } = admin as unknown as Record<string, unknown>;

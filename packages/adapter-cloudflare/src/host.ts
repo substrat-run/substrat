@@ -13841,16 +13841,22 @@ export class CloudflareScopeHost implements ScopeHost {
         return { existed };
       },
       // K-70: sealed admin rows read back from the lake, opened to be compared before a prune. Never mints.
+      // The access row is written whatever the opening does: one that throws part-way (a wrapping key
+      // this box does not hold) still leaves a row, counting nothing opened.
       openAdminArchive: async (actor, items) => {
-        const opened = await createSubjectKeys(this.secretBox, {
-          read: (owner) => this.cp.readAdminArchiveKey(owner),
-          readMany: async (owners) => new Map((await this.cp.readAdminArchiveKeys(owners)).map(({ owner, ...row }) => [owner, row])),
-          insert: () => Promise.reject(new Error('opening the admin archive never mints a key')),
-          tombstone: () => Promise.reject(new Error('the archive is shredded through shredAdminArchive, never while opening')),
-        }).openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
-        await this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
-          opened.filter((o) => o !== null).length);
-        return opened;
+        let opened: (string | null)[] = [];
+        try {
+          opened = await createSubjectKeys(this.secretBox, {
+            read: (owner) => this.cp.readAdminArchiveKey(owner),
+            readMany: async (owners) => new Map((await this.cp.readAdminArchiveKeys(owners)).map(({ owner, ...row }) => [owner, row])),
+            insert: () => Promise.reject(new Error('opening the admin archive never mints a key')),
+            tombstone: () => Promise.reject(new Error('the archive is shredded through shredAdminArchive, never while opening')),
+          }).openMany(items.map((i) => ({ subjectId: i.owner, sealed: { keyId: i.keyId, ciphertext: i.ciphertext } })));
+          return opened;
+        } finally {
+          await this.recordAccess(actor, 'openAdminArchive', { tenantId: null }, { subjects: new Set(items.map((i) => i.owner)).size },
+            opened.filter((o) => o !== null).length);
+        }
       },
       // Rows to keep travel inside the first argument, never beside it. During a deploy this host can
       // reach a directory object still on the code before it: that ignores an extra argument and would
