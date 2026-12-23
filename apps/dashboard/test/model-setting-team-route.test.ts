@@ -69,7 +69,7 @@ it('holds every write of a model setting to the catalog, with one problem docume
     await dash.invoke('dashboard/provision-app', { appScopeId, verticalSlug: vertical, name: 'App' });
     const plane = tenantPlane(host, staff);
     const env = {
-      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: SERVICE_TOKEN,
+      SCOPE: {}, CONTROL_PLANE: {}, SESSION_SECRET: 'test-session-secret', CP_SERVICE_TOKEN: SERVICE_TOKEN, PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: 'substrat.run',
       CONTROL_PLANE_SVC: {
         // Retry checks for a completed team-owned install before replacing a failed one.
         fetch: async (url: string, init?: RequestInit) => {

@@ -76,6 +76,9 @@
 		"CP_PUBLIC_URL": "https://console.substrat.net/api",
 		"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net",
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
+		// Platform hostnames are minted as <label>.global.<this>, the name the router answers. Required,
+		// with no default: every environment states its own (#4245).
+		"PLATFORM_HOSTNAME_DOMAIN": "substrat.run",
 		"AI_EXPLANATIONS": "1"
 		// Off until set (D-88, #3186): BILLING_TEAM_LIMIT=on refuses a new team to a login that owns a
 		// team and has no `payment-method` entitlement on any team it owns (forbidden, reason
@@ -159,7 +162,7 @@
 				"SUPPORT_DESK_ORIGIN": "https://ticket0.substrat.net", // same desk; app-test.substrat.net must be on its origin list
 				"PLATFORM_BASE_DOMAINS": "substrat.run", // same zones as prod
 				// An install's hostname is <label>.global.test.substrat.run, the name the TEST router
-				// answers; absent in prod, which mints under the first base domain.
+				// answers. Prod states substrat.run.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
 				// Scope-local permissions (#1343): TEST earns this before prod does.
 				// Off in prod (absent above) — flipping it changes how a live app

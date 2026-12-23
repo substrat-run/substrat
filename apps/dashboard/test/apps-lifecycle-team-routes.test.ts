@@ -142,6 +142,8 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       CONTROL_PLANE: {},
       SESSION_SECRET: 'test-session-secret',
       CP_SERVICE_TOKEN: SERVICE_TOKEN,
+      PLATFORM_BASE_DOMAINS: 'substrat.run',
+      PLATFORM_HOSTNAME_DOMAIN: 'substrat.run',
       CONTROL_PLANE_SVC: {
         fetch: async (url: string | URL | Request, init?: RequestInit) => {
           const u = new URL(String(url));
@@ -286,6 +288,24 @@ describe('the Apps lifecycle writes take their team from the path (#2170)', () =
       expect(await resumed.json()).toMatchObject({ app_scope_id: theirs.stuck, status: 'active' });
       expect((await byScope(tenant, mine.stuck))?.status).toBe('provisioning');
     });
+  });
+
+  // #4245: every write that names a new app names it under this deployment's own domain.
+  it.each([
+    ['install', () => `/api/teams/${tenant}/apps`, INSTALL],
+    ['retry', () => `/api/teams/${tenant}/apps/${mine.failed}/retry`, undefined],
+    ['resume', () => `/api/teams/${tenant}/apps/${mine.stuck}/resume`, undefined],
+  ])('%s mints the hostname under PLATFORM_HOSTNAME_DOMAIN, and is refused without it', async (_write, path, body) => {
+    delete env.PLATFORM_HOSTNAME_DOMAIN;
+    const refused = await send('POST', path(), { body });
+    expect(refused.status, await refused.clone().text()).toBe(503);
+    expect(await host.admin.listHostnames(staff, { tenantId: tenant })).toEqual([]);
+
+    env.PLATFORM_HOSTNAME_DOMAIN = 'test.substrat.run';
+    const res = await send('POST', path(), { body });
+    expect(res.status, await res.clone().text()).toBeLessThan(300);
+    const bound = await host.admin.listHostnames(staff, { tenantId: tenant });
+    expect(bound.map((h) => h.hostname.replace(/^[^.]+\./, ''))).toEqual(['global.test.substrat.run']);
   });
 
   describe('the status guards of the cookie routes still hold', () => {

@@ -68,6 +68,9 @@
 	// `api.scrive.com` does not resolve.
 	"vars": {
 		"PLATFORM_BASE_DOMAINS": "substrat.run",
+		// Platform hostnames are minted as <label>.global.<this>, the name the router answers. Required,
+		// with no default: every environment states its own (#4245).
+		"PLATFORM_HOSTNAME_DOMAIN": "substrat.run",
 		// D-98 (#4846): every domain of the platform's own, as vertical-egress names them, which the address a
 		// connection's customer types in may never name. Unset: no such address is saved.
 		// CONNECTION_TYPED_HOSTS (`on`) is what sends one: see src/typed-hosts.ts. On here, in production, since
@@ -554,7 +557,7 @@
 				"PLATFORM_BASE_DOMAINS": "substrat.run",
 				"SUBSTRAT_PLATFORM_DOMAINS": "substrat.run,substrat.net",
 				// Platform hostnames are <label>.global.test.substrat.run, the name the TEST router answers;
-				// absent in prod, which mints under the first base domain.
+				// prod states substrat.run.
 				"PLATFORM_HOSTNAME_DOMAIN": "test.substrat.run", // differs
 				"PLATFORM_CP_URL": "https://console-test.substrat.net",
 				"PLATFORM_CONNECT_URL": "https://app-test.substrat.net", // differs

@@ -829,6 +829,8 @@ export async function retryApp(
     name: string;
     appEntitlements?: string[];
     appOwnerGrants?: PermissionKey[];
+    /** The domain the fresh attempt's hostname is minted under, as `createApp` takes it. */
+    baseDomain?: string;
     controlPlane?: TenantNarrowedControlPlane;
     tenantName?: string;
     /** The vertical's `kind: 'model'` env keys, remembered by the fresh app record (#1054). */
@@ -859,6 +861,7 @@ export async function retryApp(
     name: input.name,
     appEntitlements: input.appEntitlements,
     appOwnerGrants: input.appOwnerGrants,
+    ...(input.baseDomain ? { baseDomain: input.baseDomain } : {}),
     controlPlane: input.controlPlane,
     tenantName: input.tenantName,
     ...(input.modelKeys ? { modelKeys: input.modelKeys } : {}),

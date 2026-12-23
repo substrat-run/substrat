@@ -132,11 +132,17 @@ describe('isPlatformHost', () => {
 });
 
 describe('platformHostnameDomain', () => {
-  it('mints under the first base domain unless the deployment names another', () => {
-    // Production's vars: no PLATFORM_HOSTNAME_DOMAIN, so its hostnames stay <label>.global.substrat.run.
-    expect(`x.global.${platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run' })}`).toBe('x.global.substrat.run');
-    // The test environment's: same zone, minted under the name its router answers.
+  it('is the domain the deployment states, within its own zones', () => {
+    expect(platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: 'substrat.run' })).toBe('substrat.run');
     expect(platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: ' Test.Substrat.Run ' })).toBe('test.substrat.run');
-    expect(platformHostnameDomain({})).toBeUndefined();
+  });
+
+  // #4245: the first base domain was the default, which on the test environment is production's.
+  it.each([
+    ['unset', undefined, /PLATFORM_HOSTNAME_DOMAIN is not set/],
+    ['blank', '  ', /PLATFORM_HOSTNAME_DOMAIN is not set/],
+    ['outside the zones', 'test.substrat.rum', /under none of PLATFORM_BASE_DOMAINS/],
+  ])('refuses a setting that is %s rather than falling back', (_case, domain, message) => {
+    expect(() => platformHostnameDomain({ PLATFORM_BASE_DOMAINS: 'substrat.run', PLATFORM_HOSTNAME_DOMAIN: domain })).toThrow(message);
   });
 });

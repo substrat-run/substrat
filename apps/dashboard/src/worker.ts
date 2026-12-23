@@ -213,8 +213,8 @@ interface Env extends SessionEnv, EmailIdentityEnv {
    */
   PLATFORM_BASE_DOMAINS?: string;
   /**
-   * The domain an install's hostname is minted under, when it is not the first of
-   * `PLATFORM_BASE_DOMAINS` (`platformHostnameDomain`). The test environment sets `test.substrat.run`.
+   * The domain an install's hostname is minted under (`platformHostnameDomain`). Required: without
+   * it every write that names an app is refused. The test environment sets `test.substrat.run`.
    */
   PLATFORM_HOSTNAME_DOMAIN?: string;
   /**
@@ -4918,10 +4918,12 @@ async function installerAddress(c: Context<{ Bindings: Env }>): Promise<string |
 }
 
 /** Create an app — provisioned into the team's tenant, authorized in-scope. */
-/** The domain an install's hostname is minted under; absent, `createApp` keeps its own default. */
-function installBaseDomain(env: Env): { baseDomain?: string } {
-  const domain = platformHostnameDomain(env);
-  return domain ? { baseDomain: domain } : {};
+/**
+ * The domain an install's hostname is minted under. Every write that names an app passes it, since
+ * `createApp`'s own default is production's domain; a deployment that states none is refused (#4245).
+ */
+function installBaseDomain(env: Env): { baseDomain: string } {
+  return { baseDomain: platformHostnameDomain(env) };
 }
 
 async function installAppIn({ c, host, node }: TeamContext, body: z.infer<typeof installAppInput>): Promise<DashboardAppRow> {
@@ -5101,6 +5103,7 @@ async function retryAppIn(
     controlPlane: cp,
     // The TEAM's name, never the login's (same as create).
     tenantName: team?.name ?? 'Workspace',
+    ...installBaseDomain(c.env),
     // The fresh scope remembers the vertical's model keys as an install's does (#1054).
     modelKeys: envSpec.filter((s) => s.kind === 'model').map((s) => s.key),
     ownerEmail: await installerAddress(c),
