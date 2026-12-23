@@ -265,13 +265,12 @@ interface ScopeRow {
   forked_from: string | null;
   status: string;
   expires_at: string | null;
-  reap_claimed_at: string | null;
 }
 
 /** Every scope of the app in the tenant that is not archived or reaped, oldest first. */
 function liveScopesOf(sql: SwitchSql, tenantId: string, vertical: string): ScopeRow[] {
   return sql.all(
-    `SELECT scope_id, kind, slug, forked_from, status, expires_at, reap_claimed_at FROM scopes
+    `SELECT scope_id, kind, slug, forked_from, status, expires_at FROM scopes
       WHERE tenant_id = ? AND vertical = ? AND status NOT IN ('archived', 'reaped')
       ORDER BY scope_id`,
     tenantId, vertical,
@@ -376,7 +375,8 @@ export function defineEnvironmentIn(
   }
   // A push reaping it claimed it first (`environmentReapRefusalIn`): naming it now would name what is being
   // removed. Judged in this write, as the claim judges the name in its own, so the two never interleave.
-  if (preview.reap_claimed_at) {
+  const claim = sql.all('SELECT reap_claimed_at FROM scopes WHERE scope_id = ?', preview.scope_id)[0]?.['reap_claimed_at'];
+  if (claim) {
     throw substratError('conflict', `the preview tagged '${name}' is being replaced by a push: name it once that push has finished`);
   }
   const created = !isEnvironmentTag(sql, tenantId, vertical, name);
