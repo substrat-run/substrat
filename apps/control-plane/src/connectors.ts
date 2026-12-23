@@ -886,10 +886,12 @@ function planimaSpec(env: ConnectorEnv): ConnectorScriptSpec {
  * and the provider host in its `config`, which answers what each scope lands; the platform lands it
  * through each binding's operation as the connection, and writes each scope's cursor only after all
  * of its pages landed. In process, one call answers any number of pages and Planima's own `report`.
+ * A plan too large for one pass is read and landed over several: the call stops short of the pass's
+ * limit and answers how far it came, as that scope's state, and the next pass's call carries it.
  *
  * Placed on Planima's script (`placedConnectionSweep`, phase 2, test environment only), a call carries
  * one binding and answers the wire's result, which has no `report`: a scope that landed is read back
- * off its pages (`planimaSyncOfPages`), a call that answered no scope found its plan unchanged, and a
+ * off its pages (`planimaSyncOfPages`), a call that landed nothing and has no `more` found its plan unchanged, and a
  * scope whose read failed is its call's failure, which the platform already counts.
  */
 async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<ConnectorSweeper>[1], { fetch, of }: SweepIo): Promise<PlanimaSweepResult> {
@@ -904,22 +906,24 @@ async function sweepPlanima(env: ConnectorEnv, host: ScopeHost, id: Parameters<C
   const landed = new Set(swept.landed);
   const synced: PlanimaSyncResult[] = [];
   const failed: { scopeId: string; error: string }[] = [];
+  const unfinished: PlanimaSweepResult['unfinished'] = [];
   let unchanged = 0;
   for (const r of swept.results) {
     if (r.report) {
       synced.push(...r.report.changed);
       unchanged += r.report.unchanged.length;
+      unfinished.push(...r.report.unfinished);
       failed.push(...r.report.failed);
       continue;
     }
-    // Over the hop: one binding to a call, so an answer naming no scope is one unchanged plan.
-    if (r.scopes.length === 0) unchanged += 1;
+    // Over the hop: one binding to a call, so an answer that lands nothing and has no more to come is one unchanged plan.
+    if (!r.more && r.scopes.every((s) => s.land.length === 0)) unchanged += 1;
     for (const scope of r.scopes) {
       const sync = planimaSyncOfPages(scope.scopeId, scope.land as Parameters<typeof planimaSyncOfPages>[1]);
       if (sync) synced.push(sync);
     }
   }
-  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, failed: [...failed, ...swept.failed] };
+  return { found: swept.found, synced: synced.filter((s) => landed.has(s.scopeId)), unchanged, unfinished, failed: [...failed, ...swept.failed] };
 }
 
 const PLANIMA: ConnectorRegistration = {

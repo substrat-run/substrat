@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { FetchLike } from '@substrat-run/kernel';
+import { PlanimaPassSpent } from './walk.js';
 
 /**
  * What the client is handed of a connection: its credential and the `fetch` the platform records
@@ -375,6 +376,8 @@ export interface PlanimaApiOptions {
    * the thing the provider actually meters.
    */
   rateWindow?: number[];
+  /** Asked before each request: `true` ends the read there with a {@link PlanimaPassSpent}. */
+  spent?: () => boolean;
 }
 
 /**
@@ -396,6 +399,7 @@ export class PlanimaApi {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly maxRateLimitRetries: number;
+  private readonly spent: () => boolean;
 
   /**
    * When the last {@link RATE_LIMIT_REQUESTS} requests went out, oldest first.
@@ -421,6 +425,7 @@ export class PlanimaApi {
     this.sleep = options?.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.maxRateLimitRetries = options?.maxRateLimitRetries ?? 3;
     this.sent = options?.rateWindow ?? [];
+    this.spent = options?.spent ?? (() => false);
   }
 
   private secret(): PlanimaSecret {
@@ -462,6 +467,7 @@ export class PlanimaApi {
   private async getJson(path: string): Promise<unknown> {
     const { token } = this.secret();
     for (let attempt = 0; ; attempt += 1) {
+      if (this.spent()) throw new PlanimaPassSpent();
       await this.throttle();
       const res = await this.conn.fetch(`${this.apiBase}${path}`, {
         headers: {
