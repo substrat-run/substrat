@@ -459,6 +459,18 @@ describe('the Domains routes take their team from the path (#2170)', () => {
       expect(await hostsOf(tenant, mine)).toEqual([mineRow.hostname]);
     });
 
+    it('remove refuses a preview’s own address (409) and still takes the domain attached to it', async () => {
+      const preview = scopeId.parse(ulid());
+      await host.provisionScope(staff, { tenantId: tenant, scopeId: preview, vertical: VERTICAL, slug: 'widgets--pr-1', kind: 'preview' });
+      const own = 'widgets-team--pr-1.global.substrat.run';
+      for (const hostname of [own, 'test.acme.example']) {
+        await host.admin.bindHostname(staff, { hostname, tenantId: tenant, scopeId: preview, surface: 'app', region: null, canonical: false });
+      }
+      expect((await send('DELETE', `/api/teams/${tenant}/domains/${own}`)).status).toBe(409);
+      expect((await send('DELETE', `/api/teams/${tenant}/domains/test.acme.example`)).status).toBe(200);
+      expect(await domainsOf(tenant)).toEqual([own]);
+    });
+
     it('remove still takes a domain on a scope that is not an installed app', async () => {
       const other = scopeId.parse(ulid());
       await host.provisionScope(staff, { tenantId: tenant, scopeId: other, vertical: VERTICAL });

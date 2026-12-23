@@ -28,7 +28,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { MAIL_IN_PROVIDER, MEMBERSHIP_ROLES_CHANGED, PRODUCTION_ENVIRONMENT, SECRET_SETTING_PRESENT, SIGN_IN_PROVIDER_SETTING, signInSetupOf, usesInstallerSetup, type SubjectAccessBody, type VerticalTraceSampling } from '@substrat-run/contracts';
 import { QUOTA_WAITING_READ_LIMIT, quotaWaitingOf } from './quota-waiting.js';
 import { grantableEntitlements, FINDINGS_LIMIT_MAX, findingKind, findingStatus, isSubstratError, type ConnectionActivity, type EdgeHealth, type FindingEntry, type ModelUsageLine, type OpsFailureEntry, type SweepRunEntry, type VerticalConnectorDeclaration, isVerticalConnectorProvider } from '@substrat-run/contracts';
-import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
+import { importCursorAcknowledgementMissing, SEND_EMAIL_KIND, isPrePromoteCopyRefusal, PRE_PROMOTE_COPY_REASON, isPlatformRequest, isUndecodablePlatformRequest, memberInviteInput, memberRoleInput, importCursorMove, promoteReviewReasonIn, substratError, RESERVED_LABEL_SEPARATOR, parseHostname, parsePlatformBaseDomains, platformHostnameDomain, OPERATION_SERIES_MAX_MOVES, principalId, scopeId, tenantId, orgId, platformActorId, connectionId, connectLinkId, queryScopeInput, readScopeTableInput, listPageQuery, pageOf, LIST_PAGE_MAX, DENIAL_LIMIT_MAX, z, errorCodeOf, PROBLEM_CONTENT_TYPE, problemForStatus, toProblem, type BindAcknowledgement, type ScopeDumpTable, type ScopeStoreDump, type Connection, type EnvVarSpec, type PlatformRequestEntry, type PermissionKey, type PermissionRegistry, type EmittedModel, type TenantId, type ScopeId, type PrincipalId, type IdentityMembership, type DeployManifest, type RouteImpl, type ListPageQuery, type Page, type PromotionReviewBinding, type SourceBuildRequest } from '@substrat-run/contracts';
 import { defineScopeDO, defineScopeSweeperDO, ControlPlaneDO as AdapterControlPlaneDO, CloudflareScopeHost, SCOPE_SWEEPER_NAME, readLoginTeams, type DirectoryInventory, type ScopeSweeperDo } from '@substrat-run/adapter-cloudflare';
 import { effectVerdict, registerDashboardMembership } from './membership.js';
 import { TEAM_DELETION_SWEEP_HOLD_MS, registerTeamDeletion } from './team-deletion.js';
@@ -2092,6 +2092,12 @@ async function verifyDomainIn({ c, host, node }: TeamContext, hostname: string) 
   return controlPlaneFor(c.env, node.tenantId, node.principal).verifyHostname(hostname);
 }
 
+/** Whether `hostname` is the `<label>--<tag>` address the plane minted for the preview with this scope slug. */
+function isPreviewAddress(hostname: string, scopeSlug: string | null | undefined): boolean {
+  const tag = scopeSlug?.split(RESERVED_LABEL_SEPARATOR).at(-1);
+  return !!tag && !!parseHostname(hostname)?.label.endsWith(`${RESERVED_LABEL_SEPARATOR}${tag}`);
+}
+
 /**
  * Remove a custom domain — releases the CF custom hostname and drops the binding. One of an app's
  * goes through the app's own hostname route, which keeps the default hostname (409).
@@ -2106,7 +2112,12 @@ async function removeDomainIn(ctx: TeamContext, hostname: string): Promise<{ del
   if (!match) throw new HTTPException(404, { message: 'domain not found' });
   const dash = await host.getScope(node.principal, node.tenantId, node.scopeId);
   if (await appByScopeId(dash, match.scopeId)) return removeAppHostnameIn(ctx, match.scopeId, name);
-  // A preview's domain, or one a deleted app left behind: no app row to ask.
+  // No app row to ask: a preview's domain, or one a deleted app left behind. A preview keeps its own
+  // address, as an app keeps its default hostname.
+  const scope = await cp.scopeRecord(scopeId.parse(match.scopeId));
+  if (scope?.kind === 'preview' && isPreviewAddress(name, scope.slug)) {
+    throw new HTTPException(409, { message: `'${name}' is the preview's own address — delete the preview to retire it` });
+  }
   await cp.unbindHostname(scopeId.parse(match.scopeId), name);
   return { deleted: name };
 }
@@ -6742,7 +6753,8 @@ async function bindPreviewDomainIn(
   if (!preview) throw new HTTPException(404, { message: `no preview '${tag}' for '${slug}'` });
   try {
     return await cp.bindHostname({
-      hostname: body.domain.toLowerCase(),
+      // The names an app's own hostname route takes; a refusal is the 409 below.
+      hostname: customDomainName(body.domain, { platformBases: parsePlatformBaseDomains(ctx.c.env.PLATFORM_BASE_DOMAINS) }),
       scopeId: scopeId.parse(preview.scopeId),
       surface: body.surface ?? 'app',
       canonical: !!body.canonical,
