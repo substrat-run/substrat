@@ -111,7 +111,7 @@ import { measureStartupHeapMB } from './startup-heap.js';
 import { parseJsonBody } from './http.js';
 import { readPublishedConcept } from './published-concept.js';
 import { planeFor } from './plane.js';
-import { collectSourceSnapshot } from './source-snapshot.js';
+import { collectSourceSnapshot, SourceOverUploadLimit } from './source-snapshot.js';
 import { failureMessage } from './problem.js';
 import { assertWorkerNodeImports } from './worker-node-imports.js';
 import { cliVersion } from './version.js';
@@ -2423,7 +2423,7 @@ export async function push(opts: PushOptions): Promise<PushedRelease> {
   // 25d A: and routes run in their facet only on a plane that says it loads them.
   if (declaresRoutesFacet(opts.dir)) await assertPlaneShipsRoutesFacet(opts);
   warnEntitlementKeys(opts.dir, opts.slug);
-  const snapshot = collectSourceSnapshot(opts.dir);
+  const snapshot = await snapshotToSend(opts);
   // The snapshot, not the disk: it replaces the tree the platform builds, and its paths start at
   // the workspace root, which is where a member's lockfile lives.
   if (!snapshot.files.some((file) => file.path === 'pnpm-lock.yaml')) throw new Error(PNPM_LOCKFILE_REQUIRED);
@@ -2837,6 +2837,26 @@ async function heldSourceOfPlane(plane: ReturnType<typeof planeFor>): Promise<Re
 }
 
 /**
+ * The source a push sends. An app inside the platform's workspace carries the platform's own
+ * packages, so its whole tree grows with every platform commit, while what is sent does not (#4196).
+ * The upload limit is on what is sent: a tree over it is collected again with the files the builder
+ * holds named by content, and refused only when the rest is over it still.
+ */
+async function snapshotToSend(opts: Pick<PushOptions, 'dir' | 'controlPlaneUrl' | 'authHeader'>): Promise<SourceSnapshot> {
+  try {
+    return collectSourceSnapshot(opts.dir);
+  } catch (e) {
+    if (!(e instanceof SourceOverUploadLimit)) throw e;
+    const held = await heldSourceOfPlane(planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true }));
+    if (!held) throw e;
+    const snapshot = collectSourceSnapshot(opts.dir, held);
+    const named = snapshot.files.filter((file) => file.sha256 !== undefined).length;
+    console.log(`sending ${(inlineSourceBytes(snapshot.files) / 1_000_000).toFixed(1)} MB of source: the platform builder holds ${named} of its ${snapshot.files.length} files`);
+    return snapshot;
+  }
+}
+
+/**
  * A snapshot with every file whose content the builder holds named by its SHA-256 instead of
  * carried (#4196): the builder writes those from its own copy, checking the hash, so it stages the
  * same tree. Answers the bytes left inline beside the bytes before.
@@ -2857,12 +2877,26 @@ export function nameHeldFiles(snapshot: SourceSnapshot, held: ReadonlySet<string
  * own packages. A builder rolled over between the index and the build may not hold one, and refuses
  * the tree in `HELD_SOURCE_UNRESOLVED`'s words: the same tree is then sent again with every file
  * inline, which is what a CLI from before #4196 sends, and what a platform listing nothing gets.
+ * A snapshot that comes in with held files named is one too large to send inline (`snapshotToSend`):
+ * it is sent as it is, and that refusal says to push again.
  */
 export async function uploadSource(
   opts: { controlPlaneUrl: string; authHeader: Record<string, string>; slug: string; asyncBuild?: boolean; log?: (line: string) => void },
   input: SourceBuildRequest,
 ): Promise<PushedRelease> {
   const plane = planeFor(opts.controlPlaneUrl, opts.authHeader, { advisory: true });
+  if (input.snapshot?.files.some((file) => file.sha256 !== undefined)) {
+    try {
+      return await sendSource(plane, opts, input);
+    } catch (e) {
+      if (!(e instanceof Error) || !e.message.includes(HELD_SOURCE_UNRESOLVED)) throw e;
+      throw new Error(
+        'the platform builder is being redeployed and does not hold every file this push named by content, and the source is too large to send whole; ' +
+          'nothing was published. The redeploy takes up to an hour: push again after it.',
+        { cause: e },
+      );
+    }
+  }
   const whole = input.snapshot && inlineSourceBytes(input.snapshot.files) >= HELD_INDEX_WORTH_BYTES ? input.snapshot : undefined;
   const held = whole ? await heldSourceOfPlane(plane) : null;
   const named = whole && held ? nameHeldFiles(whole, held) : undefined;

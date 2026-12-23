@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { HELD_SOURCE_UNRESOLVED } from '@substrat-run/contracts';
 import { push } from '../src/push.js';
 import { collectSourceSnapshot } from '../src/source-snapshot.js';
 
@@ -73,6 +75,54 @@ describe('source submission', () => {
     writeFileSync(join(dir, 'pnpm-lock.yaml'), '');
     vi.stubGlobal('fetch', async () => Response.json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'demo' }));
     await expect(push({ dir: join(dir, 'apps/demo'), slug: 'demo', version: '1.0.0', controlPlaneUrl: 'https://cp.test', authHeader: {} })).resolves.toMatchObject({ id: 'v1' });
+  });
+
+  describe('a tree over the upload limit (#4196)', () => {
+    // Two sparse 20 MB files: 53 MB of base64 together, over the 48 MiB limit, and neither alone.
+    const PLATFORM_BYTES = 20_000_000;
+    const platformHash = createHash('sha256').update(new Uint8Array(PLATFORM_BYTES)).digest('hex');
+    const large = () => {
+      const dir = workspace();
+      writeFileSync(join(dir, 'pnpm-lock.yaml'), '');
+      for (const name of ['a.ts', 'b.ts']) {
+        writeFileSync(join(dir, 'packages/domain/src', name), '');
+        truncateSync(join(dir, 'packages/domain/src', name), PLATFORM_BYTES);
+      }
+      return { dir: join(dir, 'apps/demo'), slug: 'demo', version: '1.0.0', controlPlaneUrl: 'https://cp.test', authHeader: {} };
+    };
+    /** A plane whose builder holds `held`, and the source requests it was sent. */
+    const plane = (held: string[] | null, deploy = () => Response.json({ id: 'v1', admission: 'admitted', deploymentRef: 'r', verticalSlug: 'demo' })) => {
+      const sent: string[] = [];
+      vi.stubGlobal('fetch', async (url: string | URL, init?: RequestInit) => {
+        if (String(url).endsWith('/source-builds/held-files')) return held ? Response.json({ id: 'i1', files: held }) : new Response(null, { status: 404 });
+        sent.push(String(init!.body));
+        return deploy();
+      });
+      return sent;
+    };
+
+    it('is pushed when what the builder does not hold is under it', async () => {
+      const sent = plane([platformHash]);
+      await expect(push(large())).resolves.toMatchObject({ id: 'v1' });
+      expect(sent).toHaveLength(1);
+      const files = new Map((JSON.parse(sent[0]!).snapshot.files as { path: string }[]).map((f) => [f.path, f]));
+      expect(files.get('packages/domain/src/a.ts')).toEqual({ path: 'packages/domain/src/a.ts', sha256: platformHash, executable: false });
+      expect(files.get('apps/demo/package.json')).toHaveProperty('base64');
+    });
+
+    it('is refused before any upload when the builder holds too little of it, or lists nothing', async () => {
+      for (const held of [['0'.repeat(64)], null]) {
+        const sent = plane(held);
+        await expect(push(large())).rejects.toThrow(/exceeds the upload limit/);
+        expect(sent).toHaveLength(0);
+      }
+    });
+
+    it('says to push again when the builder no longer holds a file it named, since the tree has no inline form', async () => {
+      const sent = plane([platformHash], () => Response.json({ title: 'x', detail: `${HELD_SOURCE_UNRESOLVED} 1 of the 2 files` }, { status: 422 }));
+      await expect(push(large())).rejects.toThrow(/push again/);
+      expect(sent).toHaveLength(1);
+    });
   });
 
   it.skipIf(process.platform === 'win32')('refuses a symlink instead of reading files outside the source tree', () => {

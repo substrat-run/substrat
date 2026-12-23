@@ -206,7 +206,8 @@ test('inUpload agrees with the CLI snapshot of every deployed vertical', async (
   const tracked = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 256e6 }).split('\0').filter(Boolean);
   for (const vertical of ['demos/start', 'demos/ticket0']) {
     await t.test(vertical, () => {
-      const uploaded = new Set(collectSourceSnapshot(vertical).files.map((f) => f.path));
+      // Only the paths are read, so every file is named by content: the whole tree has no size limit.
+      const uploaded = new Set(collectSourceSnapshot(vertical, { has: () => true }).files.map((f) => f.path));
       const dirs = closureDirs(vertical, members, manifestOf);
       const missed = [...uploaded].filter((p) => !inUpload(p, vertical, dirs));
       assert.deepEqual(missed, [], 'uploaded by the CLI, judged outside the closure');
