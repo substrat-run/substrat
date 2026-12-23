@@ -9,6 +9,8 @@ import { describe, expect, it } from 'vitest';
 import { APICallError } from 'ai';
 import { MockLanguageModelV3, simulateReadableStream } from 'ai/test';
 import { scopeId, tenantId, z, type ModelUsageLine } from '@substrat-run/contracts';
+import { foldModelUsage } from '@substrat-run/kernel';
+import { listCostOfUnits } from '@substrat-run/model-providers';
 import { createModelHost, MODEL_MAX_STEPS, stepTokensOf, type ModelIntent } from '../src/model.js';
 
 const attribution = {
@@ -448,6 +450,21 @@ describe('transcribe (#3321)', () => {
         options: expect.objectContaining({ gateway: { id: 'default', metadata: { ...attribution }, collectLog: false } }),
       },
     ]);
+  });
+
+  it.each([
+    [1_000, 48, '0.000023'], // each clip alone rounds to $0
+    [3_200, 20, '0.00003'], // each clip alone rounds up to $0.000002, a third too much
+  ])('sums clips of %i bytes to the list price of all their audio (#4724)', async (bytes, clips, price) => {
+    const lines: ModelUsageLine[] = [];
+    const host = createModelHost({ env: {}, aiBinding: binding(), record: (l) => void lines.push(l) });
+    for (let i = 0; i < clips; i++) await host.transcribe({ spec, attribution, audio: new Uint8Array(bytes), maxRetries: 0 });
+    const entries = lines.map((l, i) => ({ ...l, id: String(i), requestId: String(i) }));
+    const at = lines[0]!.at;
+    const { totals, rows } = foldModelUsage(entries, { readAt: at, since: at, until: at, marginPercent: 0 });
+    expect(listCostOfUnits(spec, 'audio-byte', bytes * clips)).toBe(price);
+    expect(totals).toMatchObject({ calls: clips, listUsd: price, billedUsd: price });
+    expect(rows[0]).toMatchObject({ listUsd: price, billedUsd: price });
   });
 
   it('records a model the unit card does not list as unpriced, never as $0', async () => {

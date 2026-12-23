@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { instant, scopeId, tenantId } from './ids.js';
+import { compareDecimal, mulDivDecimal } from './money.js';
 
 /**
  * Model usage — the kernel-owned half of "the governance is kernel, the model is not"
@@ -46,6 +47,15 @@ export type ModelAttribution = z.infer<typeof modelAttribution>;
 export const modelUsageUnit = z.enum(['audio-byte']);
 export type ModelUsageUnit = z.infer<typeof modelUsageUnit>;
 
+/**
+ * USD list price of `quantity` units at a rate quoted per 10^12 of them, half-up at 6 dp and
+ * rounded once. The one definition: a line's own price and the price of many lines' summed
+ * quantity both come from here (#4724). Per 10^12, because a byte of audio costs less than the
+ * 6 dp a rate can carry at any smaller count.
+ */
+export const listUsdOfUnits = (quantity: number | bigint, listUsdPer1TUnits: string): string =>
+  mulDivDecimal(String(quantity), listUsdPer1TUnits, 1_000_000_000_000n);
+
 const modelUsageLineFields = z.object({
   attribution: modelAttribution,
   /** Normalized `provider:modelId`. */
@@ -82,6 +92,18 @@ const modelUsageLineFields = z.object({
    */
   unit: modelUsageUnit.nullable().optional(),
   quantity: z.number().int().nonnegative().nullable().optional(),
+  /**
+   * The list rate a unit line was priced at, in USD per 10^12 units (#4724). `listUsd` is this
+   * line alone, rounded to 6 dp, so a short clip is $0 and a sum of such lines is not the price of
+   * what was sent. A reader that sums lines sums `quantity` per rate and prices that once.
+   * Absent (or null) on a token line, on an unpriced one, and on a unit line from before #4724,
+   * which counts at its recorded `listUsd`.
+   */
+  listUsdPer1TUnits: z
+    .string()
+    .regex(/^\d+(\.\d{1,6})?$/, 'listUsdPer1TUnits must be a non-negative decimal string with at most 6 decimal places')
+    .nullable()
+    .optional(),
 });
 
 /**
@@ -119,12 +141,29 @@ export const unitIsWhole = (line: z.infer<typeof modelUsageLineFields>): boolean
 
 export const UNIT_MESSAGE = 'unit and quantity come together or not at all, and a unit line counts no tokens';
 
+/**
+ * A rate is the rate of THIS line: it stands on a priced unit line, and prices that line's quantity
+ * at exactly its `listUsd`. The payload comes from a vertical, and the sum is priced from the rate,
+ * so without this a line could show one price and be billed at another.
+ */
+export const unitRateIsTheLines = (line: z.infer<typeof modelUsageLineFields>): boolean => {
+  const rate = line.listUsdPer1TUnits ?? null;
+  if (rate === null) return true;
+  return typeof line.quantity === 'number' && line.listUsd !== null && compareDecimal(line.listUsd, listUsdOfUnits(line.quantity, rate)) === 0;
+};
+
+export const UNIT_RATE_MESSAGE = 'listUsdPer1TUnits stands on a priced unit line only, and must price its quantity at its listUsd';
+
+/** Only once every field parsed: the check does arithmetic, which throws on a string that is no decimal. */
+const UNIT_RATE_CHECK = { message: UNIT_RATE_MESSAGE, when: (p: { issues: readonly unknown[] }) => p.issues.length === 0 };
+
 /** The line's own fields, unrefined — for schemas that extend it (a refined schema cannot). */
 export { modelUsageLineFields };
 
 export const modelUsageLine = modelUsageLineFields
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
-  .refine(unitIsWhole, { message: UNIT_MESSAGE });
+  .refine(unitIsWhole, { message: UNIT_MESSAGE })
+  .refine(unitRateIsTheLines, UNIT_RATE_CHECK);
 export type ModelUsageLine = z.infer<typeof modelUsageLine>;
 
 /**
@@ -148,7 +187,8 @@ export const modelUsageEntry = modelUsageLineFields
   // same invariant is re-applied so it also holds on the way back OUT of the ledger —
   // a row written before the check existed cannot be read as a priced one.
   .refine(unreportedIsEmpty, { message: UNREPORTED_MESSAGE })
-  .refine(unitIsWhole, { message: UNIT_MESSAGE });
+  .refine(unitIsWhole, { message: UNIT_MESSAGE })
+  .refine(unitRateIsTheLines, UNIT_RATE_CHECK);
 export type ModelUsageEntry = z.infer<typeof modelUsageEntry>;
 
 /**

@@ -184,11 +184,12 @@ export function recordModelUsageIn(store: TouchStore, row: ModelUsageRow, only: 
     `INSERT OR IGNORE INTO _substrat_model_usage
        (id, request_id, tenant_id, scope_id, vertical, version, operation, model, provider, model_id,
         reported, input_tokens, output_tokens, cached_input_tokens, cache_write_tokens, list_usd, at, elapsed_ms,
-        unit, quantity)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        unit, quantity, list_usd_per_1t_units)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     row.id, row.request_id, row.tenant_id, row.scope_id, row.vertical, row.version, row.operation, row.model, row.provider,
     row.model_id, row.reported, row.input_tokens, row.output_tokens, row.cached_input_tokens, row.cache_write_tokens,
     row.list_usd, row.at, row.elapsed_ms, row.unit, row.quantity,
+    row.list_usd_per_1t_units ?? null,
   ).rowsWritten > 0;
   if (recorded) store.touched?.(MODEL_USAGE, [row.id]);
   expireIn(store, MODEL_USAGE, only(MODEL_USAGE));

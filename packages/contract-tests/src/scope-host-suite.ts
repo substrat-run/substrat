@@ -5640,6 +5640,13 @@ export function scopeHostContractSuite(
           listUsd: '0.00045',
         });
         await host.admin.recordModelUsage({ requestId: 'req-model-usage-unit', line: transcription });
+        // #4724: two short clips that carry their rate, each $0 alone and $0.000001 together.
+        for (const clip of ['a', 'b']) {
+          await host.admin.recordModelUsage({
+            requestId: `req-model-usage-unit-${clip}`,
+            line: line(day(3, 9), { ...transcription, at: instant.parse(day(3, 9)), quantity: 1_000, listUsd: '0', listUsdPer1TUnits: '468.75' }),
+          });
+        }
         // A token line beside it reads back with neither field: the columns are NULL for it.
         await host.admin.recordModelUsage({
           requestId: 'req-model-usage-unit-tokens',
@@ -5647,12 +5654,14 @@ export function scopeHostContractSuite(
         });
 
         const listed = await host.admin.listModelUsage(staff, { tenantId: tenant, since: day(0) });
-        expect(listed.map((e) => [e.model, e.unit ?? null, e.quantity ?? null])).toEqual([
-          ['anthropic:claude-opus-5', null, null],
-          ['cloudflare:@cf/openai/whisper', 'audio-byte', 960_000],
+        expect(listed.map((e) => [e.model, e.unit ?? null, e.quantity ?? null, e.listUsdPer1TUnits ?? null])).toEqual([
+          ['anthropic:claude-opus-5', null, null, null],
+          ['cloudflare:@cf/openai/whisper', 'audio-byte', 1_000, '468.75'],
+          ['cloudflare:@cf/openai/whisper', 'audio-byte', 1_000, '468.75'],
+          ['cloudflare:@cf/openai/whisper', 'audio-byte', 960_000, null],
         ]);
         const summary = await host.admin.summarizeModelUsage(staff, { tenantId: tenant, since: day(0), until: day(30) }, 20);
-        expect(summary.totals).toMatchObject({ calls: 2, unpriced: 0, listUsd: '0.50045' });
+        expect(summary.totals).toMatchObject({ calls: 4, unpriced: 0, listUsd: '0.500451' });
       });
     });
 
