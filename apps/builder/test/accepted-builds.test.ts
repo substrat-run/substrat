@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { BUILD_ID_REUSE_MS } from '@substrat-run/contracts';
 import { describe, expect, it, vi } from 'vitest';
-import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_ID_KEPT_MS, ACCEPTED_ID_PREFIX, ACCEPTED_PREFIX, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
+import { abandonedRecord, ACCEPTED_EXPIRY_MS, ACCEPTED_ID_KEPT_MS, ACCEPTED_ID_PREFIX, ACCEPTED_PREFIX, ACCEPTED_RETRY_MS, ACCEPTED_SCOPE_EXPIRY_MS, AcceptedBuilds, handedOverRecord, publishedOf, queueWaitMs, refusedForGood, startWindowMs, type AcceptedBuild, type AcceptedBuildsOptions, type AcceptedRunOutcome, type AcceptedStorage, type DeliveryOutcome } from '../src/accepted-builds.js';
 import { RECORD_PREFIX, type BuildRecord } from '../src/build-log.js';
 import { BUILD_WAIT_MS } from '../src/build-queue.js';
 
@@ -179,7 +179,7 @@ describe('a build accepted without a waiting client', () => {
 		const { storage, runs, abandon, isolate, advance } = setup();
 		const builds = isolate();
 		for (const [buildId, builtForScope] of [['waited', 'scp_1'], ['lost', 'scp_1'], ['team', undefined]] as const) {
-			await builds.accept({ buildId, tenant: 't1', slug: 'acme/crm', ...(builtForScope ? { builtForScope } : {}), request });
+			await builds.accept({ buildId, tenant: 't1', slug: `acme/${buildId}`, ...(builtForScope ? { builtForScope } : {}), request });
 		}
 		advance(ACCEPTED_SCOPE_EXPIRY_MS - 1);
 		await builds.tick();
@@ -249,15 +249,19 @@ describe('a build accepted without a waiting client', () => {
 		});
 	});
 
-	it('keeps a build whose run threw, and counts the throw as a start', async () => {
+	it('keeps a build whose run threw, and starts it again as its next attempt once its wait is over', async () => {
 		const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-		const { storage, runs, isolate } = setup();
+		const { storage, runs, isolate, advance } = setup();
 		const builds = isolate();
 		await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request });
 		await builds.tick();
 		runs.starts[0]!.end(new Error('storage reset'));
 		await settle();
 		expect(stored(storage)).toMatchObject({ attempts: 1 });
+		advance(ACCEPTED_RETRY_MS[0] - 1);
+		await builds.tick();
+		expect(runs.starts).toHaveLength(1);
+		advance(1);
 		await builds.tick();
 		expect(runs.starts.map((s) => s.build.attempts)).toEqual([1, 2]);
 		expect(log).toHaveBeenCalledWith('source.build.accepted.run_threw', { buildId: 'b1', attempt: 1, stage: 'build' }, expect.any(Error));
@@ -414,6 +418,22 @@ describe('a build accepted without a waiting client', () => {
 			expect([...storage.data.keys()]).toEqual([`${ACCEPTED_ID_PREFIX}b1`, `${ACCEPTED_ID_PREFIX}b2`]);
 		});
 
+		it('never starts an ended build again when forgetting it fails part way', async () => {
+			const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+			const source = { ...kept(), drop: async () => { throw new Error('storage reset'); } };
+			const { storage, runs, isolate, advance } = setup({ source });
+			const builds = isolate();
+			await builds.accept({ buildId: 'b1', tenant: 't1', slug: 'acme/crm', request: submitted });
+			await builds.tick();
+			runs.starts[0]!.end('finished');
+			await settle();
+			expect(stored(storage)).toBeUndefined();
+			advance(ACCEPTED_RETRY_MS[0]);
+			await builds.tick();
+			expect(runs.starts).toHaveLength(1);
+			log.mockRestore();
+		});
+
 		it('stores nothing when the snapshot cannot be kept, and refuses one with nowhere to keep it', async () => {
 			const source = kept();
 			source.keep.mockImplementationOnce(async (buildId: string) => {
@@ -520,7 +540,7 @@ describe('the agent runs accepted builds from its alarm', () => {
 		expect(agent).toMatch(/if \(error instanceof BuildWaitExpired\) return 'requeue';/);
 		// Its wait ends with the time it may still be started in, which is short for one scope's build (D-94).
 		expect(agent).toMatch(/startBy: build\.acceptedAt \+ startWindowMs\(build\),/);
-		expect(agent).toMatch(/\}, accepted && queueWaitMs\(accepted\.startBy, Date\.now\(\)\)\);/);
+		expect(agent).toMatch(/let waitMs = accepted \? queueWaitMs\(accepted\.startBy, Date\.now\(\)\) : BUILD_WAIT_MS;[\s\S]*?\}, waitMs\);/);
 		expect(agent).toMatch(/override async alarm\(\): Promise<void> \{\s*await this\.#accepted\.tick\(\);/);
 	});
 

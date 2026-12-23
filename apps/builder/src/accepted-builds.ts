@@ -16,7 +16,12 @@
  *   while any is left. That is how a reset is noticed: the running set lives in memory and a
  *   reset empties it, so the next alarm finds the build stored and not running, and starts it
  *   again in a new sandbox. #2931 shows a build can lose its agent mid-run.
+ * - A start is also lost when only its container fails under it, the agent living on: the run
+ *   throws, and the build is started again after `ACCEPTED_RETRY_MS`. A build that failed for its
+ *   own reasons does not throw: the run records it `failed`, and it is over.
  * - A restart counts as an attempt, and after `ACCEPTED_ATTEMPTS` the build ends `interrupted`.
+ * - Builds of one vertical start in the order they were accepted, each once the one before it is
+ *   over, its hand-over included. A waited-for build has its place in that order too (`arrive`). So a build started again never lands after a newer push of its app.
  * - A build that waited out its vertical's queue is not failed, as a waited-for build is (that
  *   caller retries the 409): it stays stored, the wait does not count as an attempt, and the next
  *   alarm queues it again, until `ACCEPTED_EXPIRY_MS` after it was accepted.
@@ -67,6 +72,12 @@ export const ACCEPTED_ID_PREFIX = 'accepted-id:';
 export const ACCEPTED_ID_KEPT_MS = BUILD_ID_REUSE_MS + 24 * 60 * 60_000;
 /** Starts of one accepted build, the first included, before it ends `interrupted`. */
 export const ACCEPTED_ATTEMPTS = 3;
+/**
+ * How long after each lost start the next one waits. A release of the builder replaces the containers
+ * for minutes after its worker is live, and a start in that time can meet one that is going away: the
+ * first wait is for a single lost container, the second outlasts a rollout.
+ */
+export const ACCEPTED_RETRY_MS = [30_000, 5 * 60_000] as const;
 /** How often the alarm comes back while an accepted build is stored. */
 export const ACCEPTED_HEARTBEAT_MS = 30_000;
 /** How long after acceptance a build may still be started, queue waits included. */
@@ -107,6 +118,8 @@ export interface AcceptedBuild {
 	acceptedAt: number;
 	/** Starts so far, the running one included. */
 	attempts: number;
+	/** Set after a lost start: when the next may begin (epoch ms). Cleared when it does. */
+	retryAt?: number;
 	/** `deliver` once the build has built and kept its release: from then on only the hand-over runs. */
 	stage?: 'build' | 'deliver';
 	/** Hand-overs of the kept release so far, the running one included. */
@@ -162,7 +175,10 @@ export interface AcceptedStorage {
 export type SubmittedSnapshot = NonNullable<SourceBuildRequest['snapshot']> | AsyncIterable<string>;
 
 export interface AcceptedBuildsOptions {
-	/** Runs one start of the build. `build.attempts` above 1 means an earlier start was lost to a reset. */
+	/**
+	 * Runs one start of the build. `build.attempts` above 1 means an earlier start was lost. A throw
+	 * is a start lost now: the build is started again, until its attempts run out.
+	 */
 	run(build: AcceptedBuild): Promise<AcceptedRunOutcome>;
 	/**
 	 * Hands the kept release to the control plane once and records its answer. A throw is tried
@@ -195,6 +211,8 @@ export interface AcceptedBuildsOptions {
 export class AcceptedBuilds {
 	/** The builds this isolate is running. A reset empties it, which is how the alarm tells. */
 	readonly #running = new Set<string>();
+	/** The waited-for builds not yet in the build queue, by vertical, in the order they arrived. A reset ends them. */
+	readonly #waiting = new Map<string, Array<{ at: number }>>();
 	/** The accept of each id under way, which the next one of the same id waits for. */
 	readonly #accepting = new Map<string, Promise<boolean>>();
 	readonly #attempts: number;
@@ -285,16 +303,50 @@ export class AcceptedBuilds {
 		return (await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values().next().value;
 	}
 
+	/**
+	 * Takes the place in `slug`'s order of a waited-for build arriving now: it builds after every build
+	 * accepted or arrived before it, and an accepted build that comes later is not started before it has
+	 * left. `inFront` answers when the build ahead of it came, or undefined once it is first; it leaves
+	 * as it joins the build queue, which keeps the order from there, or when it gives up.
+	 */
+	arrive(slug: string): { inFront(): Promise<number | undefined>; leave(): void } {
+		const place = { at: this.#now() };
+		const places = this.#waiting.get(slug) ?? [];
+		this.#waiting.set(slug, [...places, place]);
+		return {
+			inFront: async () => {
+				const accepted = [...(await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX })).values()].find((b) => b.slug === slug && b.acceptedAt <= place.at);
+				const first = this.#waiting.get(slug)?.[0];
+				return accepted?.acceptedAt ?? (first === place ? undefined : first?.at);
+			},
+			leave: () => {
+				const now = this.#waiting.get(slug) ?? [];
+				if (!now.includes(place)) return;
+				const left = now.filter((p) => p !== place);
+				if (left.length) this.#waiting.set(slug, left);
+				else this.#waiting.delete(slug);
+				// What was held behind it may start. A ring that fails leaves the alarm's own next one.
+				void this.#ring().catch((error) => console.error('source.build.accepted.ring_failed', { slug }, error));
+			},
+		};
+	}
+
 	/** The alarm: start what is stored and not running here, then come back while anything is left. */
 	async tick(): Promise<void> {
 		const stored = await this.storage.list<AcceptedBuild>({ prefix: ACCEPTED_PREFIX });
 		let left = 0;
 		let holding = 0;
-		for (const build of stored.values()) {
-			if (this.#running.has(build.buildId)) {
+		/** Each vertical with a build in front that is not over, and the pause that one is held on, if it is. */
+		const inFront = new Map<string, string | undefined>();
+		for (const { buildId, slug } of [...stored.values()].sort((a, b) => a.acceptedAt - b.acceptedAt)) {
+			if (this.#running.has(buildId)) {
+				inFront.set(slug, undefined);
 				left++;
 				continue;
 			}
+			// Read again: a build running when the list was read may have ended since.
+			const build = await this.storage.get<AcceptedBuild>(`${ACCEPTED_PREFIX}${buildId}`);
+			if (!build) continue;
 			if (build.stage === 'deliver') {
 				// Built and kept: the hand-over has its own count, and no expiry, since the build is done.
 				if ((build.deliveries ?? 0) >= this.#deliveries) {
@@ -304,6 +356,7 @@ export class AcceptedBuilds {
 				const handing = { ...build, deliveries: (build.deliveries ?? 0) + 1 };
 				await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, handing);
 				this.#start(handing);
+				inFront.set(slug, undefined);
 				left++;
 				continue;
 			}
@@ -315,7 +368,16 @@ export class AcceptedBuilds {
 				await this.#giveUp(build, 'interrupted');
 				continue;
 			}
-			const paused = await this.#paused(build);
+			const behind = inFront.has(slug);
+			const heldInFront = inFront.get(slug);
+			const behindWaiting = this.#waiting.get(slug)?.some((place) => place.at < build.acceptedAt) ?? false;
+			if (behindWaiting || (behind && !heldInFront) || (build.retryAt ?? 0) > this.#now()) {
+				if (!behind) inFront.set(slug, undefined);
+				left++;
+				continue;
+			}
+			const paused = heldInFront ?? await this.#paused(build);
+			inFront.set(slug, paused ?? undefined);
 			if (paused) {
 				// Held as a queue wait is: no start is spent, and the alarm asks again.
 				if (paused !== build.held) {
@@ -325,7 +387,7 @@ export class AcceptedBuilds {
 				holding++;
 				continue;
 			}
-			const { held: _held, ...waiting } = build;
+			const { held: _held, retryAt: _retryAt, ...waiting } = build;
 			const started = { ...waiting, attempts: build.attempts + 1 };
 			// Stored before the run starts, so a reset during it is counted.
 			await this.storage.put(`${ACCEPTED_PREFIX}${build.buildId}`, started);
@@ -351,10 +413,13 @@ export class AcceptedBuilds {
 		const key = `${ACCEPTED_PREFIX}${build.buildId}`;
 		void (async () => {
 			let current = build;
+			/** Whether the run gave its answer: what throws after that is this queue's own storage, not a lost start. */
+			let answered = false;
 			try {
 				if (current.stage !== 'deliver') {
 					const outcome = await this.opts.run(current);
-					if (outcome === 'finished') return void (await this.#forget(current));
+					answered = true;
+					if (outcome === 'finished') return void (await this.#over(current));
 					// A queue wait is not a lost start: the next alarm queues the build again.
 					if (outcome === 'requeue') return void (await this.storage.put(key, { ...current, attempts: current.attempts - 1 }));
 					// Built, and its release kept: from here a retry hands it over again, never builds again.
@@ -363,13 +428,23 @@ export class AcceptedBuilds {
 					if (current.submitted) await this.opts.source?.drop(current.buildId);
 				}
 				const delivered = await this.opts.deliver(current);
-				if (delivered === 'finished') await this.#forget(current);
+				if (delivered === 'finished') await this.#over(current);
 				else await this.storage.put(key, { ...current, lastDelivery: delivered.retry });
 			} catch (error) {
-				// The run records its own failures, so a throw that gets out is the agent's, not the
-				// build's. The build stays stored, and the next alarm starts it again: as an attempt
-				// while it builds, as a hand-over once its release is kept.
+				// The run records its own failures, so a throw that gets out is the platform's, not the
+				// build's. The build stays stored, and a later alarm starts it again: as an attempt
+				// while it builds, after a wait, and as a hand-over once its release is kept.
 				console.error('source.build.accepted.run_threw', { buildId: build.buildId, attempt: current.attempts, stage: current.stage ?? 'build' }, error);
+				const wait = ACCEPTED_RETRY_MS[Math.min(current.attempts, ACCEPTED_RETRY_MS.length) - 1];
+				// Never once the run answered: its entry may be deleted by now, and storing it would build an ended build again.
+				if (!answered && current.stage !== 'deliver' && current.attempts < this.#attempts && wait !== undefined) {
+					// Not stored, it is started again without the wait.
+					try {
+						await this.storage.put(key, { ...current, retryAt: this.#now() + wait });
+					} catch (unstored) {
+						console.error('source.build.accepted.wait_unstored', { buildId: build.buildId }, unstored);
+					}
+				}
 			} finally {
 				this.#running.delete(build.buildId);
 			}
@@ -382,6 +457,17 @@ export class AcceptedBuilds {
 		} finally {
 			await this.#forget(build);
 		}
+	}
+
+	/** Forgets a build that has ended, and rings the alarm at once for one that waited behind it. */
+	async #over(build: AcceptedBuild): Promise<void> {
+		await this.#forget(build);
+		await this.#ring();
+	}
+
+	/** Sets the alarm to now when a build is stored. */
+	async #ring(): Promise<void> {
+		if (await this.first()) await this.storage.setAlarm(this.#now());
 	}
 
 	/** Deletes a build that has ended, and the snapshot it kept, if any. */
@@ -401,7 +487,7 @@ export function abandonedRecord(kept: BuildRecord | undefined, build: AcceptedBu
 		};
 	}
 	if (reason === 'interrupted') {
-		const sentence = `the build stopped before it finished, ${build.attempts} times; it was not started again`;
+		const sentence = `the build stopped before it finished, ${build.attempts} times; it was not started again${kept?.interruption ? `. What stopped it last: ${kept.interruption}` : ''}`;
 		// A record that already ended is the truer account, and is kept as it is.
 		return interruptedRecord(kept, build.buildId, sentence) ?? kept!;
 	}

@@ -59,6 +59,29 @@ describe('build snapshots (#2952)', () => {
 		}
 	});
 
+	it('saves a build started again over what its lost start saved, and no other build', async () => {
+		const root = mkdtempSync(join(tmpdir(), 'build-snapshots-'));
+		roots.push(root);
+		const remote = join(root, 'snapshots.git');
+		execFileSync('git', ['init', '--bare', '--initial-branch=main', '-q', remote]);
+		const work = join(root, 'work');
+		execFileSync('git', ['init', '-q', '--initial-branch=main', work]);
+		const commit = (message: string) => execFileSync('git', ['-C', work, '-c', 'user.name=F', '-c', 'user.email=f@example.test', 'commit', '--allow-empty', '-qm', message]);
+		commit('base');
+		const base = execFileSync('git', ['-C', work, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+		const save = async (build: string, message: string) => {
+			// Each start commits on the GitHub base again, so its commit is a sibling of the last start's.
+			execFileSync('git', ['-C', work, 'reset', '-q', '--hard', base]);
+			commit(message);
+			return (await saveBuildSnapshot(sandbox, { remote, authorization: 'Bearer fixture-token' }, work, build)).revision;
+		};
+		const other = await save(id(1), 'another build');
+		await save(id(2), 'the lost start');
+		const again = await save(id(2), 'the next start');
+		const refs = execFileSync('git', ['--git-dir', remote, 'for-each-ref', '--format=%(refname) %(objectname)'], { encoding: 'utf8' }).trim().split('\n');
+		expect(refs).toEqual([`${buildRef(id(1))} ${other}`, `${buildRef(id(2))} ${again}`]);
+	});
+
 	it('saves the build even when pruning fails, and reports the failure', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'build-snapshots-'));
 		roots.push(root);

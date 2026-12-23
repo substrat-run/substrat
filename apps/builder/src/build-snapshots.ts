@@ -68,7 +68,9 @@ export async function saveBuildSnapshot(
 	kept = SNAPSHOTS_KEPT,
 ): Promise<{ revision: string; pruned: string[]; pruneError?: unknown }> {
 	const revision = await checkedExec(sb, 'git rev-parse HEAD', root);
-	await repositoryGit(sb, access, ['push', access.remote, `HEAD:${buildRef(buildId)}`], root);
+	// Forced, on a ref that is this build's alone: a build started again after its container was lost
+	// commits its source anew, beside the commit the lost start may have pushed.
+	await repositoryGit(sb, access, ['push', access.remote, `+HEAD:${buildRef(buildId)}`], root);
 	try {
 		const listed = await repositoryGit(sb, access, ['ls-remote', '--heads', access.remote, `${BUILD_REF_PREFIX}*`], root);
 		const refs = listed.split('\n').map((line) => line.split(/\s+/)[1] ?? '').filter(Boolean);
