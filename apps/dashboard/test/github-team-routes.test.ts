@@ -539,6 +539,65 @@ describe('GitHub import acts on the team the request names (#2170)', () => {
     expect(await accounts(teamB)).toEqual(['acct-inst-b']);
   });
 
+  /** #1343 phase 2c: the switch on, with the dashboard's key (another than the directory's, to tell the seals apart). */
+  const inScope = () => {
+    env.DASHBOARD_GITHUB_IN_SCOPE = 'on';
+    env.SECRET_BOX_KEY = Buffer.from(new Uint8Array(32).fill(2)).toString('base64url');
+  };
+  const scopeHolds = async (ids: string[] = []) =>
+    ((await (await host.getScope(owners.get(teamA)!, teamA, dashA)).invoke('dashboard/github-connections', { ids })) as {
+      connections: Array<{ id: string; account: string | null; revokedAt: string | null; keyId: string; ciphertext: string }>;
+    }).connections;
+
+  it('with the scope holding GitHub, a read copies the directory’s connection in, opens it there, and a revoke reaches it once and for good (#1343 2c)', async () => {
+    inScope();
+    const res = await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`);
+    expect(res.status, await res.clone().text()).toBe(200);
+    expect(await res.json()).toMatchObject({ connected: true, account: 'acct-inst-a' });
+    expect(installations).toEqual(['inst-a']);
+    const [held] = await scopeHolds();
+    expect(held).toMatchObject({ account: 'acct-inst-a', revokedAt: null });
+    // Sealed under the dashboard's key, which opens it to the same installation.
+    const box = webCryptoSecretBox('sb1', new Uint8Array(32).fill(2));
+    expect(JSON.parse(await box.open(held!))).toEqual({ installationId: 'inst-a' });
+
+    // Revoked in the directory (the rollback copy): the next read carries it into the scope.
+    await host.admin.revokeConnection(staff, connectionId.parse(held!.id), { tenantId: teamA });
+    expect(await (await fromTab(teamA, 'GET', `/api/teams/${teamA}/github/repos`)).json()).toMatchObject({ connected: false });
+    expect(await scopeHolds([held!.id])).toEqual([expect.objectContaining({ id: held!.id, revokedAt: expect.any(String) })]);
+    // A copy read before that revoke, arriving late, does not bring it back.
+    await (await host.getScope(owners.get(teamA)!, teamA, dashA)).invoke('dashboard/adopt-github-connections', { rows: [{ ...held!, scopes: [], label: 'GitHub', createdBy: 'x', createdAt: '2026-12-20T10:00:00.000Z', revokedAt: null }] });
+    expect(await scopeHolds()).toEqual([]);
+  });
+
+  it('with the scope holding GitHub, the callback asks the right again: a person whose right was taken while on GitHub connects nothing (#1343 2c)', async () => {
+    inScope();
+    const admin = principalId.parse(ulid());
+    const seatAdmin = { principalId: admin, roleKey: 'admin', node: { tenantId: teamA, scopeId: null } };
+    await host.admin.assignRole(staff, seatAdmin);
+    await host.admin.linkIdentity(staff, { provider: PROVIDER, externalId: 'sub-admin', principal: admin, tenantId: teamA, scopeId: dashA });
+    const asAdmin = (path: string, method = 'GET') =>
+      app.request(path, { method, headers: { cookie: `sb_session=sub-admin; sb_team=${teamA}` } }, env);
+    const begun = await asAdmin(`/api/teams/${teamA}/github/connect`, 'POST');
+    expect(begun.status, await begun.clone().text()).toBe(200);
+    const state = new URL(((await begun.json()) as { url: string }).url).searchParams.get('state')!;
+
+    // Still in the team, as a viewer, so only the right is gone and the session still resolves.
+    await host.admin.unassignRole(staff, seatAdmin);
+    await host.admin.assignRole(staff, { ...seatAdmin, roleKey: 'viewer' });
+    const res = await asAdmin(`/api/github/callback?installation_id=inst-late&state=${encodeURIComponent(state)}`);
+    expect(res.status).toBe(403);
+    const accounts = (await host.admin.listConnections(staff, { tenantId: teamA, vertical: 'dashboard', provider: 'github' })).map((x) => x.externalAccountRef);
+    expect(accounts).toEqual(['acct-inst-a']);
+    expect((await scopeHolds()).map((x) => x.account)).toEqual([]);
+
+    // The owner, who still holds the right, connects: the directory and the scope both hold it.
+    const own = await fromTab(teamA, 'POST', `/api/teams/${teamA}/github/connect`);
+    const ownState = new URL(((await own.json()) as { url: string }).url).searchParams.get('state')!;
+    expect((await fromTab(teamA, 'GET', `/api/github/callback?installation_id=inst-new&state=${encodeURIComponent(ownState)}`)).status).toBe(302);
+    expect((await scopeHolds()).map((x) => x.account).sort()).toEqual(['acct-inst-a', 'acct-inst-new']);
+  });
+
   it('repos are listed from the path’s team’s GitHub account', async () => {
     const res = await fromTab(teamB, 'GET', `/api/teams/${teamA}/github/repos`);
     expect(res.status, await res.clone().text()).toBe(200);

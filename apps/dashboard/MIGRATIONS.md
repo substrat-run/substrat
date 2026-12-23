@@ -26,3 +26,4 @@ once it is on the base branch: add a new migration instead.
 | @substrat-run/dashboard | 0013-connect-links | `8a563dd06f8fe1c6c76dc66aa2ada1d2db5b6d92a3a7460107158e1876ca85e9` |
 | @substrat-run/dashboard | 0014-member-joining | `6ef177e99563151f4943558b4ab08e3400ea25ab1883059949a0a156b86a94c7` |
 | @substrat-run/dashboard | 0015-explanations | `3d52d3c04300adce3777d2c3f3eabe79e59bb87a3786248fdf945da3ab1fab18` |
+| @substrat-run/dashboard | 0016-github-connections | `58140948428984f403b4ebbd519312c8d15b45310ce74acbf73b824888f8c84d` |
