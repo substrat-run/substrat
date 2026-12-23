@@ -2702,7 +2702,7 @@ describe('directory cut-over, named environments (K-68 step 3e)', () => {
       return naming;
     });
     expect(named).toEqual({ code: 'conflict' });
-    expect(await directory.listEnvironments(world.t, 'meridian')).not.toContainEqual(expect.objectContaining({ name: 'late' }));
+    expect(await directory.listEnvironments(t, 'meridian')).not.toContainEqual(expect.objectContaining({ name: 'late' }));
   });
 });
 
