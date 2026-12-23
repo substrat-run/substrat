@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -516,6 +516,162 @@ describe('workerDoor — a seeded preview (#3108)', () => {
     // The retry a lost answer brings: the people hold their roles, so nothing is built again.
     await expect(hook.seat({}, { ...node, build: true })).rejects.toMatchObject(refusal);
     expect(world.build).toHaveBeenCalledTimes(1);
+  });
+
+  // 25d A, the reviewer's two cases, which the people's roles alone read as built: a host keeping the
+  // world-build marker opens it before seating and closes it once the build completes.
+  describe('with the scope keeping a world-build marker', () => {
+    const marked = () => {
+      const roles = new Set<string>();
+      let open: string | null = null;
+      const openBuild = async (_s: string, at: string) => (open === null ? ((open = at), true) : false);
+      const closeBuild = async (_s: string, at: string) => (open === at ? ((open = null), true) : false);
+      const host = {
+        assignScopeRole: vi.fn(async (_s: string, principal: string) => void roles.add(principal)),
+        grantEntityShapeLocal: vi.fn(async () => undefined),
+        hasScopeRoleLocal: vi.fn(async (_t: string, _s: string, principal: string) => roles.has(principal)),
+        getScope: vi.fn(),
+        worldBuildOpenedAtLocal: vi.fn(async () => open),
+        openWorldBuildLocal: vi.fn(openBuild),
+        closeWorldBuildLocal: vi.fn(closeBuild),
+      };
+      let finish!: (failed?: Error) => void;
+      const build = vi.fn(
+        () => new Promise<void>((resolve, reject) => void (finish = (failed) => (failed ? reject(failed) : resolve()))),
+      );
+      const links = new Map<string, string>();
+      const built = workerDoor<object>({
+        directory: () => ({
+          boundPrincipal: async (_s: string, sub: string) => links.get(sub) ?? null,
+          bindPersona: async (_s: string, sub: string, principal: string) => void links.set(sub, principal),
+        }) as never,
+        nodeFor: () => node,
+        hostFor: () => host as never,
+        envSpec: [],
+        world: { personas: world.personas, build },
+        worldBuildCloseDelaysMs: [0, 0],
+      });
+      const seat = (b: boolean, keepWorld?: true) =>
+        built.platform.seedWorld!.seat({}, { ...node, build: b, ...(keepWorld ? { keepWorld } : {}) });
+      return {
+        seat,
+        build,
+        host,
+        openBuild,
+        closeBuild,
+        roles,
+        links,
+        finish: (failed?: Error) => finish(failed),
+        age: () => void (open = '2026-01-01T00:00:00.000Z'),
+        opened: () => open,
+      };
+    };
+    const running = { code: 'conflict', extensions: { reason: WORLD_BUILD_RUNNING } };
+    const failed = { code: 'conflict', extensions: { reason: WORLD_BUILD_FAILED } };
+
+    it('a retry on a reused preview after a lost answer is refused, as running and then as never finished', async () => {
+      const d = marked();
+      const first = d.seat(false); // a reused preview nobody is seated in: the door builds, and its answer is lost
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      await expect(d.seat(false)).rejects.toMatchObject(running); // the retry, while that build may still run
+      d.age(); // the build died with its isolate: its marker outlives the bound
+      await expect(d.seat(false)).rejects.toMatchObject(failed);
+      expect(d.build).toHaveBeenCalledTimes(1);
+      d.finish(new Error('the isolate was reset'));
+      await expect(first).rejects.toMatchObject(failed);
+    });
+
+    it('a push racing the build is refused as running, and seated once the build has completed', async () => {
+      const d = marked();
+      const a = d.seat(true); // push A: a fresh preview, building
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      await expect(d.seat(false)).rejects.toMatchObject(running); // push B, at once
+      d.finish();
+      await a;
+      expect(d.opened()).toBeNull();
+      await d.seat(false); // push B again: seated, not built again
+      await d.seat(true); // even asked to build: its people are seated and no build is open, so it was built
+      expect(d.build).toHaveBeenCalledTimes(1);
+    });
+
+    it('a close that fails is tried again by the same instant, so a completed build reads as built', async () => {
+      const d = marked();
+      d.host.closeWorldBuildLocal.mockRejectedValueOnce(new Error('the scope was briefly unreachable'));
+      const a = d.seat(true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      d.finish();
+      await a;
+      expect(d.opened()).toBeNull();
+      const [first, second] = d.host.closeWorldBuildLocal.mock.calls;
+      expect(second).toEqual(first);
+    });
+
+    // A named environment holds a person's data, so an old open build is never a reason to discard it:
+    // it is refused as never finished, and `keepWorld` is the way past it that keeps every record.
+    it.each([
+      ['every try at closing it failed', 'close'],
+      ['its isolate was cancelled mid-build', 'cancel'],
+    ] as const)('a build left open because %s is refused once old, and keepWorld closes it without building', async (_why, how) => {
+      const d = marked();
+      const a = d.seat(true);
+      await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+      if (how === 'close') {
+        d.host.closeWorldBuildLocal.mockRejectedValue(new Error('the scope is unreachable'));
+        d.finish();
+        await expect(a).rejects.toMatchObject({ code: 'unavailable' });
+        expect(d.host.closeWorldBuildLocal).toHaveBeenCalledTimes(3);
+        d.host.closeWorldBuildLocal.mockImplementation(d.closeBuild);
+      } // `cancel`: the build never settles, as when the isolate running it is gone
+      expect(d.opened()).not.toBeNull();
+      await expect(d.seat(false, true)).rejects.toMatchObject(running); // within its bound: never closed under it
+      d.age();
+      await expect(d.seat(false)).rejects.toMatchObject(failed);
+      await expect(d.seat(true)).rejects.toMatchObject(failed);
+      d.roles.clear(); // the strongest case: nobody holds a role, which would otherwise build,
+      d.links.clear(); // and a new script's directory is empty
+      await d.seat(false, true);
+      expect(d.opened()).toBeNull();
+      expect(d.roles.size).toBe(1); // Anna, seated again
+      expect(d.build).toHaveBeenCalledTimes(1);
+      await d.seat(false); // and the next ordinary push reads it as built
+      expect(d.build).toHaveBeenCalledTimes(1);
+    });
+
+    // CodeRabbit on #5065: a racing push opens its build and seats its people between this seating's read
+    // of the marker and its read of the roles. The seats then read as a completed build unless the marker
+    // is asked again after them. Both ways in: a build asked over them, and the ordinary reuse.
+    it.each([
+      ['a build asked over the seats', true],
+      ['the ordinary reuse of a later push', false],
+    ] as const)('refuses as running a seating that finds seats a racing build has just made: %s', async (_case, build) => {
+      const d = marked();
+      const roleRead = d.host.hasScopeRoleLocal.getMockImplementation()!;
+      let racing!: Promise<unknown>;
+      d.host.hasScopeRoleLocal.mockImplementationOnce(async (t: string, s: string, principal: string) => {
+        racing = d.seat(true); // push B: opens, seats, and is still building
+        await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+        return roleRead(t, s, principal);
+      });
+      await expect(d.seat(build)).rejects.toMatchObject(running);
+      expect(d.build).toHaveBeenCalledTimes(1);
+      d.finish();
+      await racing;
+      expect(d.opened()).toBeNull();
+    });
+
+    it('a push whose open comes after a racing push built and closed only seats its people', async () => {
+      const d = marked();
+      d.host.openWorldBuildLocal.mockImplementationOnce(async (s: string, at: string) => {
+        const a = d.seat(true); // push A, run whole between push B's read and its open
+        await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+        d.finish();
+        await a;
+        return d.openBuild(s, at);
+      });
+      await d.seat(true); // push B, a fresh preview as well
+      expect(d.build).toHaveBeenCalledTimes(1);
+      expect(d.opened()).toBeNull();
+    });
   });
 
   // The other way a build fails partway: the routes facet's build (25d A) runs past its bound. The

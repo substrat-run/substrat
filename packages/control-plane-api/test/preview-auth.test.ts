@@ -23,6 +23,7 @@ import {
   type ScopeId,
   type TenantId,
   WORLD_BUILD_FAILED,
+  WORLD_BUILD_RUNNING,
 } from '@substrat-run/contracts';
 import {
   createControlPlaneApi,
@@ -245,7 +246,7 @@ class AppDeployments {
   readonly clients = new Map<string, VerticalClient>();
   /** #3108: the sample world each version declares; null, none. */
   world: SeededPersona[] | null = [{ sub: 'dev|anna', name: 'Anna', email: 'anna@example.test', role: 'admin' }];
-  readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
+  readonly seeds: Array<{ version: string; scopeId: string; build: boolean; keepWorld?: true }> = [];
   /** Thrown from the next seeding, as a deployment whose world build did not finish answers. */
   seedFails: ControlPlaneError[] = [];
   /** #4322: the service accounts every version's record holds; null, a version from before the question. */
@@ -274,8 +275,8 @@ class AppDeployments {
         this.deliveries.push({ version, scopeId: input.scopeId, keys: input.entries.map((e) => e.key) });
         if (this.duringDelivery) await this.duringDelivery(version);
       },
-      seedWorld: async (input: { scopeId: string; build: boolean }) => {
-        this.seeds.push({ version, scopeId: input.scopeId, build: input.build });
+      seedWorld: async (input: { scopeId: string; build: boolean; keepWorld?: true }) => {
+        this.seeds.push({ version, scopeId: input.scopeId, build: input.build, ...(input.keepWorld ? { keepWorld: input.keepWorld } : {}) });
         const fail = this.seedFails.shift();
         if (fail) throw fail;
         if (!this.world) throw new ControlPlaneError(501, 'this deployment declares no sample world');
@@ -1728,6 +1729,23 @@ describe('a seeded preview (#3108)', () => {
     expect(deployments.seeds.at(-1)).toEqual({ version: versions[3], scopeId: next.scopeId, build: true });
   });
 
+  // 25d A: a push racing another's world build is told to push again, and nothing is discarded, a
+  // fresh preview included: the build it raced may well finish.
+  it('a seating refused as WORLD_BUILD_RUNNING discards nothing, and the push is made again', async () => {
+    app = api({ personaIssuer });
+    deployments.seedFails.push(new ControlPlaneError(409, 'seed world: a build is still running', undefined, {
+      body: JSON.stringify({ code: 'conflict', reason: WORLD_BUILD_RUNNING, detail: 'still running' }),
+    }));
+    const res = await create({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(409);
+    expect(text).toContain('push again once that push has finished');
+    const [raced] = deployments.seeds;
+    expect((await host.admin.getScopeRecord(staff, tenant, scopeId.parse(raced!.scopeId)))?.status).toBe('active');
+    const again = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    expect(again).toMatchObject({ scopeId: raced!.scopeId, reused: true });
+  });
+
   it('a suspension that fails is said as such, never as a preview that serves nobody', async () => {
     app = api({ personaIssuer });
     const first = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
@@ -1744,8 +1762,10 @@ describe('a seeded preview (#3108)', () => {
   });
 
   // A named environment's data is the point of it, and may hold a person's work: a world build that did
-  // not finish in it, or any other failed seating, never suspends or expires it. It keeps serving, and
-  // the push says so. Only an operator's suspension holds its pushes off, and nothing reaps it.
+  // not finish in it (an old open build, whether its close failed or its isolate was cancelled: the door
+  // answers both alike), or any other failed seating, never suspends or expires it. It keeps serving, the
+  // push says so, and keepWorld is the way past the open build that keeps every record. Only an
+  // operator's suspension holds its pushes off, and nothing reaps it.
   it("a named environment is never suspended for its sample world, and keeps serving its data", async () => {
     app = api({ personaIssuer });
     const first = await created({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
@@ -1759,17 +1779,41 @@ describe('a seeded preview (#3108)', () => {
       const res = await push();
       const text = await res.text();
       expect(res.status, text).toBe(fail.status);
-      if (fail.status === 409) expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
+      if (fail.status === 409) {
+        expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
+        expect(text).toContain('push again with keepWorld');
+      }
       expect(text).not.toContain('--delete-data');
+      expect(text).not.toContain('preview delete');
       expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
     }
     expect((await push()).status).toBeLessThan(300); // the next push serves it as it is
+
+    const kept = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    expect(kept.status, await kept.text()).toBeLessThan(300);
+    expect(deployments.seeds.at(-1)).toEqual({ version: versions[1], scopeId: first.scopeId, build: false, keepWorld: true });
+    expect((await create({ tag: 'staging', versionId: versions[1], empty: true, keepWorld: true, ttlHours: null })).status).toBe(400);
 
     await host.admin.suspendScope(staff, tenant, first.scopeId); // an operator's
     const held = await push();
     expect(held.status).toBe(409);
     expect(await held.text()).toContain('suspended by an operator');
     expect((await host.admin.getScopeRecord(staff, tenant, first.scopeId))?.status).toBe('suspended');
+  });
+
+  // CodeRabbit on #5065: a refresh reaps the preview before anything is seated, so keepWorld beside it would
+  // keep nothing. Refused at validation, before any reap: the preview, its data and its sign-in stay.
+  it('keepWorld together with refresh is refused before anything is reaped', async () => {
+    app = api({ personaIssuer });
+    const first = await created({ tag: 'studio', versionId: versions[1], empty: true, seed: true });
+    const seeded = deployments.seeds.length;
+    const res = await create({ tag: 'studio', versionId: versions[2], empty: true, seed: true, keepWorld: true, refresh: true });
+    const text = await res.text();
+    expect(res.status, text).toBe(400);
+    expect(text).toContain('pass one, not both');
+    expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', verticalVersionId: versions[1] });
+    expect(deployments.seeds).toHaveLength(seeded);
+    expect(deployments.auth(versions[1]!, first.scopeId)).toBeDefined();
   });
 
   it('a version with no sample world is "unseeded", with no login delivered; seed needs a clean room and an issuer', async () => {
