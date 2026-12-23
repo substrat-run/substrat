@@ -21,6 +21,7 @@
 import { defineDeliveryBrokerDO } from '@substrat-run/adapter-cloudflare/delivery-broker';
 import { ISSUER_MAIL_BROKER_BINDING, PLATFORM_DELIVERY_BROKER_KEY, type IssuerMailBrokerCallsBinding } from '@substrat-run/contracts';
 import { liveIntentReceiver, type IntentState } from '@substrat-run/kernel';
+import { registerScopeSweepHost } from '@substrat-run/vertical-host';
 import { AuthServerDO } from './auth-do.js';
 import app from './routes.js';
 
@@ -79,6 +80,24 @@ function registerIssuerDeliveryBroker(): void {
 }
 
 registerIssuerDeliveryBroker();
+
+interface IssuerNonceRpc {
+  claimWireNonce(nonce: string, until: number): Promise<boolean>;
+}
+
+/**
+ * K-58: the host the platform's entry asks to spend a signed call's nonce. A kernel vertical registers
+ * its scope host through `mountPlatformSurface`; this app mounts none, so it registers the one method
+ * the entry looks up, over the issuer object the scope id names. The slot is also the supplied
+ * sweeper's, which this app never has: it declares no schedules.
+ */
+registerScopeSweepHost((env: Pick<IssuerBrokerEnv, 'AUTH'>) => ({
+  async claimWireNonceLocal(_tenantId: string, scopeId: string, nonce: string, until: number): Promise<boolean> {
+    const ns = env.AUTH;
+    if (!ns) throw new Error('the issuer nonce store requires the AUTH namespace');
+    return (ns.get(ns.idFromName(scopeId)) as IssuerNonceRpc).claimWireNonce(nonce, until);
+  },
+}));
 
 export { AuthServerDO };
 // K-71: a shared issuer's partition, addressed only by an issuer switched onto its partitions.

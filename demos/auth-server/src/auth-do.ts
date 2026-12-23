@@ -19,6 +19,7 @@ import {
 } from '@substrat-run/contracts';
 import { introspectTables, introspectTable } from './introspect.js';
 import { exportDump } from './dump.js';
+import { claimIssuerNonce } from './wire-nonces.js';
 import { schema } from './auth-schema.generated.js';
 import { SCHEMA_STATEMENTS } from '../db/ddl.generated.js';
 import { mergeAccounts } from './account-merge.js';
@@ -1242,6 +1243,11 @@ export class AuthServerDO extends DurableObject<AuthServerDoEnv> {
     // read as complete and rebuild an issuer with nobody in it. Exporting the partitions is not built.
     if (this.partitions()) throw new Error('export is not built for an issuer whose people are in partitions');
     return exportDump(this.ctx.storage.sql);
+  }
+
+  /** Spend a signed platform call's nonce in this issuer's own store (K-58, `wire-nonces.ts`). */
+  async claimWireNonce(nonce: string, until: number): Promise<boolean> {
+    return claimIssuerNonce(this.ctx.storage, nonce, until, Math.floor(Date.now() / 1000));
   }
 
   /**

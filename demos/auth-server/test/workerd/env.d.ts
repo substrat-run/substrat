@@ -16,3 +16,9 @@ declare namespace Cloudflare {
     ROUTER_SECRET: string;
   }
 }
+
+// The platform's entry as `tools/workerd-as-uploaded.mjs` writes it: this suite's main module.
+declare module '*/substrat-platform-entry.js' {
+  const worker: { fetch(request: Request, env: unknown, ctx: ExecutionContext): Promise<Response> };
+  export default worker;
+}
