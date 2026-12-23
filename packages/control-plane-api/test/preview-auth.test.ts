@@ -246,7 +246,7 @@ class AppDeployments {
   readonly clients = new Map<string, VerticalClient>();
   /** #3108: the sample world each version declares; null, none. */
   world: SeededPersona[] | null = [{ sub: 'dev|anna', name: 'Anna', email: 'anna@example.test', role: 'admin' }];
-  readonly seeds: Array<{ version: string; scopeId: string; build: boolean }> = [];
+  readonly seeds: Array<{ version: string; scopeId: string; build: boolean; keepWorld?: true }> = [];
   /** Thrown from the next seeding, as a deployment whose world build did not finish answers. */
   seedFails: ControlPlaneError[] = [];
   /** #4322: the service accounts every version's record holds; null, a version from before the question. */
@@ -275,8 +275,8 @@ class AppDeployments {
         this.deliveries.push({ version, scopeId: input.scopeId, keys: input.entries.map((e) => e.key) });
         if (this.duringDelivery) await this.duringDelivery(version);
       },
-      seedWorld: async (input: { scopeId: string; build: boolean }) => {
-        this.seeds.push({ version, scopeId: input.scopeId, build: input.build });
+      seedWorld: async (input: { scopeId: string; build: boolean; keepWorld?: true }) => {
+        this.seeds.push({ version, scopeId: input.scopeId, build: input.build, ...(input.keepWorld ? { keepWorld: input.keepWorld } : {}) });
         const fail = this.seedFails.shift();
         if (fail) throw fail;
         if (!this.world) throw new ControlPlaneError(501, 'this deployment declares no sample world');
@@ -1762,8 +1762,10 @@ describe('a seeded preview (#3108)', () => {
   });
 
   // A named environment's data is the point of it, and may hold a person's work: a world build that did
-  // not finish in it, or any other failed seating, never suspends or expires it. It keeps serving, and
-  // the push says so. Only an operator's suspension holds its pushes off, and nothing reaps it.
+  // not finish in it (an old open build, whether its close failed or its isolate was cancelled: the door
+  // answers both alike), or any other failed seating, never suspends or expires it. It keeps serving, the
+  // push says so, and keepWorld is the way past the open build that keeps every record. Only an
+  // operator's suspension holds its pushes off, and nothing reaps it.
   it("a named environment is never suspended for its sample world, and keeps serving its data", async () => {
     app = api({ personaIssuer });
     const first = await created({ tag: 'staging', versionId: versions[1], empty: true, seed: true, ttlHours: null });
@@ -1777,11 +1779,20 @@ describe('a seeded preview (#3108)', () => {
       const res = await push();
       const text = await res.text();
       expect(res.status, text).toBe(fail.status);
-      if (fail.status === 409) expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
+      if (fail.status === 409) {
+        expect(text).toContain("The environment 'staging' keeps serving and its data is kept");
+        expect(text).toContain('push again with keepWorld');
+      }
       expect(text).not.toContain('--delete-data');
+      expect(text).not.toContain('preview delete');
       expect(await host.admin.getScopeRecord(staff, tenant, first.scopeId)).toMatchObject({ status: 'active', expiresAt: null });
     }
     expect((await push()).status).toBeLessThan(300); // the next push serves it as it is
+
+    const kept = await create({ tag: 'staging', versionId: versions[1], empty: true, seed: true, keepWorld: true, ttlHours: null });
+    expect(kept.status, await kept.text()).toBeLessThan(300);
+    expect(deployments.seeds.at(-1)).toEqual({ version: versions[1], scopeId: first.scopeId, build: false, keepWorld: true });
+    expect((await create({ tag: 'staging', versionId: versions[1], empty: true, keepWorld: true, ttlHours: null })).status).toBe(400);
 
     await host.admin.suspendScope(staff, tenant, first.scopeId); // an operator's
     const held = await push();

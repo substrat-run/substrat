@@ -1124,18 +1124,34 @@ in one transaction, so two seatings never both build) and closes it once the bui
 (`closeWorldBuildLocal`, only the build that opened it). Every seating reads it first: an open build younger
 than `WORLD_BUILD_RUNNING_MS` (five minutes, past the routes facet's one-minute bound, with room for a build
 in the script) is refused as `WORLD_BUILD_RUNNING`, which the control plane answers by failing the push with
-nothing discarded; an older one is a build that never finished, refused as `WORLD_BUILD_FAILED`, and the
-preview is discarded. People seated with no build open were built, so a seating asked to build there only
-seats them. The key is the scope's data, not its store's bookkeeping: it advances the write revision and a
-carry takes it to the next script, where the next push's door reads it.
+nothing discarded; an older one is a build that never finished, refused as `WORLD_BUILD_FAILED`. What the
+control plane does with that depends on whose data the scope holds. An unnamed clean-room preview holds only
+the world, so it is discarded and the next push starts empty. A named environment may hold a person's work,
+so it is never suspended or expired for its world: the push is refused, the environment keeps serving, and the
+refusal names the way past that keeps every record, a push with `keepWorld`, which closes the open build by
+its own instant, builds nothing and seats the people again (a build still within its bound is refused as
+running even so). The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a
+completed build rarely leaves the key open; past the last try the seating answers `unavailable`. After the
+open, the door reads the roles again: a push whose open came after a racing push had opened, built and closed
+finds that push's people seated, closes what it opened, and only seats them. The key is the scope's data,
+not its store's bookkeeping: it advances the write revision and a carry takes it to the next script, where
+the next push's door reads it.
 
-- *Without the key*, as every scope seeded before it is, a scope reads as no build open: the roles decide,
-  as before, and a seating asked to build over people already seated is refused, the most they can say.
-- *A host without the verbs* (an older adapter) seats as before; an older door ignores the key.
+- *Asked to build where people are seated and no build is open*: on a host with the verbs the door only
+  seats them, since a build completed there and building again would duplicate it. This is the safe side:
+  it never builds twice, and the only way to that state is a build that recorded its end.
+- *Without the key*, as every scope seeded before it is, a scope reads as no build open, and is read by the
+  rule above: seated people mean built, nobody seated means build.
+- *A host without the verbs* (an older adapter) has only the roles, so a seating asked to build over seated
+  people is refused as `WORLD_BUILD_FAILED`, the most they can say; an older door ignores the key.
+- *The build in the script has no bound of its own*: the routes facet's has a minute, but a build the door
+  runs in its own isolate runs until it ends or the isolate goes. One running past `WORLD_BUILD_RUNNING_MS`
+  is read by the next seating as never finished, though it may still complete.
 - *The way back*: nothing to migrate, since the key needs no table. Reverting the code leaves at most one key
-  in a seeded preview, which nothing else reads, and a reap takes it with the preview.
-- *Costs*: a build that completed but whose close failed leaves the key open, and the next seating past the
-  bound discards a good preview; a push racing a build fails and is made again.
+  in a seeded scope, which nothing else reads, and a reap takes it with the preview.
+- *Costs*: a build whose close failed all three tries, or whose isolate was cancelled, leaves the key open:
+  past the bound an unnamed preview is discarded, and a named environment refuses pushes until one carries
+  `keepWorld`. A push racing a build fails and is made again.
 
 Still to build: the uploader assembling the main module from the platform's build, from the declarations the
 version stores, so the entry and the adapter that builds the supervisor are no longer the app's to supply;

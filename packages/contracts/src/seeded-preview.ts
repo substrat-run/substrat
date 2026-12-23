@@ -63,10 +63,19 @@ export const seedWorldBody = z
     /**
      * The platform's word that the scope is new, so the world's records are built too. A deployment
      * also builds a reused scope whose data holds none of the world's people yet; a build is not
-     * idempotent, so it never builds where they are already seated. Asked to build where they are,
-     * it refuses with `WORLD_BUILD_FAILED` rather than build twice or skip a half-built world.
+     * idempotent, so it never builds where they are already seated. Asked to build where they are, a
+     * deployment whose scope keeps the world-build marker (25d A) only seats them, since a build that
+     * recorded its end ran there; one without it refuses with `WORLD_BUILD_FAILED` rather than build
+     * twice or skip a half-built world.
      */
     build: z.boolean(),
+    /**
+     * Keep the world as it stands (25d A): a build left open in the scope (one that never recorded its
+     * end, `WORLD_BUILD_FAILED`) is closed without building, and the people are seated again. Every
+     * record stays. The way forward for a named environment, which is never discarded. Sent only when
+     * asked for, so a deployment from before it, whose parse refuses an unknown field, is never sent it.
+     */
+    keepWorld: z.literal(true).optional(),
   })
   .strict();
 export type SeedWorldBody = z.infer<typeof seedWorldBody>;
