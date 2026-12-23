@@ -36,6 +36,7 @@ import {
   PLATFORM_BROKER_FACET_MODULE,
   PLATFORM_BROKER_SWEEP_HANDOFF_MARK,
   PLATFORM_DELIVERY_BROKER_KEY,
+  PLATFORM_FACET_EGRESS_ENTRYPOINT,
   PLATFORM_PASS_BOX_CLASS,
   PLATFORM_PASS_DOOR_ENTRYPOINT,
   PLATFORM_PASS_EGRESS_ENTRYPOINT,
@@ -61,6 +62,8 @@ import {
   PLATFORM_ENTRY_MODULE,
   PLATFORM_ENTRY_PLACEHOLDER,
   PLATFORM_ENTRY_SOURCE,
+  PLATFORM_FACET_EGRESS_MODULE,
+  PLATFORM_FACET_EGRESS_SOURCE,
   PLATFORM_SWEEPER_MODULE,
   PLATFORM_SWEEPER_SOURCE,
   PLATFORM_BROKER_MODULE,
@@ -72,7 +75,14 @@ import {
   PLATFORM_ROUTES_SOURCE,
 } from './platform-entry.generated.js';
 
-export { PLATFORM_BROKER_MODULE, PLATFORM_ENTRY_MODULE, PLATFORM_PASS_BOX_MODULE, PLATFORM_ROUTES_MODULE, PLATFORM_SWEEPER_MODULE };
+export {
+  PLATFORM_BROKER_MODULE,
+  PLATFORM_ENTRY_MODULE,
+  PLATFORM_FACET_EGRESS_MODULE,
+  PLATFORM_PASS_BOX_MODULE,
+  PLATFORM_ROUTES_MODULE,
+  PLATFORM_SWEEPER_MODULE,
+};
 
 /** The modules the uploader adds to a bundle; an archive script read back carries them too. */
 export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
@@ -81,6 +91,7 @@ export const PLATFORM_MODULES: ReadonlySet<string> = new Set([
   PLATFORM_BROKER_MODULE,
   PLATFORM_PASS_BOX_MODULE,
   PLATFORM_ROUTES_MODULE,
+  PLATFORM_FACET_EGRESS_MODULE,
 ]);
 
 /** The line `invocationLog` writes, as it appears in any build: `substrat:"invocation"`. */
@@ -569,6 +580,11 @@ export function withPlatformEntry<
   if (facet) {
     source += `import __substratScopeFacet from "./${PLATFORM_SCOPE_FACET_MODULE}";\n`;
     source += `Object.defineProperty(globalThis, Symbol.for(${JSON.stringify(PLATFORM_SCOPE_FACET_KEY)}), { value: __substratScopeFacet });\n`;
+    // §8 of the target architecture: the facet's exit to the egress gate, the platform's own code. The
+    // supervisor reads it off `ctx.exports` and makes it the facet's `globalOutbound` only where
+    // `SUBSTRAT_FACET_EGRESS=gate` and the gate is bound; otherwise the facet has no network, as before.
+    // Named here, it stands over any export of that name the app's entry has.
+    source += `export { ${PLATFORM_FACET_EGRESS_ENTRYPOINT} } from "./${PLATFORM_FACET_EGRESS_MODULE}";\n`;
   }
   // #3466 (scope-facets.md §8): a supervised broker's facet, published the same way, where
   // `brokerFacetCodeFrom` reads it. The supplied broker class forwards to the supervisor the entry registers.
@@ -585,7 +601,8 @@ export function withPlatformEntry<
         .split(PLATFORM_ROUTES_COMPATIBILITY)
         .join(JSON.stringify({ date: bundle.compatibilityDate ?? '', flags: bundle.compatibilityFlags ?? [] }))
     : undefined;
-  if (routes && (bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
+  // The facet's exit, and a routes facet's handles, are reached through `ctx.exports`.
+  if (facet && (bundle.compatibilityDate ?? '') < CTX_EXPORTS_DEFAULT_FROM && !flags.includes('enable_ctx_exports')) flags.push('enable_ctx_exports');
   return {
     ...bundle,
     entry: PLATFORM_ENTRY_MODULE,
@@ -597,6 +614,7 @@ export function withPlatformEntry<
       ...(passes ? [{ name: PLATFORM_PASS_BOX_MODULE, content: encode(PLATFORM_PASS_BOX_SOURCE), contentType: kind }] : []),
       ...(passes && !ownPasses ? [{ name: PLATFORM_PASSES_MODULE, content: encode('export {};\n'), contentType: kind }] : []),
       ...(routesSource !== undefined ? [{ name: PLATFORM_ROUTES_MODULE, content: encode(routesSource), contentType: kind }] : []),
+      ...(facet ? [{ name: PLATFORM_FACET_EGRESS_MODULE, content: encode(PLATFORM_FACET_EGRESS_SOURCE), contentType: kind }] : []),
       // A facet is the vertical's own module, kept in the archive script; it is always a Text module,
       // whatever type a copy read back from the archive came with.
       ...own.map((m) => (FACET_MODULES.has(m.name) ? { ...m, contentType: TEXT_MODULE } : m)),
