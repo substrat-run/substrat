@@ -740,6 +740,7 @@ import {
   backgroundPauseRefusal,
   lifecycleRefusal,
   scopeNotHeldRefusal,
+  unknownScopeRefusal,
   isPrimaryScope,
   isPrimaryScopeRow,
   sealingKeysForReach,
@@ -3762,7 +3763,7 @@ const SNAPSHOT_ATTEMPTS = 3;
 const SNAPSHOT_CATCH_UP_BATCHES = 50;
 
 const unknownScopeForTenant = (tenantId: string, scopeId: string) =>
-  substratError('not_found', `unknown scope for tenant: (${tenantId}, ${scopeId})`);
+  substratError('not_found', unknownScopeRefusal(tenantId, scopeId));
 
 /**
  * #2035: the line a CP-less host writes when a door refuses a scope whose tenant is not recorded —

@@ -1801,6 +1801,7 @@ export const INDEX_VALUE_EXPORTS = [
   'undrainedReadOf',
   'unknownOutcomeOf',
   'unknownRoleError',
+  'unknownScopeRefusal',
   'unsettledCopyRefusal',
   'uploadContentTypeAllowed',
   'verifiedStream',

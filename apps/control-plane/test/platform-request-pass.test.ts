@@ -33,6 +33,8 @@ import worker, {
   oncePerScope,
   pendingWrites,
   platformRequestSweepRun,
+  DRAIN_ROW_SCOPE_IDS,
+  failedDrainsByReason,
   recordPlatformRequestPass,
   requestRollupFor,
   requestRollupLogOf,
@@ -112,6 +114,19 @@ describe('platformRequestSweepRun (#1840)', () => {
     const run = platformRequestSweepRun(report({ errors: [{ kind: 'platform-request', id: 's1', error: 'boom' }] }), AT);
     expect(run.outcome).toBe('failed');
     expect(run.error).toMatch(/1 scope drain\(s\) failed/);
+  });
+
+  it('scopes refused alike share one reason, ids sorted, and the row names no more than its cap (#4140)', () => {
+    const ids = Array.from({ length: DRAIN_ROW_SCOPE_IDS + 3 }, () => ulid()).sort();
+    const refused = (id: string) => ({
+      kind: 'platform-request' as const,
+      id,
+      error: `app refused introspection (404): {"status":404,"detail":"unknown scope for tenant: (${ulid()}, ${id})","requestId":"${ulid()}"}`,
+    });
+    const said = failedDrainsByReason([...ids].reverse().map(refused));
+    expect(said).toBe(`404 unknown scope for tenant: (<id>, <id>): ${ids.slice(0, DRAIN_ROW_SCOPE_IDS).join(', ')}, and 3 more`);
+    expect(failedDrainsByReason([{ kind: 'platform-request', id: 'b', error: 'down' }, { kind: 'platform-request', id: 'a', error: 'boom' }]))
+      .toBe('boom: a | down: b');
   });
 
   it('so does an ACTIVE scope the drain stepped over for a failed migration', () => {
