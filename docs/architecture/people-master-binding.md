@@ -33,9 +33,11 @@ The platform applies that rule at three moments:
 
 1. **An install, and its resume**: the `people` step.
 2. **A promote** onto a release that takes its people from a master: each install the promote moved
-   onto the release. The promote's answer lists what it bound (`peopleBindings.bound`) and the
-   installs whose tenant must still choose (`peopleBindings.choiceNeeded`); `substrat promote` prints
-   both.
+   onto the release, **only where `PEOPLE_BINDING_BACKFILL=on`**, the backfill's own switch. There the
+   answer lists what it bound (`peopleBindings.bound`). Where the switch is off, the promote writes
+   nothing: its answer says `dryRun: true` and lists what it would bind (`peopleBindings.wouldBind`).
+   Either way it lists the installs whose tenant must still choose (`peopleBindings.choiceNeeded`),
+   and `substrat promote` prints all of it, saying when nothing was bound.
 3. **The staff backfill**, `POST /people-bindings/backfill`, for installs made before the binding
    recorded the master.
 
@@ -44,32 +46,41 @@ An install that owes a choice shows it on its app page in the dashboard: the own
 
 ## Runbook: before `PEOPLE_MASTER_BINDING=enforce` in production
 
-Do each step in its own deploy, in this order. Nothing here changes a tenant's choice.
+The order is: switch, dry run, backfill, read back, enforce. Do each step in its own deploy or call.
+Nothing here changes a tenant's choice.
 
-1. **The release that marks on promote is live.** The control plane and the dashboard in production
-   run a release with the promote's people step. Without it, an app promoted after step 3 gains a
-   master no binding records, and its installs are refused until someone runs the backfill again.
-2. **Switch on the backfill's write**: `PEOPLE_BINDING_BACKFILL=on` in the production control plane's
-   variables. A dry run needs no switch.
-3. **Dry run, every app, every page.** For each registered app, as staff:
+**Releasing the code does nothing in production.** Until step 1, the switch is off there: a promote
+reads and answers what it would bind, and writes nothing; the backfill runs dry only.
+
+1. **Switch**: `PEOPLE_BINDING_BACKFILL=on` in the production control plane's variables. From this
+   deploy on, the backfill may write when asked, and a promote onto a release that takes its people
+   from a master binds by the rule above. Hold promotes of such apps until step 4 if the owner wants
+   every write to come from the backfill they have read.
+2. **Dry run, every app, every page.** For each registered app, as staff:
 
    ```
    POST /people-bindings/backfill   {"vertical": "<slug>", "dryRun": true}
    ```
 
    and follow `nextCursor` until it is `null`. An app none of whose installs takes its people from
-   another answers an empty list. Write down every line that is not `current`.
-4. **Write it**: the same calls with `"dryRun": false`, following `nextCursor`. Then the dry run of
-   step 3 again. It is clear when every line is `current` or `undecided`. Retry a `failed` line; the
-   admin log holds the reason.
-5. **Settle every `undecided` line.** Each is an install whose tenant must choose (`ambiguous`), install
-   (`not-installed`) or choose again (`bound-unavailable`). The tenant does it on the app's peers
-   panel; staff do not choose for them. Either every one is settled, or the owner accepts, by name,
-   that those installs' calls to their master are refused once enforcement is on.
-6. **Switch on the refusal**: `PEOPLE_MASTER_BINDING=enforce` in the production control plane's
-   variables, alone in its deploy.
-7. **Watch**: a refused call answers `master-unbound` on the router and in the drain, naming the app
-   and its master. An app page showing "choice needed" is the same install seen by its tenant.
+   another answers an empty list. Write down every line that is not `current`, for the owner to read.
+3. **Backfill**: the same calls with `"dryRun": false`, following `nextCursor`. Retry a `failed` line;
+   the admin log holds the reason.
+4. **Read back**: the dry run of step 2 again. It is clear when every line is `current` or
+   `undecided`. Each `undecided` line is an install whose tenant must choose (`ambiguous`), install
+   (`not-installed`) or choose again (`bound-unavailable`); the app's page shows it as owing a choice.
+   The tenant settles it on the peers panel; staff do not choose for them. Either every one is settled,
+   or the owner accepts, by name, that those installs' calls to their master are refused.
+5. **Enforce**: `PEOPLE_MASTER_BINDING=enforce` in the production control plane's variables, alone in
+   its deploy. Leave `PEOPLE_BINDING_BACKFILL=on` beside it.
+6. **Watch**: a refused call answers `master-unbound` on the router and in the drain, naming the app
+   and its master.
+
+**A bad pair: `PEOPLE_MASTER_BINDING=enforce` with `PEOPLE_BINDING_BACKFILL` off.** There the
+platform refuses an unbound call, but a promote binds nothing, so every install that gains a master by
+an update is refused until its tenant chooses on the peers panel, even where the platform could have
+bound its one install. Never switch the backfill off while enforce is on; to go back, take enforce off
+first.
 
 **Way back**: remove `PEOPLE_MASTER_BINDING` and deploy. Calls to a master are placed as before.
 Enforcement writes nothing, so nothing needs undoing; the bindings the backfill and promotes wrote

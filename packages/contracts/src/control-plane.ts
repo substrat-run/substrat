@@ -691,8 +691,8 @@ export type ProjectedIdentityLink = z.infer<typeof projectedIdentityLink>;
  * `peopleChoice` is added beside `peopleFrom` when no binding of the install records that master
  * (`peer_bindings.people`), which a directory enforcing K-63 refuses its calls to the master for:
  * `ambiguous` (several installs of the master: the tenant chooses on the peers panel), `not-installed`
- * (none), `bound-unavailable` (the bound one went away), `unbound` (the platform may bind it without
- * asking, as an install or a promote does, and has not yet). ABSENT = bound, or not a dependent.
+ * (none), `bound-unavailable` (the bound one went away), `unbound` (the tenant has one live install of
+ * it, which an install, or a promote where `PEOPLE_BINDING_BACKFILL=on`, would bind, and none has yet). ABSENT = bound, or not a dependent.
  */
 export const ownerSeat = z.object({
   state: z.enum(['claimed', 'unclaimed', 'unknown']),

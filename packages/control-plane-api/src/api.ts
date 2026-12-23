@@ -2069,30 +2069,34 @@ function storeBackfillAnswer(
 
 /**
  * K-63: what a promote's people step did for the installs it moved onto a release that takes its
- * people from a master (`peopleBindingsAfterPromote`): the bindings it wrote by the install step's
- * rule, and the installs where that rule picks nothing, so the tenant must choose the master on the
- * app's peers panel before an enforcing directory admits its calls to it.
+ * people from a master (`peopleBindingsAfterPromote`), or, where `PEOPLE_BINDING_BACKFILL` is not on,
+ * what it would have done: the bindings the install step's rule writes, and the installs where that
+ * rule picks nothing, so the tenant must choose the master on the app's peers panel before an
+ * enforcing directory admits its calls to it.
  */
 interface PeopleAfterPromote {
+  readonly dryRun: boolean;
   readonly settled: readonly PeopleBackfillEntry[];
   readonly error?: string;
 }
 
-/** The promote answer's `peopleBindings`, present only when the step wrote or owes something, narrowed as `storeBackfill` is. */
+/**
+ * The promote answer's `peopleBindings`, present only when the step wrote, would write or owes
+ * something, narrowed as `storeBackfill` is. A dry step answers `dryRun: true` and `wouldBind`, never
+ * `bound`, so nothing in it reads as written.
+ */
 function peopleBindingsAnswer(people: PeopleAfterPromote, pin: string | null): { peopleBindings?: Record<string, unknown> } {
-  const written = people.settled.filter((e) => e.outcome === 'bound' || e.outcome === 'marked');
+  const written = people.settled.filter((e) => ['bound', 'marked', 'would-bind', 'would-mark'].includes(e.outcome));
   const owed = people.settled.filter((e) => e.outcome === 'undecided');
   const failed = people.settled.filter((e) => e.outcome === 'failed');
   if (!written.length && !owed.length && !failed.length && !people.error) return {};
-  const bound = narrowToCaller(written, pin);
-  const choiceNeeded = narrowToCaller(owed, pin);
-  const notWritten = narrowToCaller(failed, pin);
+  const strip = <T extends { outcome: string }>(rows: readonly T[]) => narrowToCaller(rows as (T & { tenantId: string })[], pin).visible.map(({ outcome: _o, ...e }) => e);
   const otherTenants = new Set([...written, ...owed, ...failed].filter((e) => pin !== null && e.tenantId !== pin).map((e) => e.tenantId)).size;
   return {
     peopleBindings: {
-      bound: bound.visible.map(({ outcome: _o, ...e }) => e),
-      choiceNeeded: choiceNeeded.visible.map(({ outcome: _o, ...e }) => e),
-      ...(notWritten.visible.length ? { failed: notWritten.visible.map(({ outcome: _o, ...e }) => e) } : {}),
+      ...(people.dryRun ? { dryRun: true, wouldBind: strip(written) } : { bound: strip(written) }),
+      choiceNeeded: strip(owed),
+      ...(failed.length ? { failed: strip(failed) } : {}),
       ...(otherTenants ? { otherTenants } : {}),
       ...(people.error ? { error: people.error } : {}),
     },
@@ -16353,27 +16357,33 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
    * Several installs of the master, none, or a bound one gone away are the tenant's to choose, and the
    * promote's answer lists them, as the app's page does for its tenant.
    *
+   * It writes only where `PEOPLE_BINDING_BACKFILL=on`, the switch the backfill's writes take, so an
+   * environment binds nothing before its owner has read the backfill's dry run. Off, it runs dry: the
+   * answer says what it would bind and where a tenant must choose, and nothing is written.
+   *
    * Best-effort as the store backfill is: the new code is live, so a failure is an ops-failure row and a
    * sentence in the answer, never a failed promote. A release that names no master reads nothing more.
    */
   const peopleBindingsAfterPromote = async (c: Context<{ Variables: Vars }>, slug: string, versionId: string): Promise<PeopleAfterPromote> => {
     const actor = c.get('actor');
+    const dryRun = options.peopleBindingBackfill !== 'on';
     try {
-      if (!peopleOfManifestJson(await c.var.admin.versionManifest(actor, slug, versionId))?.master) return { settled: [] };
+      if (!peopleOfManifestJson(await c.var.admin.versionManifest(actor, slug, versionId))?.master) return { dryRun, settled: [] };
       const settled: PeopleBackfillEntry[] = [];
       for (const scope of await c.var.admin.listScopes(actor, { vertical: slug, status: ['active'] })) {
         // Only the installs the promote moved: one left on another version or major is not changed by it.
         if ((await runningVersionOf(c.var.admin, actor, scope)).versionId !== versionId) continue;
-        const entry = await settlePeopleBinding(c, scope, false);
+        const entry = await settlePeopleBinding(c, scope, dryRun);
         if (entry) settled.push(entry);
       }
-      return { settled };
+      return { dryRun, settled };
     } catch (e) {
       // The step reaches every install of the app, whoever's, so what failed is withheld from a confined caller.
       const withheld = withheldFailure(c, { operation: 'promote.people-bindings', vertical: slug, version: versionId, message: messageOfThrow(e) }, e);
       return {
+        dryRun,
         settled: [],
-        error: `${withheld.detail ?? 'the installs this release takes its people for could not all be bound'} (reference ${withheld.reference})`,
+        error: `${withheld.detail ?? 'the installs this release takes its people for could not all be read'} (reference ${withheld.reference})`,
       };
     }
   };
@@ -16838,7 +16848,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     };
     let backfill: { minted: MintedStore[]; error?: string } = { minted: [] };
     let adopted: { refused: ExportBreak[]; refusal?: string } = { refused: [] };
-    let people: PeopleAfterPromote = { settled: [] };
+    let people: PeopleAfterPromote = { dryRun: true, settled: [] };
     if (channel === 'prod') {
       /** Whether the new code is live: what failed after it is not a failed serve, and is not said to be. */
       let served = false;
@@ -16875,7 +16885,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         // #825: and mint whatever THIS version newly declares for the tenants already
         // installed — after the serve, so the declaration being read is the one now live.
         backfill = await backfillFleetStores(c, slug);
-        // K-63: and bind the people master this version names, where the install step would have.
+        // K-63: and bind the people master this version names, where the install step would have (dry unless switched on).
         people = await peopleBindingsAfterPromote(c, slug, versionId);
       } catch (e) {
         // The serve, the adopt and the backfill reach every install of the vertical, whoever's, so

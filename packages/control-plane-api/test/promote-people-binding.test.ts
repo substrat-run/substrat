@@ -15,7 +15,8 @@ import { heldManifest } from './held-manifest.js';
  * calls to that master are refused (`master-unbound`) until the tenant acts. The promote runs the
  * install step's own rule for each install it moves: the one live install of the master is bound
  * (and a held binding marked), as the install would have done without asking; several, or none,
- * bind nothing, and the promote's answer says which installs owe the tenant a choice.
+ * bind nothing, and the promote's answer says which installs owe the tenant a choice. It writes only
+ * where `PEOPLE_BINDING_BACKFILL=on`; off, it answers what it would write, and writes nothing.
  */
 describe('a promote onto a release that takes its people from a master (K-63)', () => {
   const staff = platformActorId.parse(ulid());
@@ -23,6 +24,8 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
   let dir: string;
   let host: SqliteScopeHost;
   let app: ReturnType<typeof createControlPlaneApi>;
+  /** The same control plane with the backfill switch off, as production is until its runbook says. */
+  let appOff: ReturnType<typeof createControlPlaneApi>;
   const client = {
     exportScope: async () => [],
     exportScopeStamped: async () => ({ tables: [], loadStamp: null }),
@@ -36,7 +39,7 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cp-promote-people-'));
     host = new SqliteScopeHost({ dir });
-    app = createControlPlaneApi({
+    const options = {
       host,
       authenticate: UNSAFE_devPlatformActorAuth(),
       deployVertical: async () => {},
@@ -45,7 +48,9 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
       ],
       resolveVerticalRef: async () => client,
       resolveVerticalVersion: async (slug: string, versionId: string) => (void deploymentRefFor(slug, versionId), client),
-    });
+    };
+    app = createControlPlaneApi({ ...options, peopleBindingBackfill: 'on' });
+    appOff = createControlPlaneApi(options);
     await host.admin.registerVertical(staff, { slug: 'todo', name: 'todo', source: 'cli' });
   });
   afterAll(async () => {
@@ -72,8 +77,8 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
     if (res.status >= 300) throw new Error(await res.text());
     return (await res.json()) as { id: string; verticalSlug: string };
   };
-  const promote = async (slug: string, versionId: string) => {
-    const res = await app.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
+  const promote = async (slug: string, versionId: string, via = app) => {
+    const res = await via.request(`/verticals/${encodeURIComponent(slug)}/channels/prod/promote`, {
       method: 'POST', headers: auth, body: JSON.stringify({ versionId, acknowledge: {} }),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -123,6 +128,19 @@ describe('a promote onto a release that takes its people from a master (K-63)', 
     expect(promoted.body.peopleBindings).toEqual({
       bound: [],
       choiceNeeded: [{ tenantId: t, scopeId: dependent, master: 'todo', reason: 'ambiguous' }],
+    });
+  });
+
+  it('writes nothing where the switch is off, and answers what it would bind without calling it bound', async () => {
+    const { t, slug, dependent, v2 } = await setup('off');
+    const master = await installTodo(t);
+    const promoted = await promote(slug, v2.id, appOff);
+    expect(promoted.status).toBe(200);
+    expect(await host.admin.peerBindings(staff, t, dependent)).toEqual([]);
+    expect(promoted.body.peopleBindings).toEqual({
+      dryRun: true,
+      wouldBind: [{ tenantId: t, scopeId: dependent, master: 'todo', targetScopeId: master }],
+      choiceNeeded: [],
     });
   });
 });

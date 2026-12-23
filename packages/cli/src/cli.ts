@@ -1349,7 +1349,11 @@ async function cmdPromote(): Promise<void> {
 function reportPeopleBindings(result: PromoteResult, log: (line: string) => void = console.log): void {
   const people = result.peopleBindings;
   if (!people) return;
-  for (const b of people.bound) log(`  + install ${b.scopeId} (tenant ${b.tenantId}) takes its people from ${b.master} install ${b.targetScopeId}`);
+  for (const b of people.bound ?? []) log(`  + install ${b.scopeId} (tenant ${b.tenantId}) takes its people from ${b.master} install ${b.targetScopeId}`);
+  if (people.dryRun && people.wouldBind?.length) {
+    log('  people masters: NOTHING was bound; binding is switched off on this platform. It would bind:');
+    for (const b of people.wouldBind) log(`    install ${b.scopeId} (tenant ${b.tenantId}) to ${b.master} install ${b.targetScopeId}`);
+  }
   if (people.choiceNeeded.length > 0 || people.failed?.length || people.error) {
     console.error(
       `\n⚠ these installs now take their people from another app, and no install of it is bound for them:\n` +
@@ -1358,7 +1362,7 @@ function reportPeopleBindings(result: PromoteResult, log: (line: string) => void
         `\n  Each tenant chooses the master on the app's Peers panel; until then its calls to it may be refused.`,
     );
   }
-  if (people.otherTenants) log(`  + people master bindings settled for ${people.otherTenants} other installed tenant(s)`);
+  if (people.otherTenants) log(`  + people masters ${people.dryRun ? 'read (nothing bound)' : 'settled'} for ${people.otherTenants} other installed tenant(s)`);
 }
 
 /**
