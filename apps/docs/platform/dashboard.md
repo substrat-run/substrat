@@ -41,7 +41,8 @@ handful of groups:
 - **Environment** — `set-app-env`, `list-app-env`, `delete-app-env`.
 - **Identity** — `set-app-auth`, `get-app-auth`.
 - **Members & invites** — `init-team`, `invite-member`, `accept-invite`, `preview-invite`,
-  `resend-invite`, `revoke-invite`, `list-members`, `remove-member`, `leave-self`, `delete-team`.
+  `resend-invite`, `revoke-invite`, `list-members`, `remove-member`, `leave-self`, `delete-team`
+  ([what deleting a team does](#deleting-a-team)).
 - **Connections** — `begin-connection`.
 
 Provisioning an app is `assertAllowed(ctx.check('dashboard:provision-app'))` then a
@@ -328,6 +329,21 @@ failed builds are not counted. Record retention is stated beside each meter.
 Entitlements are not on this page: the team's own grants are under **Settings → Entitlements**,
 which an owner or admin can read. The HTTP read behind Billing is in the
 [control-plane API reference](/reference/control-plane-api).
+
+## Deleting a team {#deleting-a-team}
+
+**Settings → Danger zone** deletes the whole organization. Only its owner can, after typing its name, and
+they cannot undo it.
+
+- **At once**, every member loses access, open invitations are withdrawn, every app goes offline and its
+  addresses stop working. If the platform cannot be reached at that moment, the Dashboard keeps trying
+  until the delete has gone through.
+- **After that**, nobody can publish to the organization, from the CLI or from CI.
+- **The apps' data stays for now**, out of everyone's reach, until Substrat deletes it. There is no fixed
+  date for that yet. The backups are deleted within 30 days after the data. To have an app's data deleted
+  at once, [delete the app](#settings) before the team.
+- **Billing**: usage past the free allowance in the month of the delete may still be charged. Later months
+  are not, unless the organization pays for tenants it manages, which go on.
 
 ## Team-level pages: Observability and Audit
 

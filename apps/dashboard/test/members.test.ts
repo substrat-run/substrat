@@ -86,12 +86,17 @@ describe('Dashboard teams — invite + accept', () => {
     );
     expect(await members(acme)).not.toHaveLength(0);
 
+    const { invitationId } = await ownerScope.invoke<{ invitationId: string }>('dashboard/invite-member', { email: 'late@acme.com', roleKey: 'member' });
+
     // The owner deletes: every roster row revoked, the member list returned.
     const result = (await ownerScope.invoke('dashboard/delete-team', {})) as {
       members: Array<{ principal: string; roleKey: string }>;
     };
     expect(result.members.some((m) => m.principal === acme.principal)).toBe(true);
-    expect((await members(acme)).filter((m) => m.status === 'active')).toHaveLength(0);
+    expect(await members(acme)).toEqual([]);
+    // And the open invitation is withdrawn, so nobody joins a team that is ending.
+    const late = await host.getScope(principalId.parse(ulid()), acme.tenantId, acme.scopeId);
+    await expect(late.invoke('dashboard/accept-invite', { invitationId, identifier: 'late@acme.com' })).rejects.toThrow(/not acceptable/);
   });
 
   it('a pre-roster team self-heals: the resolving caller is seeded as owner and can delete', async () => {

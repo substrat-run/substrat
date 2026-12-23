@@ -2000,6 +2000,11 @@ export class TenantNarrowedControlPlane extends TenantPlane {
     return this.call(`/tenants/${this.tenantId}`, { method: 'PATCH', body: JSON.stringify({ name }) });
   }
 
+  /** Move this tenant into `deleting`, one way: only Substrat's staff can take it back. Safe to repeat. */
+  deleteTenant(): Promise<unknown> {
+    return this.call(`/tenants/${this.tenantId}/delete`, { method: 'POST', idempotent: true });
+  }
+
   // -- snapshots (preview-and-snapshots.md §3/§9) -----------------------------
   // Thin wrappers over the CP's orchestrated snapshot surface, tenant-pinned by
   // construction like everything else here. The CP does the data hop into the

@@ -3108,10 +3108,11 @@ const TENANT_ROUTES: readonly { method: string; re: RegExp; pin: TenantPin }[] =
   // dashboard's `credential-reach` test holds the other direction — every route its
   // authority seam issues is on this list — so a new call site fails in its own PR.
   //
-  // The tenant row: read it, rename it. Not `/status` — suspending or admitting a
-  // tenant is the platform's act, not the tenant's.
+  // The tenant row: read it, rename it, delete it. Not `/status` — suspending or admitting a
+  // tenant is the platform's act, not the tenant's, and so is taking a delete back.
   { method: 'GET', re: /\/tenants\/[^/]+$/, pin: 'path' },
   { method: 'PATCH', re: /\/tenants\/[^/]+$/, pin: 'path' },
+  { method: 'POST', re: /\/tenants\/[^/]+\/delete$/, pin: 'path' },
   // Integrations (#605/#726): connections, their grants, the consent round's verify.
   { method: 'GET', re: /\/tenants\/[^/]+\/connection-grants$/, pin: 'path' },
   { method: 'GET', re: /\/tenants\/[^/]+\/connections$/, pin: 'path' },
@@ -3807,6 +3808,12 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (!principal && authenticateBuilder) {
       const builder = await authenticateBuilder(c.req.raw);
       if (builder) {
+        // A push credential is judged by its signature alone, so a deleted team's CI would go on
+        // publishing. Asked of writes only: a read by a tenant that is ending changes nothing.
+        if (c.req.method !== 'GET') {
+          const status = (await host.admin.getTenant(builder.actor, builder.tenantId))?.status;
+          if (status === 'deleting' || status === 'reaped') return refuse(c, 'forbidden', 'this workspace has been deleted');
+        }
         principal = {
           kind: 'builder',
           actor: builder.actor,
@@ -4386,6 +4393,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     return c.json(await c.var.admin.getTenant(c.get('actor'), tenantId));
   });
 
+  // #3261, D-72: a managed tenant entering `deleting` is taken off its manager's auth-servers'
+  // account pages, so nobody's list shows a business being deleted. After the transition, so
+  // the containment never waits on an auth-server; a failure is answered rather than hidden,
+  // and the reap removes the place again.
+  const unlistDeleting = async (c: Context<{ Variables: Vars }>, tenantId: TenantId): Promise<Response | null> => {
+    try {
+      await unlistManagedTenant(managedSignInDeps(c), tenantId);
+      return null;
+    } catch (e) {
+      if (!(e instanceof ManagedSignInIncomplete)) throw e;
+      return refuseStatus(
+        c,
+        502,
+        `tenant ${tenantId} is deleting, but its place may still be listed at its manager's auth-server — ` +
+          'repeat this request to retry; reaping the tenant removes it too',
+        { reason: e.message },
+      );
+    }
+  };
+
   app.patch('/tenants/:tenantId/status', async (c) => {
     const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
     const { status } = setTenantStatusBody.parse(await c.req.json());
@@ -4393,25 +4420,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // under the tenant. The blast radius is the console's to show; the audit row
     // is this layer's to guarantee.
     await c.var.admin.setTenantStatus(c.get('actor'), tenantId, status);
-    // #3261, D-72: a managed tenant entering `deleting` is taken off its manager's auth-servers'
-    // account pages, so nobody's list shows a business being deleted. After the transition, so
-    // the containment never waits on an auth-server; a failure is answered rather than hidden,
-    // and the reap removes the place again.
     if (status === 'deleting') {
-      try {
-        await unlistManagedTenant(managedSignInDeps(c), tenantId);
-      } catch (e) {
-        if (!(e instanceof ManagedSignInIncomplete)) throw e;
-        return refuseStatus(
-          c,
-          502,
-          `tenant ${tenantId} is deleting, but its place may still be listed at its manager's auth-server — ` +
-            'repeat this request to retry; reaping the tenant removes it too',
-          { reason: e.message },
-        );
-      }
+      const listed = await unlistDeleting(c, tenantId);
+      if (listed) return listed;
     }
     return c.json(await c.var.admin.getTenant(c.get('actor'), tenantId));
+  });
+
+  // Delete a tenant, asked by the tenant itself: what the dashboard calls when a team's owner deletes
+  // the team (it checks the owner; this credential says which tenant). One way: it moves the path's
+  // tenant into the reversible `deleting` and nothing else, so taking it back stays a staff act (the
+  // status route above) and so does ending it for good (the reap below, or the sweep where a window is
+  // set). A repeat of a delete that landed keeps the first `deletingAt`, so a retry never makes the
+  // window longer, and it finishes an un-listing an earlier try could not.
+  app.post('/tenants/:tenantId/delete', async (c) => {
+    const tenantId = tenantIdSchema.parse(c.req.param('tenantId'));
+    const tenant = await c.var.admin.getTenant(c.get('actor'), tenantId);
+    if (!tenant) return refuse(c, 'not_found', `unknown tenant: ${tenantId}`);
+    if (tenant.status === 'reaped') return c.json(tenant);
+    if (tenant.status !== 'deleting') await c.var.admin.setTenantStatus(c.get('actor'), tenantId, 'deleting');
+    return (await unlistDeleting(c, tenantId)) ?? c.json(await c.var.admin.getTenant(c.get('actor'), tenantId));
   });
 
   // Reap a DELETING tenant now (control-plane.md §4.8) — the staff "reap now" that skips
@@ -5501,6 +5529,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       }
       const allowance = await readTeamAllowance(admin, actor, tenant.id, window, now, managedMax);
       if (!allowance) return refuseStatus(c, 501, 'this control plane keeps no Cloudflare cost rollup, request or storage history, or markup schedule', { month: month.data, results });
+      // A team deleted before the month began used nothing in it: its apps were offline, and what is
+      // still stored waits for the platform's reap. The month it was deleted in is charged as usual, and
+      // so is a team that pays for managed tenants, which go on (D-80).
+      if (tenant.deletingAt && tenant.deletingAt < `${month.data}-01` && !allowance.managed?.tenants.length) {
+        results.push({ tenantId: tenant.id, outcome: 'deleted', detail: `deleted at ${tenant.deletingAt}, before the month began` });
+        continue;
+      }
       // Past the ceiling the month is read only in part, in every month: waiting would never settle it.
       if (allowance.managed?.truncated) {
         results.push({ tenantId: tenant.id, outcome: 'too-many-managed', detail: `the team pays for more than ${managedMax} managed tenants, past which one charge reads its month only in part; charge it by hand` });
