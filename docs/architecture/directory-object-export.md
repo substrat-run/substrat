@@ -153,6 +153,13 @@ refill a restore does:
   tenant's first writes are held, and refused with "try again". The instance that took the rewind refuses
   any first write until it restarts. A write is refused or numbered high enough, never skipped. A rewind
   that finds first writes still running for five seconds is refused, to be asked again.
+- **A rewind whose answer is lost** (the call fails with anything but a refusal) may still have been
+  armed, and then no `owedLost` count comes back. Nothing is skipped either way. When the rewind's hold
+  ends, the directory drops any answer about owed writes that it read before then and had not yet applied.
+  The rewound instance answers no such read. After a lost answer, the hold
+  stays until the object has restarted or has finished the call, for up to 30 seconds. The refill is then
+  asked as after an answered rewind, unless the object says it never armed. Treat the rewind as done and
+  check it as in step 4. The writes it owed are lost uncounted, and the error is the answer.
 
 Flip the tenant off before any rewind you can plan anyway: the writes it still owes are lost only while it
 is `on`.

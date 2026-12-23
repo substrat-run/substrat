@@ -286,25 +286,39 @@ abstract class DirectoryObjectBase extends DurableObject {
     if (session !== undefined && session !== this.session) {
       throw new Error(`${DIRECTORY_OBJECT_REWIND_REFUSED}the object restarted since the rewind was asked; ask again`);
     }
-    const out = await rewindDirectoryObjectStorage(this.ctx, input, Date.now());
-    // From here this instance is the storage the restore replaces: a first write it took would be numbered
-    // in a ledger the restore takes back, so it is refused, never taken. With no await before this, every
-    // write it did take is in the ledger read below, whose number the directory numbers above from now on.
-    this.rewound = true;
-    const ledger = this.kind === 'tenant' && appliedSeq !== undefined ? owedLedgerIn(this.sql, appliedSeq) : undefined;
-    return { ...out, session: this.session, ...(ledger ? { ledger } : {}) };
+    this.rewinding++;
+    try {
+      const out = await rewindDirectoryObjectStorage(this.ctx, input, Date.now());
+      // From here this instance is the storage the restore replaces: a first write it took would be numbered
+      // in a ledger the restore takes back, so it is refused, never taken. With no await before this, every
+      // write it did take is in the ledger read below, whose number the directory numbers above from now on.
+      this.rewound = true;
+      const ledger = this.kind === 'tenant' && appliedSeq !== undefined ? owedLedgerIn(this.sql, appliedSeq) : undefined;
+      return { ...out, session: this.session, ...(ledger ? { ledger } : {}) };
+    } finally {
+      this.rewinding--;
+    }
   }
 
-  /** Set once this instance's rewind is armed: it refuses first writes until the restart replaces it. */
+  /**
+   * Set once this instance's rewind is armed: it refuses first writes, and answers no owed write, until the
+   * restart replaces it. An owed write it answered would be from the storage the restore replaces.
+   */
   protected rewound = false;
+  /** Rewind calls this instance is running: a directory whose reply was lost waits for none (`rewindState`). */
+  private rewinding = 0;
 
-  protected assertNotRewound(): void {
-    if (this.rewound) throw new Error('directory object: this instance was rewound and restarts to the restored storage; the write is refused, ask again');
+  protected assertNotRewound(what = 'write'): void {
+    if (this.rewound) throw new Error(`directory object: this instance was rewound and restarts to the restored storage; the ${what} is refused, ask again`);
   }
 
-  /** This instance (`session`), which a rewind's restore replaces on its restart. */
-  rewindState(): { session: string } {
-    return { session: this.session };
+  /**
+   * This instance (`session`), which a rewind's restore replaces on its restart; whether a rewind call is
+   * running in it, and whether one was armed. A directory that lost a rewind's reply reads it to learn
+   * when the call can no longer arm (K-68 step 3e).
+   */
+  rewindState(): { session: string; rewinding: boolean; rewound: boolean } {
+    return { session: this.session, rewinding: this.rewinding > 0, rewound: this.rewound };
   }
 
   /**
@@ -786,6 +800,7 @@ export class TenantDirectoryDO extends DirectoryObjectBase {
   owedAfter(owner: string, jurisdiction: Jurisdiction, appliedSeq: number): OwedWrite[] {
     return this.tx(() => {
       this.assertOwner(owner, jurisdiction, false);
+      this.assertNotRewound('owed read');
       return owedAfterIn(this.sql, appliedSeq);
     });
   }

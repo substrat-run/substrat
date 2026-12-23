@@ -27,6 +27,8 @@ const audit = (tenantId: string, key: string) => ({
 });
 const ARMED = '__rewindOwedFloorArmed';
 const REAL_ABORT = '__rewindOwedFloorRealAbort';
+const OLD_DRAIN = '__rewindOwedFloorOldDrain';
+const OLD_ANSWERED = '__rewindOwedFloorOldAnswered';
 
 /** The backfill settled until it has nothing left to do (a restore or rewind asks it to fill again). */
 async function filled(directory: Directory): Promise<void> {
@@ -175,6 +177,8 @@ describe('a forced rewind of a cut-over tenant and the owed ledger (K-68 step 3e
     expect(out).toMatchObject({ owedLost: 0 });
     // Refused, never taken: the restore would take its ledger entry back.
     await expect(() => define(directory, t, 'refused')).rejects.toThrow(/was rewound/);
+    // Nor does it answer what it owes: that answer is from the storage the restore replaces.
+    await expect(() => tenantObject(t).owedAfter(`tenant:${t}`, 'global', 0)).rejects.toThrow(/owed read is refused/);
     const ledger = await ledgerOf(t);
     expect(ledger.seq).toEqual([2]);
 
@@ -187,6 +191,79 @@ describe('a forced rewind of a cut-over tenant and the owed ledger (K-68 step 3e
     await landRewind(t, atPoint);
     await define(reset, t, 'c');
     expect(await rolesInDirectory(reset, t)).toEqual(['a', 'b', 'c', 'viewer']);
+  });
+
+  it('a rewind whose reply is lost does not let a drain answer from before it skip the next write', async () => {
+    const { directory, t } = await cutOver();
+    for (const key of ['a', 'b']) await define(directory, t, key);
+    const atPoint = await ledgerOf(t);
+    await tenantObject(t).defineRoleFirst(`tenant:${t}`, 'global', {
+      version: 1_000_000, tenantId: t, role: role('owed'), reservation: NONE, seatedInScopes: false, audit: { ...audit(t, 'owed'), before: null },
+    });
+
+    // A drain reads what the object owes (seq 3), and its answer is held on the way back.
+    await runInDurableObject(directory, (instance) => {
+      const sender = (Reflect.get(instance, 'directoryCutover') as { options: { sender: Record<string, (...a: unknown[]) => Promise<unknown>> } }).options.sender;
+      const owedAfter = sender.owedAfter!;
+      let gate!: () => void;
+      const opened = new Promise<void>((r) => (gate = r));
+      sender.owedAfter = async (...a) => {
+        sender.owedAfter = owedAfter;
+        const answer = await owedAfter(...a);
+        Object.assign(instance, { [OLD_ANSWERED]: true });
+        await opened;
+        return answer;
+      };
+      // The held answer lands once the next write has committed in the restarted object, before its own drain.
+      const defineRoleFirst = sender.defineRoleFirst!;
+      sender.defineRoleFirst = async (...a) => {
+        const out = await defineRoleFirst(...a);
+        sender.defineRoleFirst = defineRoleFirst;
+        gate();
+        await Reflect.get(instance, OLD_DRAIN);
+        return out;
+      };
+      const cut = Reflect.get(instance, 'directoryCutover') as { drain(t: string): Promise<boolean> };
+      Object.assign(instance, { [OLD_DRAIN]: cut.drain(t).catch((e: unknown) => e) });
+    });
+    for (let i = 0; !(await runInDurableObject(directory, (instance) => Reflect.get(instance, OLD_ANSWERED) === true)); i++) {
+      if (i === 100) throw new Error('the drain never read the object');
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    // The object arms the rewind; its reply never reaches the directory.
+    await armRewind(t);
+    // RPC reads a method off the class, so the class's is replaced for this one instance, and put back.
+    const restore = await runInDurableObject(tenantObject(t), (instance) => {
+      const proto = Object.getPrototypeOf(instance) as { rewind(this: object, ...a: unknown[]): Promise<unknown> };
+      const own = Object.getOwnPropertyDescriptor(proto, 'rewind');
+      const rewind = proto.rewind;
+      Object.defineProperty(proto, 'rewind', {
+        configurable: true,
+        writable: true,
+        value: async function (this: object, ...a: unknown[]) {
+          const out = await rewind.apply(this, a);
+          if (this === instance) throw new Error('the reply was lost');
+          return out;
+        },
+      });
+      return () => (own ? Object.defineProperty(proto, 'rewind', own) : delete (proto as { rewind?: unknown }).rewind);
+    });
+    try {
+      await expect(() => directory.rewindDirectoryObject(t, { at: new Date(Date.now() - 60_000).toISOString(), force: true }, 'staff:test')).rejects.toThrow(/reply was lost/);
+    } finally {
+      restore();
+    }
+    // The object armed, so the refill an answered rewind asks is asked all the same.
+    const refill = await runInDurableObject(directory, (_i, state) =>
+      state.storage.sql.exec(`SELECT filled_at FROM directory_mirror_fill WHERE owner = ?`, `tenant:${t}`).one().filled_at,
+    );
+    expect(refill).toBeNull();
+    await landRewind(t, atPoint);
+
+    await define(directory, t, 'c');
+    // The held answer is from the storage the restore replaced: dropped, as the write it carried was lost.
+    expect(await rolesInDirectory(directory, t)).toEqual(['a', 'b', 'c', 'viewer']);
   });
 
   it('a tenant that is not cut over is rewound as before, and numbers above what was applied when flipped on again', async () => {
