@@ -539,7 +539,7 @@ import {
   METER_DAYS_DDL,
   DIRECTORY_LAKE_DDL,
   ACCESS_SUMMARY_METHOD,
-  AccessSummary,
+  AccessSummarySlot,
   openAccessSummary,
   ackDirectoryOutbox,
   ensureDirectoryLakeTriggers,
@@ -3125,7 +3125,7 @@ export class SqliteScopeHost implements ScopeHost {
    */
   private readonly onBehalfOf: OnBehalfOf | null = null;
   /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
-  private readonly accessSummary: { current: AccessSummary | null } = { current: null };
+  private readonly accessSummary = new AccessSummarySlot();
   private readonly systemPrincipal: PrincipalId = principalId.parse(ulid());
   private readonly secretBox: SecretBox;
   /** #3464: the canary mode `secretBox` was guarded with, which its preflight reports. */
@@ -11015,8 +11015,9 @@ export class SqliteScopeHost implements ScopeHost {
     resultCount: number,
   ): void {
     // K-73: an actor being summarized adds to its pass's one row instead of writing its own.
-    const open = this.accessSummary.current;
-    if (open && open.actor === actor) {
+    // One made for a person (#2860) keeps its row, which names them; the summary has no place to.
+    const open = this.accessSummary.for(actor, this.onBehalfOf);
+    if (open) {
       open.add(method, target, resultCount);
       return;
     }

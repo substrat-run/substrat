@@ -929,6 +929,19 @@ pass (`method: summarizedReads`): the window, the count per method, and how many
 tenants and scopes they named. They were about 95% of the log. Anyone else's read, in the same
 isolate or not, is still a row of its own.
 
+The pass builds more than one host: a scope's drain, the event drain's reach and the deployment
+resolvers each make their own. They share one summary (`AccessSummarySlot`, carried by the copy of
+the worker's env the pass runs on), so all of them land in the one row. A request, a kicked drain
+and a drain object run on the worker's own env, which carries none: their reads are a row each. So is
+a read made for a person (`on_behalf_of`), whoever makes it.
+
+The summary is in memory until its row is written, so a copy is kept in the object that holds the
+pass's claim: before the first read, then every 100 reads or 5 seconds. A pass that is killed leaves
+that copy, and a later pass writes its row, marked `unfinished: true`. Its counts are then the
+least the pass read, and `until` is when they were last kept. It is written once the pass can no
+longer be running (16 minutes after it began), so by the second pass after it at the latest. A
+process killed between writing the row and dropping the copy leaves two rows with the same `since`.
+
 `result_count` is what makes a row worth keeping. *"Called listScopes"* is navigation;
 *"enumerated 4,000 tenants"* is an incident, and only the count tells them apart.
 

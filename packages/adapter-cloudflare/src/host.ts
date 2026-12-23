@@ -390,7 +390,7 @@ import {
 } from '@substrat-run/kernel';
 import { breakingWithinMajorRefusal, earlierMajorReleaseTarget, earlierMajorsOf, releaseWithinMajorRefusal, type SupersedeMajor } from '@substrat-run/kernel';
 import { classify as classifyRelease } from '@substrat-run/model-view/bump';
-import { ACCESS_SUMMARY_METHOD, AccessSummary, openAccessSummary } from '@substrat-run/kernel';
+import { ACCESS_SUMMARY_METHOD, AccessSummarySlot, openAccessSummary, type AccessSummaryKeeper } from '@substrat-run/kernel';
 import type {
   DirectoryLakeBackfillPage,
   DirectoryLakeCensusPage,
@@ -3704,6 +3704,11 @@ export interface CloudflareScopeHostOptions {
    */
   eventDrainDelegation?: EventDrainDelegation;
   /**
+   * K-73: the access summary this host's reads join, shared by every host one scheduled pass builds.
+   * Never shared across passes or with a request. Unset, the host has one of its own.
+   */
+  accessSummary?: AccessSummarySlot;
+  /**
    * The vertical's declared permission surface (#2430): its `definePermissions(...)` value, the one
    * `substrat push` and `lint:permissions` read. Given, `registerModule` refuses a module its
    * `modules` leaves out, as the pure host does. The ScopeDO takes the same through
@@ -4312,8 +4317,8 @@ export class CloudflareScopeHost implements ScopeHost {
   private readonly publishLoginTeams: boolean;
   /** K-82: `CloudflareScopeHostOptions.ownRoles`. */
   private readonly ownRoles: boolean;
-  /** K-73: the actor whose reads are being summarized, if any (`summarizeAccess`). */
-  private readonly accessSummary: { current: AccessSummary | null } = { current: null };
+  /** K-73: the summary the actor's reads are folded into, if one is open (`summarizeAccess`). */
+  private readonly accessSummary: AccessSummarySlot;
   private readonly withdrawn = new Map<string, string>(); // operation → module
   /** Operation → who binds it (module, SKU flag, its declared schedules) — the §4.3 gate's
    *  input, resolved per invoke by the kernel's `requiredEntitlementFor` (#1654). */
@@ -4362,6 +4367,7 @@ export class CloudflareScopeHost implements ScopeHost {
     this.servicePrincipals = options.servicePrincipals;
     this.publishLoginTeams = options.publishLoginTeams === true;
     this.ownRoles = options.ownRoles === true;
+    this.accessSummary = options.accessSummary ?? new AccessSummarySlot();
     this.permissions = options.permissions;
     this.scopeTypePlan = scopeTypePlanOf(options.permissions);
     // #2430: what the declared surface reserves holds here too, whatever is registered under its ids.
@@ -13626,11 +13632,17 @@ export class CloudflareScopeHost implements ScopeHost {
        */
       /**
        * K-73 (amends K-24; #3326): the platform's bookkeeping reads, one access-log row per pass.
-       * The slot is a box shared with every view of this host, so a view neither forks it nor
-       * shadows it.
+       * The slot is shared with every view of this host, so a view neither forks it nor shadows it,
+       * and with every other host given the same one.
        */
       summarizeAccess: async (actor) => {
-        this.accessSummary.current = openAccessSummary(this.accessSummary.current, actor, new Date().toISOString());
+        const slot = this.accessSummary;
+        const nested = slot.current !== null;
+        slot.current = openAccessSummary(slot.current, actor, new Date().toISOString(), ulid());
+        if (nested || !slot.keeper) return;
+        // Kept before the first read, so a pass that dies at any point has left that it began.
+        await slot.keep(Date.now(), true);
+        await this.recordUnfinishedSummaries(slot.keeper);
       },
       flushAccessSummary: async (actor) => {
         const s = this.accessSummary.current;
@@ -13638,7 +13650,10 @@ export class CloudflareScopeHost implements ScopeHost {
         s.depth -= 1;
         if (s.depth > 0) return null;
         this.accessSummary.current = null;
-        if (s.empty) return null;
+        if (s.empty) {
+          await this.accessSummary.drop(s.id);
+          return null;
+        }
         const result = s.result();
         // Straight to the directory, past `recordAccess`: the summary is not folded into itself, and
         // its params carry their own, wider cap.
@@ -13653,6 +13668,8 @@ export class CloudflareScopeHost implements ScopeHost {
           onBehalfOf: null,
           at: new Date().toISOString(),
         });
+        // After the row: one that was not written leaves the copy, and the next pass writes it.
+        await this.accessSummary.drop(s.id);
         return result;
       },
       recordDelegatedRead: async (actor, record) => {
@@ -14737,9 +14754,11 @@ export class CloudflareScopeHost implements ScopeHost {
     resultCount: number,
   ): Promise<void> {
     // K-73: an actor being summarized adds to its pass's one row instead of writing its own.
-    const summary = this.accessSummary.current;
-    if (summary && summary.actor === actor) {
+    // One made for a person (#2860) keeps its row, which names them; the summary has no place to.
+    const summary = this.accessSummary.for(actor, this.onBehalfOf);
+    if (summary) {
       summary.add(method, target, resultCount);
+      await this.accessSummary.keep(Date.now());
       return;
     }
     await this.cp.recordAccess({
@@ -14754,6 +14773,32 @@ export class CloudflareScopeHost implements ScopeHost {
       onBehalfOf: this.onBehalfOf,
       at: new Date().toISOString(),
     });
+  }
+
+  /**
+   * K-73: the row of each pass that died with its summary open. A failure is said and leaves the copy
+   * for the next pass. A process killed between the row and the drop writes the row twice, with the
+   * same `since`: twice on record, never missing.
+   */
+  private async recordUnfinishedSummaries(keeper: AccessSummaryKeeper): Promise<void> {
+    try {
+      for (const kept of await keeper.unfinished()) {
+        await this.cp.recordAccess({
+          id: ulid(),
+          actor: kept.actor,
+          method: ACCESS_SUMMARY_METHOD,
+          tenantId: null,
+          scopeId: null,
+          params: kept.params,
+          resultCount: kept.resultCount,
+          onBehalfOf: null,
+          at: new Date().toISOString(),
+        });
+        await keeper.drop(kept.id);
+      }
+    } catch (err) {
+      console.error('access summary: an unfinished pass was not recorded; the next one tries again', err);
+    }
   }
 
   private async recordAdmin(
