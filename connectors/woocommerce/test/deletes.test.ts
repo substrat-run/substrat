@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CommerceChange } from '@substrat-run/contracts';
+import { substratError, type CommerceChange } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { WOOCOMMERCE_RECONCILE_EVERY_MS } from '../src/index.js';
+import { WOOCOMMERCE_MAX_REMOVALS_LISTED, WOOCOMMERCE_RECONCILE_EVERY_MS } from '../src/index.js';
 import { WooCommerceMock, type WooCommerceMockOptions } from '../src/mock.js';
 import { ORDERS, PRODUCTS, VARIATIONS, product } from './fixture.js';
 import { touch, world, type World } from './world.js';
@@ -92,22 +92,95 @@ describe('woocommerce connector — deletes and the trash', () => {
     expect(s.w.landed.filter((c) => c.change === 'upsert').map((c) => c.record === 'product' && c.productId)).toEqual(['11']);
   });
 
-  it('reports a removal again when landing it failed', async () => {
+  it('goes on past a removal the app refuses, keeps it listed, and reports it again once a round until it lands (#4445)', async () => {
     const mock = store();
-    let fail = true;
+    let refuse = true;
+    const asked: string[] = [];
     const s = await swept(mock, (c) => {
-      if (c.change === 'removed' && fail) {
-        fail = false;
-        throw new Error('vertical down');
-      }
+      if (c.change !== 'removed') return;
+      asked.push(...removals([c]));
+      if (refuse && c.record === 'product' && c.productId !== '13') throw substratError('conflict', 'it is on an open quote');
     });
+    const listed = async () => (await s.w.bindings())[0]!.lastSync?.skipped;
+    // Two refused, one in the trash and one gone for good; the product and the order after them are not.
+    mock.products.find((p) => p.id === 11)!.status = 'trash';
+    mock.products.splice(mock.products.findIndex((p) => p.id === 12), 1);
+    mock.products.splice(mock.products.findIndex((p) => p.id === 13), 1);
+    mock.orders.splice(mock.orders.findIndex((o) => o.id === 502), 1);
+
+    s.later();
+    expect((await s.sweep()).failed).toEqual([
+      {
+        scopeId: s.w.scopeId,
+        error: expect.stringMatching(/^2 removals did not land.*product 11: it is on an open quote/),
+        said: expect.stringMatching(/^2 removals did not land.*product 11: the app's 'shop\/record-commerce' refused it \(conflict\)/),
+      },
+    ]);
+    expect(removals(s.w.landed)).toEqual(['p13:deleted', 'o502:deleted']);
+    const why = "its removal did not land: the app's 'shop/record-commerce' refused it (conflict): it is on an open quote";
+    expect(await listed()).toEqual([
+      expect.objectContaining({ resource: 'products', id: 11, attempts: 1, error: why }),
+      expect.objectContaining({ resource: 'products', id: 12, attempts: 1, error: why }),
+    ]);
+    expect((await s.w.activity()).entries[0]).toMatchObject({ status: 'synced — 2 skipped' });
+
+    // The round completed, so nothing is asked again inside the interval.
+    asked.length = 0;
+    s.later(HOUR / 2);
+    expect((await s.sweep()).failed).toEqual([]);
+    expect(asked).toEqual([]);
+    // Then each is asked once more, and its record keeps counting from the first refusal.
+    s.later(HOUR / 2);
+    expect((await s.sweep()).failed).toHaveLength(1);
+    expect(asked).toEqual(['p11:trashed', 'p12:deleted']);
+    expect(await listed()).toEqual([
+      expect.objectContaining({ id: 11, attempts: 2, firstFailedAt: '2026-11-16T11:00:00.000Z', failedAt: '2026-11-16T12:00:00.000Z' }),
+      expect.objectContaining({ id: 12, attempts: 2, firstFailedAt: '2026-11-16T11:00:00.000Z' }),
+    ]);
+
+    refuse = false;
+    s.w.landed.length = 0;
+    s.later();
+    expect((await s.sweep()).failed).toEqual([]);
+    expect(removals(s.w.landed)).toEqual(['p11:trashed', 'p12:deleted']);
+    expect(await listed()).toBeUndefined();
+  });
+
+  it('ends the round at a removal the platform could not land, and asks for it again next pass', async () => {
+    const mock = store();
+    let down = true;
+    const s = await swept(mock, (c) => {
+      if (c.change === 'removed' && down) throw substratError('unavailable', 'vertical down');
+    });
+    mock.products.splice(mock.products.findIndex((p) => p.id === 13), 1);
     mock.orders.splice(mock.orders.findIndex((o) => o.id === 501), 1);
     s.later();
     expect((await s.sweep()).failed).toEqual([{ scopeId: s.w.scopeId, error: expect.stringMatching(/vertical down/) }]);
-    expect(removals(s.w.landed)).toEqual([]);
-    // Not reconciled: the next pass asks again without waiting out the interval.
+    expect((await s.w.bindings())[0]!.lastSync?.skipped).toBeUndefined();
+    down = false;
+    // Not reconciled: without waiting out the interval.
     await s.sweep();
-    expect(removals(s.w.landed)).toEqual(['o501:deleted']);
+    expect(removals(s.w.landed)).toEqual(['p13:deleted', 'o501:deleted']);
+  });
+
+  it('lists only so many refused removals, leaving room to skip a record that cannot land', async () => {
+    const count = WOOCOMMERCE_MAX_REMOVALS_LISTED + 2;
+    const products = Array.from({ length: count }, (_, i) => product(4000 + i, new Date(Date.UTC(2026, 10, 1, 10, 0, i)).toISOString().slice(0, 19)));
+    const mock = store({ products, orders: [] });
+    let refuse = true;
+    const s = await swept(mock, (c) => {
+      if (c.change === 'removed' && refuse) throw substratError('conflict', 'no');
+    });
+    mock.products.length = 0;
+    s.later();
+    expect((await s.sweep()).failed[0]!.error).toMatch(new RegExp(`^${count} removals did not land`));
+    expect((await s.w.bindings())[0]!.lastSync?.skipped).toHaveLength(WOOCOMMERCE_MAX_REMOVALS_LISTED);
+    // The unlisted ones are still owed.
+    refuse = false;
+    s.later();
+    await s.sweep();
+    expect(removals(s.w.landed)).toHaveLength(count);
+    expect((await s.w.bindings())[0]!.lastSync?.skipped).toBeUndefined();
   });
 
   it('reads on from where a capped confirmation stopped — a store that ignores include reports nothing falsely, and misses no delete', async () => {

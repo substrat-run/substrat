@@ -81,6 +81,13 @@ export class SeenIds {
     return out.sort((a, b) => a.id - b.id);
   }
 
+  /** Whether `id` was delivered and its delete not yet reported. */
+  async holds(id: number): Promise<boolean> {
+    await this.loadAll();
+    const b = this.buckets.get(Math.floor(id / SEEN_BUCKET_WIDTH));
+    return b !== undefined && (b.live.has(id) || b.trashed.has(id));
+  }
+
   /** Delivered (or seen back at the store): live, and no longer watched as trashed. */
   async live(id: number): Promise<void> {
     const b = await this.bucket(id);

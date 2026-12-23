@@ -26,6 +26,9 @@ import { WooCommerceMappingError } from './commerce.js';
  * A skipped record is tried again by id as each reconcile round starts ({@link WOOCOMMERCE_SKIPPED_RETRIES}
  * at a time, longest-waiting first), and leaves the list the moment it lands — then, or because a
  * merchant saved it and the walk met it again.
+ *
+ * A removal the vertical refused is kept on the same list (#4445), its error saying so. The walk is not
+ * what tries it again: the reconcile reports every removal it still owes once a round.
  */
 export interface WooCommerceRowFailure {
   resource: 'products' | 'orders';
@@ -49,6 +52,13 @@ export const WOOCOMMERCE_ROW_ATTEMPTS = 3;
  * only hide it.
  */
 export const WOOCOMMERCE_MAX_SKIPPED = 100;
+
+/**
+ * The most records one resource keeps skipped while a refused removal still joins them. The rest of
+ * {@link WOOCOMMERCE_MAX_SKIPPED} is left to the walk, which stalls when the list is full. A removal
+ * past it is still owed and reported again each round, and counted in the pass's error.
+ */
+export const WOOCOMMERCE_MAX_REMOVALS_LISTED = 50;
 
 /** Skipped records tried again per resource as one reconcile round starts. */
 export const WOOCOMMERCE_SKIPPED_RETRIES = 10;
@@ -153,6 +163,20 @@ export class WooCommerceRowStall extends Error {
   }
 }
 
+/** Removals a pass could not land (#4445): the round went on past them, and the next one reports them again. */
+export class WooCommerceRemovalsRefused extends Error {
+  /** What the connection's tenant may read about it, one line. */
+  readonly said: string;
+  constructor(refused: readonly { resource: WooCommerceRowFailure['resource']; id: number; error: unknown }[], operation: string) {
+    const { resource, id, error } = refused[0]!;
+    const line = (why: string): string =>
+      `${refused.length} removal${refused.length === 1 ? '' : 's'} did not land, reported again at the next check; first: ${resource === 'products' ? 'product' : 'order'} ${id}: ${why}`;
+    super(line(staffText(error)), { cause: error });
+    this.name = 'WooCommerceRemovalsRefused';
+    this.said = clip(line(failureMessage(error, operation)), 200);
+  }
+}
+
 /** The stalled and skipped records of one binding, carried from the pass before and changed by this one. */
 export class RowFailures {
   private readonly stalled: Map<WooCommerceRowFailure['resource'], WooCommerceRowFailure>;
@@ -217,6 +241,24 @@ export class RowFailures {
     const listed = this.skippedRows.findIndex((f) => f.resource === skipped.resource && f.id === skipped.id);
     if (listed < 0) return;
     this.skippedRows[listed] = { ...skipped, modifiedAt, error: failureMessage(err, operation), failedAt: this.now(), attempts: skipped.attempts + 1 };
+  }
+
+  /** The vertical refused `id`'s removal: listed with its reason, while there is room, until a later round lands it. */
+  removalFailed(resource: WooCommerceRowFailure['resource'], id: number, err: unknown, operation: string): void {
+    const at = this.now();
+    const listed = this.skippedRows.findIndex((f) => f.resource === resource && f.id === id);
+    const before = this.skippedRows[listed];
+    const failure: WooCommerceRowFailure = {
+      resource,
+      id,
+      modifiedAt: before?.modifiedAt ?? null,
+      error: clip(`its removal did not land: ${failureMessage(err, operation)}`),
+      firstFailedAt: before?.firstFailedAt ?? at,
+      failedAt: at,
+      attempts: (before?.attempts ?? 0) + 1,
+    };
+    if (listed >= 0) this.skippedRows[listed] = failure;
+    else if (this.skippedRows.filter((f) => f.resource === resource).length < WOOCOMMERCE_MAX_REMOVALS_LISTED) this.skippedRows.push(failure);
   }
 
   /** `id` landed: it is neither stalled nor skipped any more. */
