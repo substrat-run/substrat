@@ -772,6 +772,7 @@ import {
   resolvePeerInstanceFrom,
   peerVerticalSpellings,
   peerBindingFor,
+  peerBindingCallerMay,
   peerBindingGoneMessage,
   peerBindingHeldMessage,
   peerBindingWrite,
@@ -13209,7 +13210,8 @@ export class SqliteScopeHost implements ScopeHost {
           const caller = this.directory.prepare(
             'SELECT tenant_id, status, kind, forked_from FROM scopes WHERE scope_id = ?',
           ).get(callerScopeId) as { tenant_id: string; status: string; kind: string | null; forked_from: string | null } | undefined;
-          if (!caller || caller.tenant_id !== tenantId || caller.status !== 'active' || !isPrimaryScopeRow(caller)) {
+          // A suspended caller may only clear (#4401): a team delete releases two suspended apps bound to each other.
+          if (!caller || caller.tenant_id !== tenantId || !peerBindingCallerMay(caller.status, targetScopeId) || !isPrimaryScopeRow(caller)) {
             throw substratError('not_found', 'calling app is not a live primary scope in this tenant');
           }
           const tenant = this.peerTenant(tenantId);

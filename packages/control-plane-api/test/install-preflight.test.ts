@@ -525,6 +525,25 @@ describe('the install preflight (#3611)', () => {
     expect([await rows(), await called()]).toEqual([[['rack', second]], second]);
   });
 
+  it('binding again without a choice keeps the install already held, of two that fit (#4401)', async () => {
+    const person = '@substrat/identity.person@1';
+    const shape = { type: 'object', properties: { sub: { type: 'string' } }, required: ['sub'] };
+    const resolve = { input: shape, output: shape };
+    const v = await served('installer/stand', '1.0.0', { calls: [], model: { entities: {}, offers: { [person]: { operations: { resolve: { operation: 'stand/resolve', ...resolve } } } } } });
+    const cv = await served('viewer', '1.0.0', { calls: ['stand'], model: { entities: {}, uses: { [person]: { operations: { resolve } } } } });
+    const [first, second] = [await install(installer, 'installer/stand', v), await install(installer, 'installer/stand', v)];
+    const viewer = await install(installer, 'viewer', cv);
+    const bind = (body: unknown) =>
+      app.request(`/tenants/${installer}/scopes/${viewer}/contract-bindings`, { method: 'POST', headers: { ...asInstaller, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const rows = async () => (await host.admin.peerBindings(staff, installer, viewer)).map((b) => [b.targetScopeId, b.contracts]);
+
+    expect((await bind({ uses: { [person]: second } })).status).toBe(200);
+    const again = await bind({});
+    expect([again.status, await rows()]).toEqual([200, [[second, [person]]]]);
+    // A choice in the body still wins over the held one, and is refused as a move.
+    expect((await bind({ uses: { [person]: first } })).status).toBe(409);
+  });
+
   it("a pick under one app's name leaves the row of another app with the same bare name alone", async () => {
     const [listed, own] = [await served('tray', '1.0.0', { calls: [] }), await served('installer/tray', '1.0.0', { calls: [] })];
     const x = await install(installer, 'tray', listed);

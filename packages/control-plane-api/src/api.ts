@@ -21392,7 +21392,14 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     const actor = c.get('actor');
     const scope = await c.var.admin.getScopeRecord(actor, tenantId, scopeId);
     if (!scope) return refuse(c, 'not_found', 'app not found');
-    const judged = await judgeContractBindings(c, scope, () => body);
+    // What the body does not choose is what the scope's live rows already hold (`choiceHeld`, as the
+    // backfill reads it), so binding again keeps the held install rather than asking for a choice (#4401).
+    const judged = await judgeContractBindings(c, scope, (plan, rows) => {
+      const held = choiceHeld(plan, rows);
+      const host = body.host ?? held.host;
+      const uses = body.uses || held.uses ? { ...held.uses, ...body.uses } : undefined;
+      return { ...body, ...(host !== undefined ? { host } : {}), ...(uses ? { uses } : {}) };
+    });
     const hosts = async () => (body.hostUses?.length ? await bindHostUses(c, scope, body.hostUses) : {});
     if ('noUses' in judged) return c.json({ outcome: 'no-uses', bindings: [], ...(await hosts()) } satisfies ContractBindingAnswer);
     if ('refused' in judged) return refuse(c, 'conflict', judged.refused);
