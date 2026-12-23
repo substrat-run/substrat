@@ -1,5 +1,18 @@
 # @substrat-run/contracts
 
+## 0.275.0
+
+### Minor Changes
+
+- 3e1fdd1: A connector sweep or a schedule with no success for 24 hours while it was attempted now shows in the console and, for a connection, on the integration in the dashboard (`GET /failing-syncs`).
+- f20b754: An app whose sign-in is not configured no longer tells a visitor which setting is missing or which issuer was refused (#3462): it answers one neutral sentence (`SIGN_IN_UNAVAILABLE_DETAIL`, new in contracts) and logs the reason. `substrat serve` recognises the new answer.
+- bc1c317: Speech-to-text usage sums to the list price of all the audio sent (#4724). Each line now carries the rate it was priced at (`listUsdPer1TUnits`), and the usage summary prices the summed quantity once instead of adding rounded lines, so many short clips are no longer $0. Lines recorded before this keep their recorded price. An app picks it up when it upgrades `@substrat-run/vertical-host` and is pushed again.
+
+### Patch Changes
+
+- 6d3c8bb: The control plane's worker deploys minified, so an idle isolate holds about 15 MB less of its 128 MB.
+- c8375c3: A preview acts as the app's service accounts: each push gives it the ones production recorded, and one the pushed version adds is made for the preview. Before, every route that acts as a service account answered 503 on a preview. The app's production version must run this release first.
+
 ## 0.274.2
 
 ### Patch Changes

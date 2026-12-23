@@ -1,5 +1,11 @@
 # @substrat-run/connector-planima
 
+## 0.9.0
+
+### Minor Changes
+
+- e17a61e: A maintenance plan too large to read in one pass (some 200 facilities or more) now syncs: a pass stops before the platform's ten-minute limit, stores how far it came, and the next one goes on from there. Pages still land as one sync, with `final` on the last. A plan that is already synced lands once more after the upgrade.
+
 ## 0.8.1
 
 ### Patch Changes

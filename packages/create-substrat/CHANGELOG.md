@@ -1,5 +1,17 @@
 # create-substrat
 
+## 0.21.25
+
+### Patch Changes
+
+- A new project now installs the package versions released alongside this one:
+  - `@substrat-run/kernel` and the runtime packages versioned with it: `^0.284.0`
+  - `@substrat-run/contracts`: `^0.275.0`
+  - `@substrat-run/dev-issuer`: `^0.17.9`
+  - `@substrat-run/attachment-extractors`: `^0.2.145`
+  - `@substrat-run/model-emit`: `^0.34.11`
+  - `@substrat-run/cli`: `^0.102.2`
+
 ## 0.21.24
 
 ### Patch Changes
