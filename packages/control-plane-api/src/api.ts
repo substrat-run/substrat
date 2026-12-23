@@ -1252,23 +1252,6 @@ export interface ControlPlaneApiOptions {
    */
   fetchVerticalModules?: FetchVerticalModulesFn;
   /**
-   * #3612 (plugin-listing.md §4): whether a listed release is held to the bytes the control plane
-   * stored. The digest is taken at every push and re-taken at every upload from a version's archive
-   * script whatever this says, and each upload writes one `bundle-admission` log line with what it
-   * found, so the fleet can be read before anything is refused. `'enforce'` refuses: an upload whose
-   * bytes read back are not the version's `bundleDigest`; and, for a LISTED app, a version pushed
-   * before the digest was taken, at its admission, at a promote before anything moves, at its upload,
-   * and as the prod version of a listing. Absent ⇒ nothing is refused on this account (the default).
-   *
-   * Owner decision 2026-12-21 (plugin-listing Q3): `'enforce'` also says what a published version's
-   * admission rests on, whoever owns the app. A release the platform built from a revision (this
-   * control plane waited on its builder, or the builder handed it over on the service token) is
-   * admitted, noted `PLATFORM_BUILD_ADMISSION_NOTE`, and may serve a listed app's prod; anything else
-   * waits for staff to approve its exact bytes, and a version with no digest is admitted by nobody.
-   * The decision makes this permanent: the switch goes once production has had it on.
-   */
-  bundleAdmission?: 'enforce';
-  /**
    * D-81: whether a serve refuses a version whose stored connectors hold a secret field naming no
    * host (`sentTo`). A push has refused one since #3633; a version pushed before that is named by
    * `GET /connectors/unbound-credentials` and, with this `'refuse'`, refused at a promote before
@@ -14620,10 +14603,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // made under the push's shared hold (#2816), so a rollout walks this vertical or waits for it.
     await ensureScopeStoresOf(c.var.admin, c.get('actor'), 'deploy', slug, scopeStores, async () => (await ownerOf(c.var.admin, c.get('actor'), slug)) ?? null, async (renew) => {
       await renew();
-      // Owner decision 2026-12-21: no bytes pass through here, so nothing the platform built: with the
-      // switch on, the version waits for staff, whoever owns the app, and no admission of it is possible
-      // without a digest (the admit route), so it is never promoted.
-      await c.var.admin.publishVersion(c.get('actor'), options.bundleAdmission === 'enforce' ? { ...input, admissionBasis: 'upload' } : input);
+      // Owner decision 2026-12-21: no bytes pass through here, so nothing the platform built: the
+      // version waits for staff, whoever owns the app, and no admission of it is possible without a
+      // digest (the admit route), so it is never promoted.
+      await c.var.admin.publishVersion(c.get('actor'), { ...input, admissionBasis: 'upload' });
     });
     const version = await c.var.admin.getVersion(c.get('actor'), input.id, slug);
     return c.json(version, 201);
@@ -14849,11 +14832,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       if (!of) return refuse(c, 'not_found', `unknown version ${id}`);
       await assertAdmissionReviewCurrent({ admin: c.var.admin, actor: c.get('actor') }, of.verticalSlug, id, body.review);
     }
-    // #3612: with the switch on, a listed app's version is admitted only on stored bytes. Read by id,
-    // as the admission itself is, and judged on the app the version belongs to, whatever the path names.
-    // Owner decision 2026-12-21: an admission is of exactly the bytes the control plane stored, so a
-    // version without a digest is admitted by nobody, listed or not.
-    const version = options.bundleAdmission === 'enforce' ? await c.var.admin.getVersion(c.get('actor'), id) : undefined;
+    // #3612, owner decision 2026-12-21: an admission is of exactly the bytes the control plane stored,
+    // so a version without a digest is admitted by nobody, listed or not. Read by id, as the admission
+    // itself is, and judged on the app the version belongs to, whatever the path names.
+    const version = await c.var.admin.getVersion(c.get('actor'), id);
     if (version && !version.bundleDigest) {
       throw substratError(
         'conflict',
@@ -14935,8 +14917,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   app.post('/verticals/:slug/listing', async (c) => {
     const slug = c.req.param('slug');
     const { listed } = z.object({ listed: z.boolean() }).parse(await c.req.json());
-    // #3612: with the switch on, an app is listed only while prod runs a version admitted on its bytes.
-    if (listed && options.bundleAdmission === 'enforce') {
+    // #3612: an app is listed only while prod runs a version admitted on its bytes.
+    if (listed) {
       const prod = (await c.var.admin.listChannels(c.get('actor'), slug)).find((ch) => ch.channel === 'prod');
       const version = prod && await c.var.admin.getVersion(c.get('actor'), prod.versionId, slug);
       if (version && !version.bundleDigest) {
@@ -15404,8 +15386,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * #3612: why a LISTED app's version is not admitted on its bytes: it was pushed before the control
    * plane took a digest of them, so a staff admission of it vouches for no bytes. Null for a version
-   * that has a digest, for an app that is not listed (its owner admits it, D-36), and unless the
-   * switch is on. Needs no bytes, so a promote judges it before anything moves.
+   * that has a digest, and for an app that is not listed (an already-admitted private version without a
+   * digest still serves). Needs no bytes, so a promote judges it before anything moves.
    */
   const undigestedListedRefusal = async (
     admin: HostAdmin,
@@ -15413,7 +15395,7 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     slug: string,
     version: Pick<VerticalVersion, 'id' | 'bundleDigest'>,
   ): Promise<Error | null> => {
-    if (options.bundleAdmission !== 'enforce' || version.bundleDigest) return null;
+    if (version.bundleDigest) return null;
     if ((await verticalOf(admin, actor, slug))?.listed !== true) return null;
     return substratError(
       'conflict',
@@ -15426,8 +15408,8 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
   /**
    * #3612: judge the bytes an upload read back from `version`'s archive script against the digest the
    * control plane took at its push, before they are uploaded anywhere. Every upload writes one
-   * `bundle-admission` line saying what it found, switch or no switch. Bytes that are not the stored
-   * ones are recorded as an operational failure, and refused when the switch is on; so is a listed
+   * `bundle-admission` line saying what it found. Bytes that are not the stored ones are recorded as
+   * an operational failure and refused; so is a listed
    * app's version pushed before the digest (`undigestedListedRefusal`).
    */
   const judgeUploadBytes = async (
@@ -15439,17 +15421,13 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     upload: 'serve' | 'environment' | 'rewrap',
   ): Promise<void> => {
     const outcome = await bundleAdmissionOutcome(version.bundleDigest, modules);
-    const enforced = options.bundleAdmission === 'enforce';
-    console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced }));
+    console.log(JSON.stringify({ substrat: 'bundle-admission', vertical: slug, versionId: version.id, upload, outcome: outcome.kind, enforced: true }));
     if (outcome.kind === 'mismatched') {
       const message =
         `the module bytes read back from version ${version.id}'s archive script are not the ones the control plane ` +
         `stored at its push (stored ${outcome.admitted.slice(0, 12)}…, read ${outcome.digest.slice(0, 12)}…)`;
       recordFailure({ actor, operation: 'deploy.bundle-admission', stage: upload, vertical: slug, version: version.id, message });
-      if (enforced) {
-        throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
-      }
-      return;
+      throw substratError('conflict', `${message}; nothing was uploaded. Push the release again`, { reason: BUNDLE_NOT_ADMITTED_REASON });
     }
     if (outcome.kind === 'undigested') {
       const refusal = await undigestedListedRefusal(admin, actor, slug, version);
@@ -17543,12 +17521,10 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
           migrationDigest: manifest.digests.migration,
           deploymentRef,
           bundleDigest,
-          // Owner decision 2026-12-21 (#3612, Q3): with the switch on, a release the platform built from a
-          // revision is admitted on publish, listed or not, and any other waits for staff to approve these
-          // exact bytes, whoever owns the app. Off, the rule before it (a private app self-admits).
-          ...(options.bundleAdmission === 'enforce'
-            ? { admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const }
-            : {}),
+          // Owner decision 2026-12-21 (#3612, Q3): a release the platform built from a revision is admitted
+          // on publish, listed or not, and any other waits for staff to approve these exact bytes, whoever
+          // owns the app.
+          admissionBasis: built && fromPlatformBuild ? 'platform-build' as const : 'upload' as const,
           ...(origin ? { origin } : {}),
           // Retained for the serving upload (#286): the archive script keeps the module
           // bytes, this keeps their shape (entry, compat, doClasses, bindings).
