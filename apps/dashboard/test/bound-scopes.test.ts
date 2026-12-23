@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import {
   createControlPlaneApi,
@@ -56,6 +56,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
   /** A refusal's sentence (409), or a whole problem answer (#2347: a review refusal carries its reason). */
   let refuseRebind: ((scopeId: string) => string | { status: number; body: Record<string, unknown> } | null) | null;
   let calls: string[];
+  /** Runs before a request reaches the plane: an answer of its own replaces the plane's, `null` lets it through. */
+  let intercept: ((method: string, path: string) => Promise<Response | null> | Response | null) | null;
 
   /** The kind of backup store a deployed plane holds: enough to satisfy `backup: true`. */
   const backups: NonNullable<ControlPlaneApiOptions['scopeBackups']> = {
@@ -83,6 +85,7 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     rebinds = [];
     refuseRebind = null;
     calls = [];
+    intercept = null;
     await host.admin.createTenant(staff, { id: A, slug: 'acme', name: 'Acme' });
     await host.admin.createTenant(staff, { id: B, slug: 'other', name: 'Other' });
   });
@@ -119,6 +122,8 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
         const u = new URL(String(url));
         const path = u.pathname + u.search;
         calls.push(`${init?.method ?? 'GET'} ${path}`);
+        const own = await intercept?.(init?.method ?? 'GET', u.pathname);
+        if (own) return own;
         const rebind = /\/scopes\/([^/]+)\/rebind-vertical$/.exec(u.pathname);
         if (rebind) {
           const body = JSON.parse(String(init?.body)) as { vertical: string; ackMigrations?: boolean };
@@ -497,8 +502,48 @@ describe('bound scopes — what a refused delete was counting (#1592)', () => {
     it('deleting the team takes a host down although its plugin could not be removed', async () => {
       const { node, T, shelf, label, cp } = await boundPair();
       const stuck = (id: string) => (id === label ? Promise.reject(new ControlPlaneError(503, 'down')) : takeDown(node, cp)(id));
-      await deprovisionAll([shelf, label], stuck, (id) => cp.releaseBoundTo(scopeId.parse(id)));
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await deprovisionAll([shelf, label], stuck, (id) => cp.releaseBoundTo(scopeId.parse(id)));
+        // The plugin's failure is not the plane's refusal, and is said once, naming the app.
+        expect(logged.mock.calls).toEqual([[expect.stringContaining('team delete'), { appScopeId: label, reason: 'down' }]]);
+      } finally {
+        logged.mockRestore();
+      }
       expect([await statusOf(T, shelf), await statusOf(T, label)]).toEqual(['archived', 'active']);
+    });
+
+    it('a binding release whose scope read fails is not reported as done', async () => {
+      const { shelf, cp } = await boundPair();
+      intercept = (method, path) =>
+        method === 'GET' && path.endsWith(`/scopes/${shelf}`) ? new Response(JSON.stringify({ error: 'down' }), { status: 503 }) : null;
+      await expect(cp.releaseBoundTo(shelf)).rejects.toMatchObject({ status: 503 });
+      expect(calls.filter((c) => c.startsWith('PUT '))).toEqual([]);
+    });
+
+    it('Delete whose scope read fails fails before the record goes, and leaves the app serving', async () => {
+      const { node, T, label, listed, names, cp } = await boundPair();
+      const hostnames = await names();
+      intercept = (method, path) =>
+        method === 'GET' && path.endsWith(`/scopes/${label}`) ? new Response(JSON.stringify({ error: 'down' }), { status: 503 }) : null;
+      await expect(deprovisionApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toMatchObject({ status: 503 });
+      expect([(await listed()).includes(label), await statusOf(T, label), await names()]).toEqual([true, 'active', hostnames]);
+    });
+
+    it('Delete keeps the app listed when a bind lands between its check and the archive', async () => {
+      const { node, T, shelf, label, listed, cp } = await boundPair(true);
+      const tag = '@acme/label.tag@1';
+      await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', null);
+      intercept = async (method, path) => {
+        if (method === 'POST' && path.endsWith(`/scopes/${label}/archive`)) {
+          intercept = null;
+          await host.admin.setPeerBinding(staff, T, shelf, 'bound/label', label, [tag]);
+        }
+        return null;
+      };
+      await expect(deprovisionApp(host, { node, appScopeId: label, controlPlane: cp })).rejects.toMatchObject({ status: 409, message: refusal(shelf) });
+      // Nothing is lost that a second try needs: the record, and the app serving.
+      expect([(await listed()).includes(label), await statusOf(T, label)]).toEqual([true, 'active']);
     });
   });
 

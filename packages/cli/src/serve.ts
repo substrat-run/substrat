@@ -138,6 +138,7 @@ import { bundleBrokerFacet } from './broker-facet.js';
 import { assertGeneratedEntryCurrent, servesBrokerSupervised, servesRoutesFacet, servesScopesSupervised } from './entry.js';
 import { bundleRoutesFacet, bundleScopeFacet } from './scope-facet.js';
 import { localContractBindings, type LocalContractBinding } from './serve-contracts.js';
+import { peerCallRecorder } from './peer-recorder.js';
 import { localPeerRouter } from './serve-peers.js';
 import { ANY_OUTBOUND_ENV } from './dev-env.js';
 import { localOutboundOf } from './dev-outbound.js';
@@ -234,6 +235,12 @@ export interface ServeOptions {
    * made as the calling app reaches only a declared query (D-90). Off by default, as hosted.
    */
   peerQueryOnly?: boolean;
+  /**
+   * `--record-peers` (D-83, #3530): write each peer call a target answered, made as the calling app,
+   * to `<data>/peer-recordings/<caller>/<target>.json`, raw, for `substrat environment record` to
+   * scrub and give a named environment with no pair. Needs `--peer`: alone it records nothing.
+   */
+  recordPeers?: boolean;
 }
 
 /** The relay `dev-models.ts` starts, as far as `serve` needs it. */
@@ -1083,6 +1090,9 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   try {
+    if (options.recordPeers === true && (options.peers ?? []).length === 0) {
+      throw new Error('--record-peers records the calls between served apps: serve the app it calls beside this one with --peer <dir>');
+    }
     // The main project and each peer: one dev node each, in its own storage. A peer keeps its state
     // under the main project's data directory, a copy of its own, not the world its own run serves.
     const projects = [
@@ -1110,7 +1120,12 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
     }
     const peers = localPeerRouter(
       served.map((s) => ({ slug: s.slug, calls: s.calls, origin: `http://127.0.0.1:${s.innerPort}`, secret: s.secret, ...(s.peopleMaster ? { peopleMaster: s.peopleMaster } : {}), ...(s.outbound ? { outbound: s.outbound } : {}) })),
-      { node: LOCAL_NODE, issuer, holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on' },
+      {
+        node: LOCAL_NODE,
+        issuer,
+        holdToQueries: options.peerQueryOnly === true || process.env['PEER_CALLS_QUERY_ONLY'] === 'on',
+        ...(options.recordPeers === true ? { record: peerCallRecorder(join(data, 'peer-recordings'), (line) => process.stdout.write(`${line}\n`)) } : {}),
+      },
     );
     const bindings = localContractBindings(served, LOCAL_NODE.scopeId);
     for (const note of bindings.notes) process.stdout.write(`${note}\n`);
@@ -1206,7 +1221,8 @@ export async function serve(options: ServeOptions = {}): Promise<number> {
       );
     }
     process.stdout.write(
-      [`sign-in: ${issuer}`, ...lines, ...(served.length > 1 ? [`peer calls carried between ${served.map((s) => s.slug).join(', ')}`] : []), ''].join('\n'),
+      [`sign-in: ${issuer}`, ...lines, ...(served.length > 1 ? [`peer calls carried between ${served.map((s) => s.slug).join(', ')}`] : []),
+        ...(options.recordPeers === true ? [`peer calls recorded, raw, under ${join(data, 'peer-recordings')}: give one with 'substrat environment record', which scrubs it`] : []), ''].join('\n'),
     );
     await stop;
     return 0;

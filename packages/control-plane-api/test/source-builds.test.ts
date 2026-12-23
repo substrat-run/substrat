@@ -449,6 +449,38 @@ describe('platform source releases', () => {
     expect((await push({ version: '1.0.3', revision })).status).toBe(201);
   });
 
+  it('refuses a deploy whose client does not ask to have the build accepted, once the waited-for path is retired (D-66)', async () => {
+    const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
+    const plane = (extra: Partial<Parameters<typeof createControlPlaneApi>[0]>) => createControlPlaneApi({
+      host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
+      sourceBuilds: { build, projects, record, changes, accept }, deployVertical: deploy, ...extra,
+    });
+    // The switch is off by default: a client that does not ask is still built for while it waits.
+    const log = vi.spyOn(console, 'log');
+    const lines = () => log.mock.calls.map(([l]) => (typeof l === 'string' && l.startsWith('{') ? JSON.parse(l) : null)).filter((l) => l?.substrat === 'deploy-build');
+    app = plane({});
+    expect((await push({ version: '1.0.0', revision })).status).toBe(201);
+
+    app = plane({ waitedDeploys: 'refuse' });
+    build.mockClear();
+    const refused = await push({ version: '1.0.1', revision });
+    expect(refused.status).toBe(426);
+    const detail = ((await refused.json()) as { detail?: string }).detail;
+    expect(detail).toContain('0.89.0');
+    expect(detail).toContain('SUBSTRAT_ASYNC_BUILD');
+    expect(detail).toContain('Prefer: respond-async');
+    expect(detail).toContain('STUDIO_ASYNC_BUILD');
+    expect(build).not.toHaveBeenCalled();
+    // The refusal is its own line, not a build that waited: the retirement is counted on `waited`.
+    expect(lines().map((l) => l.build)).toEqual(['waited', 'refused']);
+    // A client that asks is accepted as before, and one that asks but cannot be accepted (no builder
+    // able to keep the source) is still built for rather than refused for what it did right.
+    expect((await push({ version: '1.0.2', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(202);
+    app = plane({ waitedDeploys: 'refuse', sourceBuilds: { build, projects, record, changes } });
+    expect((await push({ version: '1.0.3', revision }, { ...builderHeaders, prefer: 'respond-async' })).status).toBe(201);
+    log.mockRestore();
+  });
+
   it('writes one line per deploy build, accepted or waited for, naming the client that asked (D-66)', async () => {
     const accept = vi.fn<NonNullable<SourceBuildService['accept']>>(async () => ({ buildId: 'b1' }));
     app = createControlPlaneApi({
@@ -550,7 +582,8 @@ describe('platform source releases', () => {
     const first = await handOver();
     expect(first.status, await first.clone().text()).toBe(201);
     const published = await first.json();
-    expect(published).toMatchObject({ verticalSlug: 'acme/demo', version: '1.0.0', admission: 'admitted', revision, projectId: 'project-1' });
+    // Handed over by a person on staff, not the builder's service: it waits for an approval of its bytes (D-84).
+    expect(published).toMatchObject({ verticalSlug: 'acme/demo', version: '1.0.0', admission: 'pending', revision, projectId: 'project-1' });
     expect(deploy).toHaveBeenCalledOnce();
     expect(JSON.parse((await host.admin.versionManifest(staff, 'acme/demo', published.id))!).build.id).toBe('build-1');
 
@@ -559,7 +592,7 @@ describe('platform source releases', () => {
     // The builder repeats a hand-over whose answer it lost: the same version and startup warning, no second upload or bill.
     const again = await handOver();
     expect(again.status).toBe(200);
-    expect(await again.json()).toMatchObject({ id: published.id, admission: 'admitted', replayed: true, warnings: published.warnings });
+    expect(await again.json()).toMatchObject({ id: published.id, admission: 'pending', replayed: true, warnings: published.warnings });
     expect(deploy).toHaveBeenCalledOnce();
     expect(await host.admin.listTenantBuildUsage(staff, window)).toEqual([{ vertical: 'acme/demo', builds: 1, ms: 90_000 }]);
 
@@ -596,16 +629,16 @@ describe('platform source releases', () => {
     expect(rows.map((r) => r.actor)).toEqual(service ? [pushedBy, pushedBy] : [staff, staff]);
   });
 
-  // Owner decision 2026-12-21 (#3612, plugin-listing Q3): with bundle admission enforced, the platform's
+  // Owner decision 2026-12-21 (#3612, plugin-listing Q3): the platform's
   // own build of a revision is admitted, listed app or not, and goes to a listed app's prod; a release a
   // person hands over, staff included, waits for an approval of its exact bytes.
   it.each([
     ['the builder', 'admitted', true, PLATFORM_BUILD_ADMISSION_NOTE, 200],
     ['a person on staff', 'pending', false, null, 409],
-  ] as const)('enforce: a listed app’s release handed over by %s lands %s', async (_who, admission, service, note, promoted) => {
+  ] as const)('a listed app’s release handed over by %s lands %s', async (_who, admission, service, note, promoted) => {
     app = createControlPlaneApi({
       host, authenticate: UNSAFE_devPlatformActorAuth(), authenticateBuilder: pushTokenBuilderAuth(secret),
-      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy, bundleAdmission: 'enforce',
+      sourceBuilds: { build, projects, record, changes }, deployVertical: deploy,
       // What the archive script gives back: the very modules the build produced.
       fetchVerticalModules: async () => {
         const { form: built } = await build(tenant, 'acme/demo', { version: '1.0.0', revision } as never);

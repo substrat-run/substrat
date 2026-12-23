@@ -273,6 +273,8 @@ export async function emitEntry(
   const loaded: { file: string; exports: Record<string, unknown> }[] = [];
   for (const m of models) loaded.push({ file: m, exports: await load('substrat.entry.model', m) });
   const imports = new Map<string, string[]>();
+  // Each bag and the model file that exports it, for the operations as data (25d A).
+  const bagFiles: { file: string; bag: string }[] = [];
   const operations: Record<string, { input?: { shape?: Record<string, unknown> } }> = {};
   for (const bag of list(decl.operations)) {
     const hits = loaded.filter((m) => bag in m.exports);
@@ -286,6 +288,7 @@ export async function emitEntry(
     }
     const spec = specifierFor(out, hits[0]!.file);
     imports.set(spec, [...(imports.get(spec) ?? []), bag]);
+    bagFiles.push({ file: hits[0]!.file, bag });
   }
 
   if (decl.join !== undefined) {
@@ -464,6 +467,8 @@ export async function emitEntry(
   const declarations = supervisor?.routesFacet && !supervisor.newScopesOnly
     ? await appDeclarationsFor(dir, s.permissions, { envSpec: 'envSpec' in provision, serviceRoles: decl.services !== undefined })
     : undefined;
+  // And its operations and document as data, made by the app's vertical-host: the script imports none of its spec.
+  const operationSurface = declarations !== undefined ? await operationSurfaceFor(dir, bagFiles, decl.document) : undefined;
 
   // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
   // and who such a call is for is the platform's switch to say.
@@ -477,11 +482,11 @@ export async function emitEntry(
       sources: ['package.json', ...models, s.permissions],
       provision: specifierFor(out, s.permissions),
       envSpec: 'envSpec' in provision,
-      operations: [...imports].map(([from, names]) => ({ from, names })),
+      operations: operationSurface !== undefined ? [] : [...imports].map(([from, names]) => ({ from, names })),
       ownerRole: decl.ownerRole!,
       ...(decl.join !== undefined ? { join: decl.join } : {}),
       ...(decl.world !== undefined ? { world: specifierFor(out, decl.world) } : {}),
-      ...(decl.document !== undefined ? { document: specifierFor(out, decl.document) } : {}),
+      ...(decl.document !== undefined && operationSurface === undefined ? { document: specifierFor(out, decl.document) } : {}),
       ...(decl.attachments ? { attachments: true } : {}),
       ...(routes !== undefined ? { routes } : {}),
       ...(door !== undefined ? { door } : {}),
@@ -496,6 +501,7 @@ export async function emitEntry(
       ...(signUp !== undefined ? { signUp } : {}),
       ...(supervisor !== undefined ? { supervisor } : {}),
       ...(declarations !== undefined ? { declarations } : {}),
+      ...(operationSurface !== undefined ? { operationSurface } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -597,6 +603,12 @@ export async function emitEntry(
 
   // One that knows the routes facet but not the declarations would import the provision module, and run
   // the modules' code in the script while the declaration says every scope runs it in its facet.
+  // And one that knows the declarations but not the operations as data would import the app's spec.
+  if (operationSurface !== undefined && !content.includes('readOperationSurface(')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's operations as data.\n  Remedy: upgrade it to a release that holds the operations so when every scope and the routes run in their facets.`,
+    );
+  }
   if (declarations !== undefined && !content.includes('declaredApp(')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's declarations.\n  Remedy: upgrade it to a release that holds the modules as data when every scope and the routes run in their facets.`,
@@ -653,6 +665,42 @@ export async function appDeclarationsFor(dir: string, provision: string, data: {
   }
   if (made.error !== null) throw new CannotRun(`${at} cannot state ${provision}'s modules as data: ${made.error.split('\n')[0]}`);
   return made.declarations;
+}
+
+/**
+ * The app's declared operations as data (25d A, scope-facets.md §9): what `mountOperations` reads off them, and
+ * the app's `API_DOCUMENT` when it names one, made by the `@substrat-run/vertical-host` the app pins
+ * (`operationSurfaceOf`), since the entry's `readOperationSurface` is that copy's. Throws `CannotRun`, naming
+ * the remedy, when it does not resolve, predates it, or refuses the operations.
+ */
+export async function operationSurfaceFor(dir: string, bags: readonly { file: string; bag: string }[], document?: string): Promise<unknown> {
+  const q = JSON.stringify;
+  const host = '@substrat-run/vertical-host';
+  const made = await importBundledAsData<{ surface: unknown; missing: boolean; error: string | null; url: string | null }>(
+    dir,
+    'entry-operations',
+    bags.map((b, i) => `import { ${b.bag} as bag${i} } from ${q(join(dir, b.file))};\n`).join('') +
+      (document !== undefined ? `import { API_DOCUMENT } from ${q(join(dir, document))};\n` : '') +
+      `let surface = null, missing = false, error = null;\n` +
+      `try {\n` +
+      `  const host = await import(${q(host)});\n` +
+      `  if (typeof host.operationSurfaceOf !== 'function') missing = true;\n` +
+      `  else surface = host.operationSurfaceOf({ ${bags.map((_b, i) => `...bag${i}`).join(', ')} }` +
+      `${document !== undefined ? ', { document: API_DOCUMENT }' : ''});\n` +
+      `} catch (e) { error = String(e && e.message || e); }\n` +
+      `export { surface, missing, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(host)}); } catch { return null; } })();\n`,
+  );
+  const version = made.url ? versionAt(made.url, host) : undefined;
+  const at = `${host}${version ? ` ${version}` : ''}`;
+  if (made.missing) {
+    throw new CannotRun(
+      `${at} cannot state the app's operations as data, and with every scope and the routes in their facets the entry holds them so.\n` +
+        '  Remedy: upgrade it to a release that exports operationSurfaceOf.',
+    );
+  }
+  if (made.error !== null) throw new CannotRun(`${at} cannot state the app's operations as data: ${made.error.split('\n')[0]}`);
+  return made.surface;
 }
 
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */

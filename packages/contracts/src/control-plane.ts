@@ -67,6 +67,7 @@ export const adminAction = z.enum([
   'unassignRole', // the inverse of assignRole — tombstones the role tuple (K-21)
   'grant',
   'grantEntityShape', // #2071 — a declared shape's keys plus its holder marker, on one entity
+  'revokeEntityGrant', // #4586 — one per-entity grant tombstoned by staff (K-21), the inverse of an entity `grant`
   'reconcileEntityGrantShapes', // #2071 — holders topped up to the declared shape; logged only when it changed something
   'grantToOrg',
   'addMember',

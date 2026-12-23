@@ -70,9 +70,10 @@ const {
  * It imports nothing but `cloudflare:workers` and contracts' public-read rule (11 088 bytes when
  * written, 14 120 once it watched its container start, #3995, 16 639 once it followed a public read's
  * redirects itself, D-86, 18 262 once it counted each hop against its (tenant, app)'s budget through
- * the egress worker, owner decision 2026-12-09); this refuses one that grew a dependency.
+ * the egress worker, owner decision 2026-12-09, 19 633 once a failed read named its host alone and a
+ * HEAD was no longer capped by the length it announces, #4880); this refuses one that grew a dependency.
  */
-const PASS_BOX_CEILING_BYTES = 19_000;
+const PASS_BOX_CEILING_BYTES = 20_000;
 /**
  * 25d A (scope-facets.md §9): the platform's routes module, put in front of the app's entry for a
  * release carrying a routes facet, and the names it takes from contracts.

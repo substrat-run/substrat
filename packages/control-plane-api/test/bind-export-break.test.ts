@@ -500,7 +500,7 @@ describe("the promote's adopt of a lagging install (#1756)", () => {
         ensure(ref);
       },
       fetchVerticalModules: async () => [
-        { name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' },
+        { name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' },
       ],
       resolveVerticalRef: async (ref) => clientFor(ref),
       resolveVerticalVersion: async (slug, versionId) => clientFor(deploymentRefFor(slug, versionId)),

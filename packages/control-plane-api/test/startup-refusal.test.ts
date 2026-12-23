@@ -91,7 +91,7 @@ describe('a promote whose upload is refused for a slow start', () => {
         throw refused;
       },
       startupRetryWaitsMs: [1, 1],
-      fetchVerticalModules: async () => [{ name: 'worker.js', content: new Uint8Array([1]), contentType: 'application/javascript+module' }],
+      fetchVerticalModules: async () => [{ name: 'worker.js', content: new TextEncoder().encode('export default {}'), contentType: 'application/javascript+module' }],
       resolveVerticalRef: async () => client,
       resolveVerticalVersion: async () => client,
       scopeBackups: createR2BackupStore(fakeBucket().bucket),

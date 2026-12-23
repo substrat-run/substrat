@@ -4,7 +4,7 @@
  * `answer.given` to it. Nothing here knows of environments: which scope answers is the
  * platform's decision (D-83), and the fixture only reports it.
  */
-import { eventsEmittedBy, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, peersDeclaredBy, permissionKey } from '@substrat-run/contracts';
+import { eventsEmittedBy, listsDeclaredBy, manifestEntities, manifestOperations, moduleManifest, peersDeclaredBy, permissionKey, substratError } from '@substrat-run/contracts';
 import { assertAllowed, operationsFor, ulid, type ModuleRegistration, type SqlMigration } from '@substrat-run/kernel';
 import { answerEntities, answerExports, answerOperations } from '../spec/model.js';
 
@@ -12,6 +12,9 @@ export const ANSWER_PERM = {
   give: permissionKey.parse('answer:give'),
   read: permissionKey.parse('answer:read'),
 };
+
+/** The one text `answer/give` refuses, so a queued command can end `refused` on TEST. */
+const REFUSED_TEXT = 'refuse';
 
 /** Append-only and ordered: once a version has shipped, add a new one, never edit it. */
 const migrations: SqlMigration[] = [
@@ -49,6 +52,8 @@ type Answer = { id: string; text: string; scope_id: string; created_at: string }
 const bound = operationsFor(answerOperations)({
   'answer/give': async (ctx, input) => {
     assertAllowed(await ctx.check(ANSWER_PERM.give));
+    // The proof of a refused command (D-90): the text `refuse` is answered with a refusal, and nothing is written.
+    if (input.text === REFUSED_TEXT) throw substratError('conflict', 'edge-answer refuses this text', { reason: 'fixture_refusal' });
     const answer: Answer = { id: ulid(), text: input.text, scope_id: ctx.scopeId, created_at: ctx.now() };
     ctx.sql.exec('INSERT INTO edge_answers (id, text, scope_id, created_at) VALUES (?, ?, ?, ?)', [answer.id, answer.text, answer.scope_id, answer.created_at]);
     ctx.emit({

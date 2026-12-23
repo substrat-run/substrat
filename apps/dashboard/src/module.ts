@@ -524,6 +524,28 @@ export const dashboardMigrations = [
       CREATE INDEX dashboard_explanations_by_written ON dashboard_explanations (written_at);
     `,
   },
+  {
+    version: '0016-github-connections',
+    sql: `
+      -- The team's GitHub connections, held in its dashboard scope (#1343 phase 2c) rather than
+      -- as rows of the dashboard's own directory. One row per connection, keyed by the id the
+      -- directory gave it, so a copy is idempotent and the two sides name the same connection.
+      -- The installation reference is sealed under the dashboard's own key (key_id, ciphertext):
+      -- the module never sees it open. revoked_at is set once and never cleared, so no copy,
+      -- retry or older version of a row can make a withdrawn connection live again.
+      CREATE TABLE dashboard_github_connections (
+        id          TEXT PRIMARY KEY,
+        account     TEXT,
+        label       TEXT NOT NULL,
+        scopes      TEXT NOT NULL,
+        key_id      TEXT NOT NULL,
+        ciphertext  TEXT NOT NULL,
+        created_by  TEXT NOT NULL,
+        created_at  TEXT NOT NULL,
+        revoked_at  TEXT
+      );
+    `,
+  },
 ];
 
 /*
@@ -1876,6 +1898,124 @@ const listConnectLinksOp: OperationHandler<z.infer<typeof listConnectLinksInput>
   );
 };
 
+// -- the team's GitHub connections, held in the dashboard scope (#1343 phase 2c) -------------
+// Behind `DASHBOARD_GITHUB_IN_SCOPE` in the worker. The worker seals and opens the installation
+// reference under the dashboard's own key; these operations only hold the sealed pair. A row
+// arrives here as a copy of the directory's row of the same id, which the worker writes first as
+// the rollback copy, so these two operations are the whole of the store.
+
+/** One connection as the scope holds it, sealed. */
+const githubConnectionRow = z.object({
+  id: z.string(),
+  account: z.string().nullable(),
+  label: z.string(),
+  scopes: z.array(z.string()),
+  keyId: z.string(),
+  ciphertext: z.string(),
+  createdBy: z.string(),
+  createdAt: z.string(),
+  revokedAt: z.string().nullable(),
+});
+
+export type GithubConnectionRow = z.infer<typeof githubConnectionRow>;
+
+/** What both operations answer: an object, so its size is the operation's to say (live, plus asked-for ids). */
+const githubConnections = z.object({ connections: z.array(githubConnectionRow) });
+
+type GithubConnectionDbRow = {
+  id: string;
+  account: string | null;
+  label: string;
+  scopes: string;
+  key_id: string;
+  ciphertext: string;
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+};
+
+/**
+ * The live connections, one per connected account, and of the rest only the rows `ids` names: a
+ * revoked row is history that grows with every reconnect, so it is answered only when asked for.
+ */
+const githubConnectionsIn = (ctx: OperationContext, ids: readonly string[]): { connections: GithubConnectionRow[] } => ({
+  connections: ctx.sql
+    .query<GithubConnectionDbRow>(
+      `SELECT id, account, label, scopes, key_id, ciphertext, created_by, created_at, revoked_at
+       FROM dashboard_github_connections
+       WHERE revoked_at IS NULL OR id IN (SELECT value FROM json_each(?))
+       ORDER BY created_at, id`,
+      [JSON.stringify(ids)],
+    )
+    .map((r) => ({
+      id: r.id,
+      account: r.account,
+      label: r.label,
+      scopes: z.array(z.string()).parse(JSON.parse(r.scopes)),
+      // A revoked row's sealed pair is blanked when it is revoked; never answered even so.
+      keyId: r.revoked_at === null ? r.key_id : '',
+      ciphertext: r.revoked_at === null ? r.ciphertext : '',
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      revokedAt: r.revoked_at,
+    })),
+});
+
+const githubConnectionsInput = z.object({
+  /** Ids the caller holds elsewhere (the directory's), answered whether live or revoked. */
+  ids: z.array(z.string().min(1)).max(50).default([]),
+});
+
+/**
+ * The live connections, and the rows of `ids` revoked ones included: the worker asks after the
+ * directory's ids, and a revoked id held here is what keeps an older copy from coming back.
+ */
+const githubConnectionsOp: OperationHandler<z.input<typeof githubConnectionsInput>, { connections: GithubConnectionRow[] }> = async (ctx, raw) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.read));
+  return githubConnectionsIn(ctx, githubConnectionsInput.parse(raw).ids);
+};
+
+const adoptGithubConnectionsInput = z.object({
+  rows: z
+    .array(
+      githubConnectionRow.refine((r) => r.revokedAt !== null || (r.keyId !== '' && r.ciphertext !== ''), {
+        message: 'a live connection carries its sealed pair',
+      }),
+    )
+    .min(1)
+    .max(50),
+});
+
+/**
+ * Take the directory's rows into the scope: a row whose id the scope does not hold is inserted
+ * as given, and a row the scope holds live is revoked when the given row is revoked. Nothing else
+ * changes: a revoked row is never made live again and a held row's sealed pair is never replaced,
+ * so a retried copy, or one read before a later revoke, writes nothing the scope has moved past.
+ * A revoked row keeps no sealed pair, as the directory keeps none: it is blanked whether the row
+ * arrives revoked or is revoked here, so a withdrawn installation is not held to be read back.
+ * Asked by any member, since a repository read copies what the directory already holds; what is
+ * connected is decided by `begin-connection`'s check before the directory's row is written.
+ */
+const adoptGithubConnectionsOp: OperationHandler<z.infer<typeof adoptGithubConnectionsInput>, { connections: GithubConnectionRow[] }> = async (ctx, raw) => {
+  assertAllowed(await ctx.check(DASHBOARD_PERM.read));
+  const input = adoptGithubConnectionsInput.parse(raw);
+  for (const r of input.rows) {
+    ctx.sql.exec(
+      `INSERT INTO dashboard_github_connections
+         (id, account, label, scopes, key_id, ciphertext, created_by, created_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET revoked_at = excluded.revoked_at, key_id = '', ciphertext = ''
+       WHERE dashboard_github_connections.revoked_at IS NULL AND excluded.revoked_at IS NOT NULL`,
+      [
+        r.id, r.account, r.label, JSON.stringify(r.scopes),
+        r.revokedAt === null ? r.keyId : '', r.revokedAt === null ? r.ciphertext : '',
+        r.createdBy, r.createdAt, r.revokedAt,
+      ],
+    );
+  }
+  return githubConnectionsIn(ctx, input.rows.map((r) => r.id));
+};
+
 /** What an operation that only authorizes, or only records, answers. */
 const ok = z.object({ ok: z.literal(true) });
 
@@ -2437,6 +2577,18 @@ export const dashboardOperations = defineOperations({}, DASHBOARD_PERMISSIONS)({
     input: revokeConnectLinkInput,
     output: z.object({ status: connectLinkRow.shape.status }).nullable(),
   },
+  'dashboard/github-connections': {
+    summary: 'Read the team’s GitHub connections, sealed',
+    permission: DASHBOARD_PERM.read,
+    input: githubConnectionsInput,
+    output: githubConnections,
+  },
+  'dashboard/adopt-github-connections': {
+    summary: 'Copy the team’s GitHub connections into its scope, never reviving a revoked one',
+    permission: DASHBOARD_PERM.read,
+    input: adoptGithubConnectionsInput,
+    output: githubConnections,
+  },
   'dashboard/list-connect-links': {
     summary: 'List the outstanding connect links',
     permission: DASHBOARD_PERM.manageIntegrations,
@@ -2504,6 +2656,8 @@ export const dashboardModule: ModuleRegistration = {
     'dashboard/restore-connect-link': restoreConnectLinkOp,
     'dashboard/revoke-connect-link': revokeConnectLinkOp,
     'dashboard/list-connect-links': listConnectLinksOp,
+    'dashboard/github-connections': githubConnectionsOp,
+    'dashboard/adopt-github-connections': adoptGithubConnectionsOp,
     'dashboard/explanation-budget': explanationBudgetOp,
     'dashboard/reserve-explanation': reserveExplanationOp,
     'dashboard/settle-explanation': settleExplanationOp,

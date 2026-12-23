@@ -195,6 +195,7 @@ import {
   type PeerSwitchDelegation,
   type ImportCursorDelegation,
   type CapabilityDelegation,
+  type EntityGrantDelegation,
   type SystemSwitchDelegation,
   type LifecycleDelegation,
   type LifecycleRetryItem,
@@ -2005,14 +2006,6 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    */
   OBSERVABILITY_VOLUME_ROLLUP?: string;
   /**
-   * #3612: `enforce` holds a listed release to the bytes the control plane stored at its push
-   * (`bundleAdmission` in control-plane-api). Unset, every push still records the digest and every
-   * upload from an archive script logs what it found, and nothing is refused on this account.
-   * `enforce` also admits a release the platform built from a revision and holds every other one for
-   * staff to approve its exact bytes (owner decision 2026-12-21; the switch goes once prod has it on).
-   */
-  BUNDLE_ADMISSION?: string;
-  /**
    * D-81: `refuse` refuses a serve of a version whose vertical-defined connector holds a secret field
    * naming no host, pushed before a push refused one (`unboundCredentialServe` in control-plane-api).
    * Unset, such a version is named by `GET /connectors/unbound-credentials` and served as before.
@@ -2059,6 +2052,8 @@ interface Env extends StaffAuthEnv, ConnectorEnv, RelayCallerEnv {
    * (`billingAllowancePause` in control-plane-api). Its apps keep serving. Unset, nobody is paused.
    */
   BILLING_ALLOWANCE_PAUSE?: string;
+  /** D-66: `refuse` retires the waited-for deploy. Off (absent) until the `deploy-build` lines show no client that waits. */
+  WAITED_DEPLOYS?: string;
   /**
    * D-88: the dashboard's `BillingNotices` entrypoint, a service binding, which mails a team's owners
    * its serving warning or stop from the dashboard's own roster: no owner address enters this plane.
@@ -3860,6 +3855,17 @@ function capabilityDelegationFor(env: Env): CapabilityDelegation | undefined {
 }
 
 /**
+ * Staff's revoke of a per-entity grant, platform half (#4586): the same reach as the capability
+ * revoke's, over `/internal/entity-grants/revoke`, found by the same ladder. Undefined without
+ * DISPATCH/PLATFORM_SECRET, and then the host refuses a scope served elsewhere `unavailable`.
+ */
+function entityGrantDelegationFor(env: Env): EntityGrantDelegation | undefined {
+  if (!env.DISPATCH || !env.PLATFORM_SECRET) return undefined;
+  const ladder = scopeDeploymentLadderFor(env);
+  return entityGrantDelegationOver(async (actor, scope) => (await scopeDeployment(ladder, actor, scope))?.client);
+}
+
+/**
  * K-70: the directory data sets captured wherever the directory lake's stream is bound. In code,
  * not an environment variable, because the binding already says which environment ships (only
  * prod's deploy binds the stream), and a variable here would be one more committed value to change
@@ -4052,6 +4058,31 @@ export function capabilityDelegationOver(
         );
       }
       return client.revokeCapability({ scopeId: a.scopeId, capabilityId: a.capabilityId, actor: a.actor });
+    },
+  };
+}
+
+/**
+ * `entityGrantDelegationFor`'s body over the deployment ladder, testable without a dispatch namespace.
+ * No deployment found means nothing was sent: a 501, which the host audits `refused` and answers
+ * `unavailable`.
+ */
+export function entityGrantDelegationOver(
+  clientFor: (
+    actor: PlatformActorId,
+    scope: ClientScope & Parameters<EntityGrantDelegation['revoke']>[0]['served'],
+  ) => Promise<Pick<VerticalClient, 'revokeEntityGrant'> | undefined>,
+): EntityGrantDelegation {
+  return {
+    revoke: async ({ served, ...a }) => {
+      const client = await clientFor(a.actor, { tenantId: a.tenantId, id: a.scopeId, ...served });
+      if (!client) {
+        throw new ControlPlaneError(
+          501,
+          `no deployment serving scope ${a.scopeId} (app '${served.vertical}') — the grant was not revoked`,
+        );
+      }
+      return client.revokeEntityGrant(a);
     },
   };
 }
@@ -4377,6 +4408,7 @@ function hostFor(env: Env): CloudflareScopeHost {
     importCursorDelegation: importCursorDelegationFor(env),
     // The operator's capability revoke (#1686): a leaked link is revoked where its row lives.
     capabilityDelegation: capabilityDelegationFor(env),
+    entityGrantDelegation: entityGrantDelegationFor(env),
     // #1691: one data point per connector call, beside the health line. Absent binding ⇒
     // the host's no-op default.
     ...(env.CONNECTOR_ANALYTICS
@@ -8290,15 +8322,24 @@ export default {
 
     // #3473 (K-74, H): the fleet census H's precondition reads: every active production scope of an app,
     // judged by the verdict the pass retires its drain by (`delivery-broker-census.ts`). Staff only, never
-    // the service token: the answer names the apps still owed a push. The tail line carries counts only.
+    // the service token: the answer names the apps still owed a push, and one row per tenant and app says
+    // where it stands, what holds it and the next step (`pairs`). The tail line carries counts only.
     // Read-only: the directory's scope list and one stored manifest per app, reference and bound version.
     app.get('/api/delivery-broker/retirement-census', async (c) => {
       const actor = await authFor(c.env)(c.req.raw);
       if (!actor) return refuse('unauthenticated', 'unauthenticated');
       if (actor === SERVICE_ACTOR) return refuse('forbidden', 'staff only');
       const host = hostFor(c.env);
-      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope));
-      const { owedApps: _named, ...counts } = census;
+      // Per tenant and app, the switches as the drain reads them, so `retired` is what the pass does.
+      const switches = deliveryBrokerSwitchesOf(c.env);
+      const caps = intentCapsBrokerApps(c.env.VERTICAL_INTENT_CAPS_BROKER);
+      const census = await brokerRetirementCensus(await host.admin.listScopes(actor, { status: 'active' }), (scope) => host.brokerRetirementVerdict(scope), {
+        drainRetiredFor: (tenant, app) => switches.drainRetiredFor(tenant, app),
+        lakeFor: (tenant, app) => switches.lakeFor(tenant, app),
+        capsSelected: (app) => caps.state === 'selected' && (caps.apps === 'all' || caps.apps.has(app)),
+        shipsLakeFromDrainObject: lakeShipsFromDrainObject(c.env),
+      });
+      const { owedApps: _named, pairs: _pairs, ...counts } = census;
       console.log('delivery-broker-census', JSON.stringify(counts));
       return c.json(census);
     });
@@ -8582,6 +8623,8 @@ export default {
         authenticate: authFor(env),
         // The console's assistant: absent while its switch is off, and its routes say so.
         assistant: assistantFor(env),
+        // D-66: off until set. `WAITED_DEPLOYS=refuse` refuses a deploy whose client does not ask to have the build accepted.
+        ...(env.WAITED_DEPLOYS === 'refuse' ? { waitedDeploys: 'refuse' as const } : {}),
         // #1705 PR 3: edge health reaches both ends the way the sweep does. Absent, a hosted
         // edge reads `unavailable`.
         crossVertical: crossVerticalFor(env, apiHost),
@@ -8707,7 +8750,6 @@ export default {
           : {}),
         // #4107: only with the platform's CF credential.
         ...(restorePassApplicationFor(env) ? { restorePassApplication: restorePassApplicationFor(env) } : {}),
-        ...(env.BUNDLE_ADMISSION === 'enforce' ? { bundleAdmission: 'enforce' as const } : {}),
         ...(env.UNBOUND_CREDENTIAL_SERVE === 'refuse' ? { unboundCredentialServe: 'refuse' as const } : {}),
         ...(env.CHILD_SCOPES_FOLLOW === 'on' ? { childScopesFollow: 'on' as const } : {}),
         managedTenantUsage: 'on' as const,

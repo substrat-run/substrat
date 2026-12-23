@@ -1030,7 +1030,8 @@ describe('router kick — /internal/drain-scope', () => {
       ],
       (scope) => host.brokerRetirementVerdict(scope),
     );
-    expect(census).toEqual({
+    const { pairs: _pairs, pairsByStatus: _byStatus, ...counts } = census;
+    expect(counts).toEqual({
       ready: false,
       scopes: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 2 },
       apps: { exempt: 1, unreadable: 1, withoutBroker: 1, withoutSweepHandOff: 1, leaves: 1 },
