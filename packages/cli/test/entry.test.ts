@@ -53,6 +53,11 @@ const SURFACING_HOST = `export function operationSurfaceOf(operations, options) 
   return { kind: 'substrat.operation-surface', by: 'pinned host', operations: Object.keys(operations), options: options ?? null };
 }\n`;
 
+/** A vertical-host that also states a door module's options as data, and says which copy did. */
+const DOOR_HOST = `${SURFACING_HOST}export function doorDeclarationOf(door) {
+  return { kind: 'substrat.door-declaration', by: 'pinned host', keys: Object.keys(door) };
+}\n`;
+
 /** A kernel whose `appDeclarationsOf` says what it was handed, and by which copy. */
 const DECLARING_KERNEL = `export function appDeclarationsOf(permissions, data) {
   return { format: 1, by: 'pinned kernel', roles: permissions.roles.map((r) => r.key), data };
@@ -412,8 +417,44 @@ describe('substrat entry (#3525)', () => {
   // As model-emit renders it: no routes module in the entry, the handles registered, and the declarations held.
   const RENDER_FACETS = RENDER_CONFIG.replace(
     "JSON.stringify(config) + '\\n'",
-    "JSON.stringify({ ...config, routes: undefined }) + '\\nregisterRoutesDoor({}); declaredApp(\\n' + (config.operationSurface ? 'readOperationSurface(\\n' : '')",
+    "JSON.stringify({ ...config, routes: undefined }) + '\\nregisterRoutesDoor({}); declaredApp(\\n' + (config.operationSurface ? 'readOperationSurface(\\n' : '') + (config.doorDeclaration ? 'readDoorDeclaration<\\n' : '')",
   );
+
+  it('holds the door module\'s options as data, made by the app\'s vertical-host, and imports no door module (25d A)', async () => {
+    declareRoutes();
+    declareScopes((s) => {
+      s.entry.routesFacet = true;
+      s.entry.door = 'src/door.ts';
+    });
+    write(root, 'src/door.ts', `export const DOOR = { sites: true, me: async () => ({}) };\n`);
+    pinEmitter(root, '9.9.9', RENDER_FACETS);
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '8.8.8', DOOR_HOST);
+    await emitEntry(root);
+    const config = JSON.parse(readFileSync(join(root, 'src/worker.generated.ts'), 'utf8').split('\n')[1]!);
+    expect(config.doorDeclaration).toEqual({ kind: 'substrat.door-declaration', by: 'pinned host', keys: ['sites', 'me'] });
+    // The emitter still knows the module: the routes facet imports it, and the entry types it.
+    expect(config.door).toBe('./door.js');
+  });
+
+  it.each<[string, string, string, RegExp]>([
+    ['the pinned vertical-host predates doorDeclarationOf', SURFACING_HOST, RENDER_FACETS, /vertical-host 0\.9\.0 cannot state the app's door options as data[^]*exports doorDeclarationOf/],
+    ['the pinned vertical-host refuses the door module', `${SURFACING_HOST}export function doorDeclarationOf() { throw new Error("DOOR.members.filter is code"); }\n`, RENDER_FACETS, /vertical-host 0\.9\.0 cannot state src\/door\.ts's door options as data: DOOR\.members\.filter is code/],
+    ['the pinned emitter would import the door module instead', DOOR_HOST, RENDER_FACETS.replace("'readDoorDeclaration<", "'("), /9\.9\.9 does not render the app's door options as data/],
+  ])('a door module with every scope in its facet (25d A): cannot run when %s', async (_label, host, emitter, refusal) => {
+    declareRoutes();
+    declareScopes((s) => {
+      s.entry.routesFacet = true;
+      s.entry.door = 'src/door.ts';
+    });
+    write(root, 'src/door.ts', `export const DOOR = { sites: true };\n`);
+    pinEmitter(root, '9.9.9', emitter);
+    pinKernel(root, '7.7.7', DECLARING_KERNEL);
+    pinHost(root, '0.9.0', host);
+    const run = emitEntry(root);
+    await expect(run).rejects.toBeInstanceOf(CannotRun);
+    await expect(run).rejects.toThrow(refusal);
+  });
 
   it('passes the routes facet to the emitter beside supervised scopes and routes, with the declarations the app\'s kernel makes (25d A)', async () => {
     declareRoutes();

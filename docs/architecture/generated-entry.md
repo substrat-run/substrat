@@ -126,7 +126,8 @@ platform's version. The generated entry is the app's, at the version it pinned.
 - `host` (optional): the module exporting `configureHost(host)`, called on every host the entry
   builds, after its modules are registered. It is for a declaration the host itself must carry
   wherever it is built (the request routes, the sweeper, the inline drain), such as a connector the
-  app declares (`declareScriveConnector`). A route never gets the host; this is not a way to.
+  app declares (`declareScriveConnector`). A route never gets the host; this is not a way to. Refused
+  in an entry whose scopes and routes all run as facets, which runs none of the app's code in the script.
 - `services` (optional): the key the app's service accounts are recorded under in the tenant's
   identity directory, one per role the provision module exports as `SERVICE_ROLES` (below). Fixed
   for the life of the app: a new key mints a second set and leaves the first holding its keys.
@@ -192,8 +193,10 @@ platform's version. The generated entry is the app's, at the version it pinned.
   it (`declaredApp`), so its host registers every module and runs none of their code. It holds the
   operations and the API document as data too: the app's own vertical-host states what the mount reads
   off them (`operationSurfaceOf`), and the entry mounts the routes, the MCP tools and the reference from
-  that (`readOperationSurface`), importing neither the model nor the document module. Refused beside
-  `people`, whose `rolesFromMaster` is code. No app declares it, and the uploader ships it only behind a
+  that (`readOperationSurface`), importing neither the model nor the document module. And the door
+  module's options, each hook marked for the routes facet, which runs them from the module
+  (`doorDeclarationOf`, `readDoorDeclaration`), so it imports no door module. Refused beside
+  `people`, whose `rolesFromMaster` is code, and beside `host`, whose `configureHost` is too. No app declares it, and the uploader ships it only behind a
   switch that is off everywhere.
 
 The provision module is the one `substrat.permissions` names. It must export `MODULES`, `ROLES` and

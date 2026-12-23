@@ -469,6 +469,8 @@ export async function emitEntry(
     : undefined;
   // And its operations and document as data, made by the app's vertical-host: the script imports none of its spec.
   const operationSurface = declarations !== undefined ? await operationSurfaceFor(dir, bagFiles, decl.document) : undefined;
+  // And its door module's options, its hooks marked for the routes facet, which runs them from the module.
+  const doorDeclaration = declarations !== undefined && decl.door !== undefined ? await doorDeclarationFor(dir, decl.door) : undefined;
 
   // K-67 (#3567): an app that declares scope stores calls them from its own routes (`door.storeCall`),
   // and who such a call is for is the platform's switch to say.
@@ -502,6 +504,7 @@ export async function emitEntry(
       ...(supervisor !== undefined ? { supervisor } : {}),
       ...(declarations !== undefined ? { declarations } : {}),
       ...(operationSurface !== undefined ? { operationSurface } : {}),
+      ...(doorDeclaration !== undefined ? { doorDeclaration } : {}),
     });
   } catch (err) {
     const isEmitError =
@@ -517,7 +520,8 @@ export async function emitEntry(
   for (const [field, spec, does] of [
     // A routes-facet entry imports no routes module: the facet does, and the check below holds it.
     ['routes', supervisor?.routesFacet ? undefined : routes, "mounts an app's own routes"],
-    ['door', door, "applies an app's own door options"],
+    // One that holds the door module's options as data imports no door module: the check below holds it.
+    ['door', doorDeclaration !== undefined ? undefined : door, "applies an app's own door options"],
     ['host', host, "configures the host an app declares"],
     ['services', decl.services, "mints an app's service accounts"],
     ['people', people?.resolve, "takes a dependent's people from its master"],
@@ -607,6 +611,11 @@ export async function emitEntry(
   if (operationSurface !== undefined && !content.includes('readOperationSurface(')) {
     throw new CannotRun(
       `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's operations as data.\n  Remedy: upgrade it to a release that holds the operations so when every scope and the routes run in their facets.`,
+    );
+  }
+  if (doorDeclaration !== undefined && !content.includes('readDoorDeclaration<')) {
+    throw new CannotRun(
+      `${MODEL_EMIT}${version ? ` ${version}` : ''} does not render the app's door options as data.\n  Remedy: upgrade it to a release that holds them so when every scope and the routes run in their facets.`,
     );
   }
   if (declarations !== undefined && !content.includes('declaredApp(')) {
@@ -701,6 +710,40 @@ export async function operationSurfaceFor(dir: string, bags: readonly { file: st
   }
   if (made.error !== null) throw new CannotRun(`${at} cannot state the app's operations as data: ${made.error.split('\n')[0]}`);
   return made.surface;
+}
+
+/**
+ * The app's door module's options as data (25d A, scope-facets.md §9): its `DOOR`, each hook a marker for the
+ * routes facet, made by the `@substrat-run/vertical-host` the app pins (`doorDeclarationOf`), since the entry's
+ * `readDoorDeclaration` is that copy's. Throws `CannotRun`, naming the remedy, when it does not resolve,
+ * predates it, or refuses the module (code beside the hooks).
+ */
+export async function doorDeclarationFor(dir: string, door: string): Promise<unknown> {
+  const q = JSON.stringify;
+  const host = '@substrat-run/vertical-host';
+  const made = await importBundledAsData<{ declaration: unknown; missing: boolean; error: string | null; url: string | null }>(
+    dir,
+    'entry-door',
+    `import { DOOR } from ${q(join(dir, door))};\n` +
+      `let declaration = null, missing = false, error = null;\n` +
+      `try {\n` +
+      `  const host = await import(${q(host)});\n` +
+      `  if (typeof host.doorDeclarationOf !== 'function') missing = true;\n` +
+      `  else declaration = host.doorDeclarationOf(DOOR);\n` +
+      `} catch (e) { error = String(e && e.message || e); }\n` +
+      `export { declaration, missing, error };\n` +
+      `export const url = (() => { try { return import.meta.resolve(${q(host)}); } catch { return null; } })();\n`,
+  );
+  const version = made.url ? versionAt(made.url, host) : undefined;
+  const at = `${host}${version ? ` ${version}` : ''}`;
+  if (made.missing) {
+    throw new CannotRun(
+      `${at} cannot state the app's door options as data, and with every scope and the routes in their facets the entry holds them so.\n` +
+        '  Remedy: upgrade it to a release that exports doorDeclarationOf.',
+    );
+  }
+  if (made.error !== null) throw new CannotRun(`${at} cannot state ${door}'s door options as data: ${made.error.split('\n')[0]}`);
+  return made.declaration;
 }
 
 /** The `substrat.entry` a project's package.json declares, or undefined when it declares none or cannot be read. */

@@ -181,6 +181,13 @@ export interface EntryConfig {
    * always was, by the scope's host in the facet.
    */
   readonly operationSurface?: unknown;
+  /**
+   * The door module's options as data (25d A, scope-facets.md §9), made by `doorDeclarationOf` with the
+   * vertical-host the vertical pins: each hook a marker the routes facet's bridge replaces. Given exactly
+   * with `declarations` and `door`: the entry then imports no door module, and the routes facet runs the
+   * hooks from it as before.
+   */
+  readonly doorDeclaration?: unknown;
 }
 
 /** What a supervised entry needs beyond the object form (#3466). */
@@ -350,6 +357,17 @@ export function renderEntry(config: EntryConfig): string {
     if (config.operationSurface !== undefined) fail('operationSurface: only an entry that holds its modules as data (declarations) holds its operations so');
     if (config.operations.length === 0) fail('operations: name at least one export of declared operations');
   }
+  // 25d A (§9): and its door module's options, so the script imports none of the app's modules but the world.
+  if (declared && config.door !== undefined && config.doorDeclaration === undefined) {
+    fail('doorDeclaration: every scope and the routes run in their facets, so the entry holds the door module\'s options as data (doorDeclarationOf); pass them');
+  }
+  if (config.doorDeclaration !== undefined && !(declared && config.door !== undefined)) {
+    fail('doorDeclaration: only an entry that holds its modules as data (declarations) and names a door module holds its options so');
+  }
+  // `configureHost` is the app's code, run on every host the script builds, beside every binding it holds.
+  if (declared && config.host !== undefined) {
+    fail('host: an entry whose scopes and routes all run in their facets runs none of the app\'s code in the script, and configureHost is code; declare what it configures instead');
+  }
   // `rolesFromMaster` is code: a dependent's people are not data yet.
   if (declared && people !== undefined) fail('people: an entry that holds its modules as data cannot map the master\'s roles yet (rolesFromMaster is code); declare no people with routesFacet');
   const exportsEnv = config.routes !== undefined || config.door !== undefined;
@@ -425,6 +443,7 @@ export function renderEntry(config: EntryConfig): string {
   line('  mountOperations,');
   line('  mountPlatformSurface,');
   line('  problemResponse,');
+  if (declared && config.door !== undefined) line('  readDoorDeclaration,');
   if (declared) line('  readOperationSurface,');
   line('  readRoutedNode,');
   line('  refuse,');
@@ -444,13 +463,13 @@ export function renderEntry(config: EntryConfig): string {
   if (config.world !== undefined) line(`import { WORLD } from ${lit(config.world)};`);
   if (routesFacet) {
     line(
-      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch } from '@substrat-run/vertical-host/routes-door';`,
+      `import { ${config.door !== undefined ? 'bridgedDoorOptions, ' : ''}pinnedNodeFor, RoutesDoorCalls, routesDoorHooks, routesFacetDispatch${config.door !== undefined ? ', type RoutesHooksHandle' : ''} } from '@substrat-run/vertical-host/routes-door';`,
     );
     line("import type { RoutesFacetEnv, RoutesFacetRoutes } from '@substrat-run/vertical-host/routes-facet';");
   } else if (config.routes !== undefined) {
     line(`import { mountRoutes } from ${lit(config.routes)};`);
   }
-  if (config.door !== undefined) line(`import { DOOR } from ${lit(config.door)};`);
+  if (config.door !== undefined && !declared) line(`import { DOOR } from ${lit(config.door)};`);
   if (config.host !== undefined) line(`import { configureHost } from ${lit(config.host)};`);
   line();
   if (declared) {
@@ -463,7 +482,7 @@ export function renderEntry(config: EntryConfig): string {
     line(`const DECLARED_APP = declaredApp(${JSON.stringify(config.declarations, null, 2)});`);
     line('const MODULES = DECLARED_APP.modules;');
     line('const permissions = DECLARED_APP.permissions;');
-    line('const ROLES = permissions.roles;');
+    line('const ROLES = [...permissions.roles];');
     if (config.envSpec) line('const envSpec = DECLARED_APP.envSpec;');
     if (config.services !== undefined) line('const SERVICE_ROLES = DECLARED_APP.serviceRoles ?? [];');
     line();
@@ -615,6 +634,15 @@ export function renderEntry(config: EntryConfig): string {
     line('/** What this app\'s door module adds (#3524): the door\'s options this entry does not write itself. */');
     line(`export type EntryDoor = Omit<WorkerDoorDeps<Env>, ${omitted.map((k) => `'${k}'`).join(' | ')}>;`);
     line();
+    if (declared) {
+      line('/**');
+      line(` * The door module\'s options as data (25d A), read from ${config.door.replace(/\.js$/, '')} by the vertical-host it pins`);
+      line(" * (`doorDeclarationOf`). Each hook is a marker the routes facet's bridge replaces (`bridgedDoorOptions`):");
+      line(' * the facet runs the hooks, and this script imports none of the module.');
+      line(' */');
+      line(`const DOOR = readDoorDeclaration<EntryDoor>(${JSON.stringify(config.doorDeclaration, null, 2)});`);
+      line();
+    }
   }
   line('/** An address for an un-routed local request, never an identity. Only under ALLOW_DEV_NODE. */');
   line('const DEV_NODE: Node = {');
@@ -688,7 +716,8 @@ export function renderEntry(config: EntryConfig): string {
     if (config.door !== undefined) {
       line('/** The door module\'s hooks, run in the routes facet over the scope the door opened for the caller. */');
       line('const ROUTES_HOOKS = routesDoorHooks({');
-      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant),');
+      // The adapter knows the facet's hooks by name only (`RoutesHooksLike`); what they answer is vertical-host's.
+      line('  hooksFor: (tenant) => (routesFacetHooksFrom() ?? LOCAL_ROUTES.hooks)(tenant) as RoutesHooksHandle,');
       line('  target: routesScopeTarget,');
       line('});');
       line();

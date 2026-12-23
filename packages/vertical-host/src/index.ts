@@ -4325,6 +4325,15 @@ export {
   type OperationSurfaceOptions,
   type OperationSurfaceRoute,
 } from './operation-surface.js';
+// 25d A (scope-facets.md §9): the door module's options as data, its hooks marked for the routes facet.
+export {
+  doorDeclarationOf,
+  readDoorDeclaration,
+  DOOR_DECLARATION_KIND,
+  DOOR_DECLARATION_VERSION,
+  ROUTES_FACET_HOOK,
+  type DoorDeclaration,
+} from './door-declaration.js';
 export { READS_VERSION, type MountReadsOptions, type ReadsAnswer } from './reads-route.js';
 // #3691: the event contract the reference offers beside the HTTP one.
 export { eventContractOf, type EventContractModule } from './api-docs.js';

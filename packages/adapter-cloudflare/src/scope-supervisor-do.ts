@@ -213,11 +213,6 @@ export interface ScopeSupervisorEnv {
 }
 
 export interface ScopeSupervisorOptions {
-  /**
-   * #3476: the export naming this script's facet exit (`FacetEgressEntrypoint`), read off `ctx.exports`
-   * when `SUBSTRAT_FACET_EGRESS` is `gate`. Default `SubstratFacetEgress`.
-   */
-  readonly egressEntrypoint?: string;
   /** The facet's code, or how to read it from the env (a Text module, a var). */
   readonly code: ScopeFacetCode | ((env: ScopeSupervisorEnv) => ScopeFacetCode);
   /** The app's slug when the env names none. */
@@ -941,9 +936,12 @@ export function defineScopeSupervisorDO(
       if (this.env.SUBSTRAT_FACET_EGRESS !== FACET_EGRESS_GATE || !this.env.SUBSTRAT_EGRESS_GATE) return null;
       const exits = (this.ctx as unknown as { exports?: Record<string, ((options: { props: FacetEgressProps }) => Fetcher) | undefined> })
         .exports;
-      const exit = exits?.[options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT];
+      // Only the platform's name (#3476): the supervisor is built in the app's own entry, so an option naming
+      // another export would let that entry hand its facet an exit that skips the gate. The platform entry
+      // exports this name over any the app's entry exports.
+      const exit = exits?.[FACET_EGRESS_ENTRYPOINT];
       if (typeof exit !== 'function') {
-        console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${options.egressEntrypoint ?? FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
+        console.error(`substrat: scope supervisor: the egress gate is switched on and this script exports no '${FACET_EGRESS_ENTRYPOINT}'; the facet has no network`);
         return null;
       }
       return exit({ props: { tenant: this.#tenant() } });
