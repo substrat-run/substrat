@@ -38,6 +38,18 @@ function withInstalls(instance: TenantDirectoryDO, sql: SqlStorage, intervalMs: 
   return sent;
 }
 
+/**
+ * One run of the object's alarm, by hand. The write before it armed the real alarm for now, and the
+ * runtime, which runs one of its own `alarm()` at a time, would run that one beside this call and send
+ * everything twice. So it is cancelled first. Call with no `await` since the write: an alarm already
+ * delivered cannot be cancelled.
+ */
+async function runAlarm(instance: TenantDirectoryDO, storage: DurableObjectStorage): Promise<void> {
+  const cancelled = storage.deleteAlarm();
+  await instance.alarm();
+  await cancelled;
+}
+
 const scopeIds = (rows: { scope_id: string }[]) => rows.map((r) => r.scope_id).sort();
 
 describe('app install index (K-68 step 3f, part B)', () => {
@@ -54,9 +66,9 @@ describe('app install index (K-68 step 3f, part B)', () => {
       // A scope of no app is in no index.
       sql.exec(`INSERT INTO scopes (scope_id, tenant_id, created_at) VALUES (?, ?, ?)`, `s-${ulid()}`, tenantId, at);
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
-      expect(await state.storage.getAlarm()).not.toBeNull();
-
-      await instance.alarm();
+      const armed = state.storage.getAlarm();
+      await runAlarm(instance, state.storage);
+      expect(await armed).not.toBeNull();
       expect(scopeIds(await index(crm).listScopes({ vertical: crm }))).toEqual([s1, s2].sort());
       expect(scopeIds(await index(board).listScopes({ vertical: board }))).toEqual([s3]);
       expect(await index(crm).status()).toMatchObject({ vertical: crm, tenants: 1, installs: 2 });
@@ -71,7 +83,7 @@ describe('app install index (K-68 step 3f, part B)', () => {
       expect(Date.parse(readInstallProjectionState(sql)!.dueAt!)).toBe(Date.parse(after.projectedAt!) + 4 * MINUTE);
       Object.assign(instance, { installConfig: { ...(Reflect.get(instance, 'installConfig') as InstallProjectionConfig), intervalMs: 0 } });
       sent.length = 0;
-      await instance.alarm();
+      await runAlarm(instance, state.storage);
       expect(sent.map((s) => s.vertical)).toEqual([crm]);
       expect((await index(crm).listScopes({ vertical: crm, status: ['suspended'] })).map((r) => r.scope_id)).toEqual([s1]);
 
@@ -79,7 +91,7 @@ describe('app install index (K-68 step 3f, part B)', () => {
       sql.exec(`DELETE FROM scopes WHERE scope_id = ?`, s3);
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
       sent.length = 0;
-      await instance.alarm();
+      await runAlarm(instance, state.storage);
       expect(sent).toEqual([expect.objectContaining({ vertical: board, scopes: [] })]);
       expect(await index(board).listScopes({ vertical: board })).toEqual([]);
       const [tomb] = await index(board).tenants([tenantId]);
@@ -100,7 +112,7 @@ describe('app install index (K-68 step 3f, part B)', () => {
       const at = new Date().toISOString();
       sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES (?, ?, ?, ?)`, s1, tenantId, crm, at);
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
-      await instance.alarm();
+      await runAlarm(instance, state.storage);
       // The bookmark: what a rewind restores, the projection's own record included.
       const bookmark = {
         state: sql.exec('SELECT * FROM _substrat_install_projection').one(),
@@ -110,7 +122,7 @@ describe('app install index (K-68 step 3f, part B)', () => {
       sql.exec(`UPDATE scopes SET status = 'suspended' WHERE scope_id = ?`, s1);
       sql.exec(`INSERT INTO scopes (scope_id, tenant_id, vertical, created_at) VALUES (?, ?, ?, ?)`, s2, tenantId, board, at);
       instance.recordCrossing(tenantOwnerOf(tenantId), 'global', crossingOf(tenantId));
-      await instance.alarm();
+      await runAlarm(instance, state.storage);
       const before = (await instance.installProjectionStatus())!.apps.map((a) => a.vertical);
       expect(before.sort()).toEqual([crm, board].sort());
 
@@ -124,16 +136,15 @@ describe('app install index (K-68 step 3f, part B)', () => {
       sql.exec('UPDATE _substrat_install_projection SET change_seq = ?, projected_seq = ?, projected_at = ?, due_at = NULL WHERE id = 1',
         bookmark.state.change_seq, bookmark.state.projected_seq, bookmark.state.projected_at);
       sent.length = 0;
-      await instance.alarm();
+      await runAlarm(instance, state.storage);
       expect(sent).toEqual([]);
       expect((await index(crm).listScopes({ vertical: crm }))[0]).toMatchObject({ scope_id: s1, status: 'suspended' });
 
       // Still the instance that answered the rewind: nothing changes, for the directory to ask again.
       expect(instance.reprojectInstalls(before, (await instance.rewindState()).session)).toEqual({ outcome: 'restarting' });
       expect(instance.reprojectInstalls(before, 'the-instance-before')).toEqual({ outcome: 'due' });
-      // The object's own alarm, armed for now, may run beside this call in a test; the index takes each version once.
-      await instance.alarm();
-      expect([...new Set(sent.map((s) => s.vertical))].sort()).toEqual([crm, board].sort());
+      await runAlarm(instance, state.storage);
+      expect(sent.map((s) => s.vertical).sort()).toEqual([crm, board].sort());
       expect((await index(crm).listScopes({ vertical: crm }))[0]).toMatchObject({ scope_id: s1, status: 'active' });
       expect(await index(board).listScopes({ vertical: board })).toEqual([]);
     });
