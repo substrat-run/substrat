@@ -32,6 +32,12 @@ export const WORLD_BUILD_FAILED = 'world_build_failed';
  */
 export const WORLD_BUILD_RUNNING = 'world_build_running';
 /**
+ * The `reason` of the 409 `conflict` a deployment answers `/internal/seed-world` with when the seating
+ * asks to keep the world (`keepWorld`) of a scope that is not new and no build is left open in it: there
+ * is nothing to keep, so nothing is seated, built or changed. The push says so, and is made without it.
+ */
+export const WORLD_BUILD_NONE = 'world_build_none';
+/**
  * Where the control plane's persona issuer lives: one issuer per preview, at
  * `<control plane origin>/persona/<preview scope id>`, so a token minted for one preview names an
  * issuer no other preview trusts.
@@ -73,8 +79,9 @@ export const seedWorldBody = z
      * Keep the world as it stands (25d A): a build left open in the scope (one that never recorded its
      * end, `WORLD_BUILD_FAILED`) is closed without building, and the people are seated again. Every
      * record stays. The way forward for a named environment, which is never discarded. It keeps only what
-     * a build left: with no build open it asks nothing, and a build open with nobody seated never built
-     * (people are seated first), so the world is built. Sent only when asked for, and never for a fresh
+     * a build left: with no build open in a scope that is not new it is refused (`WORLD_BUILD_NONE`) and
+     * nothing is seated, built or changed; on a new scope (`build`) it is ignored; and a build open with
+     * nobody seated never built (people are seated first), so the world is built. Sent only when asked for, and never for a fresh
      * scope, so a deployment from before it, whose parse refuses an unknown field, is sent it only by a
      * person asking for it, and the platform says which release takes it.
      */

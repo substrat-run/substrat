@@ -415,7 +415,7 @@ import { oidcCallbackUrl, retireClientsOfReapedScope, wirePreviewAuth, type Prev
 import { deliverSignIn } from './sign-in-record.js';
 import { adoptScopeSignIn, signInReadinessPage, SIGN_IN_ADOPT_LIMIT_MAX, SIGN_IN_READINESS_LIMIT_DEFAULT, SIGN_IN_READINESS_LIMIT_MAX, type SignInAdoptScope } from './sign-in-readiness.js';
 import type { PersonaIssuerSeam } from './persona-issuer.js';
-import { WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
+import { WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type PreviewAuth, type SeededPersona } from '@substrat-run/contracts';
 import { problemReasonOf } from './attachment-sweep.js';
 import type { ClientScope } from './platform-wire.js';
 import { registeredSlugOf, scopeDeployment, versionReachedAt, type ScopeDeployment } from './scope-deployment.js';
@@ -547,6 +547,17 @@ const WAITED_DEPLOY_RETIRED_CLI = '0.89.0';
  * deployment refuses it. Released in the fixed group's minor after 0.285.0.
  */
 const KEEP_WORLD_SINCE = '0.286.0';
+
+/**
+ * A deployment from before keepWorld, read by the one answer it gives it: its strict parse of the seating
+ * refuses the field as unknown (400, zod's `unrecognized_keys` naming `keepWorld`). Any other 400 is that
+ * deployment's own refusal, and is relayed as it is.
+ */
+function refusesKeepWorldAsUnknown(e: ControlPlaneError): boolean {
+  if (e.status !== 400) return false;
+  const text = `${e.message} ${e.body ?? ''}`;
+  return /unrecogni[sz]ed[_ ]keys?/i.test(text) && /\bkeepWorld\b/.test(text);
+}
 
 /**
  * A refusal answered by status alone, as `about:blank`: one relayed from downstream (a
@@ -19592,13 +19603,24 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
       } catch (e) {
         // A deployment from before keepWorld parses the seating strictly and refuses the field, before it
         // seats or builds anything. Said as that, not as a fault to push through.
-        if (keepWorld && e instanceof ControlPlaneError && (e.status === 400 || /\bkeepWorld\b/.test(e.message))) {
+        if (keepWorld && e instanceof ControlPlaneError && refusesKeepWorldAsUnknown(e)) {
           throw new ControlPlaneError(
             409,
             `the deployment of version ${opts.versionId} does not take --keep-world (${e.message}): it runs ` +
               `@substrat-run/vertical-host older than ${KEEP_WORLD_SINCE}, which records no world build to keep and refuses ` +
               'the field before seating anyone, so nothing was seated or built. Push a version built with ' +
               `@substrat-run/vertical-host ${KEEP_WORLD_SINCE} or later with --keep-world, or push without it`,
+            undefined,
+            { cause: e },
+          );
+        }
+        // keepWorld keeps only a build left open, and this scope has none: nothing was seated, built or
+        // changed in its world, so nothing is discarded and the push says so.
+        if (keepWorld && e instanceof ControlPlaneError && problemReasonOf(e.body) === WORLD_BUILD_NONE) {
+          throw new ControlPlaneError(
+            409,
+            `--keep-world found no world build left open in preview '${opts.tag}', so there is nothing to keep: nothing ` +
+              `in its world was seated, built or changed (${e.message}). Push without --keep-world`,
             undefined,
             { cause: e },
           );

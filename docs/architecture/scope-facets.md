@@ -1130,9 +1130,11 @@ the world, so it is discarded and the next push starts empty. A named environmen
 so it is never suspended or expired for its world: the push is refused, the environment keeps serving, and the
 refusal names the way past that keeps every record, a push with `keepWorld` (`substrat preview create --tag
 <name> --keep-world`), which closes the open build by its own instant, builds nothing and seats the people
-again (a build still within its bound is refused as running even so). It keeps only what a build left. With no
-build open it asks nothing, so a fresh preview is built as any is, and the control plane does not send it to
-one. A build open with none of the world's people seated never reached the world's records, since a seating
+again (a build still within its bound is refused as running even so). It keeps only what a build left. A new
+scope is built as any is, and the control plane does not send it to one. On a scope that is not new with no
+build open there is nothing to keep, so the seating is refused (`WORLD_BUILD_NONE`) before anything is seated,
+built or changed: a scope that was never seeded, such as a named environment holding a person's work, is
+never seeded by it, and the push says so. A build open with none of the world's people seated never reached the world's records, since a seating
 seats everyone before it builds, so `keepWorld` there builds the world under a key of its own rather than seat
 people over an unbuilt one. A deployment from before it refuses the field before it seats anyone, and the
 push says which `@substrat-run/vertical-host` release takes it. The close is tried three times by the same instant (`WORLD_BUILD_CLOSE_DELAYS_MS`), so a

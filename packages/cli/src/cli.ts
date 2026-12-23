@@ -497,8 +497,11 @@ Usage:
                                               keeps every record as it stands, its people
                                               seated again. It builds nothing: add what is
                                               missing through the app. With no build left open
-                                              it changes nothing, and one that seated nobody
-                                              never built, so it is built. Implies --empty
+                                              it is refused, and seats, builds and changes
+                                              nothing (a preview never seeded is not seeded
+                                              by it); a new preview is built as any. A build
+                                              left open that seated nobody never built, so it
+                                              is built. Implies --empty
   substrat preview delete --tag <tag> [--slug <s>]  reap a preview (idempotent)
   substrat preview ls [--slug <s>]            list an app's active previews
   substrat environment ls [--slug <s>]        list the app's environments: production, which

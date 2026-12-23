@@ -8,7 +8,7 @@
 import { createHash } from 'node:crypto';
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
+import { capabilityId, PLATFORM_SECRET_HEADER, principalId, scopeId, substratError, tenantId, WORLD_BUILD_FAILED, WORLD_BUILD_NONE, WORLD_BUILD_RUNNING, type AttachmentRecord, type Coverage, type PermissionKey } from '@substrat-run/contracts';
 import {
   bytesStream,
   mintCapabilitySecret,
@@ -653,17 +653,40 @@ describe('workerDoor — a seeded preview (#3108)', () => {
       expect(d.roles.size).toBe(1);
     });
 
-    it.each([
-      ['a fresh preview', true],
-      ['a reused preview nobody is seated in', false],
-    ] as const)('keepWorld with no build open asks nothing: %s is built as without it', async (_case, build) => {
+    // keepWorld keeps what a build left, and nothing else. A new scope is built as any: the platform never
+    // sends it there, and a caller that does is not refused for it.
+    it('keepWorld on a new scope is ignored: its world is built', async () => {
       const d = marked();
-      const seated = d.seat(build, true);
+      const seated = d.seat(true, true);
       await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
       d.finish();
       await seated;
       expect(d.opened()).toBeNull();
       expect(d.roles.size).toBe(1);
+    });
+
+    // The reviewer of #5070: on a scope that is not new with no build open there is nothing to keep, so a
+    // scope that was never seeded (a named environment holding a person's work) is not seeded by it, and
+    // one that was is not touched either. Refused before anything is seated, built or opened.
+    it.each([
+      ['a scope never seeded', false],
+      ['a seeded scope whose build completed', true],
+    ] as const)('keepWorld with no build open on %s seats, builds and changes nothing, and says so', async (_case, seeded) => {
+      const d = marked();
+      if (seeded) {
+        const first = d.seat(true);
+        await vi.waitFor(() => expect(d.build).toHaveBeenCalledTimes(1));
+        d.finish();
+        await first;
+      }
+      const before = { roles: d.roles.size, links: d.links.size, built: d.build.mock.calls.length };
+      d.host.assignScopeRole.mockClear();
+      d.host.openWorldBuildLocal.mockClear();
+      await expect(d.seat(false, true)).rejects.toMatchObject({ code: 'conflict', extensions: { reason: WORLD_BUILD_NONE } });
+      expect({ roles: d.roles.size, links: d.links.size, built: d.build.mock.calls.length }).toEqual(before);
+      expect(d.host.assignScopeRole).not.toHaveBeenCalled();
+      expect(d.host.openWorldBuildLocal).not.toHaveBeenCalled();
+      expect(d.opened()).toBeNull();
     });
 
     // CodeRabbit on #5065: a racing push opens its build and seats its people between this seating's read
