@@ -34,5 +34,12 @@ Then, in both apps, `substrat preview create --tag edge --ttl none` and `substra
 The last row needs `substrat environment effects edge own-connections` on edge-answer: an environment
 runs a broker only when it was given connections of its own. It needs no connection stored.
 
+Two texts end a queued write differently, so the other two outcomes of D-90 can be read: queue `refuse` and
+edge-answer refuses it (`conflict`, `fixture_refusal`), so the question's answer reads `refused` and edge-answer
+writes nothing; queue `rollback` and edge-ask fails after it has queued, so the transaction rolls back and
+`GET /api/state` shows no question for it. The question and the intent are written in the same transaction, so one rollback
+removes both; `GET /api/state` reads intents only to attach answers to questions, so it proves the question's absence, and
+that nothing reaches edge-answer is read on edge-answer's `GET /api/answers`.
+
 In every row, `GET /api/answers` on edge-answer's **production** shows nothing new. The rows that ask
 now write nothing anywhere: the scope id they answer with is the proof of where the call went.
