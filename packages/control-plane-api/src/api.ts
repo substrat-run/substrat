@@ -19352,6 +19352,26 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // what a create in flight looks like, and reaping it wipes the scope that create is
     // restoring into. So a young one, not marked dead by its own frame, is refused instead.
     // `refresh` is the explicit ask to replace whatever is there, and still reaps.
+    //
+    // Except a named environment's (D-83): its data is the point of it and may hold a person's work, so a
+    // push never reaps or empties it, a refresh included. `refresh` names a tag, not an environment, and
+    // is what a stuck create is told to reach for, so it is no one's word that this data may go: that is
+    // `substrat environment rm <name> --delete-data`, which names it. Nor is a row an operator archived
+    // (reversible, and holding its data) a leftover a push may reap. A `provisioning` row never served
+    // anyone (nothing moves a scope back to it) and a `reaped` one holds nothing, so both are replaced as
+    // before.
+    const environment = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
+    if (environment && existing && opts.refresh) {
+      throw new ControlPlaneError(409,
+        `'${opts.tag}' is a named environment, so a push never replaces it or its data, a refresh included: ` +
+        `push without refresh to serve it as it is, or delete it with its data (substrat environment rm ${opts.tag} --delete-data) ` +
+        'and create it again');
+    }
+    if (environment && (existing?.status === 'archiving' || existing?.status === 'archived')) {
+      throw new ControlPlaneError(409,
+        `the preview of the environment '${opts.tag}' is ${existing.status}: a push neither serves nor replaces it, and its data ` +
+        'is kept. Ask an operator to restore it, then push again');
+    }
     if (existing && !forkJob && !opts.refresh && existing.status === 'provisioning') {
       const now = Date.now();
       const reclaimAt = previewReclaimAt(existing, now);
@@ -19360,9 +19380,11 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
         throw new ControlPlaneError(
           409,
           `a create for preview '${opts.tag}' is in progress (started ${existing.createdAt}). ` +
-            `Retry once it finishes; if it died, the tag can be reclaimed in ${minutes} min, ` +
-            `or now with refresh (substrat preview create --refresh), which replaces it and stops a ` +
-            `create still running: that create then fails`,
+            `Retry once it finishes; if it died, the tag can be reclaimed in ${minutes} min` +
+            (environment
+              ? ' by a push'
+              : `, or now with refresh (substrat preview create --refresh), which replaces it and stops a ` +
+                `create still running: that create then fails`),
         );
       }
     }
@@ -19373,7 +19395,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     // #3530 step 4: an environment that serves from a script of its own (or a call asking it to) is
     // served in place there (below), and reached there: its script is named here, a first serve's
     // minted, so the deliveries after the serve go to it and never to the version's own script.
-    const environment = (await c.var.admin.listEnvironments(actor, tenantId, slug)).find((e) => !e.production && e.name === opts.tag);
     const environmentRef = opts.serveInPlace || environment?.serving
       ? (environment?.serving?.ref ?? environmentServingRefFor(slug, ulid()))
       : null;
@@ -19404,11 +19425,6 @@ export function createControlPlaneApi(options: ControlPlaneApiOptions): Hono<{ V
     if (environmentRef !== null) {
       if (!environment) {
         throw new ControlPlaneError(404, `'${slug}' has no environment '${opts.tag}': name its pinned preview one first (substrat environment add ${opts.tag})`);
-      }
-      if (opts.refresh) {
-        throw new ControlPlaneError(409,
-          `the environment '${opts.tag}' serves from a script of its own, where its data lives, so it is not forked afresh: ` +
-          `delete it with its data (substrat environment rm ${opts.tag} --delete-data) and create it again`);
       }
       if (!existing || existing.status !== 'active') {
         throw new ControlPlaneError(409, `the preview of the environment '${opts.tag}' is ${existing?.status ?? 'missing'}, not active: wait for its create to finish, then serve it again`);
