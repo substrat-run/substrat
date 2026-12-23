@@ -2329,6 +2329,12 @@ export interface HostAdmin {
    * `{ changed: false }`. Audited intent-then-outcome as `revokeEntityGrant`, `refused` for the
    * no-op. Throws `not_found` for a scope that is not the tenant's (K-3), writing nothing. A key
    * reserved to a system principal is admitted: the door takes access away and gives none.
+   *
+   * On the shared control plane an app's scope is served by the app's own deployment, so the
+   * revoke is made there, between this side's intent and outcome. Throws `unavailable` when it
+   * cannot be: no reach into that deployment (nothing logged), or an app built before the revoke
+   * existed (logged `refused`; the app needs a new push). An answer lost on the way back leaves
+   * the intent open for the settle to close `unknown`: it is never answered `changed: false`.
    */
   revokeEntityGrant(actor: PlatformActorId, revoke: EntityGrantRevoke): Promise<{ changed: boolean }>;
   /**

@@ -30,7 +30,7 @@ import {
 import { crossVerticalHealth, INERT_SCOPE_REASON, UNRECORDED_OUTCOME_LOG, runPlatformSweep, ulid, webCryptoSecretBox, type CandidatesHint, type FetchLike, type ModuleRegistration, type SweepRunInput } from '@substrat-run/kernel';
 import { mountPlatformSurface, type VerticalScopeHost } from '@substrat-run/vertical-host';
 import { ControlPlaneError, VerticalClient, hostedCrossVerticalReach } from '@substrat-run/control-plane-api';
-import { CloudflareScopeHost, type CapabilityDelegation, type EventDrainDelegation } from './test-host.js';
+import { CloudflareScopeHost, type CapabilityDelegation, type CloudflareScopeHostOptions, type EntityGrantDelegation, type EventDrainDelegation } from './test-host.js';
 import { kickCoalescerName, type KickCoalescerDo, type KickOutcome } from '../src/kick-coalescer-do.js';
 import { warmControlPlane } from './do-warmup.js';
 import { armRewind, landRewind, TEST_HOLD_SNAPSHOT_MS } from './pitr-emulation.js';
@@ -1525,5 +1525,133 @@ describe('the operator’s capability revoke reaches the deployment serving the 
     const refused = await noReach.admin.revokeCapability(staff, t, s, link.id).catch((e: unknown) => e);
     expect(errorCodeOf(refused)).toBe('unavailable');
     expect(await exchange(s, link.secret)).toMatchObject({ kind: 'session' });
+  });
+});
+
+/**
+ * #4586: staff's revoke of a per-entity grant on the SHARED control plane, for a scope an app's own
+ * deployment serves. The tuple is in that deployment's ScopeDO (SCOPE); the shared host's namespace
+ * (CRM_SCOPE) holds only a placeholder, where a tombstone would take nothing and answer
+ * `changed: false` while the person kept the access. So the revoke crosses
+ * `/internal/entity-grants/revoke` (`entityGrantDelegation`), and the admin rows stay here.
+ */
+describe('staff’s revoke of a per-entity grant reaches the deployment serving the scope (#4586)', () => {
+  const READ = key('crate:read');
+  const SHARE_OWNER: RoleDefinition = { key: 'share-owner', permissions: [READ], source: 'vertical' };
+  const VERTICAL = 'grant-vertical';
+  const staff = platformActorId.parse(ulid());
+  const t = tenantId.parse(ulid());
+  const s = scopeId.parse(ulid());
+  let dep: ReturnType<typeof deployment>;
+  let shared: CloudflareScopeHost;
+
+  const PATH = '/internal/entity-grants/revoke';
+  const crate = (id: string) => ({ entityType: 'crate', entityId: id });
+  const tuples = (ns: DurableObjectNamespace) => (sql: string) =>
+    runInDurableObject(ns.get(ns.idFromName(s)), (_i, state) => state.storage.sql.exec(sql).toArray());
+  /** Grant `who` the key on a crate, in the deployment's own ScopeDO, as the app's `ctx.grant` would. */
+  const seed = (who: PrincipalId, id: string) =>
+    tuples(env.SCOPE)(`INSERT INTO _substrat_tuples (subject, relation, object) VALUES ('principal:${who}', 'granted:${READ}', 'crate:${id}')`);
+  /** Whether the deployment still holds it live. */
+  const live = async (who: PrincipalId, id: string) =>
+    (await tuples(env.SCOPE)(
+      `SELECT 1 FROM _substrat_tuples WHERE subject = 'principal:${who}' AND relation = 'granted:${READ}' AND object = 'crate:${id}' AND revoked_at IS NULL`,
+    )).length > 0;
+  const revoke = (host: CloudflareScopeHost, who: PrincipalId, id: string) =>
+    host.admin.revokeEntityGrant(staff, { principalId: who, permission: READ, node: { tenantId: t, scopeId: s }, entity: crate(id) });
+  /** Every row of the revokes naming `who`, paired by operation id: a settle's row names only that. */
+  const phasesOf = async (who: PrincipalId) => {
+    const rows = await shared.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'revokeEntityGrant' });
+    const ops = new Set(rows.filter((e) => (e.after as { principalId?: string }).principalId === who).map((e) => (e.after as { operationId: string }).operationId));
+    return rows.filter((e) => ops.has((e.after as { operationId: string }).operationId)).map((e) => (e.after as { phase: string }).phase);
+  };
+  const sharedWith = (delegation: CloudflareScopeHostOptions['entityGrantDelegation']) =>
+    new CloudflareScopeHost({ scope: env.CRM_SCOPE, controlPlane: env.VE_CONTROL_PLANE, ...(delegation ? { entityGrantDelegation: delegation } : {}) });
+  const reach: EntityGrantDelegation['revoke'] = ({ served: _served, ...a }) => dep.client.revokeEntityGrant(a);
+
+  beforeAll(async () => {
+    await warmControlPlane(env.VE_CONTROL_PLANE);
+    dep = deployment(env.SCOPE, capMod, SHARE_OWNER);
+    shared = sharedWith({
+      revoke: async (a) => {
+        if (a.served.vertical !== VERTICAL) throw new Error(`no deployment serving scope ${a.scopeId}`);
+        return reach(a);
+      },
+    });
+    await shared.admin.createTenant(staff, { id: t, slug: `grant-revoke-${t.toLowerCase()}`, name: 'Grant revoke' });
+    await shared.provisionScope(staff, { tenantId: t, scopeId: s, vertical: VERTICAL });
+    await shared.admin.activateScope(staff, t, s);
+    await dep.provision(t, s);
+  });
+
+  it('reached: the deployment tombstones the grant, a repeat changes nothing, and both are on this side’s log', async () => {
+    const who = principalId.parse(ulid());
+    await seed(who, 'c1');
+    await seed(who, 'c2');
+    expect(await revoke(shared, who, 'c1')).toEqual({ changed: true });
+    expect(dep.paths).toContain(PATH);
+    expect(await live(who, 'c1')).toBe(false);
+    expect(await live(who, 'c2')).toBe(true);
+    expect(await revoke(shared, who, 'c1')).toEqual({ changed: false });
+    expect(await phasesOf(who)).toEqual(['intent', 'applied', 'intent', 'refused']);
+    const applied = (await shared.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'revokeEntityGrant' }))
+      .find((e) => (e.before as { principalId?: string }).principalId === who && (e.after as { phase: string }).phase === 'applied')!;
+    expect(applied).toMatchObject({ actor: staff, vertical: VERTICAL, after: { changed: true } });
+  });
+
+  it('an app built before the route: unavailable, asks for a new push, nothing revoked, audited refused', async () => {
+    const who = principalId.parse(ulid());
+    await seed(who, 'c3');
+    const old = sharedWith({
+      revoke: ({ served: _served, ...a }) =>
+        new VerticalClient({
+          fetch: (async () => new Response('Not Found', { status: 404 })) as typeof fetch,
+          platformSecret: PLATFORM_SECRET,
+        }).revokeEntityGrant(a),
+    });
+    const refused = await revoke(old, who, 'c3').catch((e: unknown) => e);
+    expect(errorCodeOf(refused)).toBe('unavailable');
+    expect(String((refused as Error).message)).toMatch(/push the app again/);
+    expect(await phasesOf(who)).toEqual(['intent', 'refused']);
+    expect(await live(who, 'c3')).toBe(true);
+  });
+
+  it('a deployment that does not answer: the intent stays open and settles unknown, never a silent no-op', async () => {
+    const who = principalId.parse(ulid());
+    await seed(who, 'c4');
+    const lossy = sharedWith({
+      revoke: async () => {
+        throw new ControlPlaneError(502, 'unreachable during entity-grant-revoke: Network connection lost');
+      },
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const failed = await revoke(lossy, who, 'c4').catch((e: unknown) => e);
+      expect((failed as ControlPlaneError).status).toBe(502);
+      expect(log.mock.calls.map(([m]) => m)).toContain(UNRECORDED_OUTCOME_LOG);
+    } finally {
+      log.mockRestore();
+    }
+    expect(await phasesOf(who)).toEqual(['intent']);
+    const intent = (await shared.admin.auditLog(staff, { tenantId: t, scopeId: s, action: 'revokeEntityGrant' }))
+      .find((e) => (e.before as { principalId?: string }).principalId === who)!;
+    expect(await shared.admin.settleUnrecordedOutcome(staff, { intentId: intent.id, error: 'no outcome was recorded (test)' })).toBe(true);
+    expect(await phasesOf(who)).toEqual(['intent', 'unknown']);
+  });
+
+  it('a shared control plane with no reach into the deployment refuses unavailable, writes nothing, and never touches the placeholder', async () => {
+    const who = principalId.parse(ulid());
+    await seed(who, 'c5');
+    // Any other delegation makes it the shared control plane; this one is the reach it lacks.
+    const blind = new CloudflareScopeHost({
+      scope: env.CRM_SCOPE,
+      controlPlane: env.VE_CONTROL_PLANE,
+      capabilityDelegation: { revoke: async () => { throw new Error('not this verb'); } },
+    });
+    const refused = await revoke(blind, who, 'c5').catch((e: unknown) => e);
+    expect(errorCodeOf(refused)).toBe('unavailable');
+    expect(String((refused as Error).message)).toMatch(/Nothing was revoked/);
+    expect(await phasesOf(who)).toEqual([]);
+    expect(await live(who, 'c5')).toBe(true);
   });
 });
