@@ -552,7 +552,7 @@ import {
   PLATFORM_DRAIN_KICK_WINDOW_MS,
   PLATFORM_DRAIN_PARTS,
   PREVIEW_EMAIL_REFUSAL,
-  DRAIN_ROW_SCOPE_IDS,
+  DRAIN_ROW_ERROR_CHARS,
 } from './constants.js';
 
 /**
@@ -5838,7 +5838,7 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
   const totals = report.platformRequestTotals;
   const undrained = report.errors.filter((e) => e.kind === 'platform-request').length;
   const gaps: string[] = [];
-  if (undrained > 0) gaps.push(`${undrained} scope drain(s) failed (${failedDrainsByReason(report.errors)})`);
+  if (undrained > 0) gaps.push(`${undrained} scope drain(s) failed`);
   if (totals.skipped > 0) gaps.push(`${totals.skipped} scope(s) skipped for a failed migration`);
   if (totals.unreachable > 0) gaps.push(`${totals.unreachable} scope(s) had no reachable deployment`);
   const errors = gaps.length > 0 ? [`${gaps.join('; ')} — their queues are not in these totals`] : [];
@@ -5846,6 +5846,12 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
     errors.push(
       `${totals.unsettleable} pending intent(s) cannot be run or settled — the row did not decode and its stored id is not an id; the platform-sweep log names each scope`,
     );
+  }
+  // #4140: the ids go last, in the room the other facts left.
+  if (undrained > 0) {
+    const lead = 'failed scopes — ';
+    const room = DRAIN_ROW_ERROR_CHARS - [...errors, lead].join('; ').length;
+    errors.push(`${lead}${failedDrainsByReason(report.errors, room)}`);
   }
   return {
     kind: 'platform-request',
@@ -5861,31 +5867,66 @@ export function platformRequestSweepRun(report: PlatformSweepReport, at: string)
 const DRAIN_ROW_REASON_CHARS = 160;
 
 /**
- * Which scopes' drains failed and why (#4140), so two passes can be compared as sets rather than
- * counts: the ids under each distinct reason, ids sorted, at most `DRAIN_ROW_SCOPE_IDS` in all. A
- * problem document is reduced to its status and `detail`, and every id in a reason is replaced, so
- * scopes refused alike share one. The row is staff's alone (no tenant).
+ * Which scopes' drains failed and why (#4140), in at most `room` characters: the ids under each
+ * distinct reason, ids sorted, the room shared by taking one id per reason in turn. What does not
+ * fit is counted (the pass's `platform-sweep` log line carries every error). A problem document is
+ * reduced to its status and `detail`, and every id in a reason is replaced, so scopes refused alike
+ * share one. The row is staff's alone (no tenant).
  */
-export function failedDrainsByReason(errors: PlatformSweepReport['errors']): string {
+export function failedDrainsByReason(errors: PlatformSweepReport['errors'], room: number): string {
   const byReason = new Map<string, string[]>();
   for (const e of errors) {
     if (e.kind !== 'platform-request') continue;
-    const status = /\((\d{3})\):/.exec(e.error)?.[1];
-    const detail = /"detail":("(?:[^"\\]|\\.)*")/.exec(e.error)?.[1];
-    const said = detail ? `${status ? `${status} ` : ''}${JSON.parse(detail) as string}` : e.error;
-    const reason = said.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '<id>').slice(0, DRAIN_ROW_REASON_CHARS);
+    const reason = drainFailureReason(e.error);
     byReason.set(reason, [...(byReason.get(reason) ?? []), e.id]);
   }
-  let left = DRAIN_ROW_SCOPE_IDS;
-  return [...byReason]
+  const groups = [...byReason]
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([reason, ids]) => {
-      const named = ids.sort().slice(0, left);
-      left -= named.length;
-      const rest = ids.length - named.length;
-      return `${reason}: ${[...named, ...(rest > 0 ? [`and ${rest} more`] : [])].join(', ')}`;
-    })
-    .join(' | ');
+    .map(([reason, ids]) => ({ reason, ids: ids.sort(), named: 0 }));
+  let listed = 0;
+  const render = (): string => {
+    const parts = groups.slice(0, listed).map(({ reason, ids, named }) => {
+      if (named === 0) return `${reason}: ${ids.length} scope(s)`;
+      const rest = ids.length - named;
+      return `${reason}: ${[...ids.slice(0, named), ...(rest > 0 ? [`and ${rest} more`] : [])].join(', ')}`;
+    });
+    const unlisted = groups.slice(listed).reduce((n, g) => n + g.ids.length, 0);
+    if (unlisted > 0) parts.push(`and ${unlisted} more scope(s) under other reasons`);
+    return parts.join(' | ');
+  };
+  // As many reasons as fit with their counts, then ids, while the whole still fits.
+  while (listed < groups.length) {
+    listed += 1;
+    if (render().length > room) {
+      listed -= 1;
+      break;
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const g of groups.slice(0, listed)) {
+      if (g.named === g.ids.length) continue;
+      g.named += 1;
+      if (render().length > room) g.named -= 1;
+      else grew = true;
+    }
+  }
+  return render();
+}
+
+/** One failure's text as a reason scopes can share. The text is a deployment's own, so it may be anything. */
+function drainFailureReason(error: string): string {
+  let said = error;
+  const detail = /"detail":("(?:[^"\\]|\\.)*")/.exec(error)?.[1];
+  if (detail) {
+    const status = /\((\d{3})\):/.exec(error)?.[1];
+    try {
+      said = `${status ? `${status} ` : ''}${JSON.parse(detail) as string}`;
+    } catch {
+      // not a JSON string after all: the raw text stands
+    }
+  }
+  return said.replace(/[0-9A-HJKMNP-TV-Z]{26}/g, '<id>').slice(0, DRAIN_ROW_REASON_CHARS);
 }
 
 /**

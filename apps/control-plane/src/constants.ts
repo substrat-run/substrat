@@ -62,5 +62,8 @@ export const GAUGE_HANDOFF_FRESH_MS = 15 * 60_000;
  */
 export const RECONCILE_WARMUP_CHECK_MS = 10 * 60_000;
 
-/** How many scope ids a drain row names before it counts the rest (#4140). */
-export const DRAIN_ROW_SCOPE_IDS = 200;
+/**
+ * How long a drain row's `error` may be (#4140): both adapters cut a sweep row's text there, so the
+ * row is built to fit, and no fact in it is lost to the cut.
+ */
+export const DRAIN_ROW_ERROR_CHARS = 2_000;

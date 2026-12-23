@@ -63,7 +63,7 @@ a filter recipe over Fleet.
   schedule fired or skipped and every freshness verdict, newest first — plus one
   `platform-request` row per pass (unit `fleet`), the platform-request drain's totals across
   every app it reached, which is where the Services page reads its pending count from. When a scope's drain
-  fails, that row names the scope ids under each reason, so two passes can be compared scope by scope. A
+  fails, that row names the scope ids under each reason, as many as fit in the row, and counts the rest. A
   snapshot fork its deployment refuses as unknown does not fail the pass: it is filed once on Failures
   (`sweep.platform-request`) and removed at its expiry. The page narrows by
   tenant, kind and outcome (pickers) and by unit (exact — `scopeId:operation` or a connection
