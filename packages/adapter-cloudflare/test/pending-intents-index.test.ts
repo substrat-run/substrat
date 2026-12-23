@@ -2,7 +2,7 @@ import { env, runInDurableObject } from 'cloudflare:test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { listMod } from '@substrat-run/contract-tests';
-import { settleCopiedWork, ulid, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
+import { settleCopiedWork, ulid, ulidFloor, UNSAFE_allowAllChecker } from '@substrat-run/kernel';
 import { CloudflareScopeHost } from './test-host.js';
 import { warmControlPlane } from './do-warmup.js';
 import { reconcileOnWake } from '../src/reconcile-on-wake.js';
@@ -32,13 +32,19 @@ describe('the pending intents are read by their partial index (#4282)', () => {
     await host.admin.grantEntitlement(staff, t, 'list');
     await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'list-vertical' });
     await host.admin.activateScope(staff, t, s);
-    // A scope from before the index, with a history: the wake below is what gives it one.
+    // A scope from before the index, with a history: the wake below is what gives it one. The history is
+    // reports the prune keeps, so the prune beside `enqueueSweepRuns` is held to the same bound.
+    const yesterday = Date.now() - 86_400_000;
+    const at = new Date(yesterday).toISOString();
     await runInDurableObject(stub(), (_i, state) => {
       state.storage.sql.exec(`DROP INDEX IF EXISTS ${INDEX}`);
       state.storage.sql.exec(
         `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${SETTLED})
          INSERT INTO _substrat_platform_requests (id, kind, payload, requested_by, status, attempts, requested_at, settled_at)
-         SELECT printf('00%024d', i), 'send-email', '{}', '{}', 'done', 1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:01.000Z' FROM n`,
+         SELECT ? || printf('%016d', i), 'sweep-runs', '{}', '{}', 'done', 1, ?, ? FROM n`,
+        ulidFloor(yesterday).slice(0, 10),
+        at,
+        at,
       );
     });
     await runInDurableObject(stub(), (_i, state) => state.abort('wake a scope from before #4282')).catch(() => undefined);
@@ -53,9 +59,7 @@ describe('the pending intents are read by their partial index (#4282)', () => {
       const exec = sql.exec.bind(sql);
       sql.exec = ((query: string, ...bindings: unknown[]) => {
         const cursor = exec(query, ...bindings);
-        // The prune beside a report walks a batch of settled rows, which is its own test's to bound.
-        const prune = /WHERE id > \?/.test(query);
-        if (query.includes('_substrat_platform_requests') && !query.startsWith('EXPLAIN') && !prune) seen.push({ by, query, bindings, cursor });
+        if (query.includes('_substrat_platform_requests') && !query.startsWith('EXPLAIN')) seen.push({ by, query, bindings, cursor });
         return cursor;
       }) as typeof sql.exec;
     });

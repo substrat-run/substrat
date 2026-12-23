@@ -2,6 +2,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { expect, it } from 'vitest';
 import { pruneSweepReports, SWEEP_REPORT_PRUNE_BATCH, SWEEP_REPORT_RETENTION_DAYS } from '../src/sweep-report-prune.js';
+import { ulidFloor } from '../src/ulid.js';
 
 const NOW = '2026-06-30T00:00:00.000Z';
 const daysAgo = (days: number, ms = 0) => new Date(Date.parse(NOW) - days * 86_400_000 + ms).toISOString();
@@ -27,30 +28,59 @@ function journal() {
   };
 }
 
+/** An id minted at `at`: the walk is bounded by the time an id carries. */
+const idAt = (at: string, n: number) => ulidFloor(Date.parse(at)).slice(0, 10) + String(n).padStart(16, '0');
+
+/** Add a row minted at `at`, and answer its id. */
+function mint(j: ReturnType<typeof journal>, at: string, n: number, kind?: string, status?: string): string {
+  const id = idAt(at, n);
+  j.add(id, at, kind, status);
+  return id;
+}
+
 it('deletes only reports that landed and are past the retention', () => {
   const j = journal();
-  j.add('a1', daysAgo(30));
-  j.add('a2', daysAgo(30), 'sweep-runs', 'pending');
-  j.add('a3', daysAgo(30), 'sweep-runs', 'failed');
-  j.add('a4', daysAgo(30), 'send-email');
-  j.add('a5', daysAgo(30), 'connector:x');
-  j.add('b1', daysAgo(SWEEP_REPORT_RETENTION_DAYS, -1));
-  j.add('b2', daysAgo(SWEEP_REPORT_RETENTION_DAYS));
-  j.add('b3', NOW);
+  mint(j, daysAgo(30), 1);
+  const old = [
+    mint(j, daysAgo(30), 2, 'sweep-runs', 'pending'),
+    mint(j, daysAgo(30), 3, 'sweep-runs', 'failed'),
+    mint(j, daysAgo(30), 4, 'send-email'),
+    mint(j, daysAgo(30), 5, 'connector:x'),
+  ];
+  mint(j, daysAgo(SWEEP_REPORT_RETENTION_DAYS, -1), 6);
+  const young = [mint(j, daysAgo(SWEEP_REPORT_RETENTION_DAYS), 7), mint(j, NOW, 8)];
   expect(pruneSweepReports(j.sql, NOW)).toBe(2);
-  expect(j.ids()).toEqual(['a2', 'a3', 'a4', 'a5', 'b2', 'b3']);
+  expect(j.ids()).toEqual([...old, ...young]);
   expect(SWEEP_REPORT_RETENTION_DAYS).toBe(7);
   expect(SWEEP_REPORT_PRUNE_BATCH).toBe(500);
 });
 
+it('keeps a row that says it is young under an old id', () => {
+  const j = journal();
+  mint(j, daysAgo(30), 1);
+  j.add(idAt(daysAgo(20), 2), NOW);
+  expect(pruneSweepReports(j.sql, NOW)).toBe(1);
+  expect(j.ids()).toEqual([idAt(daysAgo(20), 2)]);
+});
+
 it('takes a backlog a batch at a time, and never looks at a row it kept twice', () => {
   const j = journal();
-  for (let i = 0; i < 4; i++) j.add(`a${i}`, daysAgo(30), 'send-email');
-  for (let i = 0; i < 4; i++) j.add(`b${i}`, daysAgo(20));
-  j.add('c0', NOW);
+  const mail = [0, 1, 2, 3].map((n) => mint(j, daysAgo(30), n, 'send-email'));
+  for (let n = 0; n < 4; n++) mint(j, daysAgo(20), n);
+  const newest = mint(j, NOW, 0);
   const gone = [1, 2, 3, 4].map(() => pruneSweepReports(j.sql, NOW, 3));
   expect(gone).toEqual([0, 2, 2, 0]);
-  // The last walk starts at the first young row: nothing kept is read again.
-  expect(j.scanned).toEqual([3, 3, 3, 1]);
-  expect(j.ids()).toEqual(['a0', 'a1', 'a2', 'a3', 'c0']);
+  expect(j.scanned).toEqual([3, 3, 2, 0]);
+  expect(j.ids()).toEqual([...mail, newest]);
+});
+
+it('reads no row of the days it keeps, however many there are', () => {
+  const j = journal();
+  for (let n = 0; n < 10; n++) mint(j, daysAgo(1), n);
+  expect(pruneSweepReports(j.sql, NOW, 3)).toBe(0);
+  expect(j.scanned).toEqual([0]);
+  // One report ages out: that one is read, and not the young rows after it.
+  mint(j, daysAgo(8), 0);
+  expect(pruneSweepReports(j.sql, NOW, 3)).toBe(1);
+  expect(j.scanned).toEqual([0, 1]);
 });

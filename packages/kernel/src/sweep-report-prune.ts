@@ -1,5 +1,6 @@
 import { SWEEP_RUNS_KIND } from '@substrat-run/contracts';
 import type { SwitchSql } from './system-switch.js';
+import { ulidFloor } from './ulid.js';
 
 /**
  * Retention for the platform's own reports in a scope's intent journal (#4282).
@@ -28,8 +29,9 @@ export const SWEEP_REPORTS_PRUNED_KEY = 'sweep_reports_pruned_through';
 /**
  * Delete one bounded batch of landed reports older than the retention, oldest first, and answer how many
  * went. Run it in a transaction, so the rows and the cursor move together. Three statements at most, by
- * primary key. The walk ends at the first row younger than the retention, so the newest row, which the
- * intent mint and the scope's wake read, is never reached.
+ * primary key. The walk ends where ids minted inside the retention begin, in the query itself: with no
+ * backlog left it reads what has just aged out, never a batch of the days it keeps. So the newest row,
+ * which the intent mint and the scope's wake read, is never reached either.
  *
  * A report still pending when the walk passes it is kept for good, even if it lands later: the sweeper
  * holds at most `MAX_PENDING_SWEEP_RUNS` of them, and stopping there would let one stuck report hold
@@ -40,10 +42,12 @@ export function pruneSweepReports(sql: SwitchSql, now: string, batch: number = S
   const cursor = sql.all('SELECT value FROM _substrat_meta WHERE key = ?', SWEEP_REPORTS_PRUNED_KEY)[0]?.value;
   const from = typeof cursor === 'string' ? cursor : '';
   const scanned = sql.all(
-    'SELECT id, kind, status, requested_at FROM _substrat_platform_requests WHERE id > ? ORDER BY id LIMIT ?',
+    'SELECT id, kind, status, requested_at FROM _substrat_platform_requests WHERE id > ? AND id < ? ORDER BY id LIMIT ?',
     from,
+    ulidFloor(Date.parse(before)),
     batch,
   );
+  // An id can be older than its row says (an imported one), so the row's own time is asked as well.
   const young = scanned.findIndex((r) => String(r.requested_at) >= before);
   const old = young === -1 ? scanned : scanned.slice(0, young);
   if (old.length === 0) return 0;
